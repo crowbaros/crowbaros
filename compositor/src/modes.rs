@@ -21,7 +21,7 @@ impl State {
         }
         let target = self.toplevel_mode_rect(surface, mode);
         let current = self
-            .windows
+            .window_stack()
             .iter()
             .find(|window| window.surface == surface)
             .map(|window| (window.mode, self.window_rect(window)));
@@ -62,7 +62,7 @@ impl State {
     /// a mode on it is moved and told its size again.
     pub(crate) fn refit_windows(&mut self, output: u64) {
         let fitted: Vec<(SurfaceId, Mode)> = self
-            .windows
+            .window_stack()
             .iter()
             .filter(|window| window.mode != Mode::Floating)
             .filter(|window| !crate::agent_workspaces::is_agent_workspace(window.workspace))

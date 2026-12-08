@@ -542,7 +542,7 @@ impl State {
             st.held_keys.retain(|&held| held != (window, key));
             st.held_keys.len() < before
         });
-        let Some(client_id) = self.surfaces.get(&window).map(|s| s.client) else {
+        let Some(client_id) = self.surface(window).map(|s| s.client) else {
             return;
         };
         let entered = matches!(
@@ -578,7 +578,7 @@ impl State {
             self.cancel_agent_drag(thread);
             return;
         }
-        let Some(client_id) = self.surfaces.get(&window).map(|s| s.client) else {
+        let Some(client_id) = self.surface(window).map(|s| s.client) else {
             return;
         };
         // Only send release if the thread's pointer is still in `window`; leaving already released it, and releasing elsewhere would hit another window.

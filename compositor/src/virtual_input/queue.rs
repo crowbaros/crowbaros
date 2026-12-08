@@ -229,7 +229,7 @@ impl State {
                 // Keep pointer motion inside the grabbed window while a button is held.
                 let in_window = match grabbed {
                     Some(window) => self
-                        .windows
+                        .window_stack()
                         .iter()
                         .find(|w| w.surface == window)
                         .map(|w| self.window_rect(w))
@@ -269,7 +269,7 @@ impl State {
                     return self.virtual_dropped("not_found", "no window of an app is there");
                 };
                 let Some(rect) = self
-                    .windows
+                    .window_stack()
                     .iter()
                     .find(|w| w.surface == window)
                     .map(|w| self.window_rect(w))
@@ -447,7 +447,7 @@ impl State {
             return None;
         }
         let toplevel = self.toplevel_of(root).unwrap_or(root);
-        self.windows
+        self.window_stack()
             .iter()
             .any(|w| w.surface == toplevel && !self.is_agent_window(toplevel))
             .then_some(toplevel)
@@ -459,7 +459,7 @@ impl State {
         let Some(from) = from.filter(|from| Some(*from) != to) else {
             return;
         };
-        let Some(client_id) = self.surfaces.get(&from).map(|s| s.client) else {
+        let Some(client_id) = self.surface(from).map(|s| s.client) else {
             return;
         };
         let held_by_thread = self

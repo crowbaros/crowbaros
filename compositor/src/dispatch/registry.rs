@@ -20,7 +20,7 @@ impl State {
         name: u32,
         id: DynamicNewId,
     ) -> Result<(), ProtocolError> {
-        let identity: Identity = match self.clients.get(&client_id) {
+        let identity: Identity = match self.client(client_id) {
             Some(client) => client.identity,
             None => return Ok(()),
         };

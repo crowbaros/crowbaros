@@ -59,7 +59,7 @@ impl State {
         if inhibiting.is_empty() {
             return Vec::new();
         }
-        self.outputs
+        self.outputs()
             .iter()
             .filter(|output| {
                 self.scene(output.number).is_some_and(|scene| {

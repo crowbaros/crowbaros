@@ -21,15 +21,15 @@ use crate::{
 impl State {
     fn current_context_snapshot(&self) -> ContextSnapshot {
         let active_window = self.window_for_desktop_context().map(window_id);
-        let (px, py) = (self.pointer.0.floor() as i32, self.pointer.1.floor() as i32);
+        let (px, py) = (self.pointer_at().0.floor() as i32, self.pointer_at().1.floor() as i32);
         let pointer_display = self
-            .outputs
+            .outputs()
             .iter()
             .find(|output| output.rect().contains(px, py))
             .map(|output| cap_utf8(&output.name, MAX_CONTEXT_LABEL_BYTES));
 
         let mut displays = BTreeMap::new();
-        for output in &self.outputs {
+        for output in self.outputs() {
             displays.insert(
                 cap_utf8(&output.name, MAX_CONTEXT_LABEL_BYTES),
                 ContextDisplaySnapshot {
@@ -43,14 +43,14 @@ impl State {
         }
 
         let mut windows = BTreeMap::new();
-        for window in &self.windows {
+        for window in self.window_stack() {
             if self.is_agent_window(window.surface) {
                 continue;
             }
-            let requests = self.xdg.get(&window.surface).map(|xdg| &xdg.toplevel);
+            let requests = self.xdg_surface(window.surface).map(|xdg| &xdg.toplevel);
             let display = self
                 .display_of_window(window.surface)
-                .and_then(|number| self.outputs.iter().find(|output| output.number == number))
+                .and_then(|number| self.outputs().iter().find(|output| output.number == number))
                 .map(|output| cap_utf8(&output.name, MAX_CONTEXT_LABEL_BYTES));
             let mode = match window.mode {
                 Mode::Floating => crowbar_agent_context_v1::window_mode::FLOATING,
@@ -82,7 +82,7 @@ impl State {
 
         ContextSnapshot {
             state: ContextStateSnapshot {
-                workspace: self.workspace,
+                workspace: self.workspace(),
                 active_window,
                 locked: self.locked(),
                 pointer_display,
@@ -93,7 +93,7 @@ impl State {
     }
 
     fn emit_full_context(&mut self, client_id: ClientId, object_id: u32, snap: &ContextSnapshot) {
-        let Some(client) = self.clients.get_mut(&client_id) else {
+        let Some(client) = self.client_mut(client_id) else {
             return;
         };
         client.send(
@@ -179,7 +179,7 @@ impl State {
         if !any_change && !force_done {
             return false;
         }
-        let Some(client) = self.clients.get_mut(&client_id) else {
+        let Some(client) = self.client_mut(client_id) else {
             return false;
         };
         if state_changed {
@@ -282,7 +282,7 @@ impl State {
         let curr = self.current_context_snapshot();
         let watchers = self.agent_ops.context_watchers();
         for key @ (client_id, object_id) in watchers {
-            let Some(client) = self.clients.get(&client_id) else {
+            let Some(client) = self.client(client_id) else {
                 continue;
             };
             if client.doomed || client.conn.waiting() >= CONTEXT_BACKPRESSURE_BYTES {
@@ -302,7 +302,7 @@ impl State {
 
     /// Resolves the thread ID for a client connected on a thread's Wayland socket.
     pub(crate) fn thread_id_for_client(&self, client_id: ClientId) -> Option<String> {
-        let client = self.clients.get(&client_id)?;
+        let client = self.client(client_id)?;
         let Identity::Thread(sock_id) = client.identity else {
             return None;
         };
@@ -316,7 +316,7 @@ impl State {
         };
         self.agent_ops.watch_ops((client_id, object_id), thread.clone());
         if self.agent_input.global_stop
-            && let Some(client) = self.clients.get_mut(&client_id)
+            && let Some(client) = self.client_mut(client_id)
         {
             client.send(object_id, crowbar_agent_ops_v1::Event::Stop { active: 1 });
         }
@@ -329,7 +329,7 @@ impl State {
     pub(crate) fn notify_thread_share_take(&mut self, thread: &str, kind: &str, target: Option<&str>) {
         let targets = self.agent_ops.ops_watchers_for(thread);
         for (client_id, object_id) in targets {
-            if let Some(client) = self.clients.get_mut(&client_id) {
+            if let Some(client) = self.client_mut(client_id) {
                 client.send(
                     object_id,
                     crowbar_agent_ops_v1::Event::ShareTake {
@@ -346,7 +346,7 @@ impl State {
         let targets = self.agent_ops.ops_watchers();
         let active = u32::from(active);
         for (client_id, object_id) in targets {
-            if let Some(client) = self.clients.get_mut(&client_id) {
+            if let Some(client) = self.client_mut(client_id) {
                 client.send(object_id, crowbar_agent_ops_v1::Event::Stop { active });
             }
         }
@@ -399,7 +399,7 @@ impl State {
         let mut desired: HashSet<(ClientId, u32, SurfaceId)> = HashSet::new();
         if !held_pkeys.is_empty() && self.agent_ops.has_ops_watchers() {
             let held_windows: Vec<SurfaceId> = self
-                .windows
+                .window_stack()
                 .iter()
                 .filter(|w| {
                     !self.is_agent_window(w.surface)
@@ -426,7 +426,7 @@ impl State {
         for key @ (client_id, object_id, surface) in ended {
             self.agent_ops.hold_over(key);
             if self.agent_ops.watches_ops((client_id, object_id))
-                && let Some(client) = self.clients.get_mut(&client_id)
+                && let Some(client) = self.client_mut(client_id)
             {
                 client.send(
                     object_id,
@@ -442,7 +442,7 @@ impl State {
         let any_started = !started.is_empty();
         for key @ (client_id, object_id, surface) in started {
             self.agent_ops.hold_reported(key);
-            if let Some(client) = self.clients.get_mut(&client_id) {
+            if let Some(client) = self.client_mut(client_id) {
                 client.send(
                     object_id,
                     crowbar_agent_ops_v1::Event::Hold {

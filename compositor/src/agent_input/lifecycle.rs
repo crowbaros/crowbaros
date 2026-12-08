@@ -12,7 +12,7 @@ use crate::{
 
 impl State {
     pub(crate) fn process_key_for_client(&self, client_id: ClientId) -> ProcessKey {
-        match self.clients.get(&client_id).and_then(|c| c.pid) {
+        match self.client(client_id).and_then(|c| c.pid) {
             Some(pid) if pid > 0 && pid != std::process::id() => ProcessKey::Pid(pid),
             _ => ProcessKey::Client(client_id),
         }
@@ -29,7 +29,7 @@ impl State {
         {
             return None;
         }
-        let client_id = self.surfaces.get(&toplevel).map(|s| s.client)?;
+        let client_id = self.surface(toplevel).map(|s| s.client)?;
         Some(self.process_key_for_client(client_id))
     }
 
@@ -655,7 +655,7 @@ impl State {
     /// pacing on screen.
     pub(crate) fn agent_input_workspace_changed(&mut self) {
         self.agent_input_reconcile_owners();
-        let showing: Vec<u32> = std::iter::once(self.workspace)
+        let showing: Vec<u32> = std::iter::once(self.workspace())
             .chain(self.agent_workspaces.visit.map(|visit| visit.workspace))
             .filter(|&workspace| self.workspace_is_showing(workspace))
             .collect();
@@ -801,7 +801,7 @@ impl State {
             released
         };
         for (win, button) in buttons {
-            if let Some(client_id) = self.surfaces.get(&win).map(|s| s.client) {
+            if let Some(client_id) = self.surface(win).map(|s| s.client) {
                 self.send_agent_pointer_button(thread, client_id, button, false);
             }
         }
@@ -826,7 +826,7 @@ impl State {
             released
         };
         for (win, key) in keys {
-            let Some(client_id) = self.surfaces.get(&win).map(|s| s.client) else {
+            let Some(client_id) = self.surface(win).map(|s| s.client) else {
                 continue;
             };
             let entered = matches!(
@@ -871,7 +871,7 @@ impl State {
                 st.drag_press = None;
             }
         }
-        if let Some(client_id) = self.surfaces.get(&surface).map(|s| s.client) {
+        if let Some(client_id) = self.surface(surface).map(|s| s.client) {
             if matches!(
                 self.agent_input.client_keyboard_focus.get(&client_id),
                 Some((s, FocusHolder::Agent(t))) if *s == surface && t == &thread
@@ -880,7 +880,7 @@ impl State {
                 // Reset any virtual keymap back to the person's.
                 self.ensure_client_keymap(client_id, None);
                 if let Some(human_focus) = self.seat.keyboard_focus
-                    && self.surfaces.get(&human_focus).is_some_and(|s| s.client == client_id)
+                    && self.surface(human_focus).is_some_and(|s| s.client == client_id)
                 {
                     self.ensure_human_keyboard_focus(human_focus);
                 }

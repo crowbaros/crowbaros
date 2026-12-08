@@ -106,7 +106,7 @@ impl State {
     /// ends.
     pub(crate) fn agent_workspaces_outputs_changed(&mut self) {
         if let Some(visit) = self.agent_workspaces.visit
-            && !self.outputs.iter().any(|output| output.number == visit.output)
+            && !self.outputs().iter().any(|output| output.number == visit.output)
         {
             self.end_agent_workspace_visit();
         }
@@ -175,7 +175,7 @@ impl State {
         };
         let visited = self.agent_workspaces.visit.is_some_and(|visit| visit.workspace == id);
         let threads_windows = self
-            .windows
+            .window_stack()
             .iter()
             .any(|window| window.thread.as_deref() == Some(thread.as_str()));
         if visited || threads_windows {
@@ -183,12 +183,12 @@ impl State {
         }
         // Move non-thread leftovers (e.g. a dialog over a closed thread window) to the person's workspace so they stay reachable.
         let leftovers: Vec<SurfaceId> = self
-            .windows
+            .window_stack()
             .iter()
             .filter(|window| window.workspace == id)
             .map(|window| window.surface)
             .collect();
-        let to = self.workspace;
+        let to = self.workspace();
         for surface in leftovers {
             if let Some(window) = self.windows.iter_mut().find(|window| window.surface == surface) {
                 window.workspace = to;

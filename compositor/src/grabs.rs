@@ -24,14 +24,19 @@ impl State {
         if self.mode_of(window) != Mode::Floating {
             self.set_mode(window, Mode::Floating);
         }
-        let Some(location) = self.windows.iter().find(|w| w.surface == window).map(|w| w.location) else {
+        let Some(location) = self
+            .window_stack()
+            .iter()
+            .find(|w| w.surface == window)
+            .map(|w| w.location)
+        else {
             return;
         };
         self.end_pointer_focus();
         self.grab = Some(Grab::Move {
             window,
             button,
-            from: self.pointer,
+            from: self.pointer_at(),
             location,
         });
     }
@@ -45,7 +50,7 @@ impl State {
             self.set_mode(window, Mode::Floating);
         }
         let Some(rect) = self
-            .windows
+            .window_stack()
             .iter()
             .find(|w| w.surface == window)
             .map(|w| self.window_rect(w))
@@ -57,7 +62,7 @@ impl State {
             window,
             button,
             edges,
-            from: self.pointer,
+            from: self.pointer_at(),
             rect,
         });
         self.configure(window);
@@ -67,14 +72,14 @@ impl State {
     /// the pointer is in.
     pub(crate) fn nearest_edges(&self, window: SurfaceId) -> u32 {
         let Some(rect) = self
-            .windows
+            .window_stack()
             .iter()
             .find(|w| w.surface == window)
             .map(|w| self.window_rect(w))
         else {
             return resize_edge::BOTTOM_RIGHT;
         };
-        let (x, y) = self.pointer;
+        let (x, y) = self.pointer_at();
         let horizontal = if x < f64::from(rect.x) + f64::from(rect.width) / 2.0 {
             resize_edge::LEFT
         } else {
@@ -93,7 +98,7 @@ impl State {
         let Some(grab) = self.grab else {
             return;
         };
-        let (x, y) = self.pointer;
+        let (x, y) = self.pointer_at();
         match grab {
             Grab::Move {
                 window, from, location, ..
@@ -158,7 +163,7 @@ impl State {
     /// A size kept within what the client said it can take, and at least
     /// one pixel.
     fn within_limits(&self, window: SurfaceId, (width, height): (i32, i32)) -> (i32, i32) {
-        let requests = self.xdg.get(&window).map(|xdg| xdg.toplevel.clone());
+        let requests = self.xdg_surface(window).map(|xdg| xdg.toplevel.clone());
         let (min, max) = requests.map_or(((0, 0), (0, 0)), |requests| (requests.min_size, requests.max_size));
         let clamp = |value: i32, min: i32, max: i32| {
             let value = value.max(min).max(1);

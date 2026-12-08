@@ -177,7 +177,7 @@ impl State {
             self.ensure_human_keyboard_focus(focus);
         }
         self.note_seat_input(source, Some(focus), pressed, is_modifier);
-        let Some(client_id) = self.surfaces.get(&focus).map(|surface| surface.client) else {
+        let Some(client_id) = self.surface(focus).map(|surface| surface.client) else {
             return;
         };
         let serial = self.next_serial();
@@ -191,7 +191,7 @@ impl State {
             wl_keyboard::key_state::RELEASED
         };
         for keyboard in self.objects_of(client_id, true) {
-            if let Some(client) = self.clients.get_mut(&client_id) {
+            if let Some(client) = self.client_mut(client_id) {
                 client.send(
                     keyboard,
                     wl_keyboard::Event::Key {

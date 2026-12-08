@@ -45,7 +45,7 @@ impl State {
             return false;
         }
         let exists = self
-            .windows
+            .window_stack()
             .iter()
             .any(|w| w.surface == surface && !self.is_agent_window(w.surface));
         if !exists {
@@ -56,7 +56,7 @@ impl State {
             thread,
             &ShareTarget::Window(surface),
             disp_ws.as_ref().map(|(d, ws)| (d.as_str(), *ws)),
-            self.workspace,
+            self.workspace(),
         )
     }
 
@@ -65,7 +65,7 @@ impl State {
         if self.locked() {
             return None;
         }
-        let output = self.outputs.iter().find(|o| o.number == output_number)?;
+        let output = self.outputs().iter().find(|o| o.number == output_number)?;
         let target = ShareTarget::Display(output.name.clone());
         // Display shares pinned to a human workspace apply only while that workspace is shown, not during an agent visit.
         if self
@@ -98,8 +98,7 @@ impl State {
             });
         }
         if self
-            .clients
-            .get(&client_id)
+            .client(client_id)
             .and_then(|c| c.identity.thread_socket())
             .is_none()
         {
@@ -120,7 +119,7 @@ impl State {
         object: u32,
         list_id: ToplevelListId,
     ) {
-        let Some(thread_socket) = self.clients.get(&client_id).and_then(|c| c.identity.thread_socket()) else {
+        let Some(thread_socket) = self.client(client_id).and_then(|c| c.identity.thread_socket()) else {
             return;
         };
         self.captures.toplevel_lists.insert(
@@ -150,7 +149,7 @@ impl State {
                 {
                     list.stopped = true;
                     let (client_id, object) = (list.client, list.object);
-                    if let Some(client) = self.clients.get_mut(&client_id) {
+                    if let Some(client) = self.client_mut(client_id) {
                         client.send(object, ext_foreign_toplevel_list_v1::Event::Finished);
                     }
                 }
@@ -182,8 +181,7 @@ impl State {
         match request {
             ext_output_image_capture_source_manager_v1::Request::CreateSource { source, output } => {
                 let output_number = match self
-                    .clients
-                    .get(&client_id)
+                    .client(client_id)
                     .and_then(|c| c.objects.get(&output.0))
                     .map(|o| &o.kind)
                 {
@@ -214,8 +212,7 @@ impl State {
                 toplevel_handle,
             } => {
                 let handle_id = match self
-                    .clients
-                    .get(&client_id)
+                    .client(client_id)
                     .and_then(|c| c.objects.get(&toplevel_handle.0))
                     .map(|o| &o.kind)
                 {
@@ -317,8 +314,7 @@ impl State {
                     });
                 }
                 let source_id = match self
-                    .clients
-                    .get(&client_id)
+                    .client(client_id)
                     .and_then(|c| c.objects.get(&source.0))
                     .map(|o| &o.kind)
                 {
@@ -336,7 +332,7 @@ impl State {
                     .sources
                     .get(&source_id)
                     .map_or(CaptureSourceKind::Closed, |s| s.kind);
-                let Some(thread_socket) = self.clients.get(&client_id).and_then(|c| c.identity.thread_socket()) else {
+                let Some(thread_socket) = self.client(client_id).and_then(|c| c.identity.thread_socket()) else {
                     return Err(ProtocolError {
                         object,
                         code: wl_display::error::INVALID_OBJECT,
@@ -381,7 +377,7 @@ impl State {
                 self.captures.force_reconcile = true;
                 if let Some((w, h)) = initial_size {
                     self.send_session_constraints(client_id, session.0, w as u32, h as u32);
-                } else if let Some(client) = self.clients.get_mut(&client_id) {
+                } else if let Some(client) = self.client_mut(client_id) {
                     client.send(session.0, ext_image_copy_capture_session_v1::Event::Stopped);
                 }
                 Ok(())
@@ -392,8 +388,7 @@ impl State {
                 pointer,
             } => {
                 let valid_source = self
-                    .clients
-                    .get(&client_id)
+                    .client(client_id)
                     .and_then(|c| c.objects.get(&source.0))
                     .is_some_and(|o| matches!(o.kind, ObjectKind::CaptureSource(_)));
                 if !valid_source {
@@ -404,8 +399,7 @@ impl State {
                     });
                 }
                 let valid_pointer = self
-                    .clients
-                    .get(&client_id)
+                    .client(client_id)
                     .and_then(|c| c.objects.get(&pointer.0))
                     .is_some_and(|o| matches!(o.kind, ObjectKind::Pointer));
                 if !valid_pointer {
@@ -483,7 +477,7 @@ impl State {
                     });
                 }
                 cursor.inner_created = true;
-                let Some(thread_socket) = self.clients.get(&client_id).and_then(|c| c.identity.thread_socket()) else {
+                let Some(thread_socket) = self.client(client_id).and_then(|c| c.identity.thread_socket()) else {
                     return Ok(());
                 };
                 let session_id = self.next_resource();
@@ -518,7 +512,7 @@ impl State {
                         damage: DamageTracker::default(),
                     },
                 );
-                if let Some(client) = self.clients.get_mut(&client_id) {
+                if let Some(client) = self.client_mut(client_id) {
                     client.send(session.0, ext_image_copy_capture_session_v1::Event::Stopped);
                 }
                 Ok(())
@@ -602,8 +596,7 @@ impl State {
                     });
                 }
                 let buffer_id = match self
-                    .clients
-                    .get(&client_id)
+                    .client(client_id)
                     .and_then(|c| c.objects.get(&buffer.0))
                     .map(|o| &o.kind)
                 {

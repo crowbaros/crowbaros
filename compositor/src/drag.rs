@@ -55,7 +55,7 @@ impl State {
             .source
             .map(|id| self.use_source(client, device, id))
             .transpose()?;
-        let starts_human = self.clients.contains_key(&client)
+        let starts_human = self.client(client).is_some()
             && !self.locked()
             && self.data.drag.is_none()
             && self.grab.is_none()
@@ -76,25 +76,22 @@ impl State {
             self.queue_redraw_all();
             return Ok(());
         }
-        let agent_match = if self.clients.contains_key(&client)
-            && !self.locked()
-            && self.data.drag.is_none()
-            && self.grab.is_none()
-        {
-            let root = self.root_of(origin);
-            let toplevel = self.toplevel_of(root).unwrap_or(root);
-            self.agent_input
-                .threads
-                .iter()
-                .find(|(thread, st)| {
-                    st.active_drag.is_none()
-                        && st.drag_press == Some((origin, request.serial))
-                        && self.agent_input.window_owner.get(&toplevel) == Some(*thread)
-                })
-                .map(|(thread, _)| (thread.clone(), toplevel))
-        } else {
-            None
-        };
+        let agent_match =
+            if self.client(client).is_some() && !self.locked() && self.data.drag.is_none() && self.grab.is_none() {
+                let root = self.root_of(origin);
+                let toplevel = self.toplevel_of(root).unwrap_or(root);
+                self.agent_input
+                    .threads
+                    .iter()
+                    .find(|(thread, st)| {
+                        st.active_drag.is_none()
+                            && st.drag_press == Some((origin, request.serial))
+                            && self.agent_input.window_owner.get(&toplevel) == Some(*thread)
+                    })
+                    .map(|(thread, _)| (thread.clone(), toplevel))
+            } else {
+                None
+            };
         if let Some((thread, window)) = agent_match {
             if let Some(icon) = icon {
                 self.assign_drag_icon(icon);
@@ -135,7 +132,7 @@ impl State {
         let Some(drag) = self.data.drag.as_ref() else {
             return;
         };
-        let (x, y) = self.pointer;
+        let (x, y) = self.pointer_at();
         let hit = self
             .surface_under(x, y)
             .filter(|(surface, _)| {
@@ -156,11 +153,10 @@ impl State {
         (x, y): (f64, f64),
         source: Option<SourceId>,
     ) -> Option<Target> {
-        let surface_state = self.surfaces.get(&surface)?;
+        let surface_state = self.surface(surface)?;
         let (client, object) = (surface_state.client, surface_state.object);
         let (&device, data_device) = self
-            .clients
-            .get(&client)?
+            .client(client)?
             .objects
             .iter()
             .filter(|(_, object)| matches!(object.kind, ObjectKind::DataDevice))
@@ -180,7 +176,7 @@ impl State {
                 }),
             )?;
             if version >= 3 {
-                self.clients.get_mut(&client)?.send(
+                self.client_mut(client)?.send(
                     object,
                     wl_data_offer::Event::SourceActions {
                         source_actions: actions,
@@ -214,7 +210,7 @@ impl State {
     }
 
     fn send_drag_device(&mut self, target: Target, event: wl_data_device::Event) {
-        if let Some(client) = self.clients.get_mut(&target.client) {
+        if let Some(client) = self.client_mut(target.client) {
             client.send(target.device, event);
         }
     }
@@ -446,7 +442,7 @@ impl State {
             if member == root {
                 return true;
             }
-            let Some(parent) = self.surfaces.get(&member).and_then(|surface| surface.parent) else {
+            let Some(parent) = self.surface(member).and_then(|surface| surface.parent) else {
                 break;
             };
             member = parent;
@@ -508,7 +504,7 @@ impl State {
             return;
         };
         let Some(rect) = self
-            .windows
+            .window_stack()
             .iter()
             .find(|w| w.surface == window)
             .map(|w| self.window_rect(w))
@@ -517,8 +513,7 @@ impl State {
         };
         let (hit_surface, _hit_origin, (sx, sy)) = self.hit_window_local(window, rect, local);
         let hit_allowed = self
-            .surfaces
-            .get(&hit_surface)
+            .surface(hit_surface)
             .is_some_and(|s| source.is_some() || s.client == drag_client);
         let hit = hit_allowed.then_some((hit_surface, (sx, sy)));
         let target = self.step_drag_target(old, hit, source, time);
@@ -659,7 +654,7 @@ impl State {
             drag.action = action;
         }
         if phase == Phase::Hover && action != previous {
-            if let Some(client) = self.clients.get_mut(&client) {
+            if let Some(client) = self.client_mut(client) {
                 client.send(object, wl_data_offer::Event::Action { dnd_action: action });
             }
             self.send_source(source, 3, wl_data_source::Event::Action { dnd_action: action });

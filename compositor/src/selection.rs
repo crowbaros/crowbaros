@@ -30,7 +30,7 @@ impl State {
     pub(crate) fn keyboard_client(&self) -> Option<ClientId> {
         self.seat
             .keyboard_focus
-            .and_then(|focus| self.surfaces.get(&focus))
+            .and_then(|focus| self.surface(focus))
             .map(|surface| surface.client)
     }
 

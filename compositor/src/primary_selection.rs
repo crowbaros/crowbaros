@@ -134,7 +134,7 @@ impl State {
             return;
         };
         let new = source.and_then(|source| self.primary_source_of(client_id, source));
-        if !self.clients.contains_key(&client_id) {
+        if !self.client(client_id).is_some() {
             if let Some(new) = new {
                 self.cancel_primary_source(new);
             }
@@ -159,7 +159,7 @@ impl State {
     }
 
     fn primary_source_of(&self, client_id: ClientId, object: ObjectId) -> Option<PrimarySourceId> {
-        match self.clients.get(&client_id)?.objects.get(&object.0)?.kind {
+        match self.client(client_id)?.objects.get(&object.0)?.kind {
             ObjectKind::PrimarySource(source) => Some(source),
             _ => None,
         }
@@ -188,7 +188,7 @@ impl State {
                     code: fulcrum_wire::protocol::wayland::wl_display::error::NO_MEMORY,
                     message: format!("no paste: {over}"),
                 })?;
-                if let Some(client) = self.clients.get_mut(&client_id) {
+                if let Some(client) = self.client_mut(client_id) {
                     client.send(object, zwp_primary_selection_source_v1::Event::Send { mime_type, fd });
                 }
             }

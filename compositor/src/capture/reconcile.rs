@@ -58,7 +58,7 @@ impl State {
             self.event_loop.cancel_timer(timer);
         }
         if let Some((client_id, frame_object)) = fail_pending
-            && let Some(client) = self.clients.get_mut(&client_id)
+            && let Some(client) = self.client_mut(client_id)
         {
             client.send(
                 frame_object,
@@ -68,7 +68,7 @@ impl State {
             );
         }
         if let Some((client_id, object)) = notify_session
-            && let Some(client) = self.clients.get_mut(&client_id)
+            && let Some(client) = self.client_mut(client_id)
         {
             client.send(object, ext_image_copy_capture_session_v1::Event::Stopped);
         }
@@ -91,7 +91,7 @@ impl State {
         match source {
             CaptureSourceKind::Output(number) => {
                 self.thread_can_see_output(thread_id, number)?;
-                let output = self.outputs.iter().find(|o| o.number == number)?;
+                let output = self.outputs().iter().find(|o| o.number == number)?;
                 (output.size.0 > 0 && output.size.1 > 0).then_some(output.size)
             }
             CaptureSourceKind::Window(surface) => {
@@ -107,7 +107,7 @@ impl State {
     fn capture_state_fingerprint(&self) -> u64 {
         let mut h = std::collections::hash_map::DefaultHasher::new();
         self.locked().hash(&mut h);
-        self.workspace.hash(&mut h);
+        self.workspace().hash(&mut h);
         self.agent_workspaces
             .visit
             .map(|visit| (visit.workspace, visit.output))
@@ -115,16 +115,16 @@ impl State {
         self.shares.state_fingerprint().hash(&mut h);
         self.thread_sockets.made().hash(&mut h);
         self.thread_sockets.count().hash(&mut h);
-        self.outputs.len().hash(&mut h);
-        for o in &self.outputs {
+        self.outputs().len().hash(&mut h);
+        for o in self.outputs() {
             o.number.hash(&mut h);
             o.name.hash(&mut h);
             o.size.hash(&mut h);
             o.scale_120.hash(&mut h);
             o.position.hash(&mut h);
         }
-        self.windows.len().hash(&mut h);
-        for w in &self.windows {
+        self.window_stack().len().hash(&mut h);
+        for w in self.window_stack() {
             w.surface.hash(&mut h);
             w.workspace.hash(&mut h);
             let rect = self.window_rect(w);
@@ -132,7 +132,7 @@ impl State {
             rect.y.hash(&mut h);
             rect.width.hash(&mut h);
             rect.height.hash(&mut h);
-            if let Some(xdg) = self.xdg.get(&w.surface) {
+            if let Some(xdg) = self.xdg_surface(w.surface) {
                 xdg.toplevel.app_id.hash(&mut h);
                 xdg.toplevel.title.hash(&mut h);
             }
@@ -255,7 +255,7 @@ impl State {
                             self.send_session_constraints(client_id, object, size.0 as u32, size.1 as u32);
                         }
                         if let Some(frame_object) = fail_pending
-                            && let Some(client) = self.clients.get_mut(&client_id)
+                            && let Some(client) = self.client_mut(client_id)
                         {
                             client.send(
                                 frame_object,
@@ -290,7 +290,7 @@ impl State {
                 if let Some(h) = self.captures.toplevel_handles.get_mut(&handle_id) {
                     h.closed = true;
                 }
-                if let Some(client) = self.clients.get_mut(&client_id) {
+                if let Some(client) = self.client_mut(client_id) {
                     client.send(obj, ext_foreign_toplevel_handle_v1::Event::Closed);
                 }
             }
@@ -336,7 +336,7 @@ impl State {
                     Some((h.client, h.object))
                 });
                 if let Some((cid, obj)) = notify
-                    && let Some(client) = self.clients.get_mut(&cid)
+                    && let Some(client) = self.client_mut(cid)
                 {
                     client.send(obj, ext_foreign_toplevel_handle_v1::Event::Closed);
                 }
@@ -368,7 +368,7 @@ impl State {
                         Some((h.client, h.object, title_changed, app_changed))
                     });
                     if let Some((cid, obj, title_changed, app_changed)) = changed
-                        && let Some(client) = self.clients.get_mut(&cid)
+                        && let Some(client) = self.client_mut(cid)
                     {
                         if app_changed {
                             client.send(
@@ -400,7 +400,7 @@ impl State {
                 continue;
             }
             let handle_id = self.next_resource();
-            let obj_id = match self.clients.get_mut(&client_id) {
+            let obj_id = match self.client_mut(client_id) {
                 Some(client) => match client.create_server_object(
                     Cow::Borrowed(ext_foreign_toplevel_handle_v1::NAME),
                     Some(&ext_foreign_toplevel_handle_v1::INFO),
@@ -428,7 +428,7 @@ impl State {
             if let Some(list) = self.captures.toplevel_lists.get_mut(&list_id) {
                 list.handles.insert(meta.surface, Some(handle_id));
             }
-            if let Some(client) = self.clients.get_mut(&client_id) {
+            if let Some(client) = self.client_mut(client_id) {
                 client.send(
                     list_object,
                     ext_foreign_toplevel_list_v1::Event::Toplevel {

@@ -52,7 +52,7 @@ impl State {
         if let Some(workspace) = self.workspace_of(toplevel)
             && (!self.workspace_is_showing(workspace) || self.is_window_offscreen_active(toplevel))
         {
-            if self.xdg.get(&root).is_some_and(|xdg| xdg.mapped) {
+            if self.xdg_surface(root).is_some_and(|xdg| xdg.mapped) {
                 self.update_outputs_of(root);
             }
             if self.is_window_offscreen_active(toplevel) {
@@ -61,16 +61,14 @@ impl State {
             return;
         }
         let before = self
-            .surfaces
-            .get(&root)
+            .surface(root)
             .map(|surface| surface.entered.clone())
             .unwrap_or_default();
-        if self.xdg.get(&root).is_some_and(|xdg| xdg.mapped) || self.layer_rect(root).is_some() {
+        if self.xdg_surface(root).is_some_and(|xdg| xdg.mapped) || self.layer_rect(root).is_some() {
             self.update_outputs_of(root);
         }
         let now = self
-            .surfaces
-            .get(&root)
+            .surface(root)
             .map(|surface| surface.entered.clone())
             .unwrap_or_default();
         for output in before.into_iter().chain(now) {
@@ -90,7 +88,7 @@ impl State {
 
     fn draw(&mut self, number: u64) {
         if self
-            .outputs
+            .outputs()
             .iter()
             .find(|output| output.number == number)
             .map(|output| output.redraw)
@@ -188,31 +186,35 @@ impl State {
     fn send_frames(&mut self, number: u64) -> Vec<SurfaceId> {
         let time = self.start_time.elapsed().as_millis() as u32;
         let shown: Vec<SurfaceId> = self
-            .windows
+            .window_stack()
             .iter()
             .filter(|window| self.workspace_on_output(number) == window.workspace)
             .map(|window| window.surface)
             .chain(self.layer_surfaces())
-            .filter(|surface| self.surfaces.get(surface).and_then(|s| s.entered.first()) == Some(&number))
+            .filter(|surface| self.surface(*surface).and_then(|s| s.entered.first()) == Some(&number))
             .collect();
         let mut every = Vec::new();
         let pointer_here = self
-            .outputs
+            .outputs()
             .iter()
             .find(|output| output.number == number)
-            .is_some_and(|output| output.rect().contains(self.pointer.0 as i32, self.pointer.1 as i32));
+            .is_some_and(|output| {
+                output
+                    .rect()
+                    .contains(self.pointer_at().0 as i32, self.pointer_at().1 as i32)
+            });
         let cursor = self.cursor_surface().filter(|_| pointer_here);
         let icon = self.drag_icon().filter(|_| pointer_here);
         let agent_icons = self.agent_drag_icons_on_output(number);
         for root in shown.into_iter().chain(cursor).chain(icon).chain(agent_icons) {
             for surface in self.surfaces_of_window(root) {
                 every.push(surface);
-                let Some(state) = self.surfaces.get_mut(&surface) else {
+                let Some(state) = self.find_surface_mut(surface) else {
                     continue;
                 };
                 let callbacks = std::mem::take(&mut state.current.frames);
                 let client = state.client;
-                if let Some(client) = self.clients.get_mut(&client) {
+                if let Some(client) = self.client_mut(client) {
                     for callback in callbacks {
                         client.send(callback, wl_callback::Event::Done { callback_data: time });
                         client.destroy(callback);
@@ -253,12 +255,12 @@ impl State {
     fn offscreen_allowed(&self, workspace: u32) -> bool {
         if self.locked() {
             return self
-                .windows
+                .window_stack()
                 .iter()
                 .any(|window| window.workspace == workspace && window.thread.is_some());
         }
         !self.workspace_is_showing(workspace)
-            || self.windows.iter().any(|window| {
+            || self.window_stack().iter().any(|window| {
                 window.workspace == workspace
                     && (self.is_window_offscreen_active(window.surface)
                         || (self.offscreen_one_shot.contains(&window.surface) && !self.window_is_shown(window.surface)))
@@ -298,7 +300,7 @@ impl State {
             return;
         }
         let active_windows: Vec<SurfaceId> = self
-            .windows
+            .window_stack()
             .iter()
             .filter(|w| w.workspace == workspace)
             .map(|w| w.surface)
@@ -320,12 +322,12 @@ impl State {
         for root in driven.into_iter().chain(agent_icons) {
             for surface in self.surfaces_of_window(root) {
                 every.push(surface);
-                let Some(state) = self.surfaces.get_mut(&surface) else {
+                let Some(state) = self.find_surface_mut(surface) else {
                     continue;
                 };
                 let callbacks = std::mem::take(&mut state.current.frames);
                 let client = state.client;
-                if let Some(client) = self.clients.get_mut(&client) {
+                if let Some(client) = self.client_mut(client) {
                     for callback in callbacks {
                         client.send(callback, wl_callback::Event::Done { callback_data: time });
                         client.destroy(callback);
@@ -357,7 +359,7 @@ impl State {
             self.clear_offscreen_workspace(workspace);
             return;
         }
-        let has_active = self.windows.iter().any(|w| {
+        let has_active = self.window_stack().iter().any(|w| {
             w.workspace == workspace
                 && (self.is_window_offscreen_active(w.surface) || self.offscreen_one_shot.contains(&w.surface))
         });

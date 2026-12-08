@@ -37,8 +37,8 @@ impl State {
         let root = self.root_of(surface);
         let label = if let Some(layer) = self.layer_of(root) {
             format!("layer {}", layer.namespace)
-        } else if self.windows.iter().any(|window| window.surface == root) {
-            let app_id = self.xdg.get(&root).map_or("", |xdg| xdg.toplevel.app_id.as_str());
+        } else if self.window_stack().iter().any(|window| window.surface == root) {
+            let app_id = self.xdg_surface(root).map_or("", |xdg| xdg.toplevel.app_id.as_str());
             format!("window {} {app_id}", window_id(root))
         } else {
             return;

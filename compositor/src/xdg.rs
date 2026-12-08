@@ -73,7 +73,7 @@ impl State {
             xdg_wm_base::Request::GetXdgSurface { id, surface } => {
                 let surface_id = self.surface_object(client_id, surface);
                 let target = &self.surfaces[&surface_id];
-                if target.role != Role::None || self.xdg.contains_key(&surface_id) {
+                if target.role != Role::None || self.xdg_surface(surface_id).is_some() {
                     return Err(fail(
                         xdg_wm_base::error::ROLE,
                         format!("wl_surface#{} already has a role", surface.0),
@@ -186,7 +186,7 @@ impl State {
         let fail = |code, message: String| ProtocolError { object, code, message };
         match request {
             xdg_surface::Request::Destroy => {
-                if self.xdg.get(&surface).is_some_and(|xdg| xdg.role != XdgRole::None) {
+                if self.xdg_surface(surface).is_some_and(|xdg| xdg.role != XdgRole::None) {
                     return Err(fail(
                         xdg_surface::error::DEFUNCT_ROLE_OBJECT,
                         "xdg_surface destroyed before its role object".into(),
@@ -306,7 +306,7 @@ impl State {
             xdg_toplevel::Request::Destroy => {
                 self.forget_foreign_toplevel(surface);
                 self.unmap_xdg(surface);
-                if let Some(xdg) = self.xdg.get_mut(&surface) {
+                if let Some(xdg) = self.find_xdg_mut(surface) {
                     xdg.role = XdgRole::None;
                 }
             }
@@ -399,7 +399,7 @@ impl State {
     fn loop_all_of(&self, client_id: ClientId, parent: SurfaceId, surface: SurfaceId) -> bool {
         self.lineage(parent)
             .take_while(|at| *at != surface)
-            .all(|at| self.xdg.get(&at).is_none_or(|xdg| xdg.client == client_id))
+            .all(|at| self.xdg_surface(at).is_none_or(|xdg| xdg.client == client_id))
     }
 
     pub(crate) fn popup_request(
@@ -411,7 +411,7 @@ impl State {
         match request {
             xdg_popup::Request::Destroy => {
                 let has_children = self.popups.iter().any(|popup| {
-                    matches!(self.xdg.get(popup).map(|xdg| xdg.role), Some(XdgRole::Popup { parent: Some(parent), .. }) if parent == surface)
+                    matches!(self.xdg_surface(*popup).map(|xdg| xdg.role), Some(XdgRole::Popup { parent: Some(parent), .. }) if parent == surface)
                 });
                 if has_children {
                     return Err(ProtocolError {
@@ -422,7 +422,7 @@ impl State {
                 }
                 self.unmap_xdg(surface);
                 self.popups.retain(|popup| *popup != surface);
-                if let Some(xdg) = self.xdg.get_mut(&surface) {
+                if let Some(xdg) = self.find_xdg_mut(surface) {
                     xdg.role = XdgRole::None;
                 }
             }
@@ -434,14 +434,14 @@ impl State {
                     _ => None,
                 };
                 if let Some(at) = placed
-                    && let Some(xdg) = self.xdg.get_mut(&surface)
+                    && let Some(xdg) = self.find_xdg_mut(surface)
                     && let XdgRole::Popup { at: current, .. } = &mut xdg.role
                 {
                     *current = at;
                     let (popup_object, xdg_object) = (Self::popup_object(xdg), xdg.object);
                     let serial = self.next_serial();
                     self.xdg_mut(surface).sent.push(serial);
-                    if let Some(client) = self.clients.get_mut(&client) {
+                    if let Some(client) = self.client_mut(client) {
                         client.send(popup_object, xdg_popup::Event::Repositioned { token });
                         client.send(
                             popup_object,
@@ -470,7 +470,7 @@ impl State {
     /// After a commit on a surface with an `xdg_surface`: the first commit
     /// asks for a configure, and a commit after the configure maps or unmaps.
     pub(crate) fn xdg_committed(&mut self, surface: SurfaceId) -> Result<(), ProtocolError> {
-        let Some(xdg) = self.xdg.get_mut(&surface) else {
+        let Some(xdg) = self.find_xdg_mut(surface) else {
             return Ok(());
         };
         let object = xdg.object;
@@ -536,7 +536,7 @@ impl State {
 
     /// A layer surface takes a popup made with no parent as its own.
     pub(crate) fn adopt_popup(&mut self, popup: SurfaceId, layer: SurfaceId) {
-        if let Some(xdg) = self.xdg.get_mut(&popup)
+        if let Some(xdg) = self.find_xdg_mut(popup)
             && let XdgRole::Popup { parent, .. } = &mut xdg.role
             && parent.is_none()
         {
@@ -551,14 +551,14 @@ impl State {
             .iter()
             .copied()
             .filter(|popup| {
-                matches!(self.xdg.get(popup).map(|xdg| xdg.role),
+                matches!(self.xdg_surface(*popup).map(|xdg| xdg.role),
                     Some(XdgRole::Popup { parent: Some(parent), .. }) if parent == parent_surface)
             })
             .collect();
         for child in children {
             let xdg = &self.xdg[&child];
             let (client, object) = (xdg.client, Self::popup_object(xdg));
-            if let Some(client) = self.clients.get_mut(&client) {
+            if let Some(client) = self.client_mut(client) {
                 client.send(object, xdg_popup::Event::PopupDone);
             }
             self.unmap_xdg(child);
@@ -567,7 +567,7 @@ impl State {
 
     /// Asks a toplevel to close via `xdg_toplevel.close`.
     pub(crate) fn close_toplevel(&mut self, surface: SurfaceId) {
-        let Some(xdg) = self.xdg.get(&surface) else {
+        let Some(xdg) = self.xdg_surface(surface) else {
             return;
         };
         let XdgRole::Toplevel { object } = xdg.role else {
@@ -575,7 +575,7 @@ impl State {
         };
         let client_id = xdg.client;
         crate::log::debug!("window close requested surface={surface}");
-        if let Some(client) = self.clients.get_mut(&client_id) {
+        if let Some(client) = self.client_mut(client_id) {
             client.send(object, xdg_toplevel::Event::Close);
         }
     }
@@ -583,9 +583,9 @@ impl State {
     /// What each window is, bottom to top: for the tests, and for the shell
     /// once it can ask.
     pub fn window_requests(&self) -> Vec<ToplevelRequests> {
-        self.windows
+        self.window_stack()
             .iter()
-            .filter_map(|window| self.xdg.get(&window.surface))
+            .filter_map(|window| self.xdg_surface(window.surface))
             .map(|xdg| xdg.toplevel.clone())
             .collect()
     }

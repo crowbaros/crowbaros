@@ -30,7 +30,7 @@ impl State {
     ) -> Result<(), ProtocolError> {
         match request {
             crowbar_agent_tree_bridge_v1::Request::Update { id, window_id } => {
-                if let Some(client) = self.clients.get_mut(&client_id) {
+                if let Some(client) = self.client_mut(client_id) {
                     client.create(
                         id,
                         Cow::Borrowed(crowbar_agent_tree_update_v1::NAME),
@@ -213,7 +213,7 @@ impl State {
                     return;
                 };
                 let outcome = self.apply_tree_change(client_id, staged, focus);
-                if let Some(client) = self.clients.get_mut(&client_id) {
+                if let Some(client) = self.client_mut(client_id) {
                     match outcome {
                         Ok(nodes) => client.send(object_id, crowbar_agent_tree_update_v1::Event::Applied { nodes }),
                         Err((reason, message)) => client.send(
@@ -360,7 +360,7 @@ impl State {
                 self.refuse_reader(key, "busy", "the reader has too much waiting; read again");
                 continue;
             }
-            if let Some(client) = self.clients.get_mut(&key.0) {
+            if let Some(client) = self.client_mut(key.0) {
                 for id in &removed {
                     client.send(key.1, crowbar_agent_tree_v1::Event::Removed { id: *id });
                 }
@@ -376,18 +376,18 @@ impl State {
     fn trees_fingerprint(&self) -> u64 {
         let mut h = std::collections::hash_map::DefaultHasher::new();
         self.locked().hash(&mut h);
-        self.workspace.hash(&mut h);
+        self.workspace().hash(&mut h);
         self.shares.state_fingerprint().hash(&mut h);
         for thread_id in self.thread_sockets.thread_ids() {
             thread_id.hash(&mut h);
         }
-        for o in &self.outputs {
+        for o in self.outputs() {
             o.name.hash(&mut h);
             o.position.hash(&mut h);
             o.size.hash(&mut h);
         }
-        self.windows.len().hash(&mut h);
-        for w in &self.windows {
+        self.window_stack().len().hash(&mut h);
+        for w in self.window_stack() {
             w.surface.hash(&mut h);
             w.workspace.hash(&mut h);
             let rect = self.window_rect(w);
@@ -430,7 +430,7 @@ impl State {
         }
         let surfaces: Vec<_> = self.trees.windows.keys().copied().collect();
         for surface in surfaces {
-            let exists = self.windows.iter().any(|w| w.surface == surface);
+            let exists = self.window_stack().iter().any(|w| w.surface == surface);
             if !exists || !self.some_thread_can_see(surface) {
                 self.refuse_readers_of(surface, "not_shared", "no share lets a thread see the window");
                 self.unwatch_tree(surface);

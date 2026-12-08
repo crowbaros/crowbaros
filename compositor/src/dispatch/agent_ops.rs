@@ -255,8 +255,7 @@ impl State {
                 token,
             } => {
                 let (version, active_reads) = self
-                    .clients
-                    .get(&client_id)
+                    .client(client_id)
                     .map(|c| {
                         let ver = c.objects.get(&object_id).map_or(1, |o| o.version);
                         let reads = c
@@ -267,7 +266,7 @@ impl State {
                         (ver, reads)
                     })
                     .unwrap_or((1, 0));
-                if let Some(client) = self.clients.get_mut(&client_id) {
+                if let Some(client) = self.client_mut(client_id) {
                     client.create(
                         id,
                         Cow::Borrowed(crowbar_agent_clipboard_read_v1::NAME),
@@ -297,8 +296,7 @@ impl State {
             }
             crowbar_agent_ops_v1::Request::ReadTree { id, window_id } => {
                 let version = self
-                    .clients
-                    .get(&client_id)
+                    .client(client_id)
                     .and_then(|c| c.objects.get(&object_id))
                     .map_or(1, |o| o.version);
                 self.read_tree(client_id, id, version, thread, &window_id)?;

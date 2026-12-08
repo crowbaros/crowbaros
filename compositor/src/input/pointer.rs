@@ -39,7 +39,7 @@ impl State {
     /// Moves the pointer by a distance, as a mouse does.
     pub(crate) fn pointer_moved_by(&mut self, dx: f64, dy: f64, time: u32) {
         let scale = pointer_speed_multiplier(self.seat.input.pointer_speed);
-        self.pointer_moved_at(self.pointer.0 + dx * scale, self.pointer.1 + dy * scale, time);
+        self.pointer_moved_at(self.pointer_at().0 + dx * scale, self.pointer_at().1 + dy * scale, time);
     }
 
     /// A pointer button went down or up: `button` is the evdev code. A press
@@ -90,7 +90,7 @@ impl State {
         if self.data.drag.is_some() {
             // Look up the surface under the pointer during drags (focus is empty) and count drops as human window presses.
             if source == InputSource::Human
-                && let Some((surface, _)) = self.surface_under(self.pointer.0, self.pointer.1)
+                && let Some((surface, _)) = self.surface_under(self.pointer_at().0, self.pointer_at().1)
             {
                 self.note_human_window_press(surface, None);
             }
@@ -117,10 +117,10 @@ impl State {
         }
         if pressed && self.seat.buttons.is_empty() && self.seat.keys.iter().any(|held| SUPER.contains(held)) {
             let window = self
-                .surface_under(self.pointer.0, self.pointer.1)
+                .surface_under(self.pointer_at().0, self.pointer_at().1)
                 .map(|(surface, _)| self.root_of(surface))
                 .and_then(|root| self.toplevel_of(root))
-                .filter(|toplevel| self.windows.iter().any(|window| window.surface == *toplevel));
+                .filter(|toplevel| self.window_stack().iter().any(|window| window.surface == *toplevel));
             if let Some(window) = window {
                 self.raise(window);
                 // Count the initial grab-start click as a human press on that window (unlike the subsequent drag).
@@ -140,7 +140,8 @@ impl State {
         let first_press = pressed && self.seat.buttons.is_empty();
         if source == InputSource::Human && pressed {
             let target_surface = if first_press {
-                self.surface_under(self.pointer.0, self.pointer.1).map(|(s, _)| s)
+                self.surface_under(self.pointer_at().0, self.pointer_at().1)
+                    .map(|(s, _)| s)
             } else {
                 self.seat.pointer_focus.map(|(s, _)| s)
             };
@@ -160,11 +161,11 @@ impl State {
         }
         self.note_seat_input(source, self.seat.pointer_focus.map(|(s, _)| s), pressed, false);
         if let Some((surface, origin)) = self.seat.pointer_focus {
-            let local = (self.pointer.0 - origin.0, self.pointer.1 - origin.1);
+            let local = (self.pointer_at().0 - origin.0, self.pointer_at().1 - origin.1);
             self.ensure_human_pointer_wire_focus(surface, local);
             if source == InputSource::Human
                 && pressed
-                && let Some(client_id) = self.surfaces.get(&surface).map(|s| s.client)
+                && let Some(client_id) = self.surface(surface).map(|s| s.client)
             {
                 self.ensure_human_selection_offer(client_id);
             }
@@ -210,7 +211,7 @@ impl State {
         let Some((surface, origin)) = self.seat.pointer_focus else {
             return;
         };
-        let local = (self.pointer.0 - origin.0, self.pointer.1 - origin.1);
+        let local = (self.pointer_at().0 - origin.0, self.pointer_at().1 - origin.1);
         self.ensure_human_pointer_wire_focus(surface, local);
         let sign = if self.seat.input.natural_scroll { -1.0 } else { 1.0 };
         for (axis, value) in [
@@ -231,12 +232,12 @@ impl State {
     /// which is raised, or a layer surface that takes keys. A click on
     /// anything else or through an exclusive layer leaves focus where it is.
     pub(crate) fn focus_under_pointer(&mut self) {
-        let (x, y) = self.pointer;
+        let (x, y) = self.pointer_at();
         let Some((surface, _)) = self.surface_under(x, y) else {
             return;
         };
         let root = self.root_of(surface);
-        if self.windows.iter().any(|window| window.surface == root) {
+        if self.window_stack().iter().any(|window| window.surface == root) {
             self.raise(root);
         } else if !self.layer_of(root).is_some_and(LayerSurface::takes_keys) {
             return;

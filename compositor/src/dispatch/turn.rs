@@ -109,7 +109,7 @@ impl State {
         if readiness.readable || readiness.hung_up {
             for _ in 0..READS_PER_TURN {
                 let left = self.descriptors_left();
-                let Some(client) = self.clients.get_mut(&id) else {
+                let Some(client) = self.client_mut(id) else {
                     return;
                 };
                 if client.doomed {
@@ -126,7 +126,7 @@ impl State {
                 }
                 let arrived = client.conn.queued_fds() > waiting;
                 self.take_messages(id);
-                if !self.clients.contains_key(&id) {
+                if !self.client(id).is_some() {
                     break;
                 }
                 // Check fd reserve after dispatching buffered requests so freed fds count first; disconnect on excess so dead clients free fds now.
@@ -134,13 +134,13 @@ impl State {
                     self.refuse_descriptors(id, over);
                     break;
                 }
-                if self.clients.get(&id).is_none_or(|client| client.doomed) {
+                if self.client(id).is_none_or(|client| client.doomed) {
                     break;
                 }
             }
         }
         if readiness.writable
-            && let Some(client) = self.clients.get_mut(&id)
+            && let Some(client) = self.client_mut(id)
             && let Err(error) = client.conn.flush()
         {
             client.fail(&error);
@@ -153,7 +153,7 @@ impl State {
     /// turn ends: until it does, the shell's reserve is short by what it
     /// holds.
     pub(crate) fn refuse_descriptors(&mut self, id: ClientId, over: crate::model::limits::OverBudget) {
-        if let Some(client) = self.clients.get_mut(&id) {
+        if let Some(client) = self.client_mut(id) {
             client.conn.fds().clear();
             client.post_error(ProtocolError {
                 object: 1,
@@ -167,7 +167,7 @@ impl State {
 
     pub(crate) fn take_messages(&mut self, id: ClientId) {
         loop {
-            let Some(client) = self.clients.get_mut(&id) else {
+            let Some(client) = self.client_mut(id) else {
                 return;
             };
             if client.doomed {
@@ -186,7 +186,7 @@ impl State {
                 }
             };
             if let Err(error) = self.dispatch(id, incoming)
-                && let Some(client) = self.clients.get_mut(&id)
+                && let Some(client) = self.client_mut(id)
             {
                 client.post_error(error);
             }

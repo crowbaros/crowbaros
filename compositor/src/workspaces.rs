@@ -17,11 +17,6 @@ use crate::{
 };
 
 impl State {
-    /// The workspace showing, from 1 to [`WORKSPACES`].
-    pub fn workspace(&self) -> u32 {
-        self.workspace
-    }
-
     /// Shows a workspace. Its windows come back where they were. Showing
     /// one, even the one that shows, ends a visit to an Agent's workspace.
     pub fn show_workspace(&mut self, workspace: u32) {
@@ -80,7 +75,7 @@ impl State {
     /// A window moved between an Agent's workspace and the person's: kept
     /// inside the room where it landed, and fitted to its mode there.
     pub(crate) fn fit_moved_window(&mut self, surface: SurfaceId) {
-        let Some(window) = self.windows.iter().find(|window| window.surface == surface) else {
+        let Some(window) = self.window_stack().iter().find(|window| window.surface == surface) else {
             return;
         };
         let (mode, workspace, location) = (window.mode, window.workspace, window.location);
@@ -128,21 +123,21 @@ impl State {
         self.agent_input_workspace_changed();
         if let Some(focus) = self.seat.desktop_keyboard_focus {
             let root = self.root_of(focus);
-            let hidden = self.windows.iter().any(|window| window.surface == root) && !self.window_is_shown(root);
+            let hidden = self.window_stack().iter().any(|window| window.surface == root) && !self.window_is_shown(root);
             let popup_of_hidden = self.toplevel_of(root).is_some_and(|toplevel| {
-                self.windows.iter().any(|window| window.surface == toplevel) && !self.window_is_shown(toplevel)
+                self.window_stack().iter().any(|window| window.surface == toplevel) && !self.window_is_shown(toplevel)
             });
             if hidden || popup_of_hidden {
                 self.seat.desktop_keyboard_focus = None;
                 self.refresh_keyboard_focus();
             }
         }
-        let windows: Vec<SurfaceId> = self.windows.iter().map(|window| window.surface).collect();
+        let windows: Vec<SurfaceId> = self.window_stack().iter().map(|window| window.surface).collect();
         for surface in windows {
             self.update_outputs_of_window_tree(surface);
         }
         let unseen: Vec<SurfaceId> = self
-            .windows
+            .window_stack()
             .iter()
             .map(|window| window.surface)
             .filter(|surface| self.is_window_offscreen_active(*surface))
@@ -163,7 +158,7 @@ impl State {
         let Some(workspace) = self.workspace_of(surface) else {
             return false;
         };
-        if self.outputs.is_empty() {
+        if self.outputs().is_empty() {
             return self.workspace_is_showing(workspace);
         }
         self.workspace_is_showing(workspace) && !self.outputs_showing(surface).is_empty()
@@ -176,9 +171,9 @@ impl State {
         if depth > crate::surface::MAX_SUBSURFACE_DEPTH {
             return None;
         }
-        match self.xdg.get(&surface)?.role {
+        match self.xdg_surface(surface)?.role {
             XdgRole::Toplevel { .. } => self
-                .windows
+                .window_stack()
                 .iter()
                 .find(|window| window.surface == surface)
                 .map(|window| window.location),
@@ -224,7 +219,7 @@ impl State {
         if !visible.is_empty() {
             return visible;
         }
-        if !self.xdg.get(&surface).is_some_and(|xdg| xdg.mapped) {
+        if !self.xdg_surface(surface).is_some_and(|xdg| xdg.mapped) {
             return Vec::new();
         }
         let Some(toplevel) = self.toplevel_of(surface) else {
@@ -239,7 +234,7 @@ impl State {
         let geometry = self.window_geometry(surface);
         let rect = crate::geometry::Rect::new(corner.0, corner.1, geometry.width.max(1), geometry.height.max(1));
         let bounds = self.tree_rect(surface, rect);
-        self.outputs
+        self.outputs()
             .iter()
             .filter(|output| crate::windows::intersects(&output.rect(), &bounds))
             .map(|output| output.number)
@@ -255,7 +250,7 @@ impl State {
             .iter()
             .copied()
             .filter(|popup| {
-                self.xdg.get(popup).is_some_and(|xdg| xdg.mapped) && self.toplevel_of(*popup) == Some(surface)
+                self.xdg_surface(*popup).is_some_and(|xdg| xdg.mapped) && self.toplevel_of(*popup) == Some(surface)
             })
             .collect();
         for popup in popups {
@@ -276,8 +271,7 @@ impl State {
             .into_iter()
             .chain(drag_icon.into_iter().flat_map(|icon| self.surfaces_of_window(icon)))
             .any(|id| {
-                self.surfaces
-                    .get(&id)
+                self.surface(id)
                     .is_some_and(|s| !s.current.frames.is_empty() || !s.current.presentation.is_empty())
             })
     }

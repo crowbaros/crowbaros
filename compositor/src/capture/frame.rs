@@ -26,14 +26,14 @@ impl State {
     fn capture_pacing_interval(&self, source: CaptureSourceKind) -> Duration {
         let refresh_mhz = match source {
             CaptureSourceKind::Output(number) => self
-                .outputs
+                .outputs()
                 .iter()
                 .find(|o| o.number == number)
                 .map(|o| o.refresh)
                 .unwrap_or(0),
             CaptureSourceKind::Window(surface) => self
                 .window_display_and_workspace_for_use(surface)
-                .and_then(|(name, _)| self.outputs.iter().find(|o| o.name == name).map(|o| o.refresh))
+                .and_then(|(name, _)| self.outputs().iter().find(|o| o.name == name).map(|o| o.refresh))
                 .unwrap_or(0),
             CaptureSourceKind::Closed => 0,
         };
@@ -493,7 +493,7 @@ impl State {
                     &thread_id,
                     &ShareTarget::Window(surface),
                     disp_ws.as_ref().map(|(d, ws)| (d.as_str(), *ws)),
-                    self.workspace,
+                    self.workspace(),
                 );
                 if !now_stream {
                     let canonical_id = window_id(surface);
@@ -505,7 +505,12 @@ impl State {
                 }
             }
             CaptureSourceKind::Output(number) => {
-                if let Some(name) = self.outputs.iter().find(|o| o.number == number).map(|o| o.name.clone()) {
+                if let Some(name) = self
+                    .outputs()
+                    .iter()
+                    .find(|o| o.number == number)
+                    .map(|o| o.name.clone())
+                {
                     self.shares.consume_capture_once_wayland(
                         &thread_id,
                         &ShareTarget::Display(name.clone()),
@@ -522,7 +527,7 @@ impl State {
         }
 
         let (tv_sec_hi, tv_sec_lo, tv_nsec) = monotonic_timestamp();
-        if let Some(client) = self.clients.get_mut(&client_id) {
+        if let Some(client) = self.client_mut(client_id) {
             client.send(
                 frame_object,
                 ext_image_copy_capture_frame_v1::Event::Transform {
@@ -560,7 +565,7 @@ impl State {
         let dmabuf = self
             .capture_dmabuf_constraints()
             .map(|(device, formats)| (device.to_ne_bytes().to_vec(), formats.to_vec()));
-        if let Some(client) = self.clients.get_mut(&client_id) {
+        if let Some(client) = self.client_mut(client_id) {
             client.send(
                 object,
                 ext_image_copy_capture_session_v1::Event::BufferSize { width, height },
@@ -601,7 +606,7 @@ impl State {
         match source {
             CaptureSourceKind::Window(surface) => Some(CaptureOutlineTarget::Window(surface)),
             CaptureSourceKind::Output(number) => self
-                .outputs
+                .outputs()
                 .iter()
                 .find(|o| o.number == number)
                 .map(|o| CaptureOutlineTarget::Display(o.name.clone())),
@@ -670,7 +675,12 @@ impl State {
             let entry = match session.source {
                 CaptureSourceKind::Window(surface) => (thread_id.to_string(), "window", window_id(surface)),
                 CaptureSourceKind::Output(number) => {
-                    let Some(name) = self.outputs.iter().find(|o| o.number == number).map(|o| o.name.clone()) else {
+                    let Some(name) = self
+                        .outputs()
+                        .iter()
+                        .find(|o| o.number == number)
+                        .map(|o| o.name.clone())
+                    else {
                         continue;
                     };
                     (thread_id.to_string(), "display", name)

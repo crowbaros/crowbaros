@@ -47,7 +47,7 @@ impl State {
         if !self.clipboard.begin_capture(&mut self.event_loop, read) {
             return;
         }
-        if let Some(client) = self.clients.get_mut(&client_id) {
+        if let Some(client) = self.client_mut(client_id) {
             client.send(
                 object,
                 wl_data_source::Event::Send {

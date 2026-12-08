@@ -32,7 +32,7 @@ impl State {
         let Some(window) = self.toplevel_of(self.root_of(surface)) else {
             return;
         };
-        if !self.windows.iter().any(|w| w.surface == window) || self.is_agent_window(window) {
+        if !self.window_stack().iter().any(|w| w.surface == window) || self.is_agent_window(window) {
             return;
         }
         self.seat.keyboard_history.retain(|id| *id != window);
@@ -45,8 +45,7 @@ impl State {
         self.seat.keyboard_history.iter().rev().copied().find(|surface| {
             self.window_is_shown(*surface)
                 && self
-                    .surfaces
-                    .get(surface)
+                    .surface(*surface)
                     .is_some_and(|s| self.clients.contains_key(&s.client))
         })
     }
@@ -82,7 +81,7 @@ impl State {
             window.attention = false;
         }
         if let Some(old) = old
-            && let Some(client_id) = self.surfaces.get(&old).map(|s| s.client)
+            && let Some(client_id) = self.surface(old).map(|s| s.client)
             && matches!(
                 self.agent_input.client_keyboard_focus.get(&client_id),
                 Some((entered, crate::model::agent_input::FocusHolder::Human)) if *entered == old
@@ -95,8 +94,7 @@ impl State {
         }
         for changed in [old, surface].into_iter().flatten() {
             if self
-                .xdg
-                .get(&changed)
+                .xdg_surface(changed)
                 .is_some_and(|xdg| xdg.mapped && matches!(xdg.role, crate::model::xdg::XdgRole::Toplevel { .. }))
             {
                 self.configure(changed);
@@ -146,6 +144,6 @@ impl State {
     pub(crate) fn focused_window(&self) -> Option<SurfaceId> {
         let focus = self.seat.keyboard_focus?;
         self.toplevel_of(self.root_of(focus))
-            .filter(|toplevel| self.windows.iter().any(|window| window.surface == *toplevel))
+            .filter(|toplevel| self.window_stack().iter().any(|window| window.surface == *toplevel))
     }
 }

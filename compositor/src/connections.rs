@@ -290,7 +290,7 @@ impl State {
         let _ = fs::remove_file(&sock.path);
         log::info!("thread socket closed id={} thread={}", sock.id, sock.thread_id);
         if notify_owner
-            && let Some(owner) = self.clients.get_mut(&sock.owner_client)
+            && let Some(owner) = self.client_mut(sock.owner_client)
             && owner.objects.contains_key(&sock.owner_object)
         {
             owner.send(sock.owner_object, crowbar_thread_socket_v1::Event::Closed);

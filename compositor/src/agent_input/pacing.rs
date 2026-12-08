@@ -222,8 +222,8 @@ impl State {
                 .is_some_and(|st| st.active_drag.is_some());
             if had_dnd {
                 self.cancel_agent_drag(&pending.target.thread);
-            } else if let Some(client_id) = self.surfaces.get(&pending.target.surface).map(|s| s.client)
-                && self.clients.contains_key(&client_id)
+            } else if let Some(client_id) = self.surface(pending.target.surface).map(|s| s.client)
+                && self.client(client_id).is_some()
             {
                 let local = self
                     .agent_input
@@ -276,8 +276,7 @@ impl State {
             .saturating_mul(BYTES_PER_KEY_EVENT)
             .saturating_mul(keyboard_count);
         !self
-            .clients
-            .get(&client_id)
+            .client(client_id)
             .is_some_and(|c| c.conn.waiting().saturating_add(estimated_bytes) > fulcrum_wire::socket::MAX_BYTES_OUT)
     }
 
@@ -330,7 +329,7 @@ impl State {
         if auth == UseAuthorization::Denied {
             return Err(("not_shared", "window is no longer shared for use with this thread"));
         }
-        let Some(client_id) = self.surfaces.get(&paced.surface).map(|s| s.client) else {
+        let Some(client_id) = self.surface(paced.surface).map(|s| s.client) else {
             return Err(("not_found", "window client is gone"));
         };
         let pkey = self.process_key_for_client(client_id);

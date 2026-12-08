@@ -31,10 +31,6 @@ use crate::{
 pub(crate) const OUTPUT_VERSION: u32 = 4;
 
 impl State {
-    pub fn outputs(&self) -> &[Output] {
-        &self.outputs
-    }
-
     /// Adds an output to the right of the others, and its global. `refresh`
     /// is in millihertz.
     pub fn add_output(&mut self, name: &str, size: (i32, i32), refresh: i32) -> u64 {
@@ -119,7 +115,7 @@ impl State {
             }
         }
         self.agent_workspaces_outputs_changed();
-        let windows: Vec<_> = self.windows.iter().map(|window| window.surface).collect();
+        let windows: Vec<_> = self.window_stack().iter().map(|window| window.surface).collect();
         for surface in windows {
             self.update_outputs_of(surface);
         }
@@ -220,7 +216,7 @@ impl State {
             self.output_bound(client, object, number);
         }
         self.rearrange(number);
-        let windows: Vec<_> = self.windows.iter().map(|window| window.surface).collect();
+        let windows: Vec<_> = self.window_stack().iter().map(|window| window.surface).collect();
         for surface in windows {
             self.update_outputs_of(surface);
         }
@@ -293,7 +289,7 @@ impl State {
                 );
             }
         }
-        let windows: Vec<_> = self.windows.iter().map(|window| window.surface).collect();
+        let windows: Vec<_> = self.window_stack().iter().map(|window| window.surface).collect();
         for surface in windows {
             self.update_outputs_of(surface);
         }
@@ -371,7 +367,7 @@ impl State {
         let Some(output) = self.outputs.iter().find(|output| output.number == number).cloned() else {
             return;
         };
-        let Some(client) = self.clients.get_mut(&client_id) else {
+        let Some(client) = self.client_mut(client_id) else {
             return;
         };
         let version = client.objects.get(&object).map_or(1, |object| object.version);

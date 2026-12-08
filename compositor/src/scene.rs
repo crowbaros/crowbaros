@@ -66,7 +66,7 @@ impl State {
     /// The same, in the output's logical units: what the scene is before it
     /// is scaled to the output's pixels.
     fn logical_scene(&self, number: u64) -> Option<Scene> {
-        let output = self.outputs.iter().find(|output| output.number == number)?;
+        let output = self.outputs().iter().find(|output| output.number == number)?;
         let origin = output.position;
         let to_output = |(x, y): (i32, i32)| (x - origin.0, y - origin.1);
         let mut elements = Vec::new();
@@ -98,7 +98,7 @@ impl State {
         };
         let on_output = self.workspace_on_output(number);
         let showing: Vec<&Window> = self
-            .windows
+            .window_stack()
             .iter()
             .filter(|window| window.workspace == on_output)
             .collect();
@@ -157,7 +157,7 @@ impl State {
                 let (wx, wy) = to_output((rect.x, rect.y));
                 let at = (wx.saturating_add(lx), wy.saturating_add(ly));
                 if let Some(icon_surface) = self.agent_drag_icon(owner)
-                    && let Some(icon) = self.surfaces.get(&icon_surface)
+                    && let Some(icon) = self.surface(icon_surface)
                 {
                     let (dx, dy) = icon.current.drag_offset;
                     self.push_tree(
@@ -271,14 +271,14 @@ impl State {
         if !self.window_is_shown(surface) {
             return false;
         }
-        let Some(window) = self.windows.iter().find(|w| w.surface == surface) else {
+        let Some(window) = self.window_stack().iter().find(|w| w.surface == surface) else {
             return false;
         };
         let rect = self.window_rect(window);
         if rect.width <= 0 || rect.height <= 0 {
             return false;
         }
-        self.outputs.iter().any(|output| {
+        self.outputs().iter().any(|output| {
             let (ow, oh) = output.logical_size();
             let output_bounds = Rect::new(output.position.0, output.position.1, ow, oh);
             !rect.intersection(&output_bounds).is_empty()
@@ -290,8 +290,7 @@ impl State {
     pub(crate) fn scene_has_gpu_content(&self, scene: &Scene) -> bool {
         scene.elements.iter().any(|element| match element {
             Element::Surface { surface, .. } => self
-                .surfaces
-                .get(surface)
+                .surface(*surface)
                 .is_some_and(|s| matches!(s.current.content, Some(crate::model::surface::Content::Gpu(_)))),
             Element::Solid { .. }
             | Element::Cursor { .. }
@@ -310,7 +309,7 @@ impl State {
         if self.locked() {
             return None;
         }
-        let output = self.outputs.iter().find(|output| output.number == number)?;
+        let output = self.outputs().iter().find(|output| output.number == number)?;
         let origin = output.position;
         let to_output = |(x, y): (i32, i32)| (x - origin.0, y - origin.1);
         let mut elements = Vec::new();
@@ -327,7 +326,7 @@ impl State {
             }
         };
         let showing: Vec<&Window> = self
-            .windows
+            .window_stack()
             .iter()
             .filter(|window| {
                 window.workspace == self.workspace_on_output(number) && !self.is_agent_window(window.surface)
@@ -394,14 +393,14 @@ impl State {
         if self.capture_held_by_lock(surface) || self.is_agent_window(surface) {
             return None;
         }
-        let window = self.windows.iter().find(|w| w.surface == surface)?;
+        let window = self.window_stack().iter().find(|w| w.surface == surface)?;
         let rect = self.window_rect(window);
         if rect.width <= 0 || rect.height <= 0 {
             return None;
         }
         let scale_120 = self
             .output_of_window(surface)
-            .and_then(|number| self.outputs.iter().find(|o| o.number == number))
+            .and_then(|number| self.outputs().iter().find(|o| o.number == number))
             .map_or(crate::model::output::SCALE_ONE, |o| o.scale_120);
         let pix_w = ((i64::from(rect.width) * i64::from(scale_120) + 60) / 120).max(1) as u64;
         let pix_h = ((i64::from(rect.height) * i64::from(scale_120) + 60) / 120).max(1) as u64;
@@ -416,7 +415,7 @@ impl State {
         if self.capture_held_by_lock(surface) || self.is_agent_window(surface) {
             return None;
         }
-        let window = self.windows.iter().find(|w| w.surface == surface)?;
+        let window = self.window_stack().iter().find(|w| w.surface == surface)?;
         let rect = self.window_rect(window);
         if rect.width <= 0 || rect.height <= 0 {
             return None;
@@ -446,7 +445,7 @@ impl State {
         }
         let scale_120 = self
             .output_of_window(surface)
-            .and_then(|number| self.outputs.iter().find(|o| o.number == number))
+            .and_then(|number| self.outputs().iter().find(|o| o.number == number))
             .map_or(crate::model::output::SCALE_ONE, |o| o.scale_120);
         let pix_w = ((src_w * i64::from(scale_120) + 60) / 120).max(1) as u64;
         let pix_h = ((src_h * i64::from(scale_120) + 60) / 120).max(1) as u64;
@@ -492,7 +491,7 @@ impl State {
     /// A scene in an output's logical units, scaled to its pixels. Each
     /// edge is rounded on its own, so that what meets still meets.
     fn in_pixels(&self, number: u64, mut scene: Scene) -> Scene {
-        let Some(output) = self.outputs.iter().find(|output| output.number == number) else {
+        let Some(output) = self.outputs().iter().find(|output| output.number == number) else {
             return scene;
         };
         scene.size = output.size;
@@ -609,7 +608,7 @@ impl State {
     /// surface's corner at `at`. A surface that shows nothing hides its
     /// subsurfaces too.
     fn push_tree(&self, id: SurfaceId, at: (i32, i32), elements: &mut Vec<Element>, depth: usize) {
-        let Some(surface) = self.surfaces.get(&id) else {
+        let Some(surface) = self.surface(id) else {
             return;
         };
         if surface.current.content.is_none() {
@@ -623,7 +622,7 @@ impl State {
                     rect: Rect::new(at.0, at.1, width, height),
                 });
             } else if depth < MAX_SUBSURFACE_DEPTH
-                && let Some(child) = self.surfaces.get(member)
+                && let Some(child) = self.surface(*member)
             {
                 self.push_tree(
                     *member,
@@ -645,7 +644,7 @@ impl State {
         for element in &scene.elements {
             match element {
                 Element::Surface { surface, rect } => {
-                    if let Some(surface) = self.surfaces.get(surface) {
+                    if let Some(surface) = self.surface(*surface) {
                         surface.current.draw_into(&mut image, *rect);
                     }
                 }
@@ -692,17 +691,17 @@ impl State {
 
     /// The pointer's image on an output, to draw after `scene`.
     pub(crate) fn cursor_elements(&self, output: u64, scene: &Scene) -> Vec<Element> {
-        let Some(position) = self.outputs.iter().find(|o| o.number == output).map(|o| o.position) else {
+        let Some(position) = self.outputs().iter().find(|o| o.number == output).map(|o| o.position) else {
             return Vec::new();
         };
-        let (x, y) = self.pointer;
+        let (x, y) = self.pointer_at();
         let at = (
             (x as i32).saturating_sub(position.0),
             (y as i32).saturating_sub(position.1),
         );
         let mut elements = Vec::new();
         if let Some(surface) = self.drag_icon()
-            && let Some(icon) = self.surfaces.get(&surface)
+            && let Some(icon) = self.surface(surface)
         {
             let (dx, dy) = icon.current.drag_offset;
             self.push_tree_public(
@@ -772,7 +771,7 @@ impl State {
     /// `ext-image-copy-capture-v1` window captures with `PAINT_CURSORS`.
     /// Never includes the Agent's pointer.
     pub(crate) fn window_cursor_elements(&self, window_rect: Rect) -> Vec<Element> {
-        let (x, y) = self.pointer;
+        let (x, y) = self.pointer_at();
         let at = (
             (x as i32).saturating_sub(window_rect.x),
             (y as i32).saturating_sub(window_rect.y),
@@ -780,7 +779,7 @@ impl State {
         let bounds = Rect::new(0, 0, window_rect.width, window_rect.height);
         let mut elements = Vec::new();
         if let Some(surface) = self.drag_icon()
-            && let Some(icon) = self.surfaces.get(&surface)
+            && let Some(icon) = self.surface(surface)
         {
             let (dx, dy) = icon.current.drag_offset;
             self.push_tree_public(

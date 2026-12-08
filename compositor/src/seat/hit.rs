@@ -28,12 +28,12 @@ impl State {
         };
         // Keep hit-testing stacking synced with `scene.rs`: fullscreen windows and above sit over TOP layers with their popups.
         let on_point = self
-            .outputs
+            .outputs()
             .iter()
             .find(|output| output.rect().contains(point.0, point.1))
-            .map_or(self.workspace, |output| self.workspace_on_output(output.number));
+            .map_or(self.workspace(), |output| self.workspace_on_output(output.number));
         let showing: Vec<&crate::model::windows::Window> = self
-            .windows
+            .window_stack()
             .iter()
             .filter(|window| window.workspace == on_point)
             .collect();
@@ -44,7 +44,7 @@ impl State {
         let (below, above) = showing.split_at(split);
         let popup_hit = |of: &dyn Fn(Option<SurfaceId>) -> bool| {
             self.popups.iter().rev().find_map(|popup| {
-                if !self.xdg.get(popup).is_some_and(|xdg| xdg.mapped) || !of(self.toplevel_of(*popup)) {
+                if !self.xdg_surface(*popup).is_some_and(|xdg| xdg.mapped) || !of(self.toplevel_of(*popup)) {
                     return None;
                 }
                 let corner = self.xdg_location(*popup, 0)?;
@@ -81,7 +81,7 @@ impl State {
         point: (i32, i32),
         depth: usize,
     ) -> Option<(SurfaceId, (i32, i32))> {
-        let surface = self.surfaces.get(&id)?;
+        let surface = self.surface(id)?;
         surface.current.content.as_ref()?;
         for member in surface.stack.iter().rev() {
             if *member == id {
@@ -97,7 +97,7 @@ impl State {
                     return Some((id, origin));
                 }
             } else if depth < crate::surface::MAX_SUBSURFACE_DEPTH
-                && let Some(child) = self.surfaces.get(member)
+                && let Some(child) = self.surface(*member)
             {
                 let at = (origin.0 + child.position.0, origin.1 + child.position.1);
                 if let Some(hit) = self.tree_hit(*member, at, point, depth + 1) {

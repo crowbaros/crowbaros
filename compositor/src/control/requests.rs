@@ -104,7 +104,7 @@ impl State {
                     Some(Value::String(id)) => parse_window_id(id),
                     _ => None,
                 }
-                .filter(|surface| self.windows.iter().any(|window| window.surface == *surface))
+                .filter(|surface| self.window_stack().iter().any(|window| window.surface == *surface))
                 .ok_or_else(|| "no such window".to_string())?;
                 self.focus_window(surface);
                 Ok(ok_reply())
@@ -233,7 +233,7 @@ impl State {
             Some(Value::String(id)) => parse_window_id(id),
             _ => None,
         }
-        .filter(|surface| self.windows.iter().any(|window| window.surface == *surface))
+        .filter(|surface| self.window_stack().iter().any(|window| window.surface == *surface))
         .filter(|surface| !self.is_agent_window(*surface))
         .ok_or_else(|| "no such window".to_string())
     }
@@ -252,7 +252,7 @@ impl State {
             .ok_or("display disconnected")?;
         let bounds = output.rect();
         let windows: Vec<_> = self
-            .windows
+            .window_stack()
             .iter()
             .rev()
             .filter(|w| w.workspace == self.workspace_on_output(number))
@@ -282,16 +282,14 @@ impl State {
             .keyboard_focus
             .map(|focus| self.root_of(focus))
             .filter(|root| {
-                self.windows
+                self.window_stack()
                     .iter()
                     .any(|window| window.surface == *root && self.workspace_is_showing(window.workspace))
             })
             .map_or_else(|| "null".to_string(), |root| quote(&window_id(root)));
-        let windows: Vec<String> = self
-            .windows
-            .iter()
+        let windows: Vec<String> = self.window_stack().iter()
             .map(|window| {
-                let requests = self.xdg.get(&window.surface).map(|xdg| &xdg.toplevel);
+                let requests = self.xdg_surface(window.surface).map(|xdg| &xdg.toplevel);
                 let output = self
                     .display_of_window(window.surface)
                     .and_then(|number| self.outputs.iter().find(|output| output.number == number))
@@ -312,7 +310,7 @@ impl State {
         let visiting = self.visiting_thread().map_or_else(|| "null".to_string(), quote);
         format!(
             "\"workspace\":{},\"active\":{active},\"locked\":{},\"visiting\":{visiting},\"windows\":[{}]",
-            self.workspace,
+            self.workspace(),
             self.locked(),
             windows.join(",")
         )

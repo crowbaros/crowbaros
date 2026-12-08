@@ -86,7 +86,7 @@ impl State {
                     1,
                     ObjectKind::SyncobjSurface(surface_id),
                 )?;
-                if let Some(state) = self.surfaces.get_mut(&surface_id) {
+                if let Some(state) = self.find_surface_mut(surface_id) {
                     state.syncobj = Some(id.0);
                 }
             }
@@ -129,7 +129,7 @@ impl State {
         let fail = |code, message: String| ProtocolError { object, code, message };
         let (timeline, point_hi, point_lo, acquire) = match request {
             wp_linux_drm_syncobj_surface_v1::Request::Destroy => {
-                if let Some(surface) = self.surfaces.get_mut(&surface_id) {
+                if let Some(surface) = self.find_surface_mut(surface_id) {
                     surface.syncobj = None;
                 }
                 return Ok(());
@@ -146,8 +146,7 @@ impl State {
             } => (timeline, point_hi, point_lo, false),
         };
         let Some(timeline) = self
-            .clients
-            .get(&client_id)
+            .client(client_id)
             .and_then(|client| client.objects.get(&timeline.0))
             .and_then(|found| match found.kind {
                 ObjectKind::SyncobjTimeline(id) => self.explicit_sync.timelines.get(&id).cloned(),
@@ -156,7 +155,7 @@ impl State {
         else {
             unreachable!("the dispatch checked the argument's interface");
         };
-        let Some(surface) = self.surfaces.get_mut(&surface_id) else {
+        let Some(surface) = self.find_surface_mut(surface_id) else {
             return Err(fail(
                 wp_linux_drm_syncobj_surface_v1::error::NO_SURFACE,
                 "the surface was destroyed".into(),
@@ -190,7 +189,7 @@ impl State {
     /// Checks a commit's points, as the protocol says, on a surface with a
     /// syncobj surface.
     pub(crate) fn check_points(&self, id: SurfaceId, state: &Pending) -> Result<(), ProtocolError> {
-        let Some(object) = self.surfaces.get(&id).and_then(|surface| surface.syncobj) else {
+        let Some(object) = self.surface(id).and_then(|surface| surface.syncobj) else {
             return Ok(());
         };
         let fail = |code, message: &str| ProtocolError {
@@ -260,7 +259,7 @@ impl State {
         };
         // Only charge the fd reserve for new waits; fall back to immediate commit if exhausted.
         if !replaces
-            && let Some(client) = self.surfaces.get(&id).map(|surface| surface.client)
+            && let Some(client) = self.surface(id).map(|surface| surface.client)
             && self.may_hold_descriptor(client).is_err()
         {
             return Some(state);

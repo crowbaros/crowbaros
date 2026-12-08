@@ -82,11 +82,11 @@ impl State {
             None if namespace == CAPTURE_NAMESPACE => self
                 .screenshot_output
                 .take()
-                .filter(|number| self.outputs.iter().any(|output| output.number == *number))
+                .filter(|number| self.outputs().iter().any(|output| output.number == *number))
                 .unwrap_or(0),
             None if namespace == crate::agent::AGENT_NAMESPACE => self.output_for_agent_surface().unwrap_or(0),
             None if namespace == crate::agent::MARK_NAMESPACE => self.output_for_mark_overlay().unwrap_or(0),
-            None => self.outputs.first().map_or(0, |output| output.number),
+            None => self.outputs().first().map_or(0, |output| output.number),
         };
         let client = self.dispatching_client(client_id);
         client.create(
@@ -96,7 +96,7 @@ impl State {
             version,
             ObjectKind::Layer(surface_id),
         )?;
-        if let Some(surface) = self.surfaces.get_mut(&surface_id) {
+        if let Some(surface) = self.find_surface_mut(surface_id) {
             surface.role = Role::Layer;
         }
         let placement = Placement {
@@ -211,8 +211,7 @@ impl State {
     /// the output is arranged again, and the first commit is configured.
     pub(crate) fn layer_committed(&mut self, surface: SurfaceId) -> Result<(), ProtocolError> {
         let has_buffer = self
-            .surfaces
-            .get(&surface)
+            .surface(surface)
             .is_some_and(|surface| surface.current.content.is_some());
         let Some(layer) = self.layer_mut(surface) else {
             return Ok(());
@@ -327,7 +326,7 @@ impl State {
         };
         layer.sent.push(serial);
         let (client, object, rect) = (layer.client, layer.object, layer.rect);
-        if let Some(client) = self.clients.get_mut(&client) {
+        if let Some(client) = self.client_mut(client) {
             client.send(
                 object,
                 zwlr_layer_surface_v1::Event::Configure {
@@ -343,7 +342,7 @@ impl State {
     /// area.
     pub(crate) fn arrange(&mut self, output: u64) {
         let Some(full) = self
-            .outputs
+            .outputs()
             .iter()
             .find(|candidate| candidate.number == output)
             .map(crate::model::output::Output::rect)
@@ -368,7 +367,7 @@ impl State {
         self.usable.insert(output, usable);
         self.refit_windows(output);
         self.agent_workspaces_outputs_changed();
-        let windows: Vec<SurfaceId> = self.windows.iter().map(|window| window.surface).collect();
+        let windows: Vec<SurfaceId> = self.window_stack().iter().map(|window| window.surface).collect();
         for surface in windows {
             self.update_outputs_of(surface);
         }
@@ -381,7 +380,7 @@ impl State {
         };
         let layer = self.layers.remove(index);
         self.drag_surface_unmapped(surface);
-        if let Some(surface) = self.surfaces.get_mut(&surface)
+        if let Some(surface) = self.find_surface_mut(surface)
             && surface.role == Role::Layer
         {
             surface.role = Role::None;
@@ -401,7 +400,7 @@ impl State {
         };
         layer.mapped = false;
         let (client, object) = (layer.client, layer.object);
-        if let Some(client) = self.clients.get_mut(&client) {
+        if let Some(client) = self.client_mut(client) {
             client.send(object, zwlr_layer_surface_v1::Event::Closed);
         }
         self.drag_surface_unmapped(surface);

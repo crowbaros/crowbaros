@@ -25,7 +25,7 @@ impl State {
         let Some(agent) = self.agent_surface() else {
             return false;
         };
-        if self.windows.iter().any(|w| w.surface == agent) {
+        if self.window_stack().iter().any(|w| w.surface == agent) {
             return self.window_is_shown(agent);
         }
         true

@@ -139,11 +139,11 @@ impl State {
     fn workspace_showing_for(&self, target: &ShareTarget) -> u32 {
         match target {
             ShareTarget::Display(name) | ShareTarget::UseDisplay(name) => self
-                .outputs
+                .outputs()
                 .iter()
                 .find(|output| output.name == *name)
-                .map_or(self.workspace, |output| self.workspace_on_output(output.number)),
-            _ => self.workspace,
+                .map_or(self.workspace(), |output| self.workspace_on_output(output.number)),
+            _ => self.workspace(),
         }
     }
 
@@ -338,7 +338,7 @@ impl State {
                 let surface = parse_window_id(id).ok_or_else(|| "invalid window ID".to_string())?;
                 if require_live {
                     let exists = self
-                        .windows
+                        .window_stack()
                         .iter()
                         .any(|w| w.surface == surface && !self.is_agent_window(w.surface));
                     if !exists {
@@ -358,7 +358,7 @@ impl State {
                 if name.is_empty() {
                     return Err("display share requires a non-empty display name".into());
                 }
-                if require_live && !self.outputs.iter().any(|o| o.name == *name) {
+                if require_live && !self.outputs().iter().any(|o| o.name == *name) {
                     return Err(format!("no output {name:?}"));
                 }
                 if kind == "use_display" {

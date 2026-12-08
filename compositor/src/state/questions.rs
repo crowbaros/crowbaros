@@ -10,7 +10,7 @@ use fulcrum_wire::{
 
 use crate::{
     State,
-    client::ObjectKind,
+    client::{Client, ObjectKind},
     geometry::Rect,
     identity::Identity,
     model::{
@@ -22,6 +22,7 @@ use crate::{
         layer::LayerSurface,
         lock::LOCK_NAMESPACE,
         modes::Mode,
+        output::Output,
         shares::ShareTarget,
         surface::{MAX_SUBSURFACE_DEPTH, Role, Surface},
         windows::Window,
@@ -30,6 +31,46 @@ use crate::{
 };
 
 impl State {
+    /// A client, while it is connected.
+    pub(crate) fn client(&self, id: ClientId) -> Option<&Client> {
+        self.clients.get(&id)
+    }
+
+    /// A client to send to or change, while it is connected.
+    pub(crate) fn client_mut(&mut self, id: ClientId) -> Option<&mut Client> {
+        self.clients.get_mut(&id)
+    }
+
+    /// A surface, while it exists.
+    pub(crate) fn surface(&self, id: SurfaceId) -> Option<&Surface> {
+        self.surfaces.get(&id)
+    }
+
+    /// A surface to change, while it exists.
+    pub(crate) fn find_surface_mut(&mut self, id: SurfaceId) -> Option<&mut Surface> {
+        self.surfaces.get_mut(&id)
+    }
+
+    /// What is kept for a surface that is an xdg surface.
+    pub(crate) fn xdg_surface(&self, id: SurfaceId) -> Option<&XdgSurface> {
+        self.xdg.get(&id)
+    }
+
+    /// The same, to change.
+    pub(crate) fn find_xdg_mut(&mut self, id: SurfaceId) -> Option<&mut XdgSurface> {
+        self.xdg.get_mut(&id)
+    }
+
+    /// The mapped windows, bottom to top.
+    pub(crate) fn window_stack(&self) -> &[Window] {
+        &self.windows
+    }
+
+    /// Where the person's pointer is on the desktop.
+    pub(crate) fn pointer_at(&self) -> (f64, f64) {
+        self.pointer
+    }
+
     /// The surface at the top of a surface's subsurface tree.
     pub(crate) fn root_of(&self, surface: SurfaceId) -> SurfaceId {
         let mut at = surface;
@@ -400,5 +441,14 @@ impl State {
 
     pub(crate) fn drag_icon(&self) -> Option<SurfaceId> {
         self.data.drag.as_ref()?.icon
+    }
+
+    pub fn outputs(&self) -> &[Output] {
+        &self.outputs
+    }
+
+    /// The workspace showing, from 1 to [`WORKSPACES`].
+    pub fn workspace(&self) -> u32 {
+        self.workspace
     }
 }

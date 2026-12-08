@@ -63,7 +63,7 @@ impl State {
     /// itself for the card.
     pub(super) fn thread_ask_output_info(&self) -> Option<AskOutputInfo> {
         let (number, rect) = self.thread_ask_region()?;
-        let output = self.outputs.iter().find(|o| o.number == number)?;
+        let output = self.outputs().iter().find(|o| o.number == number)?;
         let (ox, oy) = output.position;
         let (ow, oh) = output.logical_size();
         let x0 = (rect.x - ox).clamp(0, ow);
@@ -88,12 +88,12 @@ impl State {
         if self.ask_is_threads() {
             return self.thread_ask_output_info();
         }
-        let (px, py) = (self.pointer.0.floor() as i32, self.pointer.1.floor() as i32);
+        let (px, py) = (self.pointer_at().0.floor() as i32, self.pointer_at().1.floor() as i32);
         let output = self
-            .outputs
+            .outputs()
             .iter()
             .find(|o| rect_contains(o.rect(), px, py))
-            .or_else(|| self.outputs.first())?;
+            .or_else(|| self.outputs().first())?;
         let (width, height) = output.logical_size();
         Some(AskOutputInfo {
             number: output.number,

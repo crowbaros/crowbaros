@@ -54,7 +54,7 @@ impl State {
         if auth == UseAuthorization::Denied {
             return Err(("not_shared", "window is not shared for use with this thread".into()));
         }
-        let Some(client_id) = self.surfaces.get(&surface).map(|s| s.client) else {
+        let Some(client_id) = self.surface(surface).map(|s| s.client) else {
             return Err(("not_found", "window client is gone".into()));
         };
         let pkey = self.process_key_for_client(client_id);
@@ -104,7 +104,7 @@ impl State {
         let (dx, dy) = (rect.x + x, rect.y + y);
         if let UseAuthorization::Display(disp_name) = auth {
             let on_disp = self
-                .outputs
+                .outputs()
                 .iter()
                 .find(|o| o.name == *disp_name)
                 .is_some_and(|o| o.rect().contains(dx, dy));
@@ -162,7 +162,7 @@ impl State {
             self.windows.iter().filter(|w| w.workspace == workspace).collect();
         for window in on_ws.iter().rev() {
             for popup in self.popups.iter().rev() {
-                if !self.xdg.get(popup).is_some_and(|xdg| xdg.mapped)
+                if !self.xdg_surface(*popup).is_some_and(|xdg| xdg.mapped)
                     || self.toplevel_of(*popup) != Some(window.surface)
                 {
                     continue;
@@ -195,7 +195,7 @@ impl State {
     ) -> (SurfaceId, (i32, i32), (f64, f64)) {
         let desktop = (rect.x + local.0, rect.y + local.1);
         for popup in self.popups.iter().rev() {
-            if !self.xdg.get(popup).is_some_and(|xdg| xdg.mapped) || self.toplevel_of(*popup) != Some(window) {
+            if !self.xdg_surface(*popup).is_some_and(|xdg| xdg.mapped) || self.toplevel_of(*popup) != Some(window) {
                 continue;
             }
             if let Some(corner) = self.xdg_location_any_workspace(*popup, 0) {
@@ -239,7 +239,7 @@ impl State {
         local: (i32, i32),
     ) -> (SurfaceId, (i32, i32)) {
         let (hit_surface, hit_origin, (sx, sy)) = self.hit_window_local(target.surface, target.rect, local);
-        let Some((client_id, object)) = self.surfaces.get(&hit_surface).map(|s| (s.client, s.object)) else {
+        let Some((client_id, object)) = self.surface(hit_surface).map(|s| (s.client, s.object)) else {
             return (hit_surface, hit_origin);
         };
         let time = self.start_time.elapsed().as_millis() as u32;
@@ -252,7 +252,7 @@ impl State {
             let serial = self.next_serial();
             self.agent_input.record_serial(serial, thread);
             for pointer in self.objects_of(client_id, false) {
-                if let Some(client) = self.clients.get_mut(&client_id) {
+                if let Some(client) = self.client_mut(client_id) {
                     let version = client.objects.get(&pointer).map_or(1, |o| o.version);
                     client.send(
                         pointer,
@@ -271,7 +271,7 @@ impl State {
             self.agent_input.client_pointer_focus.insert(client_id, wanted);
         } else {
             for pointer in self.objects_of(client_id, false) {
-                if let Some(client) = self.clients.get_mut(&client_id) {
+                if let Some(client) = self.client_mut(client_id) {
                     let version = client.objects.get(&pointer).map_or(1, |o| o.version);
                     client.send(
                         pointer,
@@ -309,8 +309,7 @@ impl State {
         fy: Fixed,
     ) -> bool {
         let Some(object) = self
-            .surfaces
-            .get(&grabbed_surface)
+            .surface(grabbed_surface)
             .filter(|s| s.client == client_id)
             .map(|s| s.object)
         else {
@@ -322,7 +321,7 @@ impl State {
             let serial = self.next_serial();
             self.agent_input.record_serial(serial, thread);
             for pointer in self.objects_of(client_id, false) {
-                if let Some(client) = self.clients.get_mut(&client_id) {
+                if let Some(client) = self.client_mut(client_id) {
                     let version = client.objects.get(&pointer).map_or(1, |o| o.version);
                     client.send(
                         pointer,
@@ -368,7 +367,7 @@ impl State {
             let fy = Fixed::from_f64(f64::from(desktop.1 - grabbed_origin.1));
             if self.ensure_agent_grabbed_pointer_focus(thread, target.client_id, grabbed_surface, fx, fy) {
                 for pointer in self.objects_of(target.client_id, false) {
-                    if let Some(client) = self.clients.get_mut(&target.client_id) {
+                    if let Some(client) = self.client_mut(target.client_id) {
                         let version = client.objects.get(&pointer).map_or(1, |o| o.version);
                         client.send(
                             pointer,
@@ -414,7 +413,7 @@ impl State {
             wl_pointer::button_state::RELEASED
         };
         for pointer in self.objects_of(client_id, false) {
-            if let Some(client) = self.clients.get_mut(&client_id) {
+            if let Some(client) = self.client_mut(client_id) {
                 let version = client.objects.get(&pointer).map_or(1, |o| o.version);
                 client.send(
                     pointer,
@@ -436,7 +435,7 @@ impl State {
     pub(super) fn send_agent_pointer_scroll(&mut self, client_id: ClientId, dx: i32, dy: i32) {
         let time = self.start_time.elapsed().as_millis() as u32;
         for pointer in self.objects_of(client_id, false) {
-            if let Some(client) = self.clients.get_mut(&client_id) {
+            if let Some(client) = self.client_mut(client_id) {
                 let version = client.objects.get(&pointer).map_or(1, |o| o.version);
                 if version >= 5 {
                     client.send(
@@ -510,7 +509,7 @@ impl State {
             wl_keyboard::key_state::RELEASED
         };
         for keyboard in self.objects_of(client_id, true) {
-            if let Some(client) = self.clients.get_mut(&client_id) {
+            if let Some(client) = self.client_mut(client_id) {
                 client.send(
                     keyboard,
                     wl_keyboard::Event::Key {
@@ -565,7 +564,7 @@ impl State {
             wl_keyboard::key_state::RELEASED
         };
         for keyboard in self.objects_of(client_id, true) {
-            if let Some(client) = self.clients.get_mut(&client_id) {
+            if let Some(client) = self.client_mut(client_id) {
                 client.send(
                     keyboard,
                     wl_keyboard::Event::Key {

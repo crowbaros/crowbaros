@@ -110,7 +110,7 @@ impl State {
             return true;
         }
         let mut remaining: Vec<Rect> = self
-            .outputs
+            .outputs()
             .iter()
             .filter_map(|o| {
                 let clipped = rect.intersection(&o.rect());
@@ -122,11 +122,7 @@ impl State {
         }
         // Match `logical_scene` paint order: every window after `pos` in `showing` paints above `showing[pos]`.
         for cover in &showing[pos + 1..] {
-            if !self
-                .surfaces
-                .get(&cover.surface)
-                .is_some_and(|s| s.current.content.is_some())
-            {
+            if !self.surface(cover.surface).is_some_and(|s| s.current.content.is_some()) {
                 continue;
             }
             let cover_rect = self.window_rect(cover);
@@ -324,12 +320,12 @@ impl State {
         let Some((surface, _)) = self.agent_input.client_keyboard_focus.remove(&client_id) else {
             return;
         };
-        let Some(object) = self.surfaces.get(&surface).map(|s| s.object) else {
+        let Some(object) = self.surface(surface).map(|s| s.object) else {
             return;
         };
         let serial = self.next_serial();
         for keyboard in self.objects_of(client_id, true) {
-            if let Some(client) = self.clients.get_mut(&client_id) {
+            if let Some(client) = self.client_mut(client_id) {
                 client.send(
                     keyboard,
                     wl_keyboard::Event::Leave {
@@ -347,12 +343,12 @@ impl State {
         let Some((surface, _)) = self.agent_input.client_pointer_focus.remove(&client_id) else {
             return;
         };
-        let Some(object) = self.surfaces.get(&surface).map(|s| s.object) else {
+        let Some(object) = self.surface(surface).map(|s| s.object) else {
             return;
         };
         let serial = self.next_serial();
         for pointer in self.objects_of(client_id, false) {
-            if let Some(client) = self.clients.get_mut(&client_id) {
+            if let Some(client) = self.client_mut(client_id) {
                 let version = client.objects.get(&pointer).map_or(1, |o| o.version);
                 client.send(
                     pointer,
@@ -372,7 +368,7 @@ impl State {
     /// with the person's clipboard/primary selection offered (restoring from any
     /// prior Agent keyboard or pointer hold on that same client).
     pub(crate) fn ensure_human_keyboard_focus(&mut self, focus: SurfaceId) {
-        let Some(client_id) = self.surfaces.get(&focus).map(|s| s.client) else {
+        let Some(client_id) = self.surface(focus).map(|s| s.client) else {
             return;
         };
         // Restore the person's keymap in case a thread's virtual keyboard changed this client's keymap.
@@ -413,7 +409,7 @@ impl State {
         keyboard: u32,
         surface: SurfaceId,
     ) {
-        let Some(object) = self.surfaces.get(&surface).map(|s| s.object) else {
+        let Some(object) = self.surface(surface).map(|s| s.object) else {
             return;
         };
         let modifiers = self
@@ -422,7 +418,7 @@ impl State {
             .unwrap_or_default();
         let serial = self.next_serial();
         self.agent_input.record_serial(serial, thread);
-        if let Some(client) = self.clients.get_mut(&client_id) {
+        if let Some(client) = self.client_mut(client_id) {
             client.send(
                 keyboard,
                 wl_keyboard::Event::Enter {
@@ -467,7 +463,7 @@ impl State {
         keymap: Option<&Arc<SealedKeymap>>,
         modifiers: Modifiers,
     ) {
-        let Some(object) = self.surfaces.get(&surface).map(|s| s.object) else {
+        let Some(object) = self.surface(surface).map(|s| s.object) else {
             return;
         };
         let keymap_changed = self.ensure_client_keymap(client_id, keymap);
@@ -496,7 +492,7 @@ impl State {
         let serial = self.next_serial();
         self.agent_input.record_serial(serial, thread);
         for keyboard in self.objects_of(client_id, true) {
-            if let Some(client) = self.clients.get_mut(&client_id) {
+            if let Some(client) = self.client_mut(client_id) {
                 client.send(
                     keyboard,
                     wl_keyboard::Event::Enter {
@@ -538,7 +534,7 @@ impl State {
             let Ok(file) = file.try_clone() else {
                 continue;
             };
-            if let Some(client) = self.clients.get_mut(&client_id) {
+            if let Some(client) = self.client_mut(client_id) {
                 client.send(
                     keyboard,
                     wl_keyboard::Event::Keymap {
@@ -562,7 +558,7 @@ impl State {
 
     pub(super) fn send_keyboard_modifiers(&mut self, client_id: ClientId, serial: u32, modifiers: Modifiers) {
         for keyboard in self.objects_of(client_id, true) {
-            if let Some(client) = self.clients.get_mut(&client_id) {
+            if let Some(client) = self.client_mut(client_id) {
                 client.send(
                     keyboard,
                     wl_keyboard::Event::Modifiers {
@@ -628,11 +624,14 @@ impl State {
         let clients: Vec<ClientId> = self
             .windows
             .iter()
-            .filter(|w| self.xdg.get(&w.surface).is_some_and(|xdg| xdg.toplevel.title == title))
-            .filter_map(|w| self.surfaces.get(&w.surface).map(|s| s.client))
+            .filter(|w| {
+                self.xdg_surface(w.surface)
+                    .is_some_and(|xdg| xdg.toplevel.title == title)
+            })
+            .filter_map(|w| self.surface(w.surface).map(|s| s.client))
             .collect();
         for id in clients {
-            if let Some(client) = self.clients.get_mut(&id) {
+            if let Some(client) = self.client_mut(id) {
                 client.pid = Some(pid);
             }
         }

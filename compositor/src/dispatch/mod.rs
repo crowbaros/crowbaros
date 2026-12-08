@@ -463,7 +463,7 @@ impl State {
                 self.copy_capture_cursor_session_request(client_id, id, cursor_id, request)?;
             }
         }
-        if destructor && let Some(client) = self.clients.get_mut(&client_id) {
+        if destructor && let Some(client) = self.client_mut(client_id) {
             client.destroy(id);
         }
         Ok(())

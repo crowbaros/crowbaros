@@ -115,7 +115,7 @@ impl State {
         if !self.ask_live() {
             return;
         }
-        let (px, py) = (self.pointer.0.floor() as i32, self.pointer.1.floor() as i32);
+        let (px, py) = (self.pointer_at().0.floor() as i32, self.pointer_at().1.floor() as i32);
         let scrollbar_target = self.asks.active().and_then(|active| {
             if !active.dragging_scrollbar {
                 return None;
@@ -151,7 +151,7 @@ impl State {
         if !self.ask_live() || button != BTN_LEFT {
             return;
         }
-        let (px, py) = (self.pointer.0.floor() as i32, self.pointer.1.floor() as i32);
+        let (px, py) = (self.pointer_at().0.floor() as i32, self.pointer_at().1.floor() as i32);
         if pressed {
             if let Some(track) = self.asks.active().and_then(|a| a.scrollbar_rect_desktop)
                 && rect_contains(track, px, py)

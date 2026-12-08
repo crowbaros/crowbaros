@@ -113,7 +113,7 @@ impl State {
     /// `set_input_region` take it.
     fn region_of(&self, client_id: ClientId, object: Option<ObjectId>) -> Option<Region> {
         let object = object?;
-        match self.clients.get(&client_id)?.objects.get(&object.0)?.kind {
+        match self.client(client_id)?.objects.get(&object.0)?.kind {
             ObjectKind::Region(region) => self.regions.get(&region).cloned(),
             _ => None,
         }
@@ -121,7 +121,7 @@ impl State {
 
     fn buffer_of(&self, client_id: ClientId, object: Option<ObjectId>) -> Option<BufferId> {
         let object = object?;
-        match self.clients.get(&client_id)?.objects.get(&object.0)?.kind {
+        match self.client(client_id)?.objects.get(&object.0)?.kind {
             ObjectKind::Buffer(buffer) => Some(buffer),
             _ => None,
         }
@@ -220,7 +220,7 @@ impl State {
     pub(crate) fn is_synchronized(&self, id: SurfaceId) -> bool {
         let mut at = id;
         for _ in 0..=super::MAX_SUBSURFACE_DEPTH {
-            let Some(surface) = self.surfaces.get(&at) else {
+            let Some(surface) = self.surface(at) else {
                 return false;
             };
             let Some(parent) = surface.parent else {
@@ -284,7 +284,7 @@ impl State {
         let surface_damage = std::mem::take(&mut state.damage);
         let buffer_damage = std::mem::take(&mut state.damage_buffer);
         let attached = matches!(state.buffer, Some(Some(_)));
-        let Some(surface) = self.surfaces.get(&id) else {
+        let Some(surface) = self.surface(id) else {
             return Ok(());
         };
         let before = (
@@ -331,7 +331,7 @@ impl State {
                 None => None,
             });
         }
-        let Some(surface) = self.surfaces.get(&id) else {
+        let Some(surface) = self.surface(id) else {
             return Ok(());
         };
         let source = state.source.unwrap_or(surface.current.source);
@@ -389,7 +389,7 @@ impl State {
             let old = std::mem::replace(&mut surface.current.content, content);
             surface.current.content_serial += 1;
             let client_id = surface.client;
-            if let Some(client) = self.clients.get_mut(&client_id) {
+            if let Some(client) = self.client_mut(client_id) {
                 client.pixel_bytes = client.pixel_bytes.saturating_sub(replaced) + bytes;
             }
             self.let_go(old);
@@ -463,7 +463,7 @@ impl State {
         }
         let children: Vec<SurfaceId> = surface.stack.iter().copied().filter(|child| *child != id).collect();
         for child in children {
-            let Some(child_surface) = self.surfaces.get_mut(&child) else {
+            let Some(child_surface) = self.find_surface_mut(child) else {
                 continue;
             };
             if let Some(position) = child_surface.pending_position.take() {
@@ -473,7 +473,7 @@ impl State {
                 child_surface.position = position;
             }
             if self.is_synchronized(child)
-                && let Some(held) = self.surfaces.get_mut(&child).and_then(|child| child.cached.take())
+                && let Some(held) = self.find_surface_mut(child).and_then(|child| child.cached.take())
             {
                 self.apply(child, held)?;
             }
@@ -499,11 +499,11 @@ impl State {
             return;
         };
         self.event_loop.remove(held.event.as_fd());
-        let Some(client) = self.surfaces.get(&id).map(|surface| surface.client) else {
+        let Some(client) = self.surface(id).map(|surface| surface.client) else {
             return;
         };
         if let Err(error) = self.apply_commit(id, held.state)
-            && let Some(client) = self.clients.get_mut(&client)
+            && let Some(client) = self.client_mut(client)
         {
             client.post_error(error);
         }

@@ -58,8 +58,7 @@ impl State {
             });
         }
         if self
-            .clients
-            .get(&client_id)
+            .client(client_id)
             .and_then(|c| c.identity.thread_socket())
             .is_none()
         {
@@ -80,7 +79,7 @@ impl State {
         version: u32,
         manager: WlrManagerId,
     ) {
-        let Some(thread_socket) = self.clients.get(&client_id).and_then(|c| c.identity.thread_socket()) else {
+        let Some(thread_socket) = self.client(client_id).and_then(|c| c.identity.thread_socket()) else {
             return;
         };
         self.wlr_toplevels.managers.insert(
@@ -106,7 +105,7 @@ impl State {
     ) {
         let zwlr_foreign_toplevel_manager_v1::Request::Stop = request;
         self.wlr_toplevels.managers.remove(&manager);
-        if let Some(client) = self.clients.get_mut(&client_id) {
+        if let Some(client) = self.client_mut(client_id) {
             client.send(object, zwlr_foreign_toplevel_manager_v1::Event::Finished);
             // `finished` is a destructor: the object is gone.
             client.destroy(object);
@@ -158,7 +157,7 @@ impl State {
             if let Some(h) = self.wlr_toplevels.handles.get_mut(&handle) {
                 h.closed = true;
                 let (cid, obj) = (h.client, h.object);
-                if let Some(client) = self.clients.get_mut(&cid) {
+                if let Some(client) = self.client_mut(cid) {
                     client.send(obj, zwlr_foreign_toplevel_handle_v1::Event::Closed);
                 }
             }
@@ -198,7 +197,7 @@ impl State {
             {
                 h.closed = true;
                 let (cid, obj) = (h.client, h.object);
-                if let Some(client) = self.clients.get_mut(&cid) {
+                if let Some(client) = self.client_mut(cid) {
                     client.send(obj, zwlr_foreign_toplevel_handle_v1::Event::Closed);
                 }
             }
@@ -226,7 +225,7 @@ impl State {
                 h.app_id = m.app_id.clone();
                 h.activated = activated;
                 let (cid, obj) = (h.client, h.object);
-                if let Some(client) = self.clients.get_mut(&cid) {
+                if let Some(client) = self.client_mut(cid) {
                     if title {
                         client.send(
                             obj,
@@ -254,7 +253,7 @@ impl State {
                 continue;
             }
             let handle = self.wlr_toplevels.next();
-            let object = match self.clients.get_mut(&client_id) {
+            let object = match self.client_mut(client_id) {
                 Some(client) => match client.create_server_object(
                     Cow::Borrowed(zwlr_foreign_toplevel_handle_v1::NAME),
                     Some(&zwlr_foreign_toplevel_handle_v1::INFO),
@@ -283,7 +282,7 @@ impl State {
             if let Some(manager) = self.wlr_toplevels.managers.get_mut(&manager_id) {
                 manager.handles.insert(m.surface, Some(handle));
             }
-            if let Some(client) = self.clients.get_mut(&client_id) {
+            if let Some(client) = self.client_mut(client_id) {
                 client.send(
                     manager_object,
                     zwlr_foreign_toplevel_manager_v1::Event::Toplevel {

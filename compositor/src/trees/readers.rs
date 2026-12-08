@@ -63,7 +63,7 @@ impl State {
             return Err(("locked", "the desktop is locked"));
         }
         let exists = self
-            .windows
+            .window_stack()
             .iter()
             .any(|w| w.surface == surface && !self.is_agent_window(w.surface));
         if !exists {
@@ -106,35 +106,31 @@ impl State {
     /// What the bridge is told of a window: its process, title, and geometry.
     pub(super) fn watch_of(&self, surface: SurfaceId) -> Watch {
         let geometry = self.window_geometry(surface);
-        let surface_size = self.surfaces.get(&surface).map_or((0, 0), |s| s.current.size());
+        let surface_size = self.surface(surface).map_or((0, 0), |s| s.current.size());
         let pid = self
-            .xdg
-            .get(&surface)
-            .and_then(|_| self.surfaces.get(&surface))
-            .and_then(|s| self.clients.get(&s.client))
+            .xdg_surface(surface)
+            .and_then(|_| self.surface(surface))
+            .and_then(|s| self.client(s.client))
             .and_then(|c| c.pid)
             .unwrap_or(0);
         let title = self
-            .xdg
-            .get(&surface)
+            .xdg_surface(surface)
             .map(|xdg| cap(&xdg.toplevel.title, TREE_NAME_BYTES))
             .unwrap_or_default();
         let alike = if pid == 0 {
             1
         } else {
-            self.windows
+            self.window_stack()
                 .iter()
                 .filter(|w| !self.is_agent_window(w.surface))
                 .filter(|w| {
-                    self.surfaces
-                        .get(&w.surface)
-                        .and_then(|s| self.clients.get(&s.client))
+                    self.surface(w.surface)
+                        .and_then(|s| self.client(s.client))
                         .and_then(|c| c.pid)
                         == Some(pid)
                 })
                 .filter(|w| {
-                    self.xdg
-                        .get(&w.surface)
+                    self.xdg_surface(w.surface)
                         .is_some_and(|x| cap(&x.toplevel.title, TREE_NAME_BYTES) == title)
                 })
                 .count()
@@ -153,7 +149,7 @@ impl State {
         let Some((client_id, object)) = self.trees.bridge else {
             return;
         };
-        if let Some(client) = self.clients.get_mut(&client_id) {
+        if let Some(client) = self.client_mut(client_id) {
             client.send(
                 object,
                 crowbar_agent_tree_bridge_v1::Event::Watch {
@@ -212,7 +208,7 @@ impl State {
         }
         log::debug!("trees: dropped the tree of window {}", window_id(surface));
         if let Some((client_id, object)) = self.trees.bridge
-            && let Some(client) = self.clients.get_mut(&client_id)
+            && let Some(client) = self.client_mut(client_id)
         {
             client.send(
                 object,
@@ -225,7 +221,7 @@ impl State {
 
     pub(super) fn refuse_reader(&mut self, key: (ClientId, u32), code: &str, message: &str) {
         self.forget_reader(key);
-        if let Some(client) = self.clients.get_mut(&key.0)
+        if let Some(client) = self.client_mut(key.0)
             && client.objects.contains_key(&key.1)
         {
             client.send(
@@ -287,8 +283,7 @@ impl State {
 
     /// Whether `client` has room for about `bytes` more.
     pub(super) fn reader_has_room(&self, client_id: ClientId, bytes: usize) -> bool {
-        self.clients
-            .get(&client_id)
+        self.client(client_id)
             .is_some_and(|c| !c.doomed && c.conn.waiting() + bytes <= READER_BACKPRESSURE)
     }
 
@@ -317,7 +312,7 @@ impl State {
             .filter_map(|id| tree.nodes.get(&id).map(|n| n.event(id)))
             .collect();
         let focus = tree.focus;
-        if let Some(client) = self.clients.get_mut(&key.0) {
+        if let Some(client) = self.client_mut(key.0) {
             for event in events {
                 client.send(key.1, event);
             }
@@ -341,7 +336,7 @@ impl State {
             &thread,
             &ShareTarget::Window(surface),
             disp_ws.as_ref().map(|(d, ws)| (d.as_str(), *ws)),
-            self.workspace,
+            self.workspace(),
         );
         self.show_capture_outline(CaptureOutlineTarget::Window(surface));
         self.emit_share_take(&thread, "window", Some(&window_id(surface)));
@@ -360,7 +355,7 @@ impl State {
         window: &str,
     ) -> Result<(), ProtocolError> {
         let held = self.trees.readers.keys().filter(|(c, _)| *c == client_id).count();
-        if let Some(client) = self.clients.get_mut(&client_id) {
+        if let Some(client) = self.client_mut(client_id) {
             client.create(
                 id,
                 Cow::Borrowed(crowbar_agent_tree_v1::NAME),

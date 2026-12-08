@@ -189,7 +189,7 @@ impl State {
         // Start the 500ms dwell clock at frame presentation (`ask_frame_presented`), not draw time, so slow/dropped frames don't shorten it.
         let output = active.output_number;
         let next_draw = self
-            .outputs
+            .outputs()
             .iter()
             .find(|candidate| Some(candidate.number) == output)
             .map(|output| output.draws + 1);
@@ -208,7 +208,7 @@ impl State {
             return;
         }
         let presented = self
-            .outputs
+            .outputs()
             .iter()
             .find(|output| output.number == number)
             .map_or(0, |output| output.presented);
@@ -344,7 +344,7 @@ impl State {
                     active.region_local.width,
                     active.region_local.height,
                 );
-                let (px, py) = (self.pointer.0.floor() as i32, self.pointer.1.floor() as i32);
+                let (px, py) = (self.pointer_at().0.floor() as i32, self.pointer_at().1.floor() as i32);
                 // Let an in-progress grab, drag, or button press keep the pointer until it ends.
                 let busy = self.grab.is_some() || self.data.drag.is_some() || !self.seat.buttons.is_empty();
                 active.pressed.is_some() || active.dragging_scrollbar || (rect_contains(region, px, py) && !busy)

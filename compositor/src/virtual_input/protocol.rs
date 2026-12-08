@@ -33,7 +33,7 @@ impl State {
     }
 
     fn thread_socket_of(&self, client_id: ClientId) -> Option<u64> {
-        self.clients.get(&client_id)?.identity.thread_socket()
+        self.client(client_id)?.identity.thread_socket()
     }
 
     pub(crate) fn virtual_keyboard_manager_request(
@@ -210,8 +210,7 @@ impl State {
                 let output = match output {
                     None => None,
                     Some(output) => match self
-                        .clients
-                        .get(&client_id)
+                        .client(client_id)
                         .and_then(|c| c.objects.get(&output.0))
                         .map(|o| &o.kind)
                     {
@@ -450,13 +449,13 @@ impl State {
     /// that has gone.
     fn virtual_pointer_output(&self, device: VirtualDeviceId) -> Option<Option<crate::geometry::Rect>> {
         let number = self.virtual_input.pointers.get(&device)?.output?;
-        Some(self.outputs.iter().find(|o| o.number == number).map(Output::rect))
+        Some(self.outputs().iter().find(|o| o.number == number).map(Output::rect))
     }
 
     /// The window that has the thread's Agent's keyboard, with its size.
     pub(super) fn virtual_keyboard_window(&self, thread: &str) -> Option<(SurfaceId, (i32, i32))> {
         let surface = self.agent_input.threads.get(thread)?.keyboard_window?;
-        let window = self.windows.iter().find(|w| w.surface == surface)?;
+        let window = self.window_stack().iter().find(|w| w.surface == surface)?;
         let rect = self.window_rect(window);
         (rect.width > 0 && rect.height > 0).then_some((surface, (rect.width, rect.height)))
     }

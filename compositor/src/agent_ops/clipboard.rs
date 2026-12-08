@@ -12,7 +12,7 @@ use crate::{State, model::ids::ClientId};
 
 impl State {
     pub(crate) fn send_clipboard_refused(&mut self, client_id: ClientId, object_id: u32, reason: u32, message: &str) {
-        if let Some(client) = self.clients.get_mut(&client_id)
+        if let Some(client) = self.client_mut(client_id)
             && client.objects.contains_key(&object_id)
         {
             client.send(
@@ -30,7 +30,7 @@ impl State {
         source_id: Option<crate::model::ids::SourceId>,
     ) -> Option<(ClientId, u32, String)> {
         let source = source_id.and_then(|id| self.data.sources.get(&id))?;
-        let client = self.clients.get(&source.client)?;
+        let client = self.client(source.client)?;
         if client.doomed {
             return None;
         }
@@ -52,7 +52,7 @@ impl State {
         primary_id: Option<crate::model::ids::PrimarySourceId>,
     ) -> Option<(ClientId, u32, String)> {
         let source = primary_id.and_then(|id| self.primary.sources.get(&id))?;
-        let client = self.clients.get(&source.client)?;
+        let client = self.client(source.client)?;
         if client.doomed {
             return None;
         }
@@ -195,7 +195,7 @@ impl State {
         };
 
         let clip_read = clip_pipe.map(|(src_client, src_obj, mime, read_fd, write_fd)| {
-            if let Some(client) = self.clients.get_mut(&src_client) {
+            if let Some(client) = self.client_mut(src_client) {
                 client.send(
                     src_obj,
                     wl_data_source::Event::Send {
@@ -207,7 +207,7 @@ impl State {
             (mime, read_fd)
         });
         let sel_read = sel_pipe.map(|(src_client, src_obj, mime, read_fd, write_fd)| {
-            if let Some(client) = self.clients.get_mut(&src_client) {
+            if let Some(client) = self.client_mut(src_client) {
                 client.send(
                     src_obj,
                     zwp_primary_selection_source_v1::Event::Send {
@@ -230,7 +230,7 @@ impl State {
             }
         }
 
-        if let Some(client) = self.clients.get_mut(&client_id)
+        if let Some(client) = self.client_mut(client_id)
             && client.objects.contains_key(&read_obj)
         {
             if want_clip.0 {

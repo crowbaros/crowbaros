@@ -172,7 +172,7 @@ impl State {
     /// The thread a client acts for: the thread of its socket, or, on the
     /// person's actions socket, the thread its control group says.
     pub(crate) fn window_actions_thread(&self, client_id: ClientId) -> Option<String> {
-        let client = self.clients.get(&client_id)?;
+        let client = self.client(client_id)?;
         match client.identity {
             Identity::Thread(sock) => Some(
                 self.thread_id_for_socket(sock)
@@ -189,7 +189,7 @@ impl State {
         let Some(threads) = self.window_actions.thread_cgroups() else {
             return;
         };
-        let Some(client) = self.clients.get_mut(&client_id) else {
+        let Some(client) = self.client_mut(client_id) else {
             return;
         };
         let file = client
@@ -227,12 +227,11 @@ impl State {
     /// Whether a window may be reached by an action: an app's window,
     /// mapped, and none of the shell's.
     fn reachable_window(&self, surface: SurfaceId) -> bool {
-        self.windows.iter().any(|window| window.surface == surface)
+        self.window_stack().iter().any(|window| window.surface == surface)
             && !self.is_agent_window(surface)
             && self
-                .surfaces
-                .get(&surface)
-                .and_then(|surface| self.clients.get(&surface.client))
+                .surface(surface)
+                .and_then(|surface| self.client(surface.client))
                 .is_some_and(|client| !client.identity.is_shell())
     }
 
@@ -248,7 +247,7 @@ impl State {
                         .any(|window| self.workspace_of(*window) == Some(visit.workspace))
                 });
                 ends_visit
-                    || (workspace != self.workspace
+                    || (workspace != self.workspace()
                         && keyboard.iter().any(|window| self.workspace_of(*window).is_some()))
             }
             Action::Move(window, workspace) => {
@@ -305,7 +304,7 @@ impl State {
     }
 
     fn make_windows_op(&mut self, client_id: ClientId, id: NewId) -> Result<u32, ProtocolError> {
-        if let Some(client) = self.clients.get_mut(&client_id) {
+        if let Some(client) = self.client_mut(client_id) {
             client.create(
                 id,
                 Cow::Borrowed(crowbar_windows_op_v1::NAME),
@@ -321,7 +320,7 @@ impl State {
         if let Err((refusal, message)) = result {
             log::info!("windows: refused {}: {message}", refusal.name());
         }
-        let Some(client) = self.clients.get_mut(&client_id) else {
+        let Some(client) = self.client_mut(client_id) else {
             return;
         };
         match result {
@@ -337,7 +336,7 @@ impl State {
     }
 
     fn list_windows(&mut self, client_id: ClientId, id: NewId) -> Result<(), ProtocolError> {
-        if let Some(client) = self.clients.get_mut(&client_id) {
+        if let Some(client) = self.client_mut(client_id) {
             client.create(
                 id,
                 Cow::Borrowed(crowbar_windows_list_v1::NAME),
@@ -348,7 +347,7 @@ impl State {
         }
         if self.locked() {
             let (refusal, message) = LOCKED;
-            if let Some(client) = self.clients.get_mut(&client_id) {
+            if let Some(client) = self.client_mut(client_id) {
                 client.send(
                     id.0,
                     crowbar_windows_list_v1::Event::Refused {
@@ -361,14 +360,14 @@ impl State {
         }
         let keyboard = self.keyboard_window();
         let events: Vec<crowbar_windows_list_v1::Event> = self
-            .windows
+            .window_stack()
             .iter()
             .filter(|window| self.reachable_window(window.surface))
             .map(|window| {
-                let requests = self.xdg.get(&window.surface).map(|xdg| &xdg.toplevel);
+                let requests = self.xdg_surface(window.surface).map(|xdg| &xdg.toplevel);
                 let display = self
                     .display_of_window(window.surface)
-                    .and_then(|number| self.outputs.iter().find(|output| output.number == number))
+                    .and_then(|number| self.outputs().iter().find(|output| output.number == number))
                     .map(|output| cap(&output.name));
                 crowbar_windows_list_v1::Event::Window {
                     id: window_id(window.surface),
@@ -380,8 +379,8 @@ impl State {
                 }
             })
             .collect();
-        let workspace = self.workspace;
-        if let Some(client) = self.clients.get_mut(&client_id) {
+        let workspace = self.workspace();
+        if let Some(client) = self.client_mut(client_id) {
             for event in events {
                 client.send(id.0, event);
             }

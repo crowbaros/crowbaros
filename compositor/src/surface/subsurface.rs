@@ -41,7 +41,7 @@ impl State {
                 ));
             }
             depth += 1;
-            at = self.surfaces.get(&ancestor).and_then(|surface| surface.parent);
+            at = self.surface(ancestor).and_then(|surface| surface.parent);
         }
         if depth >= MAX_SUBSURFACE_DEPTH {
             return Err(fail(
@@ -78,7 +78,7 @@ impl State {
         request: wl_subsurface::Request,
         client_id: ClientId,
     ) -> Result<(), ProtocolError> {
-        let Some(parent) = self.surfaces.get(&id).and_then(|surface| surface.parent) else {
+        let Some(parent) = self.surface(id).and_then(|surface| surface.parent) else {
             // A subsurface whose parent is gone is inert.
             if matches!(request, wl_subsurface::Request::Destroy) {
                 self.unparent(id);
@@ -100,7 +100,7 @@ impl State {
             wl_subsurface::Request::PlaceAbove { sibling } | wl_subsurface::Request::PlaceBelow { sibling } => {
                 let above = matches!(request, wl_subsurface::Request::PlaceAbove { .. });
                 let sibling_id = self.checked_surface(client_id, sibling);
-                let Some(parent_surface) = self.surfaces.get(&parent) else {
+                let Some(parent_surface) = self.surface(parent) else {
                     return Ok(());
                 };
                 let mut stack = parent_surface
@@ -140,14 +140,14 @@ impl State {
     /// The subsurface object is gone: the surface leaves its parent, and
     /// may be given a role again.
     fn unparent(&mut self, id: SurfaceId) {
-        let Some(surface) = self.surfaces.get_mut(&id) else {
+        let Some(surface) = self.find_surface_mut(id) else {
             return;
         };
         let parent = surface.parent.take();
         surface.role = Role::None;
         surface.cached = None;
         surface.pending_position = None;
-        if let Some(parent) = parent.and_then(|parent| self.surfaces.get_mut(&parent)) {
+        if let Some(parent) = parent.and_then(|parent| self.find_surface_mut(parent)) {
             parent.stack.retain(|surface| *surface != id);
             if let Some(pending) = &mut parent.pending_stack {
                 pending.retain(|surface| *surface != id);
@@ -163,7 +163,7 @@ impl State {
         let is_icon_child = root != id && (self.drag_icon() == Some(root) || self.is_visible_agent_drag_icon(root));
         let outputs = self.outputs_showing(root);
         // Clear entered outputs before `forget_xdg` unmaps so destroy never emits `wl_surface.leave`.
-        if let Some(surface) = self.surfaces.get_mut(&id) {
+        if let Some(surface) = self.find_surface_mut(id) {
             surface.entered.clear();
         }
         self.forget_xdg(id);
@@ -184,7 +184,7 @@ impl State {
         if is_icon_child {
             self.queue_redraw_all();
         }
-        if let Some(client) = self.clients.get_mut(&surface.client) {
+        if let Some(client) = self.client_mut(surface.client) {
             client.pixel_bytes = client
                 .pixel_bytes
                 .saturating_sub(pixel_bytes(surface.current.content.as_ref()));
@@ -203,11 +203,11 @@ impl State {
             self.discard_feedback(surface.client, feedback);
         }
         for child in surface.stack.iter().filter(|child| **child != id) {
-            if let Some(child) = self.surfaces.get_mut(child) {
+            if let Some(child) = self.find_surface_mut(*child) {
                 child.parent = None;
             }
         }
-        if tell && let Some(client) = self.clients.get_mut(&surface.client) {
+        if tell && let Some(client) = self.client_mut(surface.client) {
             let callbacks = surface
                 .current
                 .frames

@@ -89,7 +89,7 @@ impl State {
             });
         }
         let offer = self
-            .outputs
+            .outputs()
             .iter()
             .find(|o| o.number == *number && !self.locked())
             .and_then(|output| {
@@ -194,7 +194,7 @@ impl State {
     fn screencopy_image(&mut self, offer: Frame) -> Option<crate::image::Image> {
         if self.locked()
             || !self
-                .outputs
+                .outputs()
                 .iter()
                 .any(|o| o.number == offer.output && o.size == offer.output_size && o.scale_120 == offer.scale)
         {

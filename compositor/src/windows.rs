@@ -50,7 +50,7 @@ impl State {
         if depth > crate::surface::MAX_SUBSURFACE_DEPTH {
             return None;
         }
-        match self.xdg.get(&surface)?.role {
+        match self.xdg_surface(surface)?.role {
             XdgRole::Toplevel { .. } => self
                 .windows
                 .iter()
@@ -102,7 +102,7 @@ impl State {
     /// A configured xdg surface committed its first buffer.
     pub(crate) fn map_xdg(&mut self, surface: SurfaceId) {
         let role = self.xdg[&surface].role;
-        if let Some(xdg) = self.xdg.get_mut(&surface) {
+        if let Some(xdg) = self.find_xdg_mut(surface) {
             xdg.mapped = true;
         }
         if let XdgRole::Toplevel { .. } = role {
@@ -117,7 +117,7 @@ impl State {
             if output.is_none() && agent.is_none() {
                 return;
             }
-            let workspace = agent.unwrap_or_else(|| over.map_or(self.workspace, |(_, _, workspace)| workspace));
+            let workspace = agent.unwrap_or_else(|| over.map_or(self.workspace(), |(_, _, workspace)| workspace));
             let (area, bounds) = match (agent, output) {
                 (Some(id), _) => {
                     let (Some(area), Some(bounds)) = (self.agent_workspace_rect(id), self.agent_placement_bounds(id))
@@ -132,7 +132,7 @@ impl State {
             let size = self.window_geometry(surface);
             let client = self.surfaces[&surface].client;
             let centred = agent.is_none()
-                && self.clients.get(&client).is_some_and(|c| c.identity == Identity::App)
+                && self.client(client).is_some_and(|c| c.identity == Identity::App)
                 && self.xdg[&surface].toplevel.app_id == LEVER_SETTINGS_APP_ID;
             let location = match over {
                 Some((_, location, _)) => location,
@@ -275,8 +275,7 @@ impl State {
             return None;
         }
         let (min, max) = self
-            .xdg
-            .get(&surface)
+            .xdg_surface(surface)
             .map_or(((0, 0), (0, 0)), |xdg| (xdg.toplevel.min_size, xdg.toplevel.max_size));
         let target = (
             fit_axis(size.width, bounds.width, min.0, max.0),
@@ -290,15 +289,15 @@ impl State {
     /// usable area of the output the parent's centre is on. None for a
     /// window with no parent mapped.
     fn place_over_parent(&self, surface: SurfaceId) -> Option<(u64, (i32, i32), u32)> {
-        let parent = self.xdg.get(&surface)?.toplevel.parent?;
+        let parent = self.xdg_surface(surface)?.toplevel.parent?;
         let parent = self.windows.iter().find(|window| window.surface == parent)?;
         let over = self.window_rect(parent);
         let (center_x, center_y) = (over.x + over.width / 2, over.y + over.height / 2);
         let output = self
-            .outputs
+            .outputs()
             .iter()
             .find(|output| output.rect().contains(center_x, center_y))
-            .or_else(|| self.outputs.first())?
+            .or_else(|| self.outputs().first())?
             .number;
         let bounds = self.placement_bounds(output);
         let size = self.window_geometry(surface);
@@ -358,7 +357,7 @@ impl State {
         if !self.window_is_shown(surface) {
             return;
         }
-        let takes = match self.xdg.get(&surface).and_then(|xdg| xdg.toplevel.parent) {
+        let takes = match self.xdg_surface(surface).and_then(|xdg| xdg.toplevel.parent) {
             // Thread windows open in their agent workspace and never steal the human keyboard (`agent_workspaces.rs`).
             None if self.window_thread(surface).is_some() => {
                 self.raise(surface);
@@ -393,7 +392,7 @@ impl State {
 
     /// An xdg surface unmapped or went away: drawn away where it was.
     pub(crate) fn unmap_xdg(&mut self, surface: SurfaceId) {
-        let was_mapped = self.xdg.get(&surface).is_some_and(|xdg| xdg.mapped);
+        let was_mapped = self.xdg_surface(surface).is_some_and(|xdg| xdg.mapped);
         if !was_mapped {
             return;
         }
@@ -401,7 +400,7 @@ impl State {
         let was_regular_window =
             self.windows.iter().any(|window| window.surface == surface) && !self.is_agent_window(surface);
         let outputs = self.outputs_showing(surface);
-        if let Some(xdg) = self.xdg.get_mut(&surface) {
+        if let Some(xdg) = self.find_xdg_mut(surface) {
             xdg.mapped = false;
         }
         let thread = self.window_thread(surface).map(str::to_string);
@@ -426,7 +425,7 @@ impl State {
     /// parent, or none, were theirs, as xdg-shell has it. Mapping it again
     /// does not bring them back, and no import holds their parent now.
     fn pass_children_up(&mut self, surface: SurfaceId) {
-        let Some(grandparent) = self.xdg.get(&surface).map(|xdg| xdg.toplevel.parent) else {
+        let Some(grandparent) = self.xdg_surface(surface).map(|xdg| xdg.toplevel.parent) else {
             return;
         };
         let children: Vec<SurfaceId> = self
@@ -436,7 +435,7 @@ impl State {
             .map(|(child, _)| *child)
             .collect();
         for child in children {
-            if let Some(xdg) = self.xdg.get_mut(&child) {
+            if let Some(xdg) = self.find_xdg_mut(child) {
                 xdg.toplevel.parent = grandparent;
             }
             self.foreign.parent_changed(child);
@@ -445,7 +444,7 @@ impl State {
 
     /// The desktop rectangle a mapped xdg surface covers.
     pub(crate) fn xdg_rect(&self, surface: SurfaceId) -> Option<Rect> {
-        if !self.xdg.get(&surface)?.mapped {
+        if !self.xdg_surface(surface)?.mapped {
             return None;
         }
         let corner = self.xdg_location(surface, 0)?;
@@ -468,7 +467,7 @@ impl State {
         let workspace = self
             .toplevel_of(surface)
             .and_then(|toplevel| self.workspace_of(toplevel));
-        self.outputs
+        self.outputs()
             .iter()
             .filter(|output| intersects(&output.rect(), &bounds))
             .filter(|output| workspace.is_none_or(|workspace| self.workspace_on_output(output.number) == workspace))
@@ -487,12 +486,12 @@ impl State {
     /// Tells a surface's client which outputs the surface is on now.
     pub(crate) fn update_outputs_of(&mut self, surface: SurfaceId) {
         let now = self.outputs_for_surface(surface);
-        let Some(entered) = self.surfaces.get(&surface).map(|surface| surface.entered.clone()) else {
+        let Some(entered) = self.surface(surface).map(|surface| surface.entered.clone()) else {
             return;
         };
         let client_id = self.surfaces[&surface].client;
         let object = self.surfaces[&surface].object;
-        if let Some(client) = self.clients.get_mut(&client_id) {
+        if let Some(client) = self.client_mut(client_id) {
             for output in &now {
                 if !entered.contains(output) {
                     for bound in client.outputs_bound(*output) {
@@ -518,8 +517,8 @@ impl State {
                 }
             }
         }
-        let moved = self.surfaces.get(&surface).is_some_and(|known| known.entered != now);
-        if let Some(surface) = self.surfaces.get_mut(&surface) {
+        let moved = self.surface(surface).is_some_and(|known| known.entered != now);
+        if let Some(surface) = self.find_surface_mut(surface) {
             surface.entered = now;
         }
         // Another output may have another scale.
@@ -533,8 +532,8 @@ impl State {
         self.windows
             .iter()
             .filter_map(|window| {
-                let client = self.surfaces.get(&window.surface)?.client;
-                Some(self.clients.get(&client)?.identity)
+                let client = self.surface(window.surface)?.client;
+                Some(self.client(client)?.identity)
             })
             .collect()
     }
@@ -563,7 +562,7 @@ impl State {
             if self.layer_of(at).is_some() {
                 return Some(at);
             }
-            match self.xdg.get(&at)?.role {
+            match self.xdg_surface(at)?.role {
                 XdgRole::Popup { parent, .. } => at = parent?,
                 _ => return None,
             }
@@ -601,7 +600,7 @@ impl State {
     }
 
     fn collect_tree(&self, id: SurfaceId, found: &mut Vec<SurfaceId>, depth: usize) {
-        let Some(surface) = self.surfaces.get(&id) else {
+        let Some(surface) = self.surface(id) else {
             return;
         };
         found.push(id);
@@ -617,7 +616,7 @@ impl State {
         let serial = self.next_serial();
         let activated = self.keyboard_focus_surface() == Some(surface);
         let size = if matches!(
-            self.xdg.get(&surface).map(|xdg| xdg.role),
+            self.xdg_surface(surface).map(|xdg| xdg.role),
             Some(XdgRole::Toplevel { .. })
         ) {
             self.configure_size(surface)
@@ -642,7 +641,7 @@ impl State {
             }
         };
         let bounds = if matches!(
-            self.xdg.get(&surface).map(|xdg| xdg.role),
+            self.xdg_surface(surface).map(|xdg| xdg.role),
             Some(XdgRole::Toplevel { .. })
         ) {
             self.configure_bounds(surface, pending_mode)
@@ -652,7 +651,7 @@ impl State {
         let xdg = self.xdg_mut(surface);
         xdg.sent.push(serial);
         let (client, object, role) = (xdg.client, xdg.object, xdg.role);
-        let Some(client) = self.clients.get_mut(&client) else {
+        let Some(client) = self.client_mut(client) else {
             return;
         };
         match role {
@@ -737,7 +736,7 @@ impl State {
         let mode = match window {
             Some(window) => window.mode,
             // Before placement, derive initial mode from pre-commit xdg_toplevel requests.
-            None => match self.xdg.get(&surface).map(|xdg| &xdg.toplevel) {
+            None => match self.xdg_surface(surface).map(|xdg| &xdg.toplevel) {
                 Some(requests) if requests.fullscreen => Mode::Fullscreen,
                 Some(requests) if requests.maximized => Mode::Maximized,
                 _ => Mode::Floating,

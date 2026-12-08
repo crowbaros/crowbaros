@@ -167,10 +167,7 @@ impl State {
                 {
                     self.send_agent_keyboard_enter_on(&thread, client_id, id.0, agent_surface);
                 } else if let Some(focus) = self.seat.keyboard_focus
-                    && self
-                        .surfaces
-                        .get(&focus)
-                        .is_some_and(|surface| surface.client == client_id)
+                    && self.surface(focus).is_some_and(|surface| surface.client == client_id)
                 {
                     let serial = self.next_serial();
                     self.agent_input.record_human_serial(serial);
@@ -233,7 +230,7 @@ impl State {
                         message: format!("wl_surface#{} already has a role", surface.0),
                     });
                 }
-                if let Some(state) = self.surfaces.get_mut(&id) {
+                if let Some(state) = self.find_surface_mut(id) {
                     state.role = Role::Cursor;
                 }
                 crate::model::cursor::Cursor::Surface {
@@ -251,7 +248,7 @@ impl State {
     pub(crate) fn cursor_client(&self) -> Option<ClientId> {
         self.drag_client().or_else(|| {
             let (focus, _) = self.seat.pointer_focus?;
-            self.surfaces.get(&focus).map(|surface| surface.client)
+            self.surface(focus).map(|surface| surface.client)
         })
     }
 
@@ -274,7 +271,7 @@ impl State {
     }
 
     pub(crate) fn send_keyboard_enter(&mut self, client_id: ClientId, keyboard: u32, surface: SurfaceId, serial: u32) {
-        let Some(object) = self.surfaces.get(&surface).map(|surface| surface.object) else {
+        let Some(object) = self.surface(surface).map(|surface| surface.object) else {
             return;
         };
         let (keys, modifiers) = (self.seat.keys_array(), self.seat.modifiers());

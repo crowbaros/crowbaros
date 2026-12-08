@@ -28,7 +28,7 @@ impl State {
     pub(crate) fn summon(&mut self) {
         let Some(output) = self
             .output_for_new_window()
-            .and_then(|number| self.outputs.iter().find(|output| output.number == number))
+            .and_then(|number| self.outputs().iter().find(|output| output.number == number))
         else {
             return;
         };
@@ -49,7 +49,7 @@ impl State {
     pub(crate) fn output_for_agent_surface(&self) -> Option<u64> {
         self.agent
             .summoned_on
-            .filter(|number| self.outputs.iter().any(|output| output.number == *number))
+            .filter(|number| self.outputs().iter().any(|output| output.number == *number))
             .or_else(|| self.output_for_new_window())
     }
 
@@ -59,7 +59,7 @@ impl State {
     pub(crate) fn output_for_mark_overlay(&self) -> Option<u64> {
         let active = self.window_for_desktop_context();
         let active_fullscreen = active.and_then(|root| {
-            self.windows
+            self.window_stack()
                 .iter()
                 .find(|w| {
                     w.surface == root
@@ -69,14 +69,14 @@ impl State {
                 .and_then(|w| self.output_of_window(w.surface))
         });
         let any_fullscreen = self
-            .windows
+            .window_stack()
             .iter()
             .find(|w| self.window_is_shown(w.surface) && w.mode == crate::model::modes::Mode::Fullscreen)
             .and_then(|w| self.output_of_window(w.surface));
         active_fullscreen
             .or(any_fullscreen)
-            .filter(|number| self.outputs.iter().any(|output| output.number == *number))
-            .or_else(|| self.outputs.first().map(|output| output.number))
+            .filter(|number| self.outputs().iter().any(|output| output.number == *number))
+            .or_else(|| self.outputs().first().map(|output| output.number))
     }
 
     /// The shell's `focus_agent`: the Agent's surface takes the keyboard, as
@@ -140,7 +140,7 @@ impl State {
         if let Some(layer) = self.layer_of(surface)
             && layer.namespace == MARK_NAMESPACE
         {
-            let output = self.outputs.iter().find(|output| output.number == layer.output);
+            let output = self.outputs().iter().find(|output| output.number == layer.output);
             let rect = layer.rect;
             log::info!(
                 "agent mark overlay shown output={} at={},{} size={}x{}",
@@ -156,7 +156,7 @@ impl State {
             return;
         }
         if let Some(layer) = self.layer_of(surface) {
-            let output = self.outputs.iter().find(|output| output.number == layer.output);
+            let output = self.outputs().iter().find(|output| output.number == layer.output);
             let rect = layer.rect;
             log::info!(
                 "agent surface shown output={} at={},{} size={}x{}",
@@ -201,7 +201,7 @@ impl State {
             self.seat.keyboard_focus
         };
         focus.map(|focus| self.root_of(focus)).filter(|root| {
-            self.windows
+            self.window_stack()
                 .iter()
                 .any(|window| window.surface == *root && self.window_is_shown(window.surface))
         })

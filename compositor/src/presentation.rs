@@ -62,7 +62,7 @@ impl Shown {
 impl State {
     /// A client bound `wp_presentation`: it learns the clock.
     pub(crate) fn presentation_bound(&mut self, client_id: ClientId, object: u32) {
-        if let Some(client) = self.clients.get_mut(&client_id) {
+        if let Some(client) = self.client_mut(client_id) {
             client.send(
                 object,
                 wp_presentation::Event::ClockId {
@@ -89,7 +89,7 @@ impl State {
             1,
             ObjectKind::PresentationFeedback,
         )?;
-        if let Some(surface) = self.surfaces.get_mut(&surface_id) {
+        if let Some(surface) = self.find_surface_mut(surface_id) {
             surface.pending.presentation.push(callback.0);
         }
         Ok(())
@@ -97,7 +97,7 @@ impl State {
 
     /// Tells a client its feedback is discarded, and lets go of it.
     pub(crate) fn discard_feedback(&mut self, client_id: ClientId, feedbacks: Vec<u32>) {
-        if let Some(client) = self.clients.get_mut(&client_id) {
+        if let Some(client) = self.client_mut(client_id) {
             for feedback in feedbacks {
                 client.send(feedback, wp_presentation_feedback::Event::Discarded);
                 client.destroy(feedback);
@@ -110,7 +110,7 @@ impl State {
     pub(crate) fn wait_for_presentation(&mut self, output: u64, surfaces: &[SurfaceId]) {
         let mut waiting = Vec::new();
         for surface in surfaces {
-            if let Some(state) = self.surfaces.get_mut(surface) {
+            if let Some(state) = self.find_surface_mut(*surface) {
                 for feedback in std::mem::take(&mut state.current.presentation) {
                     waiting.push((state.client, feedback));
                 }
@@ -130,7 +130,7 @@ impl State {
         // The time between frames, in nanoseconds.
         let refresh = u32::try_from(1_000_000_000_000u64 / u64::from(output.refresh.max(1) as u32)).unwrap_or(0);
         for (client_id, feedback) in presenting {
-            let Some(client) = self.clients.get_mut(&client_id) else {
+            let Some(client) = self.client_mut(client_id) else {
                 continue;
             };
             for bound in client.outputs_bound(number) {
@@ -162,7 +162,7 @@ impl State {
     pub(crate) fn present_offscreen(&mut self, surfaces: &[SurfaceId], shown: Shown, refresh_mhz: i32) {
         let mut waiting = Vec::new();
         for surface in surfaces {
-            if let Some(state) = self.surfaces.get_mut(surface) {
+            if let Some(state) = self.find_surface_mut(*surface) {
                 for feedback in std::mem::take(&mut state.current.presentation) {
                     waiting.push((state.client, feedback));
                 }
@@ -173,7 +173,7 @@ impl State {
         }
         let refresh = u32::try_from(1_000_000_000_000u64 / u64::from(refresh_mhz.max(1) as u32)).unwrap_or(0);
         for (client_id, feedback) in waiting {
-            let Some(client) = self.clients.get_mut(&client_id) else {
+            let Some(client) = self.client_mut(client_id) else {
                 continue;
             };
             // Off-screen workspaces have no physical display, so omit sync_output and keep flags = 0.

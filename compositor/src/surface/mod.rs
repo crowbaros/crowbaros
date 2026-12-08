@@ -101,7 +101,7 @@ impl State {
     }
 
     pub(crate) fn draw_tree(&self, id: SurfaceId, at: (i32, i32), image: &mut Image, depth: usize) {
-        let Some(surface) = self.surfaces.get(&id) else {
+        let Some(surface) = self.surface(id) else {
             return;
         };
         if surface.current.content.is_none() {
@@ -113,7 +113,7 @@ impl State {
                     image.draw(&shown, at);
                 }
             } else if depth < MAX_SUBSURFACE_DEPTH
-                && let Some(child) = self.surfaces.get(member)
+                && let Some(child) = self.surface(*member)
             {
                 self.draw_tree(
                     *member,

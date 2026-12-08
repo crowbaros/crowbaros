@@ -179,7 +179,7 @@ impl State {
                     }
                     None => None,
                 };
-                if !self.clients.contains_key(&client_id) {
+                if !self.client(client_id).is_some() {
                     if let Some(new) = new {
                         self.cancel_source(new);
                     }
@@ -282,7 +282,7 @@ impl State {
                     code: fulcrum_wire::protocol::wayland::wl_display::error::NO_MEMORY,
                     message: format!("no paste: {over}"),
                 })?;
-                if let Some(client) = self.clients.get_mut(&client_id) {
+                if let Some(client) = self.client_mut(client_id) {
                     client.send(source_object, wl_data_source::Event::Send { mime_type, fd });
                 }
             }

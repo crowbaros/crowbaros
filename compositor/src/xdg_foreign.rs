@@ -169,7 +169,7 @@ impl State {
             crate::log::debug!("xdg-foreign: surface {child} would be its own ancestor; parent not set");
             return Ok(());
         }
-        let Some(xdg) = self.xdg.get_mut(&child) else {
+        let Some(xdg) = self.find_xdg_mut(child) else {
             return Ok(());
         };
         let had = xdg.toplevel.parent.replace(parent);
@@ -206,7 +206,7 @@ impl State {
             import.export = None;
             let (client, object) = (import.client, import.object);
             self.take_back_parents(id);
-            if let Some(client) = self.clients.get_mut(&client) {
+            if let Some(client) = self.client_mut(client) {
                 client.send(object, zxdg_imported_v2::Event::Destroyed);
             }
         }
@@ -252,7 +252,7 @@ impl State {
             !holders.is_empty()
         });
         for child in released {
-            if let Some(xdg) = self.xdg.get_mut(&child) {
+            if let Some(xdg) = self.find_xdg_mut(child) {
                 xdg.toplevel.parent = None;
             }
         }

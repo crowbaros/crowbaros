@@ -15,7 +15,7 @@ impl State {
         match target {
             AgentOpReplyTarget::Virtual { queue } => self.virtual_op_finished(queue, result.is_ok()),
             AgentOpReplyTarget::Wayland { client_id, object_id } => {
-                let Some(client) = self.clients.get_mut(&client_id) else {
+                let Some(client) = self.client_mut(client_id) else {
                     return;
                 };
                 if !client.objects.contains_key(&object_id) {
@@ -69,11 +69,10 @@ impl State {
         id: fulcrum_wire::NewId,
     ) -> Result<AgentOpReplyTarget, ProtocolError> {
         let version = self
-            .clients
-            .get(&client_id)
+            .client(client_id)
             .and_then(|c| c.objects.get(&ops_object))
             .map_or(1, |o| o.version);
-        if let Some(client) = self.clients.get_mut(&client_id) {
+        if let Some(client) = self.client_mut(client_id) {
             client.create(
                 id,
                 Cow::Borrowed(crowbar_agent_op_v1::NAME),

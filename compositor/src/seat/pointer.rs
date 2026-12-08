@@ -60,7 +60,7 @@ impl State {
     /// until they are physically released.
     pub(crate) fn leave_pointer_focus(&mut self) {
         if let Some((surface, _)) = self.seat.pointer_focus.take()
-            && let Some(client_id) = self.surfaces.get(&surface).map(|s| s.client)
+            && let Some(client_id) = self.surface(surface).map(|s| s.client)
             && matches!(
                 self.agent_input.client_pointer_focus.get(&client_id),
                 Some((entered, crate::model::agent_input::FocusHolder::Human)) if *entered == surface
@@ -76,7 +76,7 @@ impl State {
     /// so a human click or scroll without prior motion never lands at the
     /// Agent's pointer position.
     pub(crate) fn ensure_human_pointer_wire_focus(&mut self, surface: SurfaceId, local: (f64, f64)) {
-        let Some(client_id) = self.surfaces.get(&surface).map(|s| s.client) else {
+        let Some(client_id) = self.surface(surface).map(|s| s.client) else {
             return;
         };
         if matches!(
@@ -169,7 +169,7 @@ impl State {
     }
 
     pub(crate) fn clamp_to_outputs(&self, x: f64, y: f64) -> (f64, f64) {
-        let Some(bounds) = self.outputs.iter().map(Output::rect).reduce(|a, b| a.union(&b)) else {
+        let Some(bounds) = self.outputs().iter().map(Output::rect).reduce(|a, b| a.union(&b)) else {
             return (x, y);
         };
         (
@@ -189,7 +189,7 @@ impl State {
             self.drag_motion(time);
             return;
         }
-        let (x, y) = self.pointer;
+        let (x, y) = self.pointer_at();
         let under = if self.seat.buttons.is_empty() {
             self.surface_under(x, y)
         } else {
@@ -201,7 +201,7 @@ impl State {
             // A client's image is its own: the next client sets its own.
             self.reset_cursor();
             if let Some((old_surface, _)) = old
-                && let Some(client_id) = self.surfaces.get(&old_surface).map(|s| s.client)
+                && let Some(client_id) = self.surface(old_surface).map(|s| s.client)
                 && matches!(
                     self.agent_input.client_pointer_focus.get(&client_id),
                     Some((entered, crate::model::agent_input::FocusHolder::Human)) if *entered == old_surface
@@ -211,7 +211,7 @@ impl State {
             }
             self.seat.pointer_focus = under;
             if let Some((surface, origin)) = under {
-                if let Some(client_id) = self.surfaces.get(&surface).map(|s| s.client) {
+                if let Some(client_id) = self.surface(surface).map(|s| s.client) {
                     self.leave_client_pointer(client_id);
                     self.agent_input
                         .client_pointer_focus
@@ -228,7 +228,7 @@ impl State {
         } else if let Some((surface, origin)) = under {
             self.seat.pointer_focus = under;
             let (sx, sy) = (Fixed::from_f64(x - origin.0), Fixed::from_f64(y - origin.1));
-            if let Some(client_id) = self.surfaces.get(&surface).map(|s| s.client)
+            if let Some(client_id) = self.surface(surface).map(|s| s.client)
                 && self.agent_input.client_pointer_focus.get(&client_id)
                     != Some(&(surface, crate::model::agent_input::FocusHolder::Human))
             {
@@ -258,7 +258,7 @@ impl State {
         surface: SurfaceId,
         event: impl Fn(u32, ObjectId) -> wl_pointer::Event,
     ) -> Option<u32> {
-        let (client_id, object) = self.surfaces.get(&surface).map(|s| (s.client, s.object))?;
+        let (client_id, object) = self.surface(surface).map(|s| (s.client, s.object))?;
         let pointers = self.objects_of(client_id, false);
         if pointers.is_empty() {
             return None;
@@ -279,10 +279,10 @@ impl State {
 
     /// Puts a window on top of the others, and its dialogs above it.
     pub(crate) fn raise(&mut self, surface: SurfaceId) {
-        let Some(index) = self.windows.iter().position(|window| window.surface == surface) else {
+        let Some(index) = self.window_stack().iter().position(|window| window.surface == surface) else {
             return;
         };
-        if index + 1 < self.windows.len() {
+        if index + 1 < self.window_stack().len() {
             let window = self.windows.remove(index);
             self.windows.push(window);
             for output in self.outputs_showing(surface) {

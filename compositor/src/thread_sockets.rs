@@ -50,11 +50,10 @@ impl State {
         match request {
             crowbar_agent_manager_v1::Request::CreateThreadSocket { id, thread_id } => {
                 let version = self
-                    .clients
-                    .get(&client_id)
+                    .client(client_id)
                     .and_then(|c| c.objects.get(&object))
                     .map_or(1, |o| o.version);
-                if let Some(client) = self.clients.get_mut(&client_id) {
+                if let Some(client) = self.client_mut(client_id) {
                     client.create(
                         id,
                         Cow::Borrowed(crowbar_thread_socket_v1::NAME),
@@ -65,7 +64,7 @@ impl State {
                 }
                 match self.create_thread_socket_inner(client_id, id.0, &thread_id) {
                     Ok((sock_id, path)) => {
-                        if let Some(client) = self.clients.get_mut(&client_id) {
+                        if let Some(client) = self.client_mut(client_id) {
                             if let Some(obj) = client.objects.get_mut(&id.0) {
                                 obj.kind = ObjectKind::ThreadSocket(Some(sock_id));
                             }
@@ -79,7 +78,7 @@ impl State {
                     }
                     Err(reason) => {
                         log::warning!("refused thread socket for {thread_id:?}: {reason}");
-                        if let Some(client) = self.clients.get_mut(&client_id) {
+                        if let Some(client) = self.client_mut(client_id) {
                             client.send(id.0, crowbar_thread_socket_v1::Event::Failed { reason });
                         }
                     }

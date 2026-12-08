@@ -141,9 +141,7 @@ impl State {
     }
 
     fn is_unprivileged(&self, client_id: ClientId) -> bool {
-        self.clients
-            .get(&client_id)
-            .is_some_and(|client| !client.identity.is_shell())
+        self.client(client_id).is_some_and(|client| !client.identity.is_shell())
     }
 
     /// Whether the compositor may make one more descriptor for a client, or
@@ -207,7 +205,7 @@ impl State {
     /// Whether a client's surfaces may hold `bytes` more of pixels, where a
     /// commit replaces `replaced` bytes.
     pub(crate) fn may_hold_pixels(&self, client_id: ClientId, replaced: usize, bytes: usize) -> Result<(), OverBudget> {
-        let held = self.clients.get(&client_id).map_or(0, |client| client.pixel_bytes);
+        let held = self.client(client_id).map_or(0, |client| client.pixel_bytes);
         if held.saturating_sub(replaced).saturating_add(bytes) > self.pixel_budget {
             return Err(OverBudget::PixelBytes);
         }

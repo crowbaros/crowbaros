@@ -51,7 +51,7 @@ impl State {
             1,
             ObjectKind::Viewport(surface_id),
         )?;
-        if let Some(surface) = self.surfaces.get_mut(&surface_id) {
+        if let Some(surface) = self.find_surface_mut(surface_id) {
             surface.viewport = Some(id.0);
         }
         Ok(())
@@ -64,7 +64,7 @@ impl State {
         request: wp_viewport::Request,
     ) -> Result<(), ProtocolError> {
         let fail = |code, message: String| ProtocolError { object, code, message };
-        let Some(surface) = self.surfaces.get_mut(&surface_id) else {
+        let Some(surface) = self.find_surface_mut(surface_id) else {
             if matches!(request, wp_viewport::Request::Destroy) {
                 return Ok(());
             }

@@ -33,7 +33,7 @@ pub(crate) enum PointerImage {
 impl State {
     /// The pointer on one output, as a cursor plane would show it.
     pub(crate) fn pointer_image(&self, output: u64) -> PointerImage {
-        let Some(output) = self.outputs.iter().find(|o| o.number == output) else {
+        let Some(output) = self.outputs().iter().find(|o| o.number == output) else {
             return PointerImage::None;
         };
         if self.drag_icon().is_some() {
@@ -49,7 +49,7 @@ impl State {
             return PointerImage::Composited;
         }
         let cursor = self.cursor_theme.image_or_square(shape);
-        let (x, y) = self.pointer;
+        let (x, y) = self.pointer_at();
         let at = (
             x as i32 - output.position.0 - cursor.hotspot.0,
             y as i32 - output.position.1 - cursor.hotspot.1,
