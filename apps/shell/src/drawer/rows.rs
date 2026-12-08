@@ -5,7 +5,7 @@
 //! reader are told what the row shows.
 
 use crate::agent::types::ThreadSummary;
-use crowbar_protocol::lever::{HarnessInstanceStatus, HarnessKind, InstanceState};
+use crowbar_protocol::lever::{HarnessInstanceStatus, HarnessKind, InstanceState, ThreadState};
 
 /// What the right of a row's first line says.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -231,7 +231,7 @@ pub(crate) fn thread_row(
         Stand::Waiting
     } else if thread.working {
         Stand::Working
-    } else if thread.state == "failed" {
+    } else if thread.state == ThreadState::Failed {
         Stand::Failed
     } else if unread {
         Stand::Done

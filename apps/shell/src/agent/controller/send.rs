@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: MIT
 use super::super::state::{ModePick, SettingPick};
-use super::super::types::AgentCommand;
+use super::super::types::{AgentCommand, QueuedState};
 use super::*;
 use crate::agent::slash::{self, Menu, Resolve, Run, Take};
 
@@ -332,7 +332,7 @@ impl AgentController {
         let has_queued_or_steering = self.state.turns.iter().any(|t| {
             t.queued
                 .iter()
-                .any(|q| matches!(q.state.as_str(), "queued" | "steering"))
+                .any(|q| matches!(q.state, QueuedState::Queued | QueuedState::Steering))
         });
         if let Some(tid) = thread.as_deref()
             && self.state.working()

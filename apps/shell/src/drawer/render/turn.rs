@@ -931,7 +931,7 @@ impl AgentSurface {
             turn_col = turn_col.child(failure_card_with(err.clone(), action, p));
         }
         for queued in &turn.queued {
-            let waits = queued.state == "queued";
+            let waits = queued.state == crowbar_protocol::lever::QueuedState::Queued;
             let mut note = div()
                 .flex()
                 .items_center()

@@ -1183,7 +1183,7 @@ fn every_thread_state_keeps_its_word_and_an_unknown_one_is_carried_through() {
         frame_is_written_as_it_was_read::<ThreadSummary>(&frame);
         let thread: ThreadSummary = serde_json::from_str(&frame).unwrap();
         assert_eq!(thread.state, ThreadState::from(state));
-        assert!(thread.state == state, "a thread's state still compares with its word");
+        assert_eq!(thread.state.as_str(), state);
     }
     let stateless: ThreadSummary = serde_json::from_value(json!({ "thread": "t-1" })).unwrap();
     assert_eq!(stateless.state, ThreadState::Idle);
@@ -1266,10 +1266,7 @@ fn every_queued_state_keeps_its_word_and_an_unknown_one_is_carried_through() {
         ));
         let queued: QueuedWire = serde_json::from_str(&frame).unwrap();
         assert_eq!(queued.state, QueuedState::from(state));
-        assert!(
-            queued.state == state,
-            "a queued message's state still compares with its word"
-        );
+        assert_eq!(queued.state.as_str(), state);
     }
     assert!(serde_json::from_value::<QueuedWire>(json!({ "queued": "q-1", "text": "and then" })).is_err());
 }

@@ -186,12 +186,6 @@ wire_word! {
     }
 }
 
-impl PartialEq<&str> for QueuedState {
-    fn eq(&self, word: &&str) -> bool {
-        self.as_str() == *word
-    }
-}
-
 wire_word! {
     /// Where a subagent is: the `state` of a subagent in a turn and of a
     /// `subagent` event.
@@ -223,11 +217,5 @@ wire_word! {
 impl From<&TurnState> for ThreadState {
     fn from(state: &TurnState) -> Self {
         Self::from(state.as_str())
-    }
-}
-
-impl PartialEq<&str> for ThreadState {
-    fn eq(&self, word: &&str) -> bool {
-        self.as_str() == *word
     }
 }
