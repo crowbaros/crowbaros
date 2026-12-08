@@ -14,3 +14,10 @@ pub(crate) struct Agent {
     /// give it back to. Forgotten once the keyboard goes anywhere else.
     pub(crate) keyboard_before: Option<SurfaceId>,
 }
+
+/// The namespace of the shell's layer surface that is the Agent's surface.
+pub const AGENT_NAMESPACE: &str = "crowbaros-agent";
+
+/// The app ID of the shell's window that is the Agent's surface, popped out
+/// of the drawer. An app's window with this app ID is an app's window.
+pub const AGENT_APP_ID: &str = "com.crowbaros.Agent";

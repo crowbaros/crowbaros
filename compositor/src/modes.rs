@@ -15,17 +15,6 @@ use crate::{
 };
 
 impl State {
-    /// The output a window is on: the one that holds its corner, or the
-    /// first.
-    pub(crate) fn output_of_window(&self, surface: SurfaceId) -> Option<u64> {
-        let window = self.windows.iter().find(|window| window.surface == surface)?;
-        self.outputs
-            .iter()
-            .find(|output| output.rect().contains(window.location.0, window.location.1))
-            .or_else(|| self.outputs.first())
-            .map(|output| output.number)
-    }
-
     /// Where a mode puts a window's geometry on an output, or `None` for
     /// floating.
     pub(crate) fn mode_rect(&self, output: u64, mode: Mode) -> Option<Rect> {
@@ -76,13 +65,6 @@ pub(crate) fn mode_rect_in(area: Rect, full: Rect, mode: Mode) -> Option<Rect> {
 }
 
 impl State {
-    pub(crate) fn mode_of(&self, surface: SurfaceId) -> Mode {
-        self.windows
-            .iter()
-            .find(|window| window.surface == surface)
-            .map_or(Mode::Floating, |window| window.mode)
-    }
-
     /// Puts a mapped window into a mode, and tells it.
     pub(crate) fn set_mode(&mut self, surface: SurfaceId, mode: Mode) {
         if self.toplevel_area(surface).is_none() {

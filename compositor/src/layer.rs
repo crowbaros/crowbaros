@@ -127,19 +127,6 @@ impl State {
         self.layers.iter_mut().find(|layer| layer.surface == surface)
     }
 
-    pub(crate) fn layer_of(&self, surface: SurfaceId) -> Option<&LayerSurface> {
-        self.layers.iter().find(|layer| layer.surface == surface)
-    }
-
-    /// Layers that still have a client and an output to receive input on.
-    pub(crate) fn mapped_layers(&self) -> impl Iterator<Item = &LayerSurface> {
-        self.layers.iter().filter(|layer| {
-            layer.mapped
-                && self.clients.contains_key(&layer.client)
-                && self.outputs.iter().any(|output| output.number == layer.output)
-        })
-    }
-
     /// The topmost exclusive layer above the windows. Later layers of the
     /// same kind are drawn above earlier ones and also take precedence here.
     pub(crate) fn exclusive_layer_keyboard_focus(&self) -> Option<SurfaceId> {
@@ -449,18 +436,6 @@ impl State {
         self.drag_surface_unmapped(surface);
         self.drop_focus_from(surface);
         self.shares_agent_surface_check();
-    }
-
-    /// The part of an output that the shell's layers have not reserved, on
-    /// the desktop.
-    pub fn usable_area(&self, output: u64) -> Rect {
-        if let Some(area) = self.usable.get(&output) {
-            return *area;
-        }
-        self.outputs
-            .iter()
-            .find(|candidate| candidate.number == output)
-            .map_or(Rect::default(), crate::model::output::Output::rect)
     }
 
     /// Each layer surface's namespace and place, in the order they were made.

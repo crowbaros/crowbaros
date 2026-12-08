@@ -26,7 +26,7 @@ use crate::{
     geometry::Rect,
     identity::Identity,
     image::Image,
-    model::{ids::SurfaceId, surface::Role, windows::Window, xdg::XdgRole},
+    model::{ids::SurfaceId, windows::Window, xdg::XdgRole},
 };
 
 /// How far inside the usable area of an output a new window is put.
@@ -39,31 +39,6 @@ pub const NEW_WINDOW_OFFSET: (i32, i32) = (48, 48);
 pub const LEVER_SETTINGS_APP_ID: &str = "com.crowbaros.LeverSettings";
 
 impl State {
-    /// The window geometry of an xdg surface, in its own coordinates: what
-    /// the client set, or else the size of what it draws.
-    pub(crate) fn window_geometry(&self, surface: SurfaceId) -> Rect {
-        if let Some(geometry) = self.xdg.get(&surface).and_then(|xdg| xdg.geometry) {
-            return geometry;
-        }
-        let (width, height) = self
-            .surfaces
-            .get(&surface)
-            .map_or((0, 0), |surface| surface.current.size());
-        Rect::new(0, 0, width, height)
-    }
-
-    /// Where a window's root surface is drawn on the desktop.
-    pub(crate) fn window_origin(&self, window: &Window) -> (i32, i32) {
-        let geometry = self.window_geometry(window.surface);
-        (window.location.0 - geometry.x, window.location.1 - geometry.y)
-    }
-
-    /// The rectangle a window covers on the desktop.
-    pub(crate) fn window_rect(&self, window: &Window) -> Rect {
-        let geometry = self.window_geometry(window.surface);
-        Rect::new(window.location.0, window.location.1, geometry.width, geometry.height)
-    }
-
     /// Where the surface with the given xdg role draws its window geometry's
     /// corner on the desktop: a window's location, or a popup's place next
     /// to its parent.
@@ -87,19 +62,6 @@ impl State {
             }
             XdgRole::None => None,
         }
-    }
-
-    /// The toplevel a popup belongs to, through its parents.
-    pub(crate) fn toplevel_of(&self, surface: SurfaceId) -> Option<SurfaceId> {
-        let mut at = surface;
-        for _ in 0..=crate::surface::MAX_SUBSURFACE_DEPTH {
-            match self.xdg.get(&at)?.role {
-                XdgRole::Toplevel { .. } => return Some(at),
-                XdgRole::Popup { parent, .. } => at = parent?,
-                XdgRole::None => return None,
-            }
-        }
-        None
     }
 
     /// The output a new window opens on: the one the pointer is on, or the
@@ -679,25 +641,6 @@ impl State {
                 self.collect_tree(*child, found, depth + 1);
             }
         }
-    }
-
-    /// The surface at the top of a surface's subsurface tree.
-    pub(crate) fn root_of(&self, surface: SurfaceId) -> SurfaceId {
-        let mut at = surface;
-        for _ in 0..=crate::surface::MAX_SUBSURFACE_DEPTH {
-            match self.surfaces.get(&at).and_then(|surface| surface.parent) {
-                Some(parent)
-                    if self
-                        .surfaces
-                        .get(&at)
-                        .is_some_and(|surface| surface.role == Role::Subsurface) =>
-                {
-                    at = parent;
-                }
-                _ => break,
-            }
-        }
-        at
     }
 }
 

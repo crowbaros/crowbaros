@@ -40,13 +40,6 @@ fn validate_thread_id(thread_id: &str) -> Result<(), &'static str> {
 }
 
 impl State {
-    /// Whether a live Lever Wayland manager connection exists.
-    pub(crate) fn has_lever_wayland_client(&self) -> bool {
-        self.clients
-            .values()
-            .any(|client| !client.doomed && client.identity == Identity::Lever)
-    }
-
     /// Handles requests on `crowbar_agent_manager_v1`.
     pub(crate) fn agent_manager_request(
         &mut self,

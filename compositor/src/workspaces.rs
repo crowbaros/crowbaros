@@ -169,14 +169,6 @@ impl State {
         self.workspace_is_showing(workspace) && !self.outputs_showing(surface).is_empty()
     }
 
-    /// The workspace each window is on, as the shell is told it.
-    pub(crate) fn workspace_of(&self, surface: SurfaceId) -> Option<u32> {
-        self.windows
-            .iter()
-            .find(|window| window.surface == surface)
-            .map(|window| window.workspace)
-    }
-
     /// Where a mapped xdg surface draws its window geometry's corner in
     /// workspace coordinates, regardless of whether its workspace is currently
     /// showing on a display.

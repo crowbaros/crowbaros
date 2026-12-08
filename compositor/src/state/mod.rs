@@ -21,6 +21,8 @@ use crate::{
     },
 };
 
+mod questions;
+
 /// What became of one request to draw an output.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Drawn {

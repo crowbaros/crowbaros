@@ -57,20 +57,6 @@ pub(crate) fn wire_workspace(workspace: u32) -> u32 {
 }
 
 impl State {
-    /// The thread whose program opened a window, if a thread's did.
-    pub(crate) fn window_thread(&self, surface: SurfaceId) -> Option<&str> {
-        self.windows
-            .iter()
-            .find(|window| window.surface == surface)
-            .and_then(|window| window.thread.as_deref())
-    }
-
-    /// Whether `thread` opened the window `surface`, which it then sees and
-    /// uses with no share.
-    pub(crate) fn thread_owns_window(&self, thread: &str, surface: SurfaceId) -> bool {
-        self.window_thread(surface) == Some(thread)
-    }
-
     /// The thread a surface's client belongs to, if it connected on a
     /// thread's Wayland socket.
     pub(crate) fn thread_of_surface_client(&self, surface: SurfaceId) -> Option<String> {
@@ -126,29 +112,6 @@ impl State {
                 workspace.size.1,
             )
         })
-    }
-
-    /// The workspace an output shows: the Agent's workspace the person is
-    /// looking at there, or else the person's.
-    pub(crate) fn workspace_on_output(&self, output: u64) -> u32 {
-        match self.agent_workspaces.visit {
-            Some(visit) if visit.output == output => visit.workspace,
-            _ => self.workspace,
-        }
-    }
-
-    /// Whether a workspace shows on some display: the Agent's workspace the
-    /// person is looking at, or the person's where a display still shows it.
-    /// With no display, the person's workspace counts as showing, as before
-    /// there were Agent's workspaces.
-    pub(crate) fn workspace_is_showing(&self, workspace: u32) -> bool {
-        match self.agent_workspaces.visit {
-            Some(visit) if visit.workspace == workspace => true,
-            Some(visit) if workspace == self.workspace => {
-                self.outputs.is_empty() || self.outputs.iter().any(|output| output.number != visit.output)
-            }
-            _ => workspace == self.workspace,
-        }
     }
 
     /// The Agent's workspace of `thread`, made if it has none.

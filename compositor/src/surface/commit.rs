@@ -127,22 +127,6 @@ impl State {
         }
     }
 
-    pub(crate) fn surface_of(&self, client_id: ClientId, object: ObjectId) -> Option<SurfaceId> {
-        match self.clients.get(&client_id)?.objects.get(&object.0)?.kind {
-            ObjectKind::Surface(surface) => Some(surface),
-            _ => None,
-        }
-    }
-
-    #[expect(
-        clippy::expect_used,
-        reason = "protocol dispatch validates wl_surface arguments before calling request handlers"
-    )]
-    pub(crate) fn checked_surface(&self, client_id: ClientId, object: ObjectId) -> SurfaceId {
-        self.surface_of(client_id, object)
-            .expect("dispatch checked the argument's interface")
-    }
-
     /// Assigns the drag icon role and starts this drag at the pointer hotspot.
     pub(crate) fn assign_drag_icon(&mut self, id: SurfaceId) -> bool {
         let surface = self.surface_mut(id);
@@ -240,13 +224,6 @@ impl State {
             }
         }
         Ok(())
-    }
-
-    #[expect(clippy::expect_used, reason = "surface entry lives as long as its wl_surface object")]
-    pub(crate) fn surface_mut(&mut self, id: SurfaceId) -> &mut Surface {
-        self.surfaces
-            .get_mut(&id)
-            .expect("a surface lives as long as its object")
     }
 
     /// Whether a surface's commits are held for its parent: it is a

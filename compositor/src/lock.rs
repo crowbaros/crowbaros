@@ -30,10 +30,8 @@
 
 use std::time::Duration;
 
-use crate::{State, identity::Identity, log, model::ids::SurfaceId};
-
-/// The namespace of the shell's layer surface that is its lock screen.
-pub const LOCK_NAMESPACE: &str = "crowbaros-lock";
+pub use crate::model::lock::LOCK_NAMESPACE;
+use crate::{State, log, model::ids::SurfaceId};
 
 /// What a locked display shows where no lock screen is: Nightwatch Void ground
 /// (`#030B13`), matching the lock screen's wallpaper edge.
@@ -45,11 +43,6 @@ pub const LOCKED_BACKGROUND: u32 = 0xff03_0b13;
 pub const LOCK_SHOWN_WITHIN: Duration = Duration::from_secs(1);
 
 impl State {
-    /// Whether the session is locked.
-    pub fn locked(&self) -> bool {
-        self.lock.locked()
-    }
-
     /// Locks the session: `by` says what asked, for the log.
     pub fn lock(&mut self, by: &str) {
         if self.lock.locked() {
@@ -108,21 +101,6 @@ impl State {
     /// The outputs that do not yet show the session locked, by name.
     pub(crate) fn lock_not_shown_on(&self) -> Vec<String> {
         self.lock.not_shown_on(&self.outputs)
-    }
-
-    /// Whether a surface belongs to the lock screen: the shell's layer
-    /// surface of the lock namespace, or one of its subsurfaces.
-    pub(crate) fn is_lock_screen(&self, surface: SurfaceId) -> bool {
-        let root = self.root_of(surface);
-        let from_shell = self
-            .surfaces
-            .get(&root)
-            .and_then(|surface| self.clients.get(&surface.client))
-            .is_some_and(|client| matches!(client.identity, Identity::Shell));
-        from_shell
-            && self
-                .layer_of(root)
-                .is_some_and(|layer| layer.namespace == LOCK_NAMESPACE)
     }
 
     /// Keep the focused lock screen, or use the first mapped one.

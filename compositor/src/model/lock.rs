@@ -114,3 +114,6 @@ impl Lock {
         self.idle_after.map(|after| self.last_input.elapsed() >= after)
     }
 }
+
+/// The namespace of the shell's layer surface that is its lock screen.
+pub const LOCK_NAMESPACE: &str = "crowbaros-lock";

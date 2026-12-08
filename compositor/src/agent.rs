@@ -9,14 +9,8 @@
 //! tells the shell of each one. The shell then shows the surface, puts it
 //! away, or moves the keyboard, by asking (see `control.rs`).
 
-use crate::{State, identity::Identity, json::quote, log, model::ids::SurfaceId};
-
-/// The namespace of the shell's layer surface that is the Agent's surface.
-pub const AGENT_NAMESPACE: &str = "crowbaros-agent";
-
-/// The app ID of the shell's window that is the Agent's surface, popped out
-/// of the drawer. An app's window with this app ID is an app's window.
-pub const AGENT_APP_ID: &str = "com.crowbaros.Agent";
+pub use crate::model::agent::{AGENT_APP_ID, AGENT_NAMESPACE};
+use crate::{State, json::quote, log, model::ids::SurfaceId};
 
 /// The namespace of the shell's floating Agent mark overlay over a fullscreen
 /// window.
@@ -176,38 +170,6 @@ impl State {
         if std::mem::take(&mut self.agent.wants_keyboard) {
             self.set_keyboard_focus(Some(surface));
         }
-    }
-
-    /// The Agent's surface, while it is shown: the drawer, or the window it
-    /// was popped out into.
-    pub(crate) fn agent_surface(&self) -> Option<SurfaceId> {
-        self.mapped_layers()
-            .filter(|layer| layer.namespace == AGENT_NAMESPACE)
-            .last()
-            .map(|layer| layer.surface)
-            .or_else(|| {
-                self.windows
-                    .iter()
-                    .rev()
-                    .map(|window| window.surface)
-                    .find(|surface| self.is_agent_window(*surface))
-            })
-    }
-
-    /// Whether a window is the Agent's surface: the shell's own, with the
-    /// Agent's app ID. An app cannot make one, whatever it calls its window.
-    pub(crate) fn is_agent_window(&self, surface: SurfaceId) -> bool {
-        let from_shell = self
-            .surfaces
-            .get(&surface)
-            .and_then(|surface| self.clients.get(&surface.client))
-            .is_some_and(|client| matches!(client.identity, Identity::Shell));
-        from_shell
-            && self
-                .xdg
-                .get(&surface)
-                .is_some_and(|xdg| xdg.mapped && xdg.toplevel.app_id == AGENT_APP_ID)
-            && self.windows.iter().any(|window| window.surface == surface)
     }
 
     /// A window was shown. If it is the Agent's surface it has the keyboard

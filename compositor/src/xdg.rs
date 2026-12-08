@@ -398,26 +398,6 @@ impl State {
         Ok(())
     }
 
-    pub(crate) fn is_toplevel(&self, surface: SurfaceId) -> bool {
-        matches!(
-            self.xdg.get(&surface).map(|xdg| xdg.role),
-            Some(XdgRole::Toplevel { .. })
-        )
-    }
-
-    /// The chain of a toplevel's parents, from the toplevel up. Parents
-    /// never form a loop; the bound only keeps a mistake from hanging the
-    /// compositor.
-    fn lineage(&self, surface: SurfaceId) -> impl Iterator<Item = SurfaceId> + '_ {
-        std::iter::successors(Some(surface), |at| self.xdg.get(at).and_then(|xdg| xdg.toplevel.parent))
-            .take(self.xdg.len() + 1)
-    }
-
-    /// Whether `ancestor` is `surface` or one of its parents.
-    pub(crate) fn is_ancestor_or_self(&self, ancestor: SurfaceId, surface: SurfaceId) -> bool {
-        self.lineage(surface).any(|at| at == ancestor)
-    }
-
     /// Whether the windows from `parent` up its parents to `surface`, the
     /// loop that making `parent` the parent of `surface` would close, are
     /// all the client's own. Windows above `surface` are not in the loop.

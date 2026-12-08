@@ -308,3 +308,6 @@ impl Surface {
         Some(damage)
     }
 }
+
+/// How deep subsurfaces may nest.
+pub const MAX_SUBSURFACE_DEPTH: usize = 32;

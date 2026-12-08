@@ -25,8 +25,7 @@ use crate::{
 mod commit;
 mod subsurface;
 
-/// How deep subsurfaces may nest.
-pub const MAX_SUBSURFACE_DEPTH: usize = 32;
+pub use crate::model::surface::MAX_SUBSURFACE_DEPTH;
 
 /// How many damage rectangles one commit may carry before they are merged
 /// into one.
