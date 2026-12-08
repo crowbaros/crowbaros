@@ -101,22 +101,13 @@ impl Exception {
 }
 
 /// Every bypass that stays for now.
-const EXCEPTIONS: &[Exception] = &[
-    Exception {
-        surface: "Lever Settings",
-        rule: "Software — Vendor apps",
-        file: "apps/lever-settings/src/gallery.rs",
-        token: "/usr/share/crowbaros/recipes",
-        bypasses: "Its gallery's fixture spells a shipped recipe's path as `vendor-apps show` reports it, and reads no recipe.",
-    },
-    Exception {
-        surface: "Lever Settings",
-        rule: "Software — Vendor apps",
-        file: "apps/lever-settings/src/state/tests.rs",
-        token: "/usr/share/crowbaros/recipes",
-        bypasses: "Its unit tests' fixture spells a shipped recipe's path as `vendor-apps show` reports it, and reads no recipe.",
-    },
-];
+const EXCEPTIONS: &[Exception] = &[Exception {
+    surface: "Lever Settings",
+    rule: "Software — Vendor apps",
+    file: "apps/lever-settings/src/gallery.rs",
+    token: "/usr/share/crowbaros/recipes",
+    bypasses: "Its gallery's fixture spells a shipped recipe's path as `vendor-apps show` reports it, and reads no recipe.",
+}];
 
 /// A forbidden token found in the production source of a file a rule scans.
 struct Bypass {
@@ -169,7 +160,7 @@ const COVERED_SURFACES: &[ParityRule] = &[
                     "current-theme.json",
                     "theme.ini",
                     "colors.css",
-                    "wallpaper.raw",
+                    "wallpaper.rgba",
                     "wallpaper::FILE_NAME",
                     "apply_theme(",
                     "sync_theme_store",
@@ -464,13 +455,14 @@ fn repo_root() -> PathBuf {
 }
 
 fn collect_rs_files(path: &Path, out: &mut Vec<PathBuf>) {
+    let name = path.file_name().and_then(|s| s.to_str());
     if path.is_file() {
-        if path.extension().and_then(|s| s.to_str()) == Some("rs") {
+        if path.extension().and_then(|s| s.to_str()) == Some("rs") && name != Some("tests.rs") {
             out.push(path.to_path_buf());
         }
         return;
     }
-    if !path.is_dir() {
+    if !path.is_dir() || name == Some("tests") {
         return;
     }
     let mut entries: Vec<PathBuf> = fs::read_dir(path)
@@ -904,6 +896,20 @@ fn desktop_surfaces_delegate_all_covered_settings_and_acts_to_crowbar_actions() 
         "Parity violations detected (ADR 0049 — surfaces must call crowbar-actions instead of writing settings or running commands with code of their own):\n{}",
         violations.join("\n")
     );
+}
+
+#[test]
+fn a_test_module_in_a_file_of_its_own_is_not_scanned() {
+    let root = std::env::temp_dir().join(format!("crowbar-parity-test-modules-{}", std::process::id()));
+    let _ = fs::remove_dir_all(&root);
+    fs::create_dir_all(root.join("state/tests")).unwrap();
+    fs::write(root.join("state/mod.rs"), "fn real() {}\n").unwrap();
+    fs::write(root.join("state/tests.rs"), "fn fixture() {}\n").unwrap();
+    fs::write(root.join("state/tests/more.rs"), "fn fixture() {}\n").unwrap();
+    let mut found = Vec::new();
+    collect_rs_files(&root, &mut found);
+    assert_eq!(found, vec![root.join("state/mod.rs")]);
+    fs::remove_dir_all(&root).unwrap();
 }
 
 #[test]
