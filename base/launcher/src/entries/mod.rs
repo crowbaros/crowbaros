@@ -38,7 +38,7 @@ const MAX_ENTRIES: usize = 64;
 /// launcher would list them or not.
 const MAX_ENTRY_READS: usize = 1024;
 /// The largest entry read, in bytes.
-const MAX_ENTRY_BYTES: u64 = 64 << 10;
+const MAX_ENTRY_BYTES: u64 = actions_apps::MAX_DESKTOP_ENTRY_BYTES;
 /// The most icons one reply carries, the person's entries' first.
 const MAX_ICONS: usize = 128;
 /// How many icon names one request looks up, at most. A name already known

@@ -10,8 +10,9 @@ use std::path::{Component, Path, PathBuf};
 use super::types::{DesktopEntry, personal_home_dir};
 use super::uri::is_valid_uri;
 
-/// Maximum desktop entry file size read, matching the shell's catalog and
-/// Base's launcher service.
+/// The largest launcher entry read, in bytes: 64 KiB. The catalog here,
+/// Base's launcher service, and the installer of vendor apps all hold an
+/// entry to it.
 pub const MAX_DESKTOP_ENTRY_BYTES: u64 = 65_536;
 
 const DESKTOP_NAME: &str = "CrowbarOS";

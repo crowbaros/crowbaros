@@ -2,10 +2,12 @@
 //! the entry a vendor ships, made to start the app from where the command
 //! keeps it, and named for the icons the command writes beside it.
 
+use crowbar_actions::apps::MAX_DESKTOP_ENTRY_BYTES;
 use std::path::Path;
 
-/// The largest entry the command takes from an app.
-pub(crate) const MAX_BYTES: usize = 64 << 10;
+/// The largest entry the command takes from an app: the largest the
+/// launcher reads.
+pub(crate) const MAX_BYTES: usize = MAX_DESKTOP_ENTRY_BYTES as usize;
 
 /// The group every launcher entry starts with.
 const MAIN: &str = "[Desktop Entry]";
