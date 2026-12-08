@@ -22,7 +22,7 @@ mod tests {
     use crate::Settings;
     use crate::bluetooth::{BluetoothAdapter, BluetoothBackend, BluetoothDevice, BluetoothError, BluetoothState};
     use crate::default_apps::DefaultAppsPaths;
-    use crate::displays::{DisplayError, DisplayMode, OutputDraft, OutputInfo};
+    use crate::displays::DisplayError;
     use crate::fulcrum::FulcrumControl;
     use crate::network::{
         EthernetInterface, LinkState, NetworkBackend, NetworkError, NetworkSnapshot, WifiNetwork, WifiSecurity,
@@ -32,6 +32,7 @@ mod tests {
     use crate::sound::{AudioBackend, AudioEndpoint, SoundError, SoundSnapshot};
     use crate::storage::{StorageReport, Volume};
     use crate::system_info::SystemSummary;
+    use crowbar_actions::displays::{DisplayMode, OutputDraft, OutputInfo};
 
     struct TempDir(PathBuf);
 

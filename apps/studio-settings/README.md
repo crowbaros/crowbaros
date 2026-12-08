@@ -78,9 +78,10 @@ through [`crowbar-actions`](../../libs/crowbar-actions/README.md)
 `InputWatcher`, and `power get`/`set` + `PowerWatcher`), so changes made from
 `crowbar` or the Agent appear in an open Studio Settings window without
 polling or restart. `src/session.rs` owns motion integration, `src/fulcrum.rs`
-provides the bounded `CROWBAR_DISPLAY_SOCKET` client and `FulcrumControl` port
-for `src/displays.rs` (until displays move to `crowbar-actions`),
-`src/dbus_props.rs` shares D-Bus `ObjectManager` property
+provides the `FulcrumControl` port for the Displays page and finds the
+`CROWBAR_DISPLAY_SOCKET` settings bridge, whose display requests and replies
+are `crowbar_actions::displays`, `src/displays.rs` holds the page's layout
+arithmetic, `src/dbus_props.rs` shares D-Bus `ObjectManager` property
 helpers between `src/network.rs` (Ethernet via `ip -j` and Wi-Fi via `iwd` D-Bus,
 passing passphrases only in memory through an `iwd` Agent callback and never
 logging them) and `src/bluetooth.rs` (BlueZ D-Bus `org.bluez`), `src/sound.rs`

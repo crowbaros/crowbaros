@@ -1,96 +1,14 @@
 // SPDX-License-Identifier: MIT
 #[cfg(test)]
 use crate::fulcrum::{FulcrumControl, SocketFulcrumControl};
-use serde::{Deserialize, Serialize};
+#[cfg(test)]
+use crowbar_actions::displays::OutputInfo;
+use crowbar_actions::displays::{DisplayMode, OutputDraft};
 #[cfg(test)]
 use std::path::Path;
 
 /// Fractional scales Fulcrum accepts, in 120ths (100% through 300% in 25% steps).
 pub(crate) const SCALES: [i32; 9] = [120, 150, 180, 210, 240, 270, 300, 330, 360];
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize, Serialize)]
-pub(crate) struct DisplayMode {
-    pub(crate) width: i32,
-    pub(crate) height: i32,
-    pub(crate) refresh: i32,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
-pub(crate) struct OutputInfo {
-    pub(crate) name: String,
-    #[serde(default)]
-    pub(crate) identity: String,
-    pub(crate) width: i32,
-    pub(crate) height: i32,
-    pub(crate) refresh: i32,
-    pub(crate) x: i32,
-    pub(crate) y: i32,
-    pub(crate) scale: i32,
-    #[serde(default)]
-    pub(crate) modes: Vec<DisplayMode>,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) struct OutputDraft {
-    pub(crate) width: i32,
-    pub(crate) height: i32,
-    pub(crate) refresh: i32,
-    pub(crate) x: i32,
-    pub(crate) y: i32,
-    pub(crate) scale: i32,
-}
-
-impl OutputDraft {
-    pub(crate) fn from_output(output: &OutputInfo) -> Self {
-        Self {
-            width: output.width,
-            height: output.height,
-            refresh: output.refresh,
-            x: output.x,
-            y: output.y,
-            scale: output.scale,
-        }
-    }
-
-    pub(crate) fn matches_output(&self, output: &OutputInfo) -> bool {
-        self.width == output.width
-            && self.height == output.height
-            && self.refresh == output.refresh
-            && self.x == output.x
-            && self.y == output.y
-            && self.scale == output.scale
-    }
-
-    pub(crate) fn mode(&self) -> DisplayMode {
-        DisplayMode {
-            width: self.width,
-            height: self.height,
-            refresh: self.refresh,
-        }
-    }
-
-    pub(crate) fn to_configure_request(&self, live: &OutputInfo) -> Option<serde_json::Value> {
-        if self.matches_output(live) {
-            return None;
-        }
-        let mut obj = serde_json::Map::new();
-        obj.insert("op".into(), serde_json::Value::String("configure_output".into()));
-        obj.insert("name".into(), serde_json::Value::String(live.name.clone()));
-        if self.width != live.width || self.height != live.height || self.refresh != live.refresh {
-            obj.insert("width".into(), serde_json::json!(self.width));
-            obj.insert("height".into(), serde_json::json!(self.height));
-            obj.insert("refresh".into(), serde_json::json!(self.refresh));
-        }
-        if self.x != live.x || self.y != live.y {
-            obj.insert("x".into(), serde_json::json!(self.x));
-            obj.insert("y".into(), serde_json::json!(self.y));
-        }
-        if self.scale != live.scale {
-            obj.insert("scale".into(), serde_json::json!(self.scale));
-        }
-        Some(serde_json::Value::Object(obj))
-    }
-}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum RelativeSide {
@@ -410,38 +328,6 @@ mod tests {
         assert!(rects[1].x + rects[1].width <= 560.0 - 15.9);
         assert!(rects[1].y + rects[1].height <= 148.0 - 15.9);
         assert!(rects[1].x > rects[0].x);
-    }
-
-    #[test]
-    fn configure_request_only_includes_changed_fields() {
-        let live = sample_output("Virtual-1", 1280, 720, 0, 0, 120);
-        let mut draft = OutputDraft::from_output(&live);
-        assert!(draft.to_configure_request(&live).is_none());
-
-        draft.scale = 150;
-        assert_eq!(
-            draft.to_configure_request(&live),
-            Some(serde_json::json!({
-                "op": "configure_output",
-                "name": "Virtual-1",
-                "scale": 150
-            }))
-        );
-
-        draft.width = 1920;
-        draft.height = 1080;
-        draft.refresh = 59951;
-        assert_eq!(
-            draft.to_configure_request(&live),
-            Some(serde_json::json!({
-                "op": "configure_output",
-                "name": "Virtual-1",
-                "width": 1920,
-                "height": 1080,
-                "refresh": 59951,
-                "scale": 150
-            }))
-        );
     }
 
     #[test]

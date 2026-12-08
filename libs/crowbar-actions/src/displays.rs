@@ -1,0 +1,322 @@
+// SPDX-License-Identifier: MIT
+//! Client of the display messages on Fulcrum's settings bridge (`outputs` and
+//! `configure_output`).
+//!
+//! These are library functions for a caller that already knows the bridge's
+//! socket, such as Studio Settings' Displays page. No action in the catalog
+//! reads or changes displays.
+
+use crate::fulcrum::{FulcrumError, exchange_at};
+use serde::{Deserialize, Serialize};
+use serde_json::{Map, Value, json};
+use std::path::Path;
+
+const MAX_OUTPUTS_REPLY: usize = 1024 * 1024;
+const MAX_ACK_REPLY: usize = 4096;
+const UNAVAILABLE: &str = "Display controls are currently unavailable on this session.";
+const REFUSED: &str = "Display request was refused.";
+
+/// One mode a display offers: its size in pixels and its refresh rate in
+/// millihertz.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize, Serialize)]
+pub struct DisplayMode {
+    pub width: i32,
+    pub height: i32,
+    pub refresh: i32,
+}
+
+/// A connected display as Fulcrum reports it: its current mode, its place in
+/// the layout, its scale in 120ths, and the modes it offers.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+pub struct OutputInfo {
+    pub name: String,
+    #[serde(default)]
+    pub identity: String,
+    pub width: i32,
+    pub height: i32,
+    pub refresh: i32,
+    pub x: i32,
+    pub y: i32,
+    pub scale: i32,
+    #[serde(default)]
+    pub modes: Vec<DisplayMode>,
+}
+
+/// The mode, place, and scale a caller wants a display to have.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct OutputDraft {
+    pub width: i32,
+    pub height: i32,
+    pub refresh: i32,
+    pub x: i32,
+    pub y: i32,
+    pub scale: i32,
+}
+
+impl OutputDraft {
+    /// A draft that asks for what `output` already has.
+    pub fn from_output(output: &OutputInfo) -> Self {
+        Self {
+            width: output.width,
+            height: output.height,
+            refresh: output.refresh,
+            x: output.x,
+            y: output.y,
+            scale: output.scale,
+        }
+    }
+
+    /// Whether this draft asks for exactly what `output` already has.
+    pub fn matches_output(&self, output: &OutputInfo) -> bool {
+        self.width == output.width
+            && self.height == output.height
+            && self.refresh == output.refresh
+            && self.x == output.x
+            && self.y == output.y
+            && self.scale == output.scale
+    }
+
+    /// The mode this draft asks for.
+    pub fn mode(&self) -> DisplayMode {
+        DisplayMode {
+            width: self.width,
+            height: self.height,
+            refresh: self.refresh,
+        }
+    }
+
+    /// The `configure_output` request that brings `live` to this draft, naming
+    /// only what differs: the mode as a whole, the place as a whole, and the
+    /// scale. None when nothing differs.
+    pub fn to_configure_request(&self, live: &OutputInfo) -> Option<Value> {
+        if self.matches_output(live) {
+            return None;
+        }
+        let mut obj = Map::new();
+        obj.insert("op".into(), Value::String("configure_output".into()));
+        obj.insert("name".into(), Value::String(live.name.clone()));
+        if self.width != live.width || self.height != live.height || self.refresh != live.refresh {
+            obj.insert("width".into(), json!(self.width));
+            obj.insert("height".into(), json!(self.height));
+            obj.insert("refresh".into(), json!(self.refresh));
+        }
+        if self.x != live.x || self.y != live.y {
+            obj.insert("x".into(), json!(self.x));
+            obj.insert("y".into(), json!(self.y));
+        }
+        if self.scale != live.scale {
+            obj.insert("scale".into(), json!(self.scale));
+        }
+        Some(Value::Object(obj))
+    }
+}
+
+/// The `outputs` request, which asks Fulcrum for the connected displays.
+pub fn outputs_request() -> Value {
+    json!({ "op": "outputs" })
+}
+
+/// Reads the displays out of Fulcrum's reply to an `outputs` request.
+pub fn parse_outputs_reply(reply: Value) -> Result<Vec<OutputInfo>, FulcrumError> {
+    if reply["reply"].as_str() != Some("outputs") {
+        return Err(FulcrumError::Failed("Unexpected reply when reading displays.".into()));
+    }
+    #[derive(Deserialize)]
+    struct OutputsReply {
+        outputs: Vec<OutputInfo>,
+    }
+    let parsed: OutputsReply = serde_json::from_value(reply)
+        .map_err(|e| FulcrumError::Failed(format!("Could not parse display list: {e}")))?;
+    Ok(parsed.outputs)
+}
+
+/// Asks the settings bridge at `socket` for the connected displays.
+pub fn fetch_outputs(socket: &Path) -> Result<Vec<OutputInfo>, FulcrumError> {
+    parse_outputs_reply(exchange_at(
+        socket,
+        &outputs_request(),
+        MAX_OUTPUTS_REPLY,
+        UNAVAILABLE,
+        REFUSED,
+    )?)
+}
+
+/// Sends one `configure_output` request to the settings bridge at `socket`
+/// for each display whose draft differs from it, pairing `live` with `drafts`
+/// in order, and stops at the first that fails. Returns the names of the
+/// displays it configured.
+pub fn apply_outputs(socket: &Path, live: &[OutputInfo], drafts: &[OutputDraft]) -> Result<Vec<String>, FulcrumError> {
+    let mut applied = Vec::new();
+    for (output, draft) in live.iter().zip(drafts.iter()) {
+        if let Some(request) = draft.to_configure_request(output) {
+            let reply = exchange_at(socket, &request, MAX_ACK_REPLY, UNAVAILABLE, REFUSED)?;
+            if reply["reply"].as_str() != Some("ok") {
+                return Err(FulcrumError::Failed(format!(
+                    "Unexpected reply while configuring {}.",
+                    output.name
+                )));
+            }
+            applied.push(output.name.clone());
+        }
+    }
+    Ok(applied)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::io::{BufRead, BufReader, Write};
+    use std::os::unix::net::UnixListener;
+    use std::path::PathBuf;
+
+    macro_rules! contract {
+        ($message:literal) => {
+            serde_json::from_str::<Value>(include_str!(concat!(
+                env!("CARGO_MANIFEST_DIR"),
+                "/../../compositor/tests/fixtures/settings-bridge/",
+                $message,
+                ".json"
+            )))
+            .unwrap()
+        };
+    }
+
+    fn socket_path(label: &str) -> PathBuf {
+        PathBuf::from("/tmp").join(format!("cb-act-displays-{}-{label}.sock", std::process::id()))
+    }
+
+    fn mode(width: i32, height: i32, refresh: i32) -> DisplayMode {
+        DisplayMode { width, height, refresh }
+    }
+
+    #[test]
+    fn display_client_speaks_fulcrums_settings_bridge_contract() {
+        let path = socket_path("contract");
+        let _ = std::fs::remove_file(&path);
+        let listener = UnixListener::bind(&path).unwrap();
+
+        let server = std::thread::spawn(move || {
+            let mut seen = Vec::new();
+            for reply in [contract!("outputs.reply"), contract!("configure_output.reply")] {
+                let (mut stream, _) = listener.accept().unwrap();
+                let mut line = String::new();
+                BufReader::new(stream.try_clone().unwrap())
+                    .read_line(&mut line)
+                    .unwrap();
+                seen.push(serde_json::from_str::<Value>(line.trim_end()).unwrap());
+                stream.write_all(format!("{reply}\n").as_bytes()).unwrap();
+            }
+            seen
+        });
+
+        let outputs = fetch_outputs(&path).unwrap();
+        assert_eq!(
+            outputs,
+            [
+                OutputInfo {
+                    name: "DP-1".into(),
+                    identity: "CRB Studio 27 SN0042".into(),
+                    width: 2560,
+                    height: 1440,
+                    refresh: 60000,
+                    x: 0,
+                    y: 0,
+                    scale: 120,
+                    modes: vec![mode(2560, 1440, 60000), mode(1920, 1080, 59951)],
+                },
+                OutputInfo {
+                    name: "HDMI-A-1".into(),
+                    identity: "HDMI-A-1".into(),
+                    width: 1920,
+                    height: 1080,
+                    refresh: 60000,
+                    x: 2560,
+                    y: 0,
+                    scale: 120,
+                    modes: vec![mode(1920, 1080, 60000)],
+                },
+            ]
+        );
+
+        let drafts = [
+            OutputDraft {
+                width: 1920,
+                height: 1080,
+                refresh: 59951,
+                x: 2560,
+                y: 1080,
+                scale: 180,
+            },
+            OutputDraft::from_output(&outputs[1]),
+        ];
+        assert_eq!(apply_outputs(&path, &outputs, &drafts), Ok(vec!["DP-1".to_string()]));
+
+        assert_eq!(
+            server.join().unwrap(),
+            [contract!("outputs.request"), contract!("configure_output.request")]
+        );
+        let _ = std::fs::remove_file(&path);
+    }
+
+    #[test]
+    fn configure_request_only_includes_changed_fields() {
+        let live = OutputInfo {
+            name: "Virtual-1".into(),
+            identity: "EDID-Virtual-1".into(),
+            width: 1280,
+            height: 720,
+            refresh: 60000,
+            x: 0,
+            y: 0,
+            scale: 120,
+            modes: vec![mode(1280, 720, 60000), mode(1920, 1080, 59951)],
+        };
+        let mut draft = OutputDraft::from_output(&live);
+        assert!(draft.to_configure_request(&live).is_none());
+
+        draft.scale = 150;
+        assert_eq!(
+            draft.to_configure_request(&live),
+            Some(json!({
+                "op": "configure_output",
+                "name": "Virtual-1",
+                "scale": 150
+            }))
+        );
+
+        draft.width = 1920;
+        draft.height = 1080;
+        draft.refresh = 59951;
+        assert_eq!(
+            draft.to_configure_request(&live),
+            Some(json!({
+                "op": "configure_output",
+                "name": "Virtual-1",
+                "width": 1920,
+                "height": 1080,
+                "refresh": 59951,
+                "scale": 150
+            }))
+        );
+    }
+
+    #[test]
+    fn a_missing_socket_is_unavailable_and_a_reply_that_is_not_the_display_list_fails() {
+        let missing = socket_path("missing");
+        let _ = std::fs::remove_file(&missing);
+        assert_eq!(
+            fetch_outputs(&missing),
+            Err(FulcrumError::Unavailable(UNAVAILABLE.into()))
+        );
+
+        assert_eq!(
+            parse_outputs_reply(json!({ "reply": "ok" })),
+            Err(FulcrumError::Failed("Unexpected reply when reading displays.".into()))
+        );
+        let Err(FulcrumError::Failed(message)) = parse_outputs_reply(json!({ "reply": "outputs", "outputs": [{}] }))
+        else {
+            panic!("a display with no name must not parse");
+        };
+        assert!(message.starts_with("Could not parse display list: "), "{message}");
+    }
+}

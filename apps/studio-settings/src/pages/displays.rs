@@ -4,13 +4,14 @@
 use crate::Settings;
 use crate::async_state::AsyncState;
 use crate::displays::{
-    DisplayError, DisplayMode, OutputDraft, OutputInfo, RelativeSide, SCALES, arrange_relative, dedup_sorted_modes,
-    format_refresh, format_scale, logical_size, project_diagram,
+    DisplayError, RelativeSide, SCALES, arrange_relative, dedup_sorted_modes, format_refresh, format_scale,
+    logical_size, project_diagram,
 };
 use crate::fulcrum::FulcrumControl;
 use crate::pages::common::{PageHeader, message_card, page_header, tab_focus, toggled, unavailable_card};
 use crate::pages::{FooterMode, SettingsPage};
 use crate::theme::Palette;
+use crowbar_actions::displays::{DisplayMode, OutputDraft, OutputInfo};
 use crowbar_ui::{
     FONT_MONO, TEXT_SECTION, TEXT_SELECTION_LABEL, TEXT_SUPPORTING, TEXT_TECHNICAL, action_chip, badge, card,
 };
