@@ -29,6 +29,7 @@ GLOBAL_FILES = {
     b"Cargo.toml",
     b"Cargo.lock",
     b"rustfmt.toml",
+    b"clippy.toml",
     b".github/workflows/ci.yml",
     b".github/workflows/classify.py",
 }
@@ -240,6 +241,21 @@ def classify(repo_root, env):
         if f in BOOT_ROOT_EXACT:
             boot = True
 
+        if f in (b"rustfmt.toml", b"clippy.toml", b"compositor/deny.toml", b"compositor/clippy.toml"):
+            if f in (b"rustfmt.toml", b"clippy.toml") and "xtask" in all_pkgs:
+                seed_pkgs.add("xtask")
+            compositor = True
+            matched = True
+
+        if f == b"deny.toml":
+            if "xtask" in all_pkgs:
+                seed_pkgs.add("xtask")
+            matched = True
+
+        if f == b"Cargo.toml" or f.endswith(b"/Cargo.toml"):
+            if "xtask" in all_pkgs:
+                seed_pkgs.add("xtask")
+
         if f == b".github/workflows/compositor.yml" or f.startswith(b"compositor/"):
             compositor = True
             boot = True
@@ -274,7 +290,8 @@ def classify(repo_root, env):
                     f.startswith(p) for p in GPUI_PATCH_PREFIXES
                 ):
                     parity_touched = True
-                boot = True
+                if pkg != "xtask":
+                    boot = True
                 matched = True
                 break
 

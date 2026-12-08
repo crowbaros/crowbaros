@@ -68,6 +68,14 @@ sides hold.
   --all --check`, `cargo clippy --locked --all-targets --all-features -- -D
   warnings`, and `cargo test --locked --all-features` with Cargo dependencies
   cached from `main`. A crate added to the workspace must pass all three.
+- Architecture and static guardrails: keep dependencies within the layers in
+  [`docs/architecture.md`](docs/architecture.md), opt every workspace crate
+  into `[workspace.lints]` via `[lints] workspace = true`, format with the
+  single root [`rustfmt.toml`](rustfmt.toml), and use `#[expect(..., reason =
+  "...")]` rather than `#[allow]`. CI's `Guardrails` job runs `cargo fmt --all
+  --check`, `cargo deny check` (root [`deny.toml`](deny.toml) and
+  [`compositor/deny.toml`](compositor/deny.toml)), `cargo machete` (both
+  workspaces), and `cargo test --locked -p xtask` (layering and config hygiene).
 - CI boots Base on `main` alone, never on a pull request. Its
   `Base boots` job runs `base/void_base.py check` on GitHub's runner, with
   KVM, after a merge that changes `base/`, `compositor/`, `lever/`,

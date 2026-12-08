@@ -74,7 +74,8 @@ native probe crate:
   `compositor/Cargo.toml`, opted into via `[lints] workspace = true` by every
   member, and mirrored in `apps/gpui-probe/Cargo.toml`): deny `unreachable_pub`,
   `unsafe_op_in_unsafe_fn`, `unused_must_use`, `unused_lifetimes`,
-  `clippy::all`, `clippy::unwrap_used`, `clippy::expect_used`,
+  `unused_macro_rules`, `clippy::all`, `clippy::dbg_macro`, `clippy::todo`,
+  `clippy::unimplemented`, `clippy::unwrap_used`, `clippy::expect_used`,
   `clippy::allow_attributes`, `clippy::allow_attributes_without_reason`, and a
   targeted subset of Clippy `pedantic` lints. Exceptions require a scoped
   `#[expect(..., reason = "...")]`.

@@ -256,6 +256,42 @@ class Changes(unittest.TestCase):
         self.assertIn('crowbar-lever', needs['rust_packages'].split())
         self.assertIn('crowbaros-shell', needs['interface_packages'].split())
 
+    def test_guardrail_config_and_manifest_changes_trigger_expected_jobs(self):
+        for path in ('rustfmt.toml', 'clippy.toml'):
+            with self.subTest(path=path):
+                before = self.git('rev-parse', 'HEAD')
+                head = self.commit({path: '# updated\n'})
+                needs = self.needs(base=before, head=head)
+                self.assertEqual(needs['code'], 'true')
+                self.assertEqual(needs['compositor'], 'true')
+                self.assertIn('xtask', needs['rust_packages'].split())
+                self.assertIn('crowbaros-shell', needs['interface_packages'].split())
+
+        before = self.git('rev-parse', 'HEAD')
+        deny_head = self.commit({'deny.toml': '[advisories]\n'})
+        needs = self.needs(base=before, head=deny_head)
+        self.assertEqual(needs['code'], 'true')
+        self.assertEqual(needs['compositor'], 'false')
+        self.assertEqual(needs['boot'], 'false')
+        self.assertEqual(needs['rust_packages'].split(), ['xtask'])
+        self.assertEqual(needs['interface_packages'], '')
+
+        calc_manifest = (REPO_ROOT / 'apps/calc/Cargo.toml').read_text() + '\n# touched\n'
+        manifest_head = self.commit({'apps/calc/Cargo.toml': calc_manifest})
+        needs = self.needs(base=deny_head, head=manifest_head)
+        self.assertEqual(needs['code'], 'true')
+        self.assertEqual(needs['boot'], 'true')
+        self.assertEqual(needs['rust_packages'].split(), ['xtask'])
+        self.assertEqual(needs['interface_packages'].split(), ['crowbaros-calc'])
+
+        xtask_head = self.commit({'xtask/src/lib.rs': 'pub fn check() {}\n'})
+        needs = self.needs(base=manifest_head, head=xtask_head)
+        self.assertEqual(needs['code'], 'true')
+        self.assertEqual(needs['compositor'], 'false')
+        self.assertEqual(needs['boot'], 'false')
+        self.assertEqual(needs['rust_packages'].split(), ['xtask'])
+        self.assertEqual(needs['interface_packages'], '')
+
     def test_workflow_lists_match_actual_workspace_members(self):
         mod = load_classify()
         dir_to_pkg, _, gpui_pkgs, _ = mod.load_workspace_graph(REPO_ROOT)
@@ -265,7 +301,7 @@ class Changes(unittest.TestCase):
         text = WORKFLOW.read_text()
         self.assertIn(f'RUST_PACKAGES_ALL: "{" ".join(expected_rust)}"', text)
         self.assertIn(f'INTERFACE_PACKAGES_ALL: "{" ".join(expected_iface)}"', text)
-        self.assertIn('needs: [changes, check, rust, shell, compositor, boot]', text)
+        self.assertIn('needs: [changes, check, guardrails, rust, shell, compositor, boot]', text)
         self.assertIn("hashFiles('base/config.json', 'Cargo.lock', 'compositor/Cargo.lock')", text)
 
     def test_a_pull_request_never_boots(self):
