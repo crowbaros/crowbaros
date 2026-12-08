@@ -103,27 +103,6 @@ impl Exception {
 /// Every bypass that stays for now.
 const EXCEPTIONS: &[Exception] = &[
     Exception {
-        surface: "Theme Studio",
-        rule: "The shell's theme switcher",
-        file: "apps/theme-studio/src/lib.rs",
-        token: "images::apply",
-        bypasses: "Its `--apply-theme` command applies a theme through crowbar-theme, not `crowbar_actions::appearance::apply_theme`.",
-    },
-    Exception {
-        surface: "Theme Studio",
-        rule: "The shell's theme switcher",
-        file: "apps/theme-studio/src/lib.rs",
-        token: "images::cycle",
-        bypasses: "Its `--cycle-background` command moves to the next background through crowbar-theme, not `crowbar_actions::appearance::cycle_background`.",
-    },
-    Exception {
-        surface: "Theme Studio",
-        rule: "The shell's theme switcher",
-        file: "apps/theme-studio/src/ui.rs",
-        token: "images::apply",
-        bypasses: "Its window applies a theme the person picks, saves, or deletes through crowbar-theme, not `crowbar_actions::appearance::apply_theme`.",
-    },
-    Exception {
         surface: "Lever Settings",
         rule: "Software — Vendor apps",
         file: "apps/lever-settings/src/gallery.rs",

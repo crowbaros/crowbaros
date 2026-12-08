@@ -90,6 +90,7 @@ deny = [
         "crowbaros-shell",
         "crowbaros-software",
         "crowbaros-studio-settings",
+        "crowbaros-theme-studio",
     ], reason = "crowbar-actions is allowed only in crowbar-launcher, desktop apps, the vendor-app installer, and the crowbar command" },
     { crate = "fulcrum-wire", wrappers = [
         "crowbar-actions",

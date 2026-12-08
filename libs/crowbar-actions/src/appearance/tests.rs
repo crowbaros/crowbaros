@@ -567,21 +567,19 @@ fn apply_theme_leaves_studio_mode_and_reduced_motion_as_they_are() {
 }
 
 #[test]
-fn apply_theme_refuses_a_path_or_a_stranger_and_writes_nothing() {
+fn apply_theme_refuses_a_path_or_a_stranger_as_crowbar_theme_does_and_writes_nothing() {
     let fx = Fixture::new("apply-refuses");
     save_own_themes(&fx);
     let config_dir = fx.paths.config_dir();
     for (id, background, refusal) in [
-        (
-            "../escape",
-            None,
-            "Invalid theme id '../escape': only lowercase ASCII letters, digits, and '-' are allowed.",
-        ),
+        ("../escape", None, "Theme not found."),
+        ("", None, "Theme not found."),
         (
             "fixture",
             Some("../first.png"),
-            "Invalid filename '../first.png': path traversal or separator characters are forbidden.",
+            "This background does not belong to the theme.",
         ),
+        ("../escape", Some("../first.png"), "Theme not found."),
         ("missing", None, "Theme not found."),
         (
             "fixture",

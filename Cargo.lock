@@ -1760,6 +1760,7 @@ dependencies = [
 name = "crowbaros-theme-studio"
 version = "0.1.0"
 dependencies = [
+ "crowbar-actions",
  "crowbar-theme",
  "crowbar-ui",
  "gpui-component",

@@ -224,10 +224,13 @@ impl Studio {
                 let mut loaded = None;
                 let message = match action {
                     Action::Refresh => "Choose a theme, or create one from an image.".into(),
-                    Action::Apply(id) => format!("Applied {}", images::apply(&store, &id, None)?.theme_name),
+                    Action::Apply(id) => format!(
+                        "Applied {}",
+                        crowbaros_theme_studio::apply_theme(&store, &id, None)?.theme_name
+                    ),
                     Action::Delete(id) => {
                         if store.load_active().theme_id == id {
-                            images::apply(&store, "nullkeel-dark", None)?;
+                            crowbaros_theme_studio::apply_theme(&store, "nullkeel-dark", None)?;
                         }
                         store.delete_custom_theme(&id)?;
                         "Theme deleted.".into()
@@ -259,7 +262,7 @@ impl Studio {
                             return Err("That theme name is already used. Choose another name.".into());
                         }
                         let theme = store.save_custom_theme(&name, colors, mode, &backgrounds)?;
-                        images::apply(&store, &theme.id, None)?;
+                        crowbaros_theme_studio::apply_theme(&store, &theme.id, None)?;
                         format!("Saved and applied {}", theme.name)
                     }
                     _ => unreachable!(),

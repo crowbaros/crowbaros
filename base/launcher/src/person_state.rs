@@ -189,9 +189,15 @@ pub(super) fn list_themes(person: &Account) -> Value {
     json!({"ok": true, "active": active, "themes": themes})
 }
 
-/// Applies a theme by validated slug and optional validated background filename
-/// (ADR 0038), through the appearance actions' library (ADR 0049).
+/// Applies a theme the shell names (ADR 0038), through the appearance
+/// actions' library (ADR 0049). The shell's `id` must be a theme ID and its
+/// `background` a plain file name: either in another form is refused here,
+/// the ID first, before the library reads anything.
 pub(super) fn apply_theme(person: &Account, id: &str, background: Option<&str>) -> Result<Value, String> {
+    crowbar_theme::validate_slug(id)?;
+    if let Some(background) = background {
+        crowbar_theme::validate_filename(background)?;
+    }
     crowbar_actions::appearance::apply_theme(&appearance_paths(person), id, background)?;
     Ok(json!({"ok": true}))
 }

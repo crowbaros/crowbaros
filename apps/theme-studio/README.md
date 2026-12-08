@@ -27,6 +27,13 @@ colors, and bounded wallpaper pixels. Existing foot/GTK entry configurations
 are preserved; new ones include the generated theme files. Apps with existing
 custom configurations can include `foot/theme.ini` or import `colors.css`.
 
+The window and the headless commands apply a theme and cycle its background
+through `crowbar_actions::appearance::apply_theme` and `cycle_background`,
+the functions Base's launcher calls for the shell's theme switcher
+([ADR 0049](../../docs/adr/0049-every-act-has-a-name-and-the-person-and-the-agent-call-the-same-one.md)).
+Theme Studio hands them the directories of its own theme store, so they write
+where it lists and saves.
+
 ## Build and run on Void
 
 ```sh

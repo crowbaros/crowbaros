@@ -11,6 +11,7 @@ default = ["ui"]
 ui = ["dep:gpui", "dep:gpui_platform", "dep:gpui-component", "dep:gpui-kit-assets", "dep:crowbar-ui"]
 
 [dependencies]
+crowbar-actions = { path = "../../libs/crowbar-actions" }
 crowbar-theme = { path = "../../libs/crowbar-theme", features = ["images"] }
 serde_json = "1"
 gpui = { package = "gpui-pre", version = "=0.3.15", default-features = false, features = ["wayland"], optional = true }
