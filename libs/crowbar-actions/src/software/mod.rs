@@ -14,10 +14,8 @@ pub use xbps::{
 
 use crate::error::ActionError;
 use crate::settings_store::deserialize_some;
-use crowbar_ipc::root_helper::is_valid_xbps_package_name;
+use crowbar_ipc::root_helper::{MAX_PACKAGES_PER_ACT, is_valid_xbps_package_name};
 use serde::{Deserialize, Serialize};
-
-const MAX_PACKAGES: usize = 64;
 
 /// Default path to Void's read-only XBPS package query tool.
 pub const DEFAULT_XBPS_QUERY: &str = "/usr/bin/xbps-query";
@@ -136,9 +134,9 @@ pub struct SoftwareResult {
 }
 
 pub(super) fn validate_packages(packages: &[String], action: &str) -> Result<(), ActionError> {
-    if packages.is_empty() || packages.len() > MAX_PACKAGES {
+    if packages.is_empty() || packages.len() > MAX_PACKAGES_PER_ACT {
         return Err(ActionError::invalid_input(format!(
-            "Action '{action}' takes between 1 and {MAX_PACKAGES} package names."
+            "Action '{action}' takes between 1 and {MAX_PACKAGES_PER_ACT} package names."
         )));
     }
     for name in packages {

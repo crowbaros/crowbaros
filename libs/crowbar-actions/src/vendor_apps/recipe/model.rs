@@ -13,14 +13,6 @@ pub(super) const ARCHITECTURES: &[&str] = &["x86_64", "aarch64"];
 /// names one, and its architecture's otherwise.
 pub(super) const MUSL: &str = "-musl";
 
-/// Maximum packages declared in `[root] packages` (matches `crowbar-root-helper`).
-pub(crate) const MAX_ROOT_PACKAGES: usize = 64;
-/// Maximum total root acts in one recipe batch (matches `crowbar-root-helper`).
-pub(super) const MAX_ROOT_ACTS: usize = 32;
-/// Maximum arguments in one explicit root command (matches `crowbar-root-helper`).
-pub(crate) const MAX_ROOT_COMMAND_ARGS: usize = 256;
-/// Maximum bytes in one argument or working directory of a root command.
-pub(super) const MAX_ROOT_COMMAND_ARG_BYTES: usize = 4096;
 /// Maximum bytes in a release tag substituted into `[root]` command arguments.
 pub(super) const MAX_ROOT_VERSION_BYTES: usize = 64;
 

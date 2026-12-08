@@ -1,10 +1,11 @@
 use std::path::Path;
 
-use crowbar_ipc::root_helper::is_valid_xbps_package_name;
+use crowbar_ipc::root_helper::{
+    MAX_BATCH_ACTS, MAX_COMMAND_ARG_BYTES, MAX_COMMAND_ARGS, MAX_PACKAGES_PER_ACT, is_valid_xbps_package_name,
+};
 
 use super::model::{
-    ARCHITECTURES, Checksum, Field, Format, MAX_ROOT_ACTS, MAX_ROOT_COMMAND_ARG_BYTES, MAX_ROOT_COMMAND_ARGS,
-    MAX_ROOT_PACKAGES, MAX_ROOT_VERSION_BYTES, MUSL, Recipe, RootCommand, RootSteps,
+    ARCHITECTURES, Checksum, Field, Format, MAX_ROOT_VERSION_BYTES, MUSL, Recipe, RootCommand, RootSteps,
 };
 
 /// Folders of the home that hold more than one app's files, which no
@@ -305,9 +306,9 @@ fn check_root_steps(root: &RootSteps) -> Result<(), String> {
     if root.packages.is_empty() && root.install.is_empty() && root.remove.is_empty() {
         return Err("`[root]` names no packages or root commands".into());
     }
-    if root.packages.len() > MAX_ROOT_PACKAGES {
+    if root.packages.len() > MAX_PACKAGES_PER_ACT {
         return Err(format!(
-            "`root.packages` names more than {MAX_ROOT_PACKAGES} Void packages"
+            "`root.packages` names more than {MAX_PACKAGES_PER_ACT} Void packages"
         ));
     }
     for pkg in &root.packages {
@@ -316,14 +317,14 @@ fn check_root_steps(root: &RootSteps) -> Result<(), String> {
         }
     }
     let install_count = usize::from(!root.packages.is_empty()) + root.install.len();
-    if install_count > MAX_ROOT_ACTS {
+    if install_count > MAX_BATCH_ACTS {
         return Err(format!(
-            "`root` has {install_count} install acts, more than the root helper's limit of {MAX_ROOT_ACTS}"
+            "`root` has {install_count} install acts, more than the root helper's limit of {MAX_BATCH_ACTS}"
         ));
     }
-    if root.remove.len() > MAX_ROOT_ACTS {
+    if root.remove.len() > MAX_BATCH_ACTS {
         return Err(format!(
-            "`root.remove` has {} acts, more than the root helper's limit of {MAX_ROOT_ACTS}",
+            "`root.remove` has {} acts, more than the root helper's limit of {MAX_BATCH_ACTS}",
             root.remove.len()
         ));
     }
@@ -341,8 +342,8 @@ pub(super) fn check_root_command(cmd: &RootCommand) -> Result<(), String> {
     let Some(program) = cmd.argv.first() else {
         return Err("`argv` must name a program".into());
     };
-    if cmd.argv.len() > MAX_ROOT_COMMAND_ARGS {
-        return Err(format!("`argv` has more than {MAX_ROOT_COMMAND_ARGS} arguments"));
+    if cmd.argv.len() > MAX_COMMAND_ARGS {
+        return Err(format!("`argv` has more than {MAX_COMMAND_ARGS} arguments"));
     }
     if program.is_empty() || program.chars().any(char::is_control) {
         return Err("`argv[0]` must be a non-empty program name or absolute path".into());
@@ -356,14 +357,14 @@ pub(super) fn check_root_command(cmd: &RootCommand) -> Result<(), String> {
         ));
     }
     for arg in &cmd.argv {
-        if arg.len() > MAX_ROOT_COMMAND_ARG_BYTES {
-            return Err(format!("an argument exceeds {MAX_ROOT_COMMAND_ARG_BYTES} bytes"));
+        if arg.len() > MAX_COMMAND_ARG_BYTES {
+            return Err(format!("an argument exceeds {MAX_COMMAND_ARG_BYTES} bytes"));
         }
         if arg.contains('\0') {
             return Err("`argv` must not contain NUL bytes".into());
         }
     }
-    if !cmd.cwd.starts_with('/') || cmd.cwd.len() > MAX_ROOT_COMMAND_ARG_BYTES || cmd.cwd.contains('\0') {
+    if !cmd.cwd.starts_with('/') || cmd.cwd.len() > MAX_COMMAND_ARG_BYTES || cmd.cwd.contains('\0') {
         return Err(format!("`cwd` ({:?}) must be an absolute path", cmd.cwd));
     }
     Ok(())

@@ -1,8 +1,8 @@
 use super::super::acts::{
-    MAX_COMMAND_ARGS, PowerAct, ResolvedAct, ResolvedPlan, SERVICE_ACT_DEADLINE, ServiceVerb, SnapshotAct, SoftwareAct,
+    PowerAct, ResolvedAct, ResolvedPlan, SERVICE_ACT_DEADLINE, ServiceVerb, SnapshotAct, SoftwareAct,
 };
 use super::super::exec::{StderrScanner, Utf8ChunkDecoder, failure_detail, run_root_act, run_root_act_within};
-use crowbar_ipc::root_helper::{RootAct, RootErrorCode};
+use crowbar_ipc::root_helper::{MAX_COMMAND_ARGS, RootAct, RootErrorCode};
 use std::time::{Duration, Instant};
 
 #[test]

@@ -27,7 +27,7 @@ fn root_command_schema() -> Value {
             "argv": {
                 "type": "array",
                 "minItems": 1,
-                "maxItems": crate::vendor_apps::recipe::MAX_ROOT_COMMAND_ARGS,
+                "maxItems": crowbar_ipc::root_helper::MAX_COMMAND_ARGS,
                 "items": { "type": "string" },
                 "description": "Explicit executable path (or plain program name on root PATH) and arguments. Never a shell string. Supports {version} in install commands."
             },
@@ -216,7 +216,7 @@ fn vendor_app_save_input_schema() -> Value {
                         "properties": {
                             "packages": {
                                 "type": "array",
-                                "maxItems": crate::vendor_apps::recipe::MAX_ROOT_PACKAGES,
+                                "maxItems": crowbar_ipc::root_helper::MAX_PACKAGES_PER_ACT,
                                 "items": { "type": "string" },
                                 "description": "Void XBPS packages installed via software install before installing the vendor app."
                             },

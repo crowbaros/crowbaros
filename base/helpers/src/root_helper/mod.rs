@@ -49,8 +49,8 @@ use crowbar_ipc::cgroup::{
 };
 use crowbar_ipc::peer::peer_cred;
 use crowbar_ipc::root_helper::{
-    CallerIdentity, DEFAULT_SOCKET_PATH, OutputStream, RootErrorCode, SERVICE_DIR, is_valid_service_name,
-    resolve_fulcrum_ask_socket_path,
+    CallerIdentity, DEFAULT_SOCKET_PATH, MAX_BATCH_ACTS, OutputStream, RootErrorCode, SERVICE_DIR,
+    is_valid_service_name, resolve_fulcrum_ask_socket_path,
 };
 use fulcrum::{AskOutcome, ask_fulcrum_on_socket};
 use serde_json::{Value, json};
@@ -67,7 +67,6 @@ const REQUEST_TIMEOUT: Duration = Duration::from_secs(5);
 const REPLY_TIMEOUT: Duration = Duration::from_secs(5);
 const MAX_CONCURRENT_CONNECTIONS: usize = 16;
 const MAX_THREAD_ACTS: usize = MAX_CONCURRENT_CONNECTIONS / 2;
-const MAX_BATCH_ACTS: usize = 32;
 const MAX_FULCRUM_ACT_BYTES: usize = 128 * 1024;
 
 /// Parsed CLI configuration for `crowbar-root-helper`.

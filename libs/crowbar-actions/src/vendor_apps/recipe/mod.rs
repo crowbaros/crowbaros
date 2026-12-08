@@ -9,6 +9,6 @@ mod tests;
 mod validate;
 
 pub(crate) use discovery::{Found, Places};
+pub(crate) use model::with_version;
 pub use model::{Checksum, Desktop, Field, Format, InstallStep, Origin, Recipe, RootCommand, RootSteps};
-pub(crate) use model::{MAX_ROOT_COMMAND_ARGS, MAX_ROOT_PACKAGES, with_version};
 pub(crate) use validate::{check_creates, check_name, makes_program, parse};

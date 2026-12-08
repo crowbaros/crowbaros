@@ -45,6 +45,18 @@ pub const MAX_REQUEST_FRAME: usize = 256 * 1024;
 /// Maximum reply frame accepted by clients (4 MiB).
 pub const MAX_REPLY_FRAME: usize = frames::DEFAULT_MAX_FRAME;
 
+/// Most packages one `software install` or `software remove` act names.
+pub const MAX_PACKAGES_PER_ACT: usize = 64;
+
+/// Most acts in one batch, which the person answers with one yes.
+pub const MAX_BATCH_ACTS: usize = 32;
+
+/// Most arguments in one explicit root command, the program included.
+pub const MAX_COMMAND_ARGS: usize = 256;
+
+/// Most bytes in one argument or working directory of an explicit root command.
+pub const MAX_COMMAND_ARG_BYTES: usize = 4096;
+
 /// Resolves the root helper socket path from [`ENV_SOCKET_PATH`] (when set and
 /// non-empty) or [`DEFAULT_SOCKET_PATH`].
 pub fn resolve_socket_path() -> PathBuf {

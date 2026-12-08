@@ -1,17 +1,12 @@
 use super::Backend;
 use crowbar_ipc::root_helper::{
-    RootAct, RootErrorCode, SERVICE_DIR, is_valid_service_name, is_valid_snapshot_label, is_valid_xbps_package_name,
-    service_act_refusal,
+    MAX_COMMAND_ARG_BYTES, MAX_COMMAND_ARGS, MAX_PACKAGES_PER_ACT, RootAct, RootErrorCode, SERVICE_DIR,
+    is_valid_service_name, is_valid_snapshot_label, is_valid_xbps_package_name, service_act_refusal,
 };
 use serde_json::Value;
 use std::path::Path;
 use std::time::Duration;
 
-pub(super) const MAX_PACKAGES_PER_ACT: usize = 64;
-/// Most arguments in one explicit root command.
-pub(super) const MAX_COMMAND_ARGS: usize = 256;
-/// Most bytes in one argument or working directory of an explicit root command.
-const MAX_COMMAND_ARG_BYTES: usize = 4096;
 /// Where a root command named without a `/` is looked for, in order. The ask
 /// shows the path it was found at.
 const ROOT_COMMAND_PATH: &[&str] = &[
