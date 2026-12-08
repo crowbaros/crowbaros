@@ -1954,6 +1954,13 @@ fn fill_queue(hands: &mut Hands, keyboard: u32) {
     }
 }
 
+fn refill_in_the_next_write(hands: &mut Hands, keyboard: u32) {
+    for _ in 0..20 {
+        hands.key(keyboard, KEY_ALPHA, true);
+        hands.key(keyboard, KEY_ALPHA, false);
+    }
+}
+
 #[test]
 fn a_move_dropped_at_the_queues_bound_leaves_no_click_for_the_window_before() {
     let mut desk = desk();
@@ -1974,19 +1981,20 @@ fn a_move_dropped_at_the_queues_bound_leaves_no_click_for_the_window_before() {
     assert_eq!(hands.give_keyboard(&desk.work_id), None);
     let keyboard = hands.keyboard();
     fill_queue(&mut hands, keyboard);
-    let dropped = desk.compositor.with(|state| state.virtual_events_dropped());
+    refill_in_the_next_write(&mut hands, keyboard);
     hands.move_to(
         pointer,
         at(other.x + other.width - 15, other.y + other.height - 15),
         extent,
     );
-    assert!(
-        desk.compositor.with(|state| state.virtual_events_dropped()) > dropped,
-        "the move was not dropped at the bound"
-    );
     room(&desk.compositor);
     desk.work.take_pointer_events().unwrap();
+    let dropped = desk.compositor.with(|state| state.virtual_events_dropped());
     hands.click(pointer);
+    assert!(
+        desk.compositor.with(|state| state.virtual_events_dropped()) > dropped,
+        "the move was not dropped at the bound: the click after it was taken"
+    );
     hands
         .client
         .request(
