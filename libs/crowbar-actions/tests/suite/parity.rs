@@ -16,7 +16,9 @@
 //! 4. `forbidden_writes`: `(scan, forbidden_tokens)` pairs catching direct file
 //!    writes, bridge ops, or shell commands in production Rust source
 //!    (non-`#[cfg(test)]`), across every desktop surface or in named paths;
-//! 5. `forbidden_files`: deleted legacy modules that must not reappear.
+//! 5. `forbidden_files`: deleted legacy modules that must not reappear;
+//! 6. `only_options`: a file that still runs a command itself, and the only
+//!    command-line options its production source may spell.
 //!
 //! [`every_action_id_is_covered_by_a_parity_rule`] enforces that every variant
 //! in [`ActionId::ALL`] appears in [`COVERED_SURFACES`].
@@ -45,6 +47,10 @@ struct ParityRule {
     forbidden_writes: &'static [(Scan, &'static [&'static str])],
     /// Legacy files deleted when the surface moved onto actions.
     forbidden_files: &'static [&'static str],
+    /// `(repo_relative_file, options)`: the only command-line options the
+    /// file's production source may spell. Any other string literal there
+    /// that starts with `-` is a violation no exception excuses.
+    only_options: &'static [(&'static str, &'static [&'static str])],
 }
 
 /// Where a rule looks for its forbidden tokens.
@@ -131,6 +137,13 @@ const EXCEPTIONS: &[Exception] = &[
         bypasses: "It reads the custom wallpaper for the shell, and writes nothing.",
     },
     Exception {
+        surface: "Packages",
+        rule: "Software — Packages",
+        file: "apps/software/src/lib.rs",
+        token: "xbps-query",
+        bypasses: "It lists the installed packages, and the ones installed by hand, with `xbps-query -l` and `xbps-query -m`. No action lists what is installed. The rule lets the file spell those two options and no other.",
+    },
+    Exception {
         surface: "Base's launcher",
         rule: "Launcher entries",
         file: "base/launcher/src/entries/mod.rs",
@@ -207,6 +220,7 @@ const COVERED_SURFACES: &[ParityRule] = &[
             ),
         ],
         forbidden_files: &["apps/studio-settings/src/settings.rs"],
+        only_options: &[],
     },
     ParityRule {
         surface: "Studio Settings — Input",
@@ -238,6 +252,7 @@ const COVERED_SURFACES: &[ParityRule] = &[
             ),
         ],
         forbidden_files: &["apps/studio-settings/src/input_config.rs"],
+        only_options: &[],
     },
     ParityRule {
         surface: "Studio Settings — Power",
@@ -269,6 +284,7 @@ const COVERED_SURFACES: &[ParityRule] = &[
             ),
         ],
         forbidden_files: &["apps/studio-settings/src/power_config.rs"],
+        only_options: &[],
     },
     ParityRule {
         surface: "The shell's launcher",
@@ -285,6 +301,7 @@ const COVERED_SURFACES: &[ParityRule] = &[
             &["[Desktop Entry]", "TryExec", "\"op\": \"launch\"", "\"op\":\"launch\""],
         )],
         forbidden_files: &[],
+        only_options: &[],
     },
     ParityRule {
         surface: "Launcher entries",
@@ -292,6 +309,7 @@ const COVERED_SURFACES: &[ParityRule] = &[
         required_calls: &[],
         forbidden_writes: &[(Scan::EveryDesktopSurface, &["[Desktop Entry]"])],
         forbidden_files: &[],
+        only_options: &[],
     },
     ParityRule {
         surface: "Studio Settings — Storage (Snapshots list)",
@@ -302,6 +320,7 @@ const COVERED_SURFACES: &[ParityRule] = &[
         )],
         forbidden_writes: &[(Scan::Only(&["apps/studio-settings/src/storage.rs"]), &["\"-n\""])],
         forbidden_files: &[],
+        only_options: &[],
     },
     ParityRule {
         surface: "Studio Settings — Storage (Snapshots create, restore)",
@@ -318,6 +337,7 @@ const COVERED_SURFACES: &[ParityRule] = &[
             &["/usr/bin/sudo", "/usr/bin/foot", "\"sudo\"", "crowbar-snapshots"],
         )],
         forbidden_files: &[],
+        only_options: &[],
     },
     ParityRule {
         surface: "Quick Settings — power (restart, power off, sleep)",
@@ -338,6 +358,7 @@ const COVERED_SURFACES: &[ParityRule] = &[
             ],
         )],
         forbidden_files: &[],
+        only_options: &[],
     },
     ParityRule {
         surface: "Software — Packages",
@@ -373,17 +394,10 @@ const COVERED_SURFACES: &[ParityRule] = &[
                     "\"installed_size: \"",
                 ],
             ),
-            // `apps/software/src/lib.rs` still queries `-l`/`-m` for the installed inventory (no action yet).
-            (
-                Scan::Only(&[
-                    "apps/software/src/transactions.rs",
-                    "apps/software/src/workflow.rs",
-                    "apps/software/src/main.rs",
-                ]),
-                &["xbps-query"],
-            ),
+            (Scan::Only(&["apps/software/src"]), &["xbps-query"]),
         ],
         forbidden_files: &[],
+        only_options: &[("apps/software/src/lib.rs", &["-l", "-m"])],
     },
     ParityRule {
         surface: "Software — Vendor apps",
@@ -415,6 +429,7 @@ const COVERED_SURFACES: &[ParityRule] = &[
             ],
         )],
         forbidden_files: &[],
+        only_options: &[],
     },
     ParityRule {
         surface: "Monitor — Services & Storage",
@@ -448,6 +463,7 @@ const COVERED_SURFACES: &[ParityRule] = &[
             ),
         ],
         forbidden_files: &[],
+        only_options: &[],
     },
     ParityRule {
         surface: "The shell's theme switcher",
@@ -461,6 +477,7 @@ const COVERED_SURFACES: &[ParityRule] = &[
         )],
         forbidden_writes: &[],
         forbidden_files: &[],
+        only_options: &[],
     },
     ParityRule {
         surface: "Windows and workspaces",
@@ -475,6 +492,7 @@ const COVERED_SURFACES: &[ParityRule] = &[
         required_calls: &[],
         forbidden_writes: &[(Scan::EveryDesktopSurface, WINDOWS_PROTOCOL_TOKENS)],
         forbidden_files: &[],
+        only_options: &[],
     },
 ];
 
@@ -748,7 +766,64 @@ fn rule_findings(root: &Path, rule: &ParityRule) -> (Vec<String>, Vec<Bypass>) {
         }
     }
 
+    for (rel, allowed) in rule.only_options {
+        let Ok(content) = fs::read_to_string(root.join(rel)) else {
+            continue;
+        };
+        let prod = production_source(&content);
+        for option in string_literals(&prod) {
+            if option.len() > 1 && option.starts_with('-') && !allowed.contains(&option) {
+                violations.push(format!(
+                    "[{}] {rel}: spells the command-line option '{option}', and may spell only {allowed:?}",
+                    rule.surface
+                ));
+            }
+        }
+    }
+
     (violations, bypasses)
+}
+
+/// The text of every string literal in `source`, raw or not, as it is
+/// spelled between its quotes.
+fn string_literals(source: &str) -> Vec<&str> {
+    let bytes = source.as_bytes();
+    let mut literals = Vec::new();
+    let mut i = 0;
+    while i < bytes.len() {
+        if let Some(quote) = ["'\"'", "'\\\"'"]
+            .iter()
+            .find(|quote| bytes[i..].starts_with(quote.as_bytes()))
+        {
+            i += quote.len();
+        } else if let Some((quote_idx, hashes)) = raw_string_start(bytes, i) {
+            let end = skip_raw_string(bytes, quote_idx, hashes);
+            let text = &source[quote_idx + 1..end];
+            literals.push(text.strip_suffix(&format!("\"{}", "#".repeat(hashes))).unwrap_or(text));
+            i = end;
+        } else if bytes[i] == b'"' {
+            let end = skip_normal_string(bytes, i);
+            let text = &source[i + 1..end];
+            literals.push(text.strip_suffix('"').unwrap_or(text));
+            i = end;
+        } else {
+            i += 1;
+        }
+    }
+    literals
+}
+
+/// Every violation of `rule` in the repository at `root` that no exception
+/// excuses.
+fn unexcused_violations(root: &Path, rule: &ParityRule) -> Vec<String> {
+    let (mut violations, bypasses) = rule_findings(root, rule);
+    violations.extend(
+        bypasses
+            .iter()
+            .filter(|bypass| !EXCEPTIONS.iter().any(|exception| exception.excuses(bypass)))
+            .map(ToString::to_string),
+    );
+    violations
 }
 
 /// Every violation of `rule` in the repository at `root`, with no exception
@@ -930,17 +1005,10 @@ fn every_action_id_is_covered_by_a_parity_rule() {
 #[test]
 fn desktop_surfaces_delegate_all_covered_settings_and_acts_to_crowbar_actions() {
     let root = repo_root();
-    let mut violations = Vec::new();
-    for rule in COVERED_SURFACES {
-        let (unexcusable, bypasses) = rule_findings(&root, rule);
-        violations.extend(unexcusable);
-        violations.extend(
-            bypasses
-                .iter()
-                .filter(|bypass| !EXCEPTIONS.iter().any(|exception| exception.excuses(bypass)))
-                .map(ToString::to_string),
-        );
-    }
+    let violations: Vec<String> = COVERED_SURFACES
+        .iter()
+        .flat_map(|rule| unexcused_violations(&root, rule))
+        .collect();
     assert!(
         violations.is_empty(),
         "Parity violations detected (ADR 0049 — surfaces must call crowbar-actions instead of writing settings or running commands with code of their own):\n{}",
@@ -1028,6 +1096,7 @@ fn every_app_the_workspace_lists_is_scanned_and_nothing_else() {
         required_calls: &[],
         forbidden_writes: &[(Scan::EveryDesktopSurface, &["wallpaper::FILE_NAME"])],
         forbidden_files: &[],
+        only_options: &[],
     };
     assert_eq!(check_rule_against(&fake_root, &wallpaper_rule), Vec::<String>::new());
 
@@ -1247,6 +1316,75 @@ fn parity_checker_fails_when_software_runs_xbps_query_for_search_or_details() {
             .iter()
             .any(|v| v.contains("apps/software/src/transactions.rs") && v.contains("\"-Rs\"")),
         "Software parity rule must fail on \"-Rs\": {violations:?}"
+    );
+
+    let _ = fs::remove_dir_all(&fake_root);
+}
+
+#[test]
+fn parity_checker_fails_when_the_packages_inventory_file_runs_any_query_but_the_inventory() {
+    use std::sync::atomic::{AtomicU64, Ordering};
+    use std::time::{SystemTime, UNIX_EPOCH};
+
+    static SEQ: AtomicU64 = AtomicU64::new(0);
+    let stamp = SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_nanos();
+    let id = SEQ.fetch_add(1, Ordering::Relaxed);
+    let fake_root = std::env::temp_dir().join(format!("cb-parity-inventory-{}-{stamp}-{id}", std::process::id()));
+    write_fake_workspace(&fake_root);
+    let source = fake_root.join("apps/software/src");
+    fs::write(source.join("main.rs"), "fn main() {}\n").unwrap();
+    fs::write(source.join("workflow.rs"), "pub struct Workflow;\n").unwrap();
+    fs::write(
+        source.join("transactions.rs"),
+        "use crowbar_actions::software;\n\
+         pub fn ok() { let _ = (software::search(), software::show(), software::install_at(), software::remove_at(), software::update_at()); }\n",
+    )
+    .unwrap();
+    let inventory = "use std::process::Command;\n\
+                     fn query(flag: &str) -> Vec<u8> { Command::new(\"xbps-query\").arg(flag).output().unwrap().stdout }\n\
+                     pub fn installed() -> (Vec<u8>, Vec<u8>) { (query(\"-l\"), query(\"-m\")) }\n\
+                     pub fn name(id: &str) -> Option<&str> { id.rsplit_once('-').map(|(name, _)| name) }\n\
+                     pub const TITLE: &str = \"Software \u{2014} Packages\";\n\
+                     #[cfg(test)]\nmod tests { const FLAGS: &[&str] = &[\"-R\", \"-s\"]; }\n";
+    let rule = COVERED_SURFACES
+        .iter()
+        .find(|r| r.actions.contains(&ActionId::SoftwareSearch))
+        .unwrap();
+
+    fs::write(source.join("lib.rs"), inventory).unwrap();
+    assert_eq!(unexcused_violations(&fake_root, rule), Vec::<String>::new());
+
+    for (rogue, options) in [
+        (
+            "pub fn search(term: &str) { let _ = Command::new(\"xbps-query\").args([\"-R\", \"-s\", term]).output(); }\n",
+            &["'-R'", "'-s'"][..],
+        ),
+        (
+            "pub fn search(term: &str) { let _ = Command::new(\"xbps-query\").args([\"--repository\", \"--search\", term]).output(); }\n",
+            &["'--repository'", "'--search'"][..],
+        ),
+        ("pub fn search() -> Vec<u8> { query(r\"-Rs\") }\n", &["'-Rs'"][..]),
+        ("pub fn show() -> Vec<u8> { query(\"-S\") }\n", &["'-S'"][..]),
+    ] {
+        fs::write(source.join("lib.rs"), format!("{inventory}{rogue}")).unwrap();
+        let violations = unexcused_violations(&fake_root, rule);
+        for option in options {
+            assert!(
+                violations.iter().any(|v| v.contains("apps/software/src/lib.rs")
+                    && v.contains("command-line option")
+                    && v.contains(option)),
+                "the Packages rule must fail when lib.rs spells {option}: {violations:?}"
+            );
+        }
+    }
+
+    fs::write(source.join("lib.rs"), "pub fn installed() {}\n").unwrap();
+    fs::write(source.join("inventory.rs"), inventory).unwrap();
+    let violations = unexcused_violations(&fake_root, rule);
+    assert_eq!(violations.len(), 1, "{violations:?}");
+    assert!(
+        violations[0].contains("apps/software/src/inventory.rs") && violations[0].contains("xbps-query"),
+        "{violations:?}"
     );
 
     let _ = fs::remove_dir_all(&fake_root);
