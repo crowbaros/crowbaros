@@ -6,8 +6,9 @@ use super::shares::{AttachedSharePayload, parse_send_shares};
 use super::titles::refused_for_thread;
 use super::turns::{TurnDispatch, Wanted, WorkingTurn};
 use super::wire::{
-    ACTIVITY, Broadcast, NO_MODEL_MESSAGE, RequestOutcome, THREAD_LIST_SUBSCRIPTION, default_cwd, error_outcome,
-    initial_title, refusal_about, store_failed, thread_record_json, thread_summary_json, unix_now,
+    ACTIVITY, Broadcast, NO_MODEL_MESSAGE, RequestOutcome, THREAD_LIST_SUBSCRIPTION, ThreadChange, default_cwd,
+    error_outcome, initial_title, refusal_about, store_failed, thread_record_json, thread_summary_wire, thread_updated,
+    to_wire, unix_now,
 };
 use super::{HarnessKey, Service};
 use crate::channel::{Channel, DispatchResult, PeerProcess, RequestDispatcher};
@@ -17,8 +18,8 @@ use crate::log::Log;
 use crate::store::NewThread;
 use crate::sys;
 use crate::version::LEVER_VERSION;
-use crowbar_protocol::lever::SendShare;
-use serde_json::{Value, json};
+use crowbar_protocol::lever::{Event as WireEvent, Reply as WireReply, SendShare, ThreadSummary};
+use serde_json::Value;
 use std::path::Path;
 
 #[derive(Clone, Copy)]
@@ -31,8 +32,8 @@ pub(super) struct SendOrigin {
 /// Computed ambient desktop context for one surface turn or steer.
 #[derive(Default)]
 pub(super) struct AmbientContext {
-    /// Persisted / wire JSON record (`None` when unchanged or omitted).
-    pub(super) record: Option<Value>,
+    /// The record kept and sent on the wire (`None` when unchanged or omitted).
+    pub(super) record: Option<fulcrum::DesktopContext>,
     /// Fenced `<desktop-context>` prompt block (`None` when unchanged or omitted).
     pub(super) prompt: Option<String>,
     /// Sequenced snapshot to cache in `last_sent_desktop_context` once dispatched/taken.
@@ -153,7 +154,7 @@ impl Service {
             "watch" => {
                 let (working, waiting) = self.turns.current_activity();
                 RequestOutcome {
-                    reply: Some(json!({ "reply": "activity", "working": working, "waiting": waiting })),
+                    reply: Some(to_wire(&WireReply::Activity { working, waiting })),
                     subscribe: Some(ACTIVITY.to_string()),
                     broadcasts: Vec::new(),
                 }
@@ -260,7 +261,7 @@ impl Service {
             settings_error,
         };
         RequestOutcome {
-            reply: Some(super::wire::to_wire(&crowbar_protocol::lever::Reply::Status(status))),
+            reply: Some(to_wire(&WireReply::Status(status))),
             subscribe: None,
             broadcasts: Vec::new(),
         }
@@ -274,55 +275,46 @@ impl Service {
         }
         let watch = value.get("watch").and_then(Value::as_bool).unwrap_or(false);
         let archived = value.get("archived").and_then(Value::as_bool).unwrap_or(false);
-        match self.store.list_threads() {
-            Ok(mut threads) => {
-                for thread in &mut threads {
-                    let has_working_turn = self.turns.working_turns.contains_key(&thread.id);
-                    let has_working_subagent = self.turns.has_working_subagent(&thread.id);
-                    let has_waiting_request = self.turns.has_waiting_request(&thread.id);
-                    self.journal.overlay_thread_summary(
-                        thread,
-                        has_working_turn,
-                        has_working_subagent,
-                        has_waiting_request,
-                    );
-                }
-                RequestOutcome {
-                    reply: Some(json!({
-                        "reply": "list",
-                        "threads": threads
-                            .iter()
-                            .filter(|t| watch || archived || !t.archived)
-                            .map(|t| {
-                                let name = self.resolve_thread_harness_name(
-                                    t.harness_instance.as_deref(),
-                                    t.harness_name.as_deref(),
-                                );
-                                let mut summary = thread_summary_json(t, name);
-                                if self.titles.is_writing(&t.id) {
-                                    summary["titling"] = json!(true);
-                                }
-                                summary
-                            })
-                            .collect::<Vec<_>>(),
-                    })),
-                    subscribe: watch.then(|| THREAD_LIST_SUBSCRIPTION.into()),
-                    broadcasts: Vec::new(),
-                }
-            }
+        match self.thread_summaries(watch || archived) {
+            Ok(threads) => RequestOutcome {
+                reply: Some(to_wire(&WireReply::List { threads })),
+                subscribe: watch.then(|| THREAD_LIST_SUBSCRIPTION.into()),
+                broadcasts: Vec::new(),
+            },
             Err(err) => error_outcome("storage-error", &err),
         }
     }
 
+    /// The thread list as a `list` reply and a `threads` event carry it,
+    /// with the archived threads or without them.
+    fn thread_summaries(&self, with_archived: bool) -> Result<Vec<ThreadSummary>, String> {
+        let mut threads = self.store.list_threads()?;
+        for thread in &mut threads {
+            let has_working_turn = self.turns.working_turns.contains_key(&thread.id);
+            let has_working_subagent = self.turns.has_working_subagent(&thread.id);
+            let has_waiting_request = self.turns.has_waiting_request(&thread.id);
+            self.journal
+                .overlay_thread_summary(thread, has_working_turn, has_working_subagent, has_waiting_request);
+        }
+        Ok(threads
+            .iter()
+            .filter(|t| with_archived || !t.archived)
+            .map(|t| {
+                let name = self.resolve_thread_harness_name(t.harness_instance.as_deref(), t.harness_name.as_deref());
+                let mut summary = thread_summary_wire(t, name);
+                summary.titling = self.titles.is_writing(&t.id);
+                summary
+            })
+            .collect())
+    }
+
     /// A list watch is a metadata-only subscription; it never starts the harness.
     pub fn thread_list_event(&self) -> Option<Value> {
-        let mut reply = self.handle_list(&json!({"watch":true})).reply?;
-        if reply["reply"] != "list" {
-            return None;
-        }
-        reply.as_object_mut()?.remove("reply");
-        reply["event"] = json!("threads");
-        Some(reply)
+        let threads = self.thread_summaries(true).ok()?;
+        Some(to_wire(&WireEvent::Threads {
+            threads,
+            finished: false,
+        }))
     }
 
     fn handle_resume(&mut self, peer_id: u64, value: &Value, log: &mut Log) -> RequestOutcome {
@@ -905,17 +897,21 @@ impl Service {
             }
         };
 
-        let msg_event = json!({
-            "event": "message",
-            "thread": target.thread_id,
-            "turn": turn,
-            "text": parsed.text,
+        let msg_event = to_wire(&WireEvent::Message {
+            thread: target.thread_id.clone(),
+            turn,
+            text: parsed.text.to_string(),
+            context: None,
+            origin: None,
         });
         if target.mode_changed {
-            broadcasts.push(Broadcast {
-                thread_id: target.thread_id.clone(),
-                message: json!({ "event": "thread-updated", "thread": target.thread_id, "mode": target.mode }),
-            });
+            broadcasts.push(thread_updated(
+                &target.thread_id,
+                ThreadChange {
+                    mode: Some(target.mode.clone()),
+                    ..ThreadChange::default()
+                },
+            ));
         }
         // Persist requested effort upfront; on_effort_set_failed reverts via mirror_effort if unsupported.
         if target.effort_changed {
@@ -998,7 +994,10 @@ impl Service {
         if let Err(err) = self.ensure_harness_with_config(thread_key, &target.instance_id, pre_resolved_cfg, log) {
             broadcasts.extend(self.fail_turn(&target.thread_id, turn, &err, log));
             return RequestOutcome {
-                reply: Some(json!({ "reply": "sent", "thread": target.thread_id, "turn": turn })),
+                reply: Some(to_wire(&WireReply::Sent {
+                    thread: target.thread_id.clone(),
+                    turn,
+                })),
                 subscribe: Some(target.thread_id),
                 broadcasts,
             };
@@ -1012,10 +1011,9 @@ impl Service {
         }
 
         RequestOutcome {
-            reply: Some(json!({
-                "reply": "sent",
-                "thread": target.thread_id,
-                "turn": turn,
+            reply: Some(to_wire(&WireReply::Sent {
+                thread: target.thread_id.clone(),
+                turn,
             })),
             subscribe: Some(target.thread_id),
             broadcasts,
@@ -1051,7 +1049,7 @@ impl Service {
             let record = fulcrum::delta_context_record(&snapshot, delta);
             let seq = self.turns.next_desktop_context_seq();
             return AmbientContext {
-                record: serde_json::to_value(&record).ok(),
+                record: Some(record),
                 prompt: Some(prompt),
                 snapshot: Some((seq, snapshot)),
             };
@@ -1060,7 +1058,7 @@ impl Service {
         let record = snapshot.lean_baseline();
         let seq = self.turns.next_desktop_context_seq();
         AmbientContext {
-            record: serde_json::to_value(&record).ok(),
+            record: Some(record),
             prompt: Some(prompt),
             snapshot: Some((seq, snapshot)),
         }

@@ -56,7 +56,6 @@ use crate::settings::{self, LeverSettings, SettingsManager};
 use crate::store::Store;
 use crate::wayland::FulcrumWaylandManager;
 use crowbar_protocol::lever::{HarnessInstanceConfig, HarnessKind, InstanceModelsConfig};
-use serde_json::json;
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::os::fd::RawFd;
 use std::path::{Path, PathBuf};
@@ -827,7 +826,7 @@ impl Service {
                 .extend(self.end_turn(&thread_id, turn, "stopped", None, log));
             effects.broadcasts.push(Broadcast {
                 thread_id: thread_id.clone(),
-                message: json!({ "event": "stopped", "thread": thread_id, "turn": turn }),
+                message: wire::turn_ended_json(wire::TurnEnd::Stopped, &thread_id, turn),
             });
         }
         let mut overdue: Vec<(String, u64)> = self

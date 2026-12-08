@@ -3,15 +3,16 @@
 
 use super::turns::TurnDispatch;
 use super::wire::{
-    ACTIVITY, Broadcast, Effects, NEW_SESSION_NOTE, NEW_SESSION_SOURCE, NO_MODEL_MESSAGE, PeerReply, UNSAVED_MESSAGE,
-    UNSAVED_SESSION_MESSAGE, act_event_json, commands_json, default_cwd, efforts_reply_json, error_json,
-    models_reply_json, store_failed, subagent_act_event_json, unix_now,
+    ACTIVITY, Broadcast, Effects, NEW_SESSION_NOTE, NEW_SESSION_SOURCE, NO_MODEL_MESSAGE, PeerReply, ThreadChange,
+    TurnEnd, UNSAVED_MESSAGE, UNSAVED_SESSION_MESSAGE, act_event_json, commands_wire, default_cwd, efforts_reply_json,
+    error_json, models_reply_json, store_failed, subagent_act_event_json, subagent_text_event_json, text_event_json,
+    thread_updated, to_wire, turn_ended_json, turn_failed_json, unix_now,
 };
 use super::{HarnessKey, Service};
 use crate::harness::{EffortOption, HarnessCommand, HarnessEvent, ModelCatalog, TurnOutcome};
 use crate::log::{Event, Log};
 use crate::store::{ActPatch, SubagentActPatch};
-use serde_json::json;
+use crowbar_protocol::lever::{Event as WireEvent, Reply as WireReply};
 
 impl Service {
     pub(super) fn apply_harness_event(&mut self, key: &HarnessKey, event: HarnessEvent, log: &mut Log) -> Effects {
@@ -607,10 +608,9 @@ impl Service {
             if let Some(peer_id) = item.peer_id {
                 effects.replies.push(PeerReply {
                     peer_id,
-                    message: json!({
-                        "reply": "model-set",
-                        "thread": thread_id,
-                        "model": model,
+                    message: to_wire(&WireReply::ModelSet {
+                        thread: thread_id.to_string(),
+                        model: model.to_string(),
                     }),
                     subscribe: None,
                 });
@@ -734,10 +734,13 @@ impl Service {
                 if let Err(err) = self.store.set_thread_mode(thread_id, &mode, unix_now()) {
                     self.could_not_save(thread_id, &err, log);
                 }
-                effects.broadcasts.push(Broadcast {
-                    thread_id: thread_id.to_string(),
-                    message: json!({ "event": "thread-updated", "thread": thread_id, "mode": mode }),
-                });
+                effects.broadcasts.push(thread_updated(
+                    thread_id,
+                    ThreadChange {
+                        mode: Some(mode.clone()),
+                        ..ThreadChange::default()
+                    },
+                ));
             }
         }
         effects
@@ -863,17 +866,13 @@ impl Service {
         match thread_id {
             Some(thread_id) => {
                 if self.catalog.thread_commands.get(&thread_id) != Some(&commands) {
-                    let mut msg = json!({
-                        "event": "commands",
-                        "thread": thread_id,
-                        "commands": commands_json(&commands),
-                    });
-                    if let Some(ref inst_id) = instance_id {
-                        msg["instance"] = json!(inst_id);
-                    }
                     effects.broadcasts.push(Broadcast {
                         thread_id: thread_id.clone(),
-                        message: msg,
+                        message: to_wire(&WireEvent::Commands {
+                            thread: Some(thread_id.clone()),
+                            instance: instance_id.clone(),
+                            commands: commands_wire(&commands),
+                        }),
                     });
                     self.catalog.thread_commands.insert(thread_id, commands);
                 }
@@ -884,10 +883,10 @@ impl Service {
                     if cat.commands.as_ref() != Some(&commands) {
                         effects.broadcasts.push(Broadcast {
                             thread_id: ACTIVITY.to_string(),
-                            message: json!({
-                                "event": "commands",
-                                "instance": inst_id,
-                                "commands": commands_json(&commands),
+                            message: to_wire(&WireEvent::Commands {
+                                thread: None,
+                                instance: Some(inst_id.clone()),
+                                commands: commands_wire(&commands),
                             }),
                         });
                         cat.commands = Some(commands);
@@ -951,14 +950,7 @@ impl Service {
             Ok(Some(lead)) => {
                 broadcasts.push(Broadcast {
                     thread_id: thread_id.to_string(),
-                    message: json!({
-                        "event": "subagent-text",
-                        "thread": thread_id,
-                        "turn": turn,
-                        "subagent": sub.id,
-                        "role": role,
-                        "text": format!("{lead}{safe_text}"),
-                    }),
+                    message: subagent_text_event_json(thread_id, turn, &sub.id, role, format!("{lead}{safe_text}")),
                 });
             }
             Ok(None) => {}
@@ -1068,12 +1060,7 @@ impl Service {
         };
         broadcasts.push(Broadcast {
             thread_id: thread_id.to_string(),
-            message: json!({
-                "event": "text",
-                "thread": thread_id,
-                "turn": turn,
-                "text": format!("{lead}{safe_text}"),
-            }),
+            message: text_event_json(thread_id, turn, format!("{lead}{safe_text}")),
         });
         Effects {
             broadcasts,
@@ -1172,14 +1159,13 @@ impl Service {
             }
         }
         Effects {
-            broadcasts: vec![Broadcast {
-                thread_id: thread_id.to_string(),
-                message: json!({
-                    "event": "thread-updated",
-                    "thread": thread_id,
-                    "title": title,
-                }),
-            }],
+            broadcasts: vec![thread_updated(
+                thread_id,
+                ThreadChange {
+                    title: Some(title.to_string()),
+                    ..ThreadChange::default()
+                },
+            )],
             replies: Vec::new(),
         }
     }
@@ -1230,11 +1216,7 @@ impl Service {
                 broadcasts.extend(self.end_turn(thread_id, turn, "done", None, log));
                 broadcasts.push(Broadcast {
                     thread_id: thread_id.to_string(),
-                    message: json!({
-                        "event": "done",
-                        "thread": thread_id,
-                        "turn": turn,
-                    }),
+                    message: turn_ended_json(TurnEnd::Done, thread_id, turn),
                 });
                 if turn == 1 {
                     broadcasts.extend(self.ask_for_first_title(
@@ -1251,11 +1233,7 @@ impl Service {
                 broadcasts.extend(self.end_turn(thread_id, turn, "stopped", None, log));
                 broadcasts.push(Broadcast {
                     thread_id: thread_id.to_string(),
-                    message: json!({
-                        "event": "stopped",
-                        "thread": thread_id,
-                        "turn": turn,
-                    }),
+                    message: turn_ended_json(TurnEnd::Stopped, thread_id, turn),
                 });
             }
             TurnOutcome::Failed(msg) => {
@@ -1265,12 +1243,7 @@ impl Service {
                 broadcasts.extend(self.end_turn(thread_id, turn, "failed", Some(&msg), log));
                 broadcasts.push(Broadcast {
                     thread_id: thread_id.to_string(),
-                    message: json!({
-                        "event": "failed",
-                        "thread": thread_id,
-                        "turn": turn,
-                        "message": msg,
-                    }),
+                    message: turn_failed_json(thread_id, turn, &msg),
                 });
             }
         }

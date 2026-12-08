@@ -4,12 +4,12 @@ use super::Service;
 use super::shares::AttachedSharePayload;
 use super::turns::{PendingSteer, TurnDispatch, Wanted};
 use super::wire::{
-    Broadcast, Effects, PeerReply, RequestOutcome, STEER_CHANGES_MESSAGE, error_json, error_outcome, queued_event_json,
-    store_failed, unix_now,
+    Broadcast, Effects, PeerReply, RequestOutcome, STEER_CHANGES_MESSAGE, error_json, error_outcome, ok_json,
+    queued_event_json, store_failed, to_wire, unix_now,
 };
 use crate::log::{Event, Log};
 use crate::store::{QueuedRecord, ThreadMeta};
-use crowbar_protocol::lever::SendShare;
+use crowbar_protocol::lever::{Event as WireEvent, Reply as WireReply, SendShare, SteerWire};
 use serde_json::{Value, json};
 
 pub(super) struct PendingTurnInput<'a> {
@@ -412,7 +412,11 @@ impl Service {
             replies: peer_id
                 .map(|peer_id| PeerReply {
                     peer_id,
-                    message: json!({ "reply": "queued", "thread": thread_id, "turn": turn, "queued": queued.id }),
+                    message: to_wire(&WireReply::Queued {
+                        thread: thread_id.to_string(),
+                        turn,
+                        queued: queued.id.clone(),
+                    }),
                     subscribe: Some(thread_id.to_string()),
                 })
                 .into_iter()
@@ -491,7 +495,7 @@ impl Service {
         }
         queued.state = "removed".to_string();
         RequestOutcome {
-            reply: Some(json!({ "reply": "ok" })),
+            reply: Some(ok_json()),
             subscribe: None,
             broadcasts: vec![Broadcast {
                 thread_id: thread_id.to_string(),
@@ -609,7 +613,7 @@ impl Service {
                 .remember_desktop_context(&thread_id, &pending.session_id, seq, snapshot);
         }
         // Broadcast even if insert_steer failed; could_not_save marks the turn unsaved.
-        let context_json = pending.context.as_ref().map(Value::to_string);
+        let context_json = pending.context.as_ref().map(|context| to_wire(context).to_string());
         let shares_json = (!pending.shares.is_empty())
             .then(|| serde_json::to_string(&pending.shares).ok())
             .flatten();
@@ -623,20 +627,16 @@ impl Service {
         ) {
             self.could_not_save(&thread_id, &err, log);
         }
-        let mut event = json!({
-            "event": "steered",
-            "thread": thread_id,
-            "turn": pending.turn,
-            "text": pending.text,
+        let event = to_wire(&WireEvent::Steered {
+            thread: thread_id.clone(),
+            turn: pending.turn,
+            steer: SteerWire {
+                text: pending.text,
+                at: None,
+                context: pending.context,
+                shares: pending.shares,
+            },
         });
-        if let Some(context) = pending.context {
-            event["context"] = context;
-        }
-        if !pending.shares.is_empty()
-            && let Ok(shares) = serde_json::to_value(&pending.shares)
-        {
-            event["shares"] = shares;
-        }
         Effects {
             broadcasts: vec![Broadcast {
                 thread_id: thread_id.clone(),
@@ -646,7 +646,10 @@ impl Service {
                 .peer_id
                 .map(|peer_id| PeerReply {
                     peer_id,
-                    message: json!({ "reply": "steered", "thread": thread_id, "turn": pending.turn }),
+                    message: to_wire(&WireReply::Steered {
+                        thread: thread_id.clone(),
+                        turn: pending.turn,
+                    }),
                     subscribe: Some(thread_id.clone()),
                 })
                 .into_iter()

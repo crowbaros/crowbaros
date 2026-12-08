@@ -97,6 +97,93 @@ pub(super) fn store_failed(log: &mut Log, err: &str) {
     let _ = log.write(Event::Error, &format!("storage: {err}"));
 }
 
+pub(super) fn ok_json() -> Value {
+    to_wire(&wire::Reply::Ok)
+}
+
+/// What a `thread-updated` event says changed about a thread: each field
+/// that is set is one that changed.
+#[derive(Default)]
+pub(super) struct ThreadChange {
+    pub(super) title: Option<String>,
+    pub(super) cwd: Option<String>,
+    pub(super) instance: Option<String>,
+    pub(super) mode: Option<String>,
+    pub(super) model: Option<String>,
+    pub(super) effort: Option<Option<String>>,
+    pub(super) unread: Option<bool>,
+    pub(super) titling: Option<bool>,
+}
+
+/// A `thread-updated` event, to whoever watches the thread.
+pub(super) fn thread_updated(thread_id: &str, change: ThreadChange) -> Broadcast {
+    Broadcast {
+        thread_id: thread_id.to_string(),
+        message: to_wire(&wire::Event::ThreadUpdated {
+            thread: thread_id.to_string(),
+            title: change.title,
+            cwd: change.cwd,
+            instance: change.instance,
+            harness_name: None,
+            mode: change.mode,
+            model: change.model,
+            effort: change.effort,
+            unread: change.unread,
+            titling: change.titling,
+        }),
+    }
+}
+
+/// The event that ends a turn with nothing more to say: `done`, `stopped`,
+/// or `interrupted`.
+pub(super) fn turn_ended_json(state: TurnEnd, thread_id: &str, turn: u64) -> Value {
+    let thread = thread_id.to_string();
+    to_wire(&match state {
+        TurnEnd::Done => wire::Event::Done { thread, turn },
+        TurnEnd::Stopped => wire::Event::Stopped { thread, turn },
+        TurnEnd::Interrupted => wire::Event::Interrupted { thread, turn },
+    })
+}
+
+#[derive(Clone, Copy)]
+pub(super) enum TurnEnd {
+    Done,
+    Stopped,
+    Interrupted,
+}
+
+pub(super) fn turn_failed_json(thread_id: &str, turn: u64, message: &str) -> Value {
+    to_wire(&wire::Event::Failed {
+        thread: thread_id.to_string(),
+        turn,
+        message: message.to_string(),
+    })
+}
+
+pub(super) fn text_event_json(thread_id: &str, turn: u64, text: String) -> Value {
+    to_wire(&wire::Event::Text {
+        thread: thread_id.to_string(),
+        turn,
+        text,
+    })
+}
+
+pub(super) fn subagent_text_event_json(
+    thread_id: &str,
+    turn: u64,
+    subagent_id: &str,
+    role: &str,
+    text: String,
+) -> Value {
+    to_wire(&wire::Event::SubagentText {
+        thread: thread_id.to_string(),
+        turn,
+        subagent: subagent_id.to_string(),
+        role: role.to_string(),
+        text,
+    })
+}
+
 pub(super) fn error_json(code: &str, message: &str) -> Value {
     to_wire(&wire::Reply::Error {
         code: code.to_string(),
@@ -250,10 +337,6 @@ pub(super) fn thread_summary_wire(t: &ThreadSummary, harness_name: Option<String
         unread: t.unread,
         titling: false,
     }
-}
-
-pub(super) fn thread_summary_json(t: &ThreadSummary, harness_name: Option<String>) -> Value {
-    to_wire(&thread_summary_wire(t, harness_name))
 }
 
 pub(super) fn thread_record_json(r: &ThreadRecord, harness_name: Option<String>) -> Value {

@@ -1,7 +1,9 @@
 //! Subagent lifecycle, nested launcher tracking, and turn attribution.
 
 use super::turns::WorkingSubagent;
-use super::wire::{Broadcast, Effects, UNFOLLOWED_MESSAGE, store_failed, subagent_event_json, unix_now};
+use super::wire::{
+    Broadcast, Effects, UNFOLLOWED_MESSAGE, store_failed, subagent_event_json, subagent_text_event_json, unix_now,
+};
 use super::{HarnessKey, Service};
 use crate::log::Log;
 use crate::store::{SubagentPatch, SubagentRecord};
@@ -358,14 +360,13 @@ impl Service {
                         Ok(Some(lead)) => {
                             broadcasts.push(Broadcast {
                                 thread_id: thread_id.to_string(),
-                                message: serde_json::json!({
-                                    "event": "subagent-text",
-                                    "thread": thread_id,
-                                    "turn": turn,
-                                    "subagent": subagent_id,
-                                    "role": role,
-                                    "text": format!("{lead}{tail}"),
-                                }),
+                                message: subagent_text_event_json(
+                                    thread_id,
+                                    turn,
+                                    subagent_id,
+                                    role,
+                                    format!("{lead}{tail}"),
+                                ),
                             });
                         }
                         Ok(None) => {}

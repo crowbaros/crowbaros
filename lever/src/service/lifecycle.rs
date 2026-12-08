@@ -2,11 +2,13 @@
 
 use super::turns::{DeleteTarget, PendingDelete};
 use super::wire::{
-    Broadcast, Effects, PeerReply, RequestOutcome, error_json, error_outcome, refusal_about, store_failed, unix_now,
+    Broadcast, Effects, PeerReply, RequestOutcome, error_json, error_outcome, refusal_about, store_failed, to_wire,
+    unix_now,
 };
 use super::{HarnessKey, Service, session_owned_by_other_in};
 use crate::log::{Event, Log};
-use serde_json::{Value, json};
+use crowbar_protocol::lever::{Event as WireEvent, Reply as WireReply};
+use serde_json::Value;
 use std::collections::VecDeque;
 use std::path::PathBuf;
 
@@ -70,10 +72,16 @@ impl Service {
             }
             broadcasts.push(Broadcast {
                 thread_id: thread.into(),
-                message: json!({"event":"archived", "thread":thread, "archived":archived}),
+                message: to_wire(&WireEvent::Archived {
+                    thread: thread.to_string(),
+                    archived,
+                }),
             });
             return RequestOutcome {
-                reply: Some(json!({"reply":"archived", "thread":thread, "archived":archived})),
+                reply: Some(to_wire(&WireReply::Archived {
+                    thread: thread.to_string(),
+                    archived,
+                })),
                 subscribe: None,
                 broadcasts,
             };
@@ -216,10 +224,15 @@ impl Service {
         broadcasts.extend(ended.broadcasts);
         broadcasts.push(Broadcast {
             thread_id: thread.into(),
-            message: json!({"event":"deleted", "thread":thread}),
+            message: to_wire(&WireEvent::Deleted {
+                thread: thread.to_string(),
+            }),
         });
         RequestOutcome {
-            reply: Some(json!({"reply":"deleted", "thread":thread, "warning":warning})),
+            reply: Some(to_wire(&WireReply::Deleted {
+                thread: thread.to_string(),
+                warning: warning.map(str::to_string),
+            })),
             subscribe: None,
             broadcasts,
         }

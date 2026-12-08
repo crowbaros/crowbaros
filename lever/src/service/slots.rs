@@ -1,12 +1,11 @@
 //! Harness slot management, spawn/fallback, idle timeout calculation, and exit cleanup.
 
 use super::turns::WorkingSubagent;
-use super::wire::{Broadcast, Effects, PeerReply, subagent_event_json, unix_now};
+use super::wire::{Broadcast, Effects, PeerReply, TurnEnd, subagent_event_json, turn_ended_json, unix_now};
 use super::{HarnessKey, ManagedHarness, Service, session_owned_by_other_in};
 use crate::harness::{Harness, HarnessConfig, HarnessLaunchOptions, HarnessSpawnError};
 use crate::log::{Event, Log};
 use crate::store::SubagentRecord;
-use serde_json::json;
 use std::time::{Duration, Instant};
 
 /// Maximum idle time for the short-lived probe harness used for non-thread
@@ -508,19 +507,15 @@ impl Service {
         }
 
         if let Some(active) = self.turns.working_turns.remove(tid) {
-            let state = if active.stop_asked.is_some() {
-                "stopped"
+            let (state, end) = if active.stop_asked.is_some() {
+                ("stopped", TurnEnd::Stopped)
             } else {
-                "interrupted"
+                ("interrupted", TurnEnd::Interrupted)
             };
             broadcasts.extend(self.end_turn(tid, active.turn, state, None, log));
             broadcasts.push(Broadcast {
                 thread_id: tid.to_string(),
-                message: json!({
-                    "event": state,
-                    "thread": tid,
-                    "turn": active.turn,
-                }),
+                message: turn_ended_json(end, tid, active.turn),
             });
         }
 

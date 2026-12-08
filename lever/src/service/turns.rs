@@ -5,15 +5,16 @@ use super::coords::CaptureCoords;
 use super::share_audit::{PendingShareAudit, ShareActState};
 use super::shares::{AttachedShareImage, AttachedSharePayload, WaitingShare};
 use super::wire::{
-    ACTIVITY, Broadcast, Effects, NOT_SENT_MESSAGE, PeerReply, RequestOutcome, UNSAVED_MESSAGE, error_json,
-    error_outcome, refusal_about, store_failed, turn_shares_event_json, unix_now,
+    ACTIVITY, Broadcast, Effects, NOT_SENT_MESSAGE, PeerReply, RequestOutcome, TurnEnd, UNSAVED_MESSAGE, error_json,
+    error_outcome, ok_json, refusal_about, store_failed, text_event_json, to_wire, turn_ended_json, turn_failed_json,
+    turn_shares_event_json, unix_now,
 };
 use super::{HarnessKey, Service};
 use crate::fulcrum::DesktopContext;
 use crate::log::Log;
 use crate::store::{QueuedRecord, RequestRecord, StreamingPngRedactor, ThreadMeta};
-use crowbar_protocol::lever::ShareAudit;
-use serde_json::{Value, json};
+use crowbar_protocol::lever::{Event as WireEvent, NoteWire, ShareAudit, StoppedAll};
+use serde_json::Value;
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::time::{Duration, Instant};
 
@@ -121,7 +122,7 @@ pub(super) struct PendingSteer {
     pub(super) turn: u64,
     pub(super) text: String,
     /// The desktop context delta it carries, as the record keeps it.
-    pub(super) context: Option<Value>,
+    pub(super) context: Option<DesktopContext>,
     /// Lightweight audit metadata for explicit Shares attached to this steer.
     pub(super) shares: Vec<ShareAudit>,
     /// Pre-strip audit metadata preserved for `queue_untaken` fallback in case
@@ -531,10 +532,9 @@ impl TurnTracker {
         self.activity = now;
         Some(Broadcast {
             thread_id: ACTIVITY.to_string(),
-            message: json!({
-                "event": "activity",
-                "working": self.activity.0,
-                "waiting": self.activity.1,
+            message: to_wire(&WireEvent::Activity {
+                working: self.activity.0.clone(),
+                waiting: self.activity.1.clone(),
             }),
         })
     }
@@ -680,14 +680,14 @@ impl Service {
             broadcasts.extend(self.end_turn(thread_id, turn, "failed", Some(UNSAVED_MESSAGE), log));
             broadcasts.push(Broadcast {
                 thread_id: thread_id.to_string(),
-                message: json!({ "event": "failed", "thread": thread_id, "turn": turn, "message": UNSAVED_MESSAGE }),
+                message: turn_failed_json(thread_id, turn, UNSAVED_MESSAGE),
             });
             return broadcasts;
         }
         broadcasts.extend(self.end_turn(thread_id, turn, "done", None, log));
         broadcasts.push(Broadcast {
             thread_id: thread_id.to_string(),
-            message: json!({ "event": "done", "thread": thread_id, "turn": turn }),
+            message: turn_ended_json(TurnEnd::Done, thread_id, turn),
         });
         broadcasts
     }
@@ -703,7 +703,7 @@ impl Service {
             .extend(self.end_turn(thread_id, turn, "stopped", None, log));
         effects.broadcasts.push(Broadcast {
             thread_id: thread_id.to_string(),
-            message: json!({ "event": "stopped", "thread": thread_id, "turn": turn }),
+            message: turn_ended_json(TurnEnd::Stopped, thread_id, turn),
         });
         effects.extend(self.kill_harness_slot(
             &HarnessKey::Thread(thread_id.to_string()),
@@ -748,7 +748,7 @@ impl Service {
         // The global Stop holds every thread's waits, working or not (ADR 0058).
         broadcasts.extend(self.hold_waits_for_stop(None, log));
         RequestOutcome {
-            reply: Some(json!({ "reply": "ok", "stopped": threads })),
+            reply: Some(to_wire(&StoppedAll { stopped: threads })),
             subscribe: None,
             broadcasts,
         }
@@ -785,7 +785,7 @@ impl Service {
 
         let broadcasts = self.stop_thread(thread_id, requested_turn, log);
         RequestOutcome {
-            reply: Some(json!({ "reply": "ok" })),
+            reply: Some(ok_json()),
             subscribe: None,
             broadcasts,
         }
@@ -895,7 +895,7 @@ impl Service {
                 self.refresh_idle_timers();
                 ended.push(Broadcast {
                     thread_id: thread_id.to_string(),
-                    message: json!({ "event": "stopped", "thread": thread_id, "turn": turn }),
+                    message: turn_ended_json(TurnEnd::Stopped, thread_id, turn),
                 });
                 ended
             }
@@ -924,11 +924,7 @@ impl Service {
                 self.refresh_idle_timers();
                 ended.push(Broadcast {
                     thread_id: thread_id.to_string(),
-                    message: json!({
-                        "event": "stopped",
-                        "thread": thread_id,
-                        "turn": turn,
-                    }),
+                    message: turn_ended_json(TurnEnd::Stopped, thread_id, turn),
                 });
                 ended
             }
@@ -1148,16 +1144,18 @@ impl Service {
         }
         let mut broadcasts = Vec::new();
         if let Some(record) = ambient.record {
-            if let Err(err) = self.store.set_turn_context(thread_id, turn, &record.to_string()) {
+            if let Err(err) = self
+                .store
+                .set_turn_context(thread_id, turn, &to_wire(&record).to_string())
+            {
                 self.could_not_save(thread_id, &err, log);
             }
             broadcasts.push(Broadcast {
                 thread_id: thread_id.to_string(),
-                message: json!({
-                    "event": "turn-context",
-                    "thread": thread_id,
-                    "turn": turn,
-                    "context": record,
+                message: to_wire(&WireEvent::TurnContext {
+                    thread: thread_id.to_string(),
+                    turn,
+                    context: record,
                 }),
             });
         }
@@ -1209,12 +1207,7 @@ impl Service {
         self.refresh_idle_timers();
         broadcasts.push(Broadcast {
             thread_id: thread_id.to_string(),
-            message: json!({
-                "event": "failed",
-                "thread": thread_id,
-                "turn": turn,
-                "message": message,
-            }),
+            message: turn_failed_json(thread_id, turn, message),
         });
         broadcasts
     }
@@ -1243,12 +1236,7 @@ impl Service {
                     Err(err) => store_failed(log, &err),
                     Ok(lead) => broadcasts.push(Broadcast {
                         thread_id: thread_id.to_string(),
-                        message: json!({
-                            "event": "text",
-                            "thread": thread_id,
-                            "turn": turn,
-                            "text": format!("{lead}{tail}"),
-                        }),
+                        message: text_event_json(thread_id, turn, format!("{lead}{tail}")),
                     }),
                 }
             }
@@ -1341,12 +1329,13 @@ impl Service {
         };
         vec![Broadcast {
             thread_id: thread_id.to_string(),
-            message: json!({
-                "event": "note",
-                "thread": thread_id,
-                "turn": turn,
-                "note": note.id,
-                "text": note.text,
+            message: to_wire(&WireEvent::Note {
+                thread: thread_id.to_string(),
+                turn,
+                note: NoteWire {
+                    id: note.id,
+                    text: note.text,
+                },
             }),
         }]
     }
@@ -1401,7 +1390,7 @@ impl Service {
             broadcasts.extend(self.end_turn(thread_id, turn, "failed", Some(NOT_SENT_MESSAGE), log));
             broadcasts.push(Broadcast {
                 thread_id: thread_id.to_string(),
-                message: json!({ "event": "failed", "thread": thread_id, "turn": turn, "message": NOT_SENT_MESSAGE }),
+                message: turn_failed_json(thread_id, turn, NOT_SENT_MESSAGE),
             });
         }
         if let Some(active) = self.turns.working_turns.get_mut(thread_id) {
@@ -1527,12 +1516,12 @@ impl Service {
         );
         broadcasts.push(Broadcast {
             thread_id: thread_id.to_string(),
-            message: json!({
-                "event": "message",
-                "thread": thread_id,
-                "turn": turn,
-                "text": "",
-                "origin": "harness",
+            message: to_wire(&WireEvent::Message {
+                thread: thread_id.to_string(),
+                turn,
+                text: String::new(),
+                context: None,
+                origin: Some("harness".to_string()),
             }),
         });
         Some(turn)

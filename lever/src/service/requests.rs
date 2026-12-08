@@ -3,13 +3,13 @@
 use super::Service;
 use super::turns::Waiting;
 use super::wire::{
-    Broadcast, Effects, RequestOutcome, act_event_json, error_json, error_outcome, request_event_json, store_failed,
-    subagent_act_event_json, unix_now,
+    Broadcast, Effects, RequestOutcome, act_event_json, error_json, error_outcome, ok_json, request_event_json,
+    store_failed, subagent_act_event_json, unix_now,
 };
 use crate::log::Log;
 use crate::store::{ActPatch, NewRequest, SubagentActPatch};
 use crowbar_protocol::lever::RequestQuestion;
-use serde_json::{Value, json};
+use serde_json::Value;
 use std::collections::BTreeMap;
 
 pub(super) struct RecordedRequest<'a> {
@@ -113,7 +113,7 @@ impl Service {
             };
         }
         RequestOutcome {
-            reply: Some(json!({ "reply": "ok" })),
+            reply: Some(ok_json()),
             subscribe: None,
             broadcasts: self.end_request(request_id, "answered", Some(&stored_answer), log),
         }
