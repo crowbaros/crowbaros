@@ -503,8 +503,8 @@ pub(super) fn scene(name: &str) -> Scene {
         "picker" => Scene {
             events: {
                 use crowbar_protocol::lever::{
-                    HarnessInstanceConfig, HarnessInstanceStatus, HarnessKind, InstanceModelsConfig, InstanceState,
-                    InstancesSnapshot,
+                    DEFAULT_OPENCODE_PROGRAM, HarnessInstanceConfig, HarnessInstanceStatus, HarnessKind,
+                    InstanceModelsConfig, InstanceState, InstancesSnapshot,
                 };
                 let mut thread = settled();
                 thread.mode = Some("full-access".into());
@@ -518,7 +518,7 @@ pub(super) fn scene(name: &str) -> Scene {
                                 name: "OpenCode".into(),
                                 accent: "#6e9cd8".into(),
                                 enabled: true,
-                                program: "/usr/local/bin/opencode".into(),
+                                program: DEFAULT_OPENCODE_PROGRAM.into(),
                                 config_dir: None,
                                 args: vec!["acp".into()],
                                 env: Default::default(),
@@ -613,8 +613,8 @@ pub(super) fn scene(name: &str) -> Scene {
         "picker-instances" => Scene {
             events: {
                 use crowbar_protocol::lever::{
-                    HarnessInstanceConfig, HarnessInstanceStatus, HarnessKind, InstanceModelsConfig, InstanceState,
-                    InstancesSnapshot,
+                    DEFAULT_OPENCODE_PROGRAM, HarnessInstanceConfig, HarnessInstanceStatus, HarnessKind,
+                    InstanceModelsConfig, InstanceState, InstancesSnapshot,
                 };
                 vec![
                     connected(None),
@@ -629,7 +629,7 @@ pub(super) fn scene(name: &str) -> Scene {
                                     name: "OpenCode".into(),
                                     accent: "#6e9cd8".into(),
                                     enabled: true,
-                                    program: "/usr/local/bin/opencode".into(),
+                                    program: DEFAULT_OPENCODE_PROGRAM.into(),
                                     config_dir: None,
                                     args: vec!["acp".into()],
                                     env: Default::default(),

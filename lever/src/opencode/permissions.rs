@@ -3,7 +3,7 @@
 use super::discoverer::env_var;
 use super::jsonc::parse_jsonc;
 use crate::mcp::{self, McpServerSpec};
-use crowbar_protocol::lever::prefixed_tool_name;
+use crowbar_protocol::lever::{OPENCODE_CONFIG_DIR_ENV, prefixed_tool_name};
 use serde_json::{Map, Value, json};
 use std::path::PathBuf;
 
@@ -32,7 +32,7 @@ const DENY: &str = "deny";
 /// harness would have it before Lever adds to it.
 pub(crate) fn person_settings(env: &[(String, String)], content: Option<&str>) -> Vec<Value> {
     let var = |key: &str| env_var(env, key);
-    let config_dir = var("OPENCODE_CONFIG_DIR")
+    let config_dir = var(OPENCODE_CONFIG_DIR_ENV)
         .map(PathBuf::from)
         .or_else(|| var("XDG_CONFIG_HOME").map(|x| PathBuf::from(x).join("opencode")))
         .or_else(|| var("HOME").map(|h| PathBuf::from(h).join(".config/opencode")));

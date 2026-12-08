@@ -43,13 +43,21 @@ pub fn steer_offset(whole: &str, from: usize, at: usize) -> usize {
     }
 }
 
-/// The program an OpenCode instance starts unless the person names another:
-/// where Base installs the OpenCode it ships.
 /// The file in the person's CrowbarOS settings folder that holds Lever's
 /// harness instances and what a new thread starts with.
 pub const SETTINGS_FILE_NAME: &str = "lever.json";
 
+/// The program an OpenCode instance starts unless the person names another:
+/// where Base installs the OpenCode it ships.
 pub const DEFAULT_OPENCODE_PROGRAM: &str = "/usr/local/bin/opencode";
+
+/// The environment variable OpenCode reads for the folder its settings are
+/// in.
+pub const OPENCODE_CONFIG_DIR_ENV: &str = "OPENCODE_CONFIG_DIR";
+
+/// The environment variable Claude Code reads for the folder its settings
+/// and sign-in are in.
+pub const CLAUDE_CONFIG_DIR_ENV: &str = "CLAUDE_CONFIG_DIR";
 
 /// The program a Claude Code instance starts unless the person names
 /// another: where the `claude-code` recipe links it, under the person's home.
@@ -272,12 +280,12 @@ impl HarnessInstanceConfig {
         let derived: Vec<(&str, PathBuf)> = match self.kind {
             HarnessKind::OpenCode if default_opencode_config_dir == Some(dir.as_path()) => Vec::new(),
             HarnessKind::OpenCode => vec![
-                ("OPENCODE_CONFIG_DIR", dir.clone()),
+                (OPENCODE_CONFIG_DIR_ENV, dir.clone()),
                 ("XDG_DATA_HOME", dir.join("data")),
                 ("XDG_STATE_HOME", dir.join("state")),
                 ("XDG_CACHE_HOME", dir.join("cache")),
             ],
-            HarnessKind::ClaudeCode => vec![("CLAUDE_CONFIG_DIR", dir)],
+            HarnessKind::ClaudeCode => vec![(CLAUDE_CONFIG_DIR_ENV, dir)],
             HarnessKind::Acp => Vec::new(),
         };
         for (key, value) in derived {

@@ -17,7 +17,7 @@ use crate::harness::{
 };
 use crate::mcp::{self, McpServerSpec};
 use crate::sys::normalize_lexical;
-use crowbar_protocol::lever::RequestQuestion;
+use crowbar_protocol::lever::{CLAUDE_CONFIG_DIR_ENV, RequestQuestion};
 use format::{
     crowbar_mcp_tool_name, format_exit_plan_mode, format_permission_request, format_tool_call,
     format_tool_result_detail, from_claude_mode, parse_account_auth, parse_ask_user_question, parse_initialize_catalog,
@@ -198,7 +198,7 @@ impl ClaudeHarness {
             .env
             .iter()
             .rev()
-            .find(|(k, _)| k == "CLAUDE_CONFIG_DIR")
+            .find(|(k, _)| k == CLAUDE_CONFIG_DIR_ENV)
             .map(|(_, v)| v.trim())
             .filter(|s| !s.is_empty())
             .map(|dir| crowbar_protocol::lever::expand_tilde(dir).join("plans"))

@@ -7,8 +7,9 @@ use crate::drawer_place::DrawerPlace;
 use crate::state::{AddHarnessWizard, AddStep, LeverSettingsState, PageId};
 use crowbar_actions::vendor_apps::VendorAppDetails;
 use crowbar_protocol::lever::{
-    AddedModel, EffortInfo, HarnessInstanceConfig, HarnessInstanceStatus, HarnessKind, InstanceModelsConfig,
-    InstanceState, InstancesSnapshot, LastPick, ModelInfo, NewThreadStart, Offer, SecretValue, StatusInfo, TitleModel,
+    AddedModel, DEFAULT_OPENCODE_PROGRAM, EffortInfo, HarnessInstanceConfig, HarnessInstanceStatus, HarnessKind,
+    InstanceModelsConfig, InstanceState, InstancesSnapshot, LastPick, ModelInfo, NewThreadStart, Offer, SecretValue,
+    StatusInfo, TitleModel,
 };
 use std::collections::BTreeMap;
 
@@ -213,7 +214,7 @@ fn sample_snapshot() -> InstancesSnapshot {
                     name: "OpenCode".into(),
                     accent: "#49D7E8".into(),
                     enabled: true,
-                    program: "/usr/local/bin/opencode".into(),
+                    program: DEFAULT_OPENCODE_PROGRAM.into(),
                     config_dir: None,
                     args: vec!["acp".into()],
                     env: BTreeMap::new(),
@@ -273,7 +274,7 @@ fn sample_snapshot() -> InstancesSnapshot {
                     name: "Work".into(),
                     accent: "#5EC287".into(),
                     enabled: true,
-                    program: "/usr/local/bin/opencode".into(),
+                    program: DEFAULT_OPENCODE_PROGRAM.into(),
                     config_dir: Some(format!("~/{}/harnesses/opencode-work", crowbar_fs::PERSON_CONFIG_DIR)),
                     args: vec!["acp".into()],
                     env: work_env,

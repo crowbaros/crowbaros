@@ -7,6 +7,7 @@ use crate::harness_process::HarnessProcess;
 use crate::mcp::{self, McpServerSpec};
 use crate::runtime_dir;
 use crate::sys::{self, SpawnHarnessError};
+use crowbar_protocol::lever::CLAUDE_CONFIG_DIR_ENV;
 use serde_json::{Map, Value, json};
 use std::ffi::OsStr;
 use std::io;
@@ -31,7 +32,7 @@ pub(crate) const SCRUBBED_CLAUDE_ENV: &[&str] = &[
     "CLAUDE_EFFORT",
     "CLAUDE_PID",
     "CLAUDE_AGENT_SDK_VERSION",
-    "CLAUDE_CONFIG_DIR",
+    CLAUDE_CONFIG_DIR_ENV,
 ];
 
 /// Owns the temporary private `0600` JSON file passed to `--mcp-config`.
@@ -189,7 +190,7 @@ pub(crate) fn prepare_spawn_env(
             continue;
         }
         set_var(&mut env_set, &mut env_remove, k, v);
-        if !is_probe && k == "CLAUDE_CONFIG_DIR" && !v.trim().is_empty() {
+        if !is_probe && k == CLAUDE_CONFIG_DIR_ENV && !v.trim().is_empty() {
             let expanded = crowbar_protocol::lever::expand_tilde(v.trim());
             let _ = std::fs::DirBuilder::new().recursive(true).mode(0o700).create(&expanded);
         }

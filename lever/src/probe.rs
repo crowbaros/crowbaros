@@ -11,7 +11,7 @@ use crate::opencode;
 use crate::settings;
 use crate::sys::WakePipe;
 pub use crate::version::parse_semver;
-use crowbar_protocol::lever::{HarnessInstanceConfig, HarnessKind, InstanceState, expand_tilde};
+use crowbar_protocol::lever::{CLAUDE_CONFIG_DIR_ENV, HarnessInstanceConfig, HarnessKind, InstanceState, expand_tilde};
 use rusqlite::{Connection, OpenFlags};
 use std::collections::HashMap;
 use std::io::{self, Read};
@@ -495,7 +495,7 @@ fn probe_program_version(kind: HarnessKind, program: &Path, env: &[(String, Stri
                     k.as_str(),
                     mcp::ENV_MCP_SOCKET | mcp::ENV_MCP_AUTH | mcp::ENV_MCP_SESSION | mcp::ENV_MCP_META_SESSION_KEY
                 ) || (kind == HarnessKind::ClaudeCode
-                    && k != "CLAUDE_CONFIG_DIR"
+                    && k != CLAUDE_CONFIG_DIR_ENV
                     && SCRUBBED_CLAUDE_ENV.contains(&k.as_str()))
                 {
                     continue;
@@ -631,7 +631,7 @@ fn detect_claude_code_signin(env: &[(String, String)], sensitive_env_set: &[Stri
     let explicit_config_dir = env
         .iter()
         .rev()
-        .find(|(k, _)| k == "CLAUDE_CONFIG_DIR")
+        .find(|(k, _)| k == CLAUDE_CONFIG_DIR_ENV)
         .map(|(_, v)| PathBuf::from(v))
         .filter(|p| !p.as_os_str().is_empty());
     let home_dir = env
