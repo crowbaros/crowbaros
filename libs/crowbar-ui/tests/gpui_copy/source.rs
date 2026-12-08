@@ -7,7 +7,7 @@ use std::{
     path::{Path, PathBuf},
 };
 
-fn shell() -> PathBuf {
+fn library() -> PathBuf {
     PathBuf::from(env!("CARGO_MANIFEST_DIR"))
 }
 
@@ -16,7 +16,7 @@ fn read(path: &Path) -> String {
 }
 
 fn source(path: &str) -> String {
-    read(&shell().join("../../third_party/gpui/gpui-source").join(path))
+    read(&library().join("../../third_party/gpui/gpui-source").join(path))
 }
 
 /// The text between `start` and the next `end` after it.
@@ -34,7 +34,7 @@ fn between<'a>(text: &'a str, start: &str, end: &str) -> &'a str {
 /// crate (rust-lang/rust#127909). No app of ours may build it.
 #[test]
 fn no_app_builds_proc_macro_error2() {
-    let lock = read(&shell().join("../../Cargo.lock"));
+    let lock = read(&library().join("../../Cargo.lock"));
     assert!(
         !lock.contains("name = \"proc-macro-error2\""),
         "Cargo.lock names proc-macro-error2"

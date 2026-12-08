@@ -29,11 +29,11 @@ It leaves a copy it made before from the same crates and patches as it is, so
 Cargo does not rebuild GPUI, and makes a copy that differs, as one edited by
 hand, again. The copy is an ignored build input. Apache-2.0 notices are kept.
 
-The shell's `tests/gpui_source.rs` fails when the prepared copy loses a patch.
-`tests/gpui_axis.rs` and `tests/gpui_clipboard.rs` compile the patched axis
-and clipboard code with GPUI's real types. A test that needs GPUI's test
-window, as `libs/crowbar-ui/tests/pointer_leave.rs` does, is in
-`libs/crowbar-ui`, whose tests build GPUI with it.
+The tests of the copy are in `libs/crowbar-ui/tests/`, the library every
+interface takes GPUI through. `gpui_copy/source.rs` fails when the prepared
+copy loses a patch. `gpui_copy/scroll_axis.rs` and `gpui_copy/clipboard.rs` compile
+the patched axis and clipboard code with GPUI's real types. A test that needs
+GPUI's test window, as `pointer_leave.rs` does, builds GPUI with it.
 
 ## What became of the patches the 0.2.2 copy carried
 
@@ -70,7 +70,7 @@ value120 delta wins when there is one; otherwise GPUI uses the continuous
 pixels. Both are used up, and only one scroll event is sent. Wheel line units
 and fractional high-resolution steps keep their accompanying continuous motion
 from counting twice. The choice is in `gpui_linux/src/linux/wayland/axis.rs`,
-which `tests/gpui_axis.rs` compiles.
+which `libs/crowbar-ui/tests/gpui_copy/scroll_axis.rs` compiles.
 
 ### run-backgrounds: a run's background is as tall as its letters
 
@@ -111,7 +111,7 @@ to keep clipboard metadata. Mixed items offer both kinds, without duplicate
 types. Paths offer their text, as GPUI does. The primary selection keeps its
 text behavior. Nothing is encoded or decoded in the clipboard callback. The
 choice is in `gpui_linux/src/linux/wayland/clipboard/data.rs`, which
-`tests/gpui_clipboard.rs` compiles.
+`libs/crowbar-ui/tests/gpui_copy/clipboard.rs` compiles.
 
 ### file-clipboard: file selections on Wayland
 
