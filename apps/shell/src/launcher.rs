@@ -7,10 +7,8 @@ use gpui::{layer_shell::Anchor, layer_shell::*, prelude::*, *};
 use crate::{
     catalog::{self, AppEntry},
     icons::app_icon,
-    ui::{
-        ActivePopover, Close, Model, Next, Open, Previous, clear_active_popover_if, close_active_popover, icon, layer,
-        palette_keycap,
-    },
+    model::{ActivePopover, Model, Popover, clear_active_popover_if, close_active_popover, pin_app, unpin_app},
+    ui::{Close, Next, Open, Previous, icon, layer, palette_keycap},
 };
 
 pub(crate) struct Launcher {
@@ -39,6 +37,13 @@ fn with_screenshot(mut apps: Vec<AppEntry>) -> Vec<AppEntry> {
     apps
 }
 
+impl Popover for Launcher {
+    fn close(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        clear_active_popover_if(&self.model, ActivePopover::is::<Self>, cx);
+        window.remove_window();
+    }
+}
+
 impl Launcher {
     fn results(&self) -> Vec<AppEntry> {
         if crowbar_calc::launcher_expression(&self.query) {
@@ -58,11 +63,6 @@ impl Launcher {
             self.selected = self.selected.min(self.results().len().saturating_sub(1));
             cx.notify();
         }
-    }
-
-    pub(crate) fn close(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        clear_active_popover_if(&self.model, |p| matches!(p, ActivePopover::Launcher(_)), cx);
-        window.remove_window();
     }
 
     /// Closes the open app's menu, if one is. True if one was.
@@ -528,9 +528,9 @@ impl Launcher {
                         log::info!("SHELL launcher {label} app={id}");
                         this.menu = None;
                         if pinned {
-                            crate::chrome::unpin_app(&this.model, &id, cx);
+                            unpin_app(&this.model, &id, cx);
                         } else {
-                            crate::chrome::pin_app(&this.model, &id, cx);
+                            pin_app(&this.model, &id, cx);
                         }
                         cx.notify();
                     })),
@@ -539,7 +539,7 @@ impl Launcher {
 }
 
 pub(crate) fn toggle(model: Entity<Model>, cx: &mut App) {
-    if model.read(cx).is_launcher_open() {
+    if model.read(cx).popover::<Launcher>().is_some() {
         log::info!("SHELL launcher open=false");
         close_active_popover(&model, cx);
         return;
@@ -601,7 +601,7 @@ pub(crate) fn toggle(model: Entity<Model>, cx: &mut App) {
     );
     match result {
         Ok(w) => model.update(cx, |m, _| {
-            m.active_popover = Some(ActivePopover::Launcher(w));
+            m.active_popover = Some(ActivePopover::new(w));
         }),
         Err(e) => log::error!("Opening launcher: {e}"),
     }

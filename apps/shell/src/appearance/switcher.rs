@@ -6,7 +6,10 @@ use crowbar_ui::{FocusPool, bind_activate};
 use gpui::{layer_shell::Anchor, layer_shell::*, prelude::*, *};
 
 use crate::launcher_client::{LauncherClient, THEME_STUDIO_DESKTOP};
-use crate::ui::{ActivePopover, BAR_HEIGHT, Close, Model, clear_active_popover_if, close_active_popover, layer};
+use crate::{
+    model::{ActivePopover, Model, Popover, clear_active_popover_if, close_active_popover},
+    ui::{BAR_HEIGHT, Close, layer},
+};
 
 #[derive(Clone)]
 enum SwitcherAction {
@@ -57,13 +60,15 @@ pub(crate) struct ThemeSwitcher {
     controls: FocusPool<SwitcherControl>,
 }
 
-impl ThemeSwitcher {
-    pub(crate) fn close(&mut self, w: &mut Window, cx: &mut Context<Self>) {
-        clear_active_popover_if(&self.model, |p| matches!(p, ActivePopover::ThemeSwitcher(_)), cx);
+impl Popover for ThemeSwitcher {
+    fn close(&mut self, w: &mut Window, cx: &mut Context<Self>) {
+        clear_active_popover_if(&self.model, ActivePopover::is::<Self>, cx);
         w.remove_window();
         cx.refresh_windows();
     }
+}
 
+impl ThemeSwitcher {
     fn run_action(&mut self, action: SwitcherAction, cx: &mut Context<Self>) {
         if self.busy {
             return;
@@ -85,7 +90,7 @@ impl ThemeSwitcher {
             });
             if launched {
                 cx.update(|cx| {
-                    if model.read(cx).is_theme_switcher_open() {
+                    if model.read(cx).popover::<ThemeSwitcher>().is_some() {
                         close_active_popover(&model, cx);
                     }
                 });
@@ -276,7 +281,7 @@ impl Render for ThemeSwitcher {
 }
 
 pub(crate) fn toggle(model: Entity<Model>, cx: &mut App) {
-    if model.read(cx).is_theme_switcher_open() {
+    if model.read(cx).popover::<ThemeSwitcher>().is_some() {
         close_active_popover(&model, cx);
         return;
     }
@@ -306,7 +311,7 @@ pub(crate) fn toggle(model: Entity<Model>, cx: &mut App) {
     ) {
         Ok(w) => {
             model.update(cx, |m, _| {
-                m.active_popover = Some(ActivePopover::ThemeSwitcher(w));
+                m.active_popover = Some(ActivePopover::new(w));
             });
             log::info!("SHELL theme-switcher open=true");
         }

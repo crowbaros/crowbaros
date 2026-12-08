@@ -5,8 +5,9 @@ use std::{process::Command, sync::Arc, time::Duration};
 
 use crate::capture::{FrozenOutput, Selection};
 use crate::compositor::Target;
-use crate::ui::{
-    ActivePopover, CAPTURE_LAYER, Close, Model, Open, clear_active_popover_if, close_active_popover, layer, with_margin,
+use crate::{
+    model::{ActivePopover, Model, Popover, clear_active_popover_if, close_active_popover},
+    ui::{CAPTURE_LAYER, Close, Open, layer, with_margin},
 };
 use anyhow::{Context as _, Result, ensure};
 use gpui::{layer_shell::Anchor, layer_shell::*, prelude::*, *};
@@ -62,7 +63,7 @@ pub(crate) fn start(model: &Entity<Model>, cx: &mut App) {
     let m = model.read(cx);
     if m.snapshot.locked
         || m.pending_screenshot.is_some()
-        || matches!(m.active_popover, Some(ActivePopover::Screenshot(view)) if view.read(cx).is_ok())
+        || m.popover::<Overlay>().is_some_and(|view| view.read(cx).is_ok())
     {
         return;
     }
@@ -138,18 +139,21 @@ fn open(model: &Entity<Model>, frame: Frame, cx: &mut App) -> Result<()> {
             })
         },
     )?;
-    model.update(cx, |m, _| m.active_popover = Some(ActivePopover::Screenshot(view)));
+    model.update(cx, |m, _| m.active_popover = Some(ActivePopover::new(view)));
     log::info!("SHELL screenshot open=true");
     Ok(())
 }
 
-impl Overlay {
-    pub(crate) fn close(&mut self, w: &mut Window, cx: &mut Context<Self>) {
-        clear_active_popover_if(&self.model, |p| matches!(p, ActivePopover::Screenshot(_)), cx);
+impl Popover for Overlay {
+    fn close(&mut self, w: &mut Window, cx: &mut Context<Self>) {
+        clear_active_popover_if(&self.model, ActivePopover::is::<Self>, cx);
         cx.drop_image(self.frame.preview.clone(), Some(w));
         w.remove_window();
         log::info!("SHELL screenshot open=false");
     }
+}
+
+impl Overlay {
     fn selection(&self) -> Option<Selection> {
         match self.mode {
             Mode::Display => Some(Selection::Display),
@@ -475,12 +479,12 @@ fn notice(model: &Entity<Model>, name: Option<String>, cx: &mut App) {
     ) else {
         return;
     };
-    model.update(cx, |m, _| m.screenshot_notice = Some(view));
+    model.update(cx, |m, _| m.screenshot_notice = Some(view.into()));
     let model = model.clone();
     cx.spawn(async move |cx| {
         cx.background_executor().timer(Duration::from_secs(5)).await;
         cx.update(|cx| {
-            if model.read(cx).screenshot_notice == Some(view) {
+            if model.read(cx).screenshot_notice == Some(view.into()) {
                 close_notice(&model, cx);
             }
         });

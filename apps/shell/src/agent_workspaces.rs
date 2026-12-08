@@ -14,7 +14,8 @@ use gpui::{layer_shell::Anchor, layer_shell::*, prelude::*, *};
 use crate::{
     agent::types::ThreadSummary,
     compositor::{AGENT_WORKSPACE, ActiveWindowUse, Request, Snapshot},
-    ui::{ActivePopover, BAR_HEIGHT, Close, Model, clear_active_popover_if, close_active_popover, layer},
+    model::{ActivePopover, Model, Popover, clear_active_popover_if, close_active_popover},
+    ui::{BAR_HEIGHT, Close, layer},
 };
 
 /// One thread's chip in the bar.
@@ -189,9 +190,9 @@ pub(crate) struct WindowMenu {
     left: f32,
 }
 
-impl WindowMenu {
-    pub(crate) fn close(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        clear_active_popover_if(&self.model, |p| matches!(p, ActivePopover::WindowMenu(_)), cx);
+impl Popover for WindowMenu {
+    fn close(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        clear_active_popover_if(&self.model, ActivePopover::is::<Self>, cx);
         window.remove_window();
         cx.refresh_windows();
     }
@@ -299,7 +300,7 @@ impl Render for WindowMenu {
 pub(crate) fn toggle_menu(model: Entity<Model>, thread: String, left: f32, cx: &mut App) {
     let open = model.read(cx).active_popover;
     close_active_popover(&model, cx);
-    if matches!(open, Some(ActivePopover::WindowMenu(_))) {
+    if open.is_some_and(ActivePopover::is::<WindowMenu>) {
         return;
     }
     let model2 = model.clone();
@@ -326,7 +327,7 @@ pub(crate) fn toggle_menu(model: Entity<Model>, thread: String, left: f32, cx: &
     );
     match result {
         Ok(w) => {
-            model.update(cx, |m, _| m.active_popover = Some(ActivePopover::WindowMenu(w)));
+            model.update(cx, |m, _| m.active_popover = Some(ActivePopover::new(w)));
             cx.refresh_windows();
         }
         Err(e) => log::error!("Opening the Agent's window menu: {e}"),

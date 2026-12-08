@@ -5,8 +5,10 @@
 use gpui::{layer_shell::Anchor, layer_shell::*, prelude::*, *};
 
 use crate::{
-    compositor, notification_cards, quick_settings,
-    ui::{LOCK_LAYER, Model, Unlock, asset, close_active_popover, icon, layer},
+    compositor,
+    model::{Model, close_active_popover},
+    notification_cards, quick_settings,
+    ui::{LOCK_LAYER, Unlock, asset, icon, layer},
 };
 
 pub(crate) const LOCK_GROUND: u32 = 0x030b13;
@@ -515,7 +517,7 @@ pub(crate) fn set_lock_screen(model: &Entity<Model>, locked: bool, cx: &mut App)
         },
     );
     match result {
-        Ok(w) => model.update(cx, |m, _| m.lock = Some(w)),
+        Ok(w) => model.update(cx, |m, _| m.lock = Some(w.into())),
         Err(e) => log::error!("Opening the lock screen: {e}"),
     }
 }

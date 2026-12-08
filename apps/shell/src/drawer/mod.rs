@@ -16,8 +16,8 @@ mod window;
 pub(crate) use effects::{apply_effects_from_app, stop_all_from_mark, yolo_off_from_mark};
 pub(crate) use mark::{MarkOverlay, bar_mark_asset, render_mark_pill, render_mark_stop, render_root_sign};
 pub(crate) use window::{
-    handle_agent_event, put_drawer_away, reconcile_drawer_window, spawn_sync_external_drawer_place, summoned,
-    sync_mark_overlay,
+    agent_window, handle_agent_event, put_drawer_away, reconcile_drawer_window, spawn_sync_external_drawer_place,
+    summoned, sync_mark_overlay,
 };
 
 use effects::{RoutedEffect, ViewEffect, classify_effect, execute_shell_effect};
@@ -29,7 +29,7 @@ use crate::{
     agent::{self, AgentEffect, AgentIntent, FocusTarget, ThreadAction},
     composer::Composer,
     compositor, drawer_place,
-    ui::{Model, agent_surface_moved},
+    model::{Model, agent_surface_moved},
 };
 
 pub(crate) const AGENT_HEADER_HEIGHT: f32 = 52.;

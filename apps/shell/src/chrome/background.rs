@@ -1,10 +1,7 @@
 // SPDX-License-Identifier: MIT
 use gpui::{prelude::*, *};
 
-use crate::{
-    lock, theme,
-    ui::{Model, asset},
-};
+use crate::{lock, model::Model, theme, ui::asset};
 
 pub(crate) fn background_asset(preferences: &theme::Preferences) -> Option<&'static str> {
     if preferences.studio {

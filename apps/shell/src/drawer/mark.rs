@@ -2,10 +2,7 @@
 use gpui::{prelude::*, *};
 
 use super::{stop_all_from_mark, yolo_off_from_mark};
-use crate::{
-    agent, theme,
-    ui::{Model, icon},
-};
+use crate::{agent, model::Model, theme, ui::icon};
 
 pub(crate) fn bar_mark_asset(preferences: &theme::Preferences) -> &'static str {
     if preferences.studio {

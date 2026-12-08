@@ -3,4 +3,4 @@
 
 pub(crate) mod switcher;
 
-pub(crate) use switcher::{ThemeSwitcher, toggle as toggle_theme_switcher};
+pub(crate) use switcher::toggle as toggle_theme_switcher;

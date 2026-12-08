@@ -11,8 +11,9 @@ use crate::{
     drawer::{apply_effects_from_app, handle_agent_event},
     events,
     launcher_client::LauncherClient,
+    model::{Model, ModelInit},
     theme::{Preferences, Theme},
-    ui::{self, Assets, BAR_HEIGHT, Model, ModelInit, layer},
+    ui::{self, Assets, BAR_HEIGHT, layer},
     unlock::UnlockClient,
 };
 
@@ -162,6 +163,7 @@ pub(crate) fn run_bar(args: Vec<String>) -> anyhow::Result<()> {
                 unlock_client: UnlockClient::from_env(),
                 notify_link: None,
                 agent_surface_moved: crate::notification_cards::follow_agent,
+                person: crate::lock::person_label(),
             })
         });
         let scene = options.scene.clone();

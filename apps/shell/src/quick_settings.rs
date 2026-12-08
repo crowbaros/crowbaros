@@ -7,15 +7,12 @@ use gpui::{layer_shell::Anchor, layer_shell::*, prelude::*, *};
 use std::time::Instant;
 
 use crate::{
-    chrome,
     compositor::MediaKey,
     events::Event,
     launcher_client::LauncherClient,
+    model::{ActivePopover, Model, Popover, activate_app, clear_active_popover_if, close_active_popover},
     quick_status::{AudioQuickState, OSD_DURATION, OsdKind, OsdState},
-    ui::{
-        ActivePopover, BAR_HEIGHT, Close, DOCK_HEIGHT, Model, clear_active_popover_if, close_active_popover, icon,
-        layer, with_margin,
-    },
+    ui::{BAR_HEIGHT, Close, DOCK_HEIGHT, icon, layer, with_margin},
 };
 
 pub(crate) struct QuickSettingsPopover {
@@ -25,16 +22,18 @@ pub(crate) struct QuickSettingsPopover {
     error: Option<String>,
 }
 
-impl QuickSettingsPopover {
-    pub(crate) fn close(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.model.read(cx).is_quick_settings_open() {
+impl Popover for QuickSettingsPopover {
+    fn close(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.model.read(cx).popover::<Self>().is_some() {
             log::info!("SHELL quick-settings open=false");
         }
-        clear_active_popover_if(&self.model, |p| matches!(p, ActivePopover::QuickSettings(_)), cx);
+        clear_active_popover_if(&self.model, ActivePopover::is::<Self>, cx);
         window.remove_window();
         cx.refresh_windows();
     }
+}
 
+impl QuickSettingsPopover {
     fn run_audio_action(
         &mut self,
         op: impl FnOnce(LauncherClient) -> Result<AudioQuickState, String> + Send + 'static,
@@ -218,7 +217,7 @@ impl Render for QuickSettingsPopover {
                                 .on_click(cx.listener(|this, _, w, cx| {
                                     let model = this.model.clone();
                                     this.close(w, cx);
-                                    chrome::activate_app(&model, "com.crowbaros.StudioSettings.desktop", cx);
+                                    activate_app(&model, "com.crowbaros.StudioSettings.desktop", cx);
                                 })),
                         ),
                 )
@@ -653,7 +652,7 @@ impl Render for QuickSettingsPopover {
 }
 
 pub(crate) fn toggle(model: Entity<Model>, cx: &mut App) {
-    if model.read(cx).is_quick_settings_open() {
+    if model.read(cx).popover::<QuickSettingsPopover>().is_some() {
         close_active_popover(&model, cx);
         return;
     }
@@ -692,7 +691,7 @@ pub(crate) fn toggle(model: Entity<Model>, cx: &mut App) {
     match result {
         Ok(w) => {
             model.update(cx, |m, _| {
-                m.active_popover = Some(ActivePopover::QuickSettings(w));
+                m.active_popover = Some(ActivePopover::new(w));
             });
             cx.refresh_windows();
         }
@@ -788,7 +787,7 @@ pub(crate) fn show_osd(model: &Entity<Model>, kind: OsdKind, percent: u32, muted
         percent,
         muted
     );
-    if let Some(w) = model.read(cx).osd {
+    if let Some(w) = model.read(cx).osd.and_then(|w| w.downcast::<OsdOverlay>()) {
         let _ = w.update(cx, |_, _, cx| cx.notify());
     } else {
         let model2 = model.clone();
@@ -807,7 +806,7 @@ pub(crate) fn show_osd(model: &Entity<Model>, kind: OsdKind, percent: u32, muted
             ),
             move |_, cx| cx.new(|_| OsdOverlay { model: model2 }),
         ) {
-            Ok(w) => model.update(cx, |m, _| m.osd = Some(w)),
+            Ok(w) => model.update(cx, |m, _| m.osd = Some(w.into())),
             Err(e) => log::error!("Opening OSD overlay: {e}"),
         }
     }

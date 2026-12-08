@@ -11,7 +11,7 @@ pub(crate) use background::background_asset;
 pub(crate) use bar::Bar;
 #[cfg(test)]
 pub(crate) use bar::{bar_workspaces, occupied_workspaces};
-pub(crate) use dock::{Dock, DockMenu, activate_app, dock_layer_width, pin_app, reconcile_dock, unpin_app};
+pub(crate) use dock::{Dock, dock_layer_width};
 #[cfg(test)]
 pub(crate) use dock::{DockMenuItem, DockPinState, dock_fit, dock_pill_width, dock_pin_state, slot_offset};
 

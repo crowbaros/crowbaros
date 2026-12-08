@@ -6,11 +6,9 @@ use gpui::{layer_shell::Anchor, layer_shell::*, prelude::*, *};
 
 use crate::{
     compositor::Kind,
+    model::{ActivePopover, Model, Popover, clear_active_popover_if, close_active_popover},
     picker_history, symbols,
-    ui::{
-        ActivePopover, Close, Model, Next, Open, Previous, clear_active_popover_if, close_active_popover, icon, layer,
-        palette_keycap,
-    },
+    ui::{Close, Next, Open, Previous, icon, layer, palette_keycap},
 };
 
 pub(crate) struct Picker {
@@ -28,6 +26,17 @@ struct Row {
     text: String,
     label: String,
     detail: String,
+}
+
+impl Popover for Picker {
+    fn close(&mut self, w: &mut Window, cx: &mut Context<Self>) {
+        if self.model.read(cx).popover::<Self>().is_some() {
+            log::info!("SHELL picker open=false");
+        }
+        self.history.items.clear();
+        clear_active_popover_if(&self.model, ActivePopover::is::<Self>, cx);
+        w.remove_window();
+    }
 }
 
 impl Picker {
@@ -59,15 +68,6 @@ impl Picker {
                 })
                 .collect(),
         }
-    }
-
-    pub(crate) fn close(&mut self, w: &mut Window, cx: &mut Context<Self>) {
-        if self.model.read(cx).is_picker_open() {
-            log::info!("SHELL picker open=false");
-        }
-        self.history.items.clear();
-        clear_active_popover_if(&self.model, |p| matches!(p, ActivePopover::Picker(_)), cx);
-        w.remove_window();
     }
 
     fn step(&mut self, delta: i32, w: &mut Window, cx: &mut Context<Self>) {
@@ -387,7 +387,7 @@ pub(crate) fn toggle(model: Entity<Model>, kind: Kind, cx: &mut App) {
     if model.read(cx).snapshot.locked {
         return;
     }
-    if let Some(ActivePopover::Picker(w)) = model.read(cx).active_popover {
+    if let Some(w) = model.read(cx).popover::<Picker>() {
         let same = w.read(cx).is_ok_and(|view| view.kind == kind);
         close_active_popover(&model, cx);
         if same {
@@ -454,7 +454,7 @@ pub(crate) fn toggle(model: Entity<Model>, kind: Kind, cx: &mut App) {
     match opened {
         Ok(w) => {
             model.update(cx, |m, _| {
-                m.active_popover = Some(ActivePopover::Picker(w));
+                m.active_popover = Some(ActivePopover::new(w));
             });
             log::info!("SHELL picker open=true kind={kind:?}");
         }

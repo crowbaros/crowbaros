@@ -8,7 +8,10 @@
 use gpui::{layer_shell::Anchor, layer_shell::*, prelude::*, *};
 
 use crate::notifications::{Card, Hide, Place};
-use crate::ui::{BAR_HEIGHT, Model, layer, with_margin};
+use crate::{
+    model::Model,
+    ui::{BAR_HEIGHT, layer, with_margin},
+};
 use crowbar_protocol::notifications::{CloseReason, MAX_APP_NAME, ToShell, clean_text};
 
 /// The cards' width, and the gaps around and between them.
@@ -304,7 +307,7 @@ fn agent_width(model: &Entity<Model>, cx: &mut App) -> Option<Beside> {
     if model.read(cx).drawer_place.popped {
         return None;
     }
-    let window = model.read(cx).agent_window?;
+    let window = crate::drawer::agent_window(model.read(cx))?;
     window
         .update(cx, |surface, window, _| Beside {
             drawer: f32::from(window.viewport_size().width),
@@ -327,12 +330,16 @@ pub(crate) fn follow_agent(model: &Entity<Model>, cx: &mut App) {
     }
 }
 
+fn cards_window(model: &Model) -> Option<WindowHandle<CardsView>> {
+    model.notify_window.and_then(|(window, _)| window.downcast())
+}
+
 fn sync_with(model: &Entity<Model>, redraw: bool, cx: &mut App) {
     let agent = agent_width(model, cx);
     let want = place(model.read(cx).notifications.shown(), agent);
     let have = model.read(cx).notify_window.map(|(_, place)| place);
     if want == have {
-        if redraw && let Some((w, _)) = model.read(cx).notify_window {
+        if redraw && let Some(w) = cards_window(model.read(cx)) {
             let _ = w.update(cx, |_, _, cx| cx.notify());
         }
         return;
@@ -359,7 +366,7 @@ fn sync_with(model: &Entity<Model>, redraw: bool, cx: &mut App) {
         ),
         move |_, cx| cx.new(|_| CardsView { model: view_model }),
     ) {
-        Ok(w) => model.update(cx, |m, _| m.notify_window = Some((w, place))),
+        Ok(w) => model.update(cx, |m, _| m.notify_window = Some((w.into(), place))),
         Err(e) => log::error!("Opening the notifications layer: {e}"),
     }
 }

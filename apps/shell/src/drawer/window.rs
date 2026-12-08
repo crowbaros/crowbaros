@@ -4,7 +4,8 @@ use gpui::{layer_shell::Anchor, layer_shell::*, *};
 use crate::{
     agent::{self, AgentEffect, AgentIntent, fullscreen_mark_overlay_output},
     compositor, drawer_place,
-    ui::{AGENT_LAYER, MARK_LAYER, Model, agent_surface_moved, close_active_popover, layer, with_margin},
+    model::{Model, agent_surface_moved, close_active_popover},
+    ui::{AGENT_LAYER, MARK_LAYER, layer, with_margin},
 };
 
 /// Opens, moves, or removes the floating fullscreen mark overlay to match
@@ -54,7 +55,7 @@ pub(crate) fn sync_mark_overlay(model: &Entity<Model>, cx: &mut App) -> bool {
                         target_output,
                         mark.label()
                     );
-                    model.update(cx, |m, _| m.mark_overlay = Some((w, target_output)));
+                    model.update(cx, |m, _| m.mark_overlay = Some((w.into(), target_output)));
                     overlay_changed = true;
                 }
                 Err(e) => log::error!("Opening the Agent mark overlay: {e}"),
@@ -63,6 +64,11 @@ pub(crate) fn sync_mark_overlay(model: &Entity<Model>, cx: &mut App) -> bool {
     }
     super::sync_agent_view(model, cx);
     overlay_changed
+}
+
+/// The Agent's surface, while it is up.
+pub(crate) fn agent_window(model: &Model) -> Option<WindowHandle<super::AgentSurface>> {
+    model.agent_window.and_then(|window| window.downcast())
 }
 
 /// Reconciles an optional drawer window slot against a liveness probe and
@@ -103,7 +109,7 @@ pub(super) fn process_agent_event_slot<W: Copy>(
 /// Lever events never treat a vanished drawer as open. Returns `true` when
 /// windows should be refreshed.
 pub(crate) fn reconcile_drawer_window(model: &Entity<Model>, cx: &mut App) -> bool {
-    let Some(w) = model.read(cx).agent_window else {
+    let Some(w) = agent_window(model.read(cx)) else {
         return false;
     };
     let live = w.update(cx, |_, _, _| ()).is_ok();
@@ -120,10 +126,7 @@ pub(crate) fn reconcile_drawer_window(model: &Entity<Model>, cx: &mut App) -> bo
 /// `AgentEvent`, applying its emitted effects. Returns `true` when windows
 /// should be refreshed.
 pub(crate) fn handle_agent_event(model: &Entity<Model>, agent_event: agent::AgentEvent, cx: &mut App) -> bool {
-    let live = model
-        .read(cx)
-        .agent_window
-        .is_some_and(|w| w.update(cx, |_, _, _| ()).is_ok());
+    let live = agent_window(model.read(cx)).is_some_and(|w| w.update(cx, |_, _, _| ()).is_ok());
     let (closed_externally, effects) = model.update(cx, |m, _| {
         process_agent_event_slot(&mut m.agent_window, &mut m.agent, |_| live, agent_event)
     });
@@ -199,7 +202,7 @@ pub(super) fn show_agent_surface(model: &Entity<Model>, summon: &compositor::Sum
     match result {
         Ok(w) => {
             let effects = model.update(cx, |m, _| {
-                m.agent_window = Some(w);
+                m.agent_window = Some(w.into());
                 m.agent.handle_intent(AgentIntent::DrawerOpened)
             });
             if super::apply_effects_from_app(model, effects, cx) {
@@ -245,7 +248,7 @@ pub(crate) fn spawn_sync_external_drawer_place(model: &Entity<Model>, cx: &mut A
                     m.drawer_place_keeper.is_saving(),
                     m.drawer_place_keeper.save_generation(),
                     m.drawer_place,
-                    m.agent_window,
+                    agent_window(m),
                     m.agent.project_form_open(),
                 )
             };
@@ -304,7 +307,7 @@ pub(crate) fn put_drawer_away(model: &Entity<Model>, cx: &mut App) {
         cx.refresh_windows();
     }
     let m = model.read(cx);
-    let Some(w) = m.agent_window.filter(|_| !m.drawer_place.popped) else {
+    let Some(w) = agent_window(m).filter(|_| !m.drawer_place.popped) else {
         return;
     };
     log::info!("SHELL agent-surface put-away source=compositor");
@@ -316,7 +319,7 @@ pub(crate) fn summoned(model: &Entity<Model>, summon: compositor::Summon, cx: &m
     if reconcile_drawer_window(model, cx) {
         cx.refresh_windows();
     }
-    let agent = model.read(cx).agent_window;
+    let agent = agent_window(model.read(cx));
     let up = agent.is_some();
     match super::gesture_does(up, summon.keyboard) {
         super::Gesture::Show => show_agent_surface(model, &summon, cx),

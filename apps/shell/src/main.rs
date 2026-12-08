@@ -25,6 +25,7 @@ mod launcher;
 mod launcher_client;
 mod lock;
 mod markdown;
+mod model;
 mod notification_cards;
 mod notifications;
 mod picker_history;
@@ -50,14 +51,12 @@ use agent::{AgentController, AgentIntent, AgentViewSnapshot};
 use compositor::CompositorClient;
 use events::Event;
 use launcher_client::LauncherClient;
-use ui::{
-    ActivePopover, Assets, BAR_HEIGHT, ClockDisplay, DOCK_HEIGHT, DOCK_LAYER_HEIGHT, Model, ModelInit,
-    close_active_popover, layer,
-};
+use model::{Model, ModelInit, close_active_popover};
+use ui::{Assets, BAR_HEIGHT, ClockDisplay, DOCK_HEIGHT, DOCK_LAYER_HEIGHT, layer};
 use unlock::UnlockClient;
 
 fn sync_drawer_palette(model: &Entity<Model>, cx: &mut App) {
-    if let Some(w) = model.read(cx).agent_window {
+    if let Some(w) = drawer::agent_window(model.read(cx)) {
         let _ = w.update(cx, |view, _, cx| view.sync_palette(cx));
     }
 }
@@ -84,7 +83,7 @@ fn handle_events(model: &Entity<Model>, incoming: Vec<Event>, cx: &mut App) -> b
                 refresh = true;
             }
             Event::ClipboardChanged => {
-                if let Some(ActivePopover::Picker(w)) = model.read(cx).active_popover {
+                if let Some(w) = model.read(cx).popover::<clipboard_picker::Picker>() {
                     let _ = w.update(cx, |view, w, cx| view.load(false, w, cx));
                 }
             }
@@ -97,7 +96,7 @@ fn handle_events(model: &Entity<Model>, incoming: Vec<Event>, cx: &mut App) -> b
             Event::MediaKey(key) => quick_settings::handle_media_key(model, key, cx),
             Event::QuickStatus(status) => {
                 model.update(cx, |m, _| m.quick_status = status);
-                if let Some(ActivePopover::QuickSettings(w)) = model.read(cx).active_popover {
+                if let Some(w) = model.read(cx).popover::<quick_settings::QuickSettingsPopover>() {
                     let _ = w.update(cx, |_, _, cx| cx.notify());
                 }
             }
@@ -114,7 +113,7 @@ fn handle_events(model: &Entity<Model>, incoming: Vec<Event>, cx: &mut App) -> b
                 let lock_changes = lock::lock_screen_changes(&s, model.read(cx).lock.is_some());
                 let effects = model.update(cx, |m, _| {
                     m.snapshot = s.clone();
-                    chrome::reconcile_dock(m);
+                    model::reconcile_dock(m);
                     let displays = m.displays.clone();
                     m.agent
                         .handle_intent(AgentIntent::DesktopSnapshot { snapshot: s, displays })
@@ -252,7 +251,7 @@ fn handle_events(model: &Entity<Model>, incoming: Vec<Event>, cx: &mut App) -> b
             Event::Notification(number, message) => notification_cards::receive(model, number, message, cx),
             Event::NotificationsEnded => notification_cards::connection_ended(model, cx),
             Event::Unlock(result) => {
-                if let Some(w) = model.read(cx).lock {
+                if let Some(w) = model.read(cx).lock.and_then(|w| w.downcast::<lock::LockScreen>()) {
                     let _ = w.update(cx, |v, _, cx| v.answered(result, cx));
                 }
             }
@@ -278,13 +277,13 @@ fn handle_events(model: &Entity<Model>, incoming: Vec<Event>, cx: &mut App) -> b
             Event::Apps(catalog) => {
                 let gone = model.update(cx, |m, _| {
                     m.apps = catalog.apps;
-                    chrome::reconcile_dock(m);
+                    model::reconcile_dock(m);
                     icons::next_icons(&mut m.icons, catalog.icons)
                 });
                 for image in gone {
                     cx.drop_image(image, None);
                 }
-                if let Some(ActivePopover::Launcher(w)) = model.read(cx).active_popover {
+                if let Some(w) = model.read(cx).popover::<launcher::Launcher>() {
                     let apps = model.read(cx).apps.clone();
                     let _ = w.update(cx, |v, _, cx| v.set_apps(apps, cx));
                 }
@@ -294,7 +293,7 @@ fn handle_events(model: &Entity<Model>, incoming: Vec<Event>, cx: &mut App) -> b
                 if result.is_err() {
                     model.update(cx, |m, _| m.dock_launching.clear());
                 }
-                if let Some(ActivePopover::Launcher(w)) = model.read(cx).active_popover {
+                if let Some(w) = model.read(cx).popover::<launcher::Launcher>() {
                     match result {
                         Ok(()) => close_active_popover(model, cx),
                         Err(error) => {
@@ -307,7 +306,7 @@ fn handle_events(model: &Entity<Model>, incoming: Vec<Event>, cx: &mut App) -> b
                     }
                 } else if let Err(error) = result {
                     launcher::toggle(model.clone(), cx);
-                    if let Some(ActivePopover::Launcher(w)) = model.read(cx).active_popover {
+                    if let Some(w) = model.read(cx).popover::<launcher::Launcher>() {
                         let _ = w.update(cx, |v, _, cx| {
                             v.error = Some(error);
                             cx.notify();
@@ -330,7 +329,7 @@ fn tick(model: &Entity<Model>, cx: &mut App) -> bool {
     let (refresh, appearance_changed, timer_changed, calendar_handle) = model.update(cx, |m, _| {
         let mut refresh = false;
         let mut appearance_changed = false;
-        if !m.dock_launching.is_empty() && chrome::reconcile_dock(m) {
+        if !m.dock_launching.is_empty() && model::reconcile_dock(m) {
             refresh = true;
         }
         if m.clock != now.bar || m.lock_time != now.lock_time || m.lock_date != now.lock_date {
@@ -352,10 +351,7 @@ fn tick(model: &Entity<Model>, cx: &mut App) -> bool {
             appearance_changed = true;
         }
         let timer_changed = m.timer.tick_one_second();
-        let calendar_handle = match m.active_popover {
-            Some(ActivePopover::Calendar(w)) => Some(w),
-            _ => None,
-        };
+        let calendar_handle = m.popover::<calendar::CalendarPopover>();
         (refresh, appearance_changed, timer_changed, calendar_handle)
     });
     if appearance_changed {
@@ -497,6 +493,7 @@ fn run() -> anyhow::Result<()> {
                 unlock_client,
                 notify_link,
                 agent_surface_moved: notification_cards::follow_agent,
+                person: lock::person_label(),
             })
         });
 
@@ -505,7 +502,7 @@ fn run() -> anyhow::Result<()> {
             m.drawer_place = m.drawer_place_keeper.read();
             m.dock_keeper = dock::Keeper::for_shell(&m.launcher_client);
             m.dock = dock::Dock::with_pins(m.dock_keeper.read());
-            chrome::reconcile_dock(m);
+            model::reconcile_dock(m);
         });
 
         #[expect(

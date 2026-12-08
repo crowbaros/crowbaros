@@ -4,8 +4,10 @@ use gpui::{prelude::*, *};
 use crate::{
     agent, agent_workspaces, appearance, calendar, compositor,
     drawer::{self, bar_mark_asset, render_mark_pill, render_mark_stop, render_root_sign},
-    launcher, quick_settings,
-    ui::{Model, icon},
+    launcher,
+    model::Model,
+    quick_settings,
+    ui::icon,
 };
 
 pub(crate) fn occupied_workspaces(clients: &[compositor::Client]) -> Vec<i32> {
@@ -60,8 +62,8 @@ impl Render for Bar {
         let agent_chips =
             agent_workspaces::agent_chips(&m.snapshot, &m.agent.state().threads, &m.agent.state().active_uses);
         let chip_mark = mark.clone();
-        let calendar_open = m.is_calendar_open();
-        let quick_settings_open = m.is_quick_settings_open();
+        let calendar_open = m.popover::<calendar::CalendarPopover>().is_some();
+        let quick_settings_open = m.popover::<quick_settings::QuickSettingsPopover>().is_some();
         let compositor = m.compositor.clone();
         let lock_compositor = compositor.clone();
         div()

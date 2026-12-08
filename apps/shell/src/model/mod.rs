@@ -1,0 +1,301 @@
+// SPDX-License-Identifier: MIT
+//! The shell's state, which every view reads and changes: what the desktop
+//! is now, the clients of the other processes, the Agent's controller, and
+//! each window the shell has open. A window is kept without naming the view
+//! that draws it, so the views are above this module and it names none.
+
+mod dock_apps;
+
+pub(crate) use dock_apps::{
+    LAUNCH_PULSE, activate_app, launch_app, move_app, pin_app, quit_app, reconcile_dock, unpin_app,
+};
+
+use gpui::*;
+use std::{
+    any::TypeId,
+    collections::HashMap,
+    sync::{Arc, Mutex},
+};
+
+use crate::{
+    agent, catalog, compositor, dock, drawer_place, events, icons::Icons, launcher_client, notifications, quick_status,
+    quick_timer, theme, ui::ClockDisplay, unlock,
+};
+
+/// A window of the shell's of which at most one is open: opening one closes
+/// the one that was.
+pub(crate) trait Popover: Render + Sized {
+    /// Takes the popover's window down and frees the slot it held.
+    fn close(&mut self, window: &mut Window, cx: &mut Context<Self>);
+}
+
+/// Exclusive shell modal popovers coordinated so at most one is open at a time.
+#[derive(Clone, Copy)]
+pub(crate) struct ActivePopover {
+    kind: TypeId,
+    window: AnyWindowHandle,
+    close: fn(AnyWindowHandle, &mut App) -> bool,
+}
+
+impl ActivePopover {
+    pub(crate) fn new<V: Popover>(window: WindowHandle<V>) -> Self {
+        Self {
+            kind: TypeId::of::<V>(),
+            window: window.into(),
+            close: |window, cx| {
+                window
+                    .downcast::<V>()
+                    .is_some_and(|window| window.update(cx, V::close).is_ok())
+            },
+        }
+    }
+
+    /// Whether the popover is a `V`.
+    pub(crate) fn is<V: Popover>(self) -> bool {
+        self.kind == TypeId::of::<V>()
+    }
+
+    /// The popover's window, if the popover is a `V`.
+    pub(crate) fn window<V: Popover>(self) -> Option<WindowHandle<V>> {
+        self.window.downcast()
+    }
+
+    /// Closes the popover window through its own view `close` method, returning
+    /// `true` if the window handle was still live.
+    pub(crate) fn close(self, cx: &mut App) -> bool {
+        (self.close)(self.window, cx)
+    }
+
+    fn same_kind(self, other: Self) -> bool {
+        self.kind == other.kind
+    }
+}
+
+/// Closes an active popover slot without clearing it before the view's own
+/// `close` runs (so views that guard their `open=false` log on the slot
+/// still observe the open handle). If the window handle was already gone,
+/// clears the stale slot.
+fn close_popover_slot<C, T: Copy>(
+    cx: &mut C,
+    read: impl FnOnce(&C) -> Option<T>,
+    close: impl FnOnce(T, &mut C) -> bool,
+    clear_if: impl FnOnce(T, &mut C),
+) {
+    let Some(popover) = read(cx) else {
+        return;
+    };
+    if !close(popover, cx) {
+        clear_if(popover, cx);
+    }
+}
+
+/// Closes whichever modal popover is currently open, if any.
+pub(crate) fn close_active_popover(model: &Entity<Model>, cx: &mut App) {
+    close_popover_slot(
+        cx,
+        |cx| model.read(cx).active_popover,
+        ActivePopover::close,
+        |popover, cx| clear_active_popover_if(model, |p| p.same_kind(popover), cx),
+    );
+}
+
+/// Clears `active_popover` only when the stored handle still matches `predicate`.
+pub(crate) fn clear_active_popover_if(
+    model: &Entity<Model>,
+    predicate: impl FnOnce(ActivePopover) -> bool,
+    cx: &mut App,
+) {
+    model.update(cx, |m, _| {
+        if m.active_popover.is_some_and(predicate) {
+            m.active_popover = None;
+        }
+    });
+}
+
+/// Tells what follows the Agent's surface that it moved or changed its
+/// width.
+pub(crate) fn agent_surface_moved(model: &Entity<Model>, cx: &mut App) {
+    let moved = model.read(cx).agent_surface_moved;
+    moved(model, cx);
+}
+
+pub(crate) struct Model {
+    pub(crate) snapshot: compositor::Snapshot,
+    pub(crate) displays: Vec<String>,
+    pub(crate) preferences: theme::Preferences,
+    pub(crate) themes: Option<theme::ThemeCatalog>,
+    pub(crate) wallpaper: Option<Arc<RenderImage>>,
+    pub(crate) screenshot_notice: Option<AnyWindowHandle>,
+    pub(crate) pending_screenshot: Option<Task<()>>,
+    pub(crate) active_popover: Option<ActivePopover>,
+    pub(crate) osd: Option<AnyWindowHandle>,
+    pub(crate) quick_status: quick_status::QuickStatus,
+    pub(crate) osd_state: Option<quick_status::OsdState>,
+    pub(crate) osd_seq: u64,
+    /// An app's notifications, as cards, and the layer that draws them.
+    pub(crate) notifications: notifications::Cards,
+    pub(crate) notify_window: Option<(AnyWindowHandle, notifications::Place)>,
+    /// The link to the person's notification service, if the shell has one.
+    pub(crate) notify_link: Option<notifications::Link>,
+    pub(crate) timer: quick_timer::QuickTimer,
+    pub(crate) lock: Option<AnyWindowHandle>,
+    /// The Agent's surface, while it is up.
+    pub(crate) agent_window: Option<AnyWindowHandle>,
+    /// Where the Agent's surface shows, and how wide.
+    pub(crate) drawer_place: drawer_place::DrawerPlace,
+    /// What follows the Agent's surface when it moves or changes its width.
+    pub(crate) agent_surface_moved: fn(&Entity<Model>, &mut App),
+    /// Where the place is kept between one summon and the next.
+    pub(crate) drawer_place_keeper: drawer_place::Keeper,
+    /// True while a background poll of `drawer.json` is already running.
+    pub(crate) drawer_place_polling: Arc<std::sync::atomic::AtomicBool>,
+    /// The floating Agent mark shown over a fullscreen window.
+    pub(crate) mark_overlay: Option<(AnyWindowHandle, String)>,
+    /// Monotonic sequence number for clearing transient `share_take` highlights on the bar mark.
+    pub(crate) share_take_seq: u64,
+    /// Unified MVU controller for the Agent's surface and mark.
+    pub(crate) agent: agent::AgentController,
+    pub(crate) agent_tx: Option<agent::CommandSender>,
+    pub(crate) agent_view: Arc<Mutex<agent::AgentViewSnapshot>>,
+    pub(crate) apps: Vec<catalog::AppEntry>,
+    /// What the dock holds: the person's pins and the apps that run.
+    pub(crate) dock: dock::Dock,
+    /// Where the dock's pins are kept between one start and the next.
+    pub(crate) dock_keeper: dock::Keeper,
+    /// Apps started from the dock whose window has not come yet, each with
+    /// when it was started and how many windows it had then.
+    pub(crate) dock_launching: HashMap<String, (std::time::Instant, usize)>,
+    /// The app whose menu in the dock is open.
+    pub(crate) dock_menu_for: Option<String>,
+    /// The icons the apps' entries name, drawn by Base's launcher service.
+    pub(crate) icons: Icons,
+    pub(crate) tx: events::Sender,
+    pub(crate) compositor: compositor::CompositorClient,
+    pub(crate) launcher_client: launcher_client::LauncherClient,
+    pub(crate) unlock_client: unlock::UnlockClient,
+    pub(crate) clock: String,
+    pub(crate) lock_time: String,
+    pub(crate) lock_date: String,
+    pub(crate) person: String,
+}
+
+pub(crate) struct ModelInit {
+    pub(crate) preferences: theme::Preferences,
+    pub(crate) agent: agent::AgentController,
+    pub(crate) agent_tx: Option<agent::CommandSender>,
+    pub(crate) agent_view: Arc<Mutex<agent::AgentViewSnapshot>>,
+    pub(crate) tx: events::Sender,
+    pub(crate) compositor: compositor::CompositorClient,
+    pub(crate) launcher_client: launcher_client::LauncherClient,
+    pub(crate) unlock_client: unlock::UnlockClient,
+    pub(crate) notify_link: Option<notifications::Link>,
+    pub(crate) agent_surface_moved: fn(&Entity<Model>, &mut App),
+    /// What the lock screen calls the person.
+    pub(crate) person: String,
+}
+
+impl Model {
+    /// The shell's state as it starts: nothing open, and the clock read once.
+    pub(crate) fn new(init: ModelInit) -> Self {
+        let now = ClockDisplay::now();
+        Self {
+            snapshot: Default::default(),
+            displays: Vec::new(),
+            wallpaper: None,
+            preferences: init.preferences,
+            themes: None,
+            screenshot_notice: None,
+            pending_screenshot: None,
+            active_popover: None,
+            osd: None,
+            quick_status: quick_status::QuickStatus::default(),
+            osd_state: None,
+            osd_seq: 0,
+            notifications: notifications::Cards::default(),
+            notify_window: None,
+            notify_link: init.notify_link,
+            timer: quick_timer::QuickTimer::default(),
+            lock: None,
+            agent_window: None,
+            drawer_place: drawer_place::DrawerPlace::default(),
+            agent_surface_moved: init.agent_surface_moved,
+            drawer_place_keeper: drawer_place::Keeper::Nowhere,
+            drawer_place_polling: Arc::new(std::sync::atomic::AtomicBool::new(false)),
+            mark_overlay: None,
+            share_take_seq: 0,
+            agent: init.agent,
+            agent_tx: init.agent_tx,
+            agent_view: init.agent_view,
+            apps: catalog::discover(),
+            dock: Default::default(),
+            dock_keeper: Default::default(),
+            dock_launching: HashMap::new(),
+            dock_menu_for: None,
+            icons: Default::default(),
+            tx: init.tx,
+            compositor: init.compositor,
+            launcher_client: init.launcher_client,
+            unlock_client: init.unlock_client,
+            clock: now.bar,
+            lock_time: now.lock_time,
+            lock_date: now.lock_date,
+            person: init.person,
+        }
+    }
+
+    pub(crate) fn palette(&self) -> theme::Palette {
+        self.themes
+            .as_ref()
+            .map(|t| theme::Palette::from_colors(&t.active.colors))
+            .unwrap_or_else(|| theme::Palette::for_preferences(&self.preferences))
+    }
+
+    /// The open popover's window, if the popover is a `V`.
+    pub(crate) fn popover<V: Popover>(&self) -> Option<WindowHandle<V>> {
+        self.active_popover.and_then(ActivePopover::window)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::close_popover_slot;
+
+    #[test]
+    fn close_popover_slot_keeps_slot_visible_during_view_close_and_clears_stale_handles() {
+        #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+        enum Kind {
+            Calendar,
+            QuickSettings,
+        }
+
+        let mut slot = Some(Kind::Calendar);
+        let mut logged = 0usize;
+        close_popover_slot(
+            &mut slot,
+            |s| *s,
+            |kind, s| {
+                if *s == Some(kind) {
+                    logged += 1;
+                }
+                *s = None;
+                true
+            },
+            |_, _| panic!("live close should not fall back to stale clear"),
+        );
+        assert_eq!(logged, 1);
+        assert_eq!(slot, None);
+
+        let mut slot = Some(Kind::QuickSettings);
+        close_popover_slot(
+            &mut slot,
+            |s| *s,
+            |_, _| false,
+            |kind, s| {
+                if *s == Some(kind) {
+                    *s = None;
+                }
+            },
+        );
+        assert_eq!(slot, None);
+    }
+}

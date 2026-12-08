@@ -28,12 +28,15 @@ use crate::{
     catalog::AppEntry,
     chrome, composer,
     compositor::{Client, CompositorClient, Snapshot, Summon, Workspace},
-    drawer::{AgentSurface, MarkOverlay, apply_effects_from_app, handle_agent_event, rows::MenuItem, summoned},
+    drawer::{
+        AgentSurface, MarkOverlay, agent_window, apply_effects_from_app, handle_agent_event, rows::MenuItem, summoned,
+    },
     drawer_place::{self, DrawerPlace},
     events,
     launcher_client::LauncherClient,
+    model::{Model, ModelInit},
     theme::{Preferences, Theme},
-    ui::{self, Assets, BAR_HEIGHT, MARK_LAYER, Model, ModelInit, layer, with_margin},
+    ui::{self, Assets, BAR_HEIGHT, MARK_LAYER, layer, with_margin},
     unlock::UnlockClient,
 };
 
@@ -213,6 +216,7 @@ pub(crate) fn run(args: Vec<String>) -> anyhow::Result<()> {
                 unlock_client: UnlockClient::from_env(),
                 notify_link: None,
                 agent_surface_moved: crate::notification_cards::follow_agent,
+                person: crate::lock::person_label(),
             })
         });
         model.update(cx, |m, _| {
@@ -326,7 +330,7 @@ pub(crate) fn run(args: Vec<String>) -> anyhow::Result<()> {
             cx,
         );
         for then in scene.then {
-            let Some(window) = model.read(cx).agent_window else {
+            let Some(window) = agent_window(model.read(cx)) else {
                 break;
             };
             match then {

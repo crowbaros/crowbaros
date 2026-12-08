@@ -2,10 +2,11 @@
 use gpui::{App, ClipboardItem, Entity};
 use std::sync::atomic::{AtomicU64, Ordering};
 
+use super::{MarkOverlay, agent_window};
 use crate::{
     agent::{self, AgentEffect, AgentIntent, FocusTarget},
     compositor,
-    ui::Model,
+    model::Model,
 };
 
 /// Monotonic generation bumped synchronously on the UI thread whenever the
@@ -542,7 +543,12 @@ pub(super) fn execute_shell_effect(model: &Entity<Model>, effect: ShellEffect, c
             false
         }
         ShellEffect::NotifyMarkOverlay => {
-            if let Some((w, _)) = model.read(cx).mark_overlay {
+            let overlay = model
+                .read(cx)
+                .mark_overlay
+                .as_ref()
+                .and_then(|(w, _)| w.downcast::<MarkOverlay>());
+            if let Some(w) = overlay {
                 let _ = w.update(cx, |_, _, cx| cx.notify());
             }
             false
@@ -558,7 +564,7 @@ pub(crate) fn apply_effects_from_app(model: &Entity<Model>, effects: Vec<AgentEf
     for effect in effects {
         match classify_effect(effect) {
             RoutedEffect::View(view_effect) => {
-                if let Some(w) = model.read(cx).agent_window {
+                if let Some(w) = agent_window(model.read(cx)) {
                     let _ = w.update(cx, |view, w, cx| view.apply_view_effect(view_effect, Some(w), cx));
                 }
             }
