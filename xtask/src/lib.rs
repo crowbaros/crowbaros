@@ -6,6 +6,8 @@ mod layers;
 mod manifests;
 mod modules;
 mod source;
+mod struct_knots;
+mod structs;
 
 use std::{
     collections::{BTreeMap, BTreeSet},
@@ -59,6 +61,21 @@ pub struct CrateGraph {
     pub crates: BTreeMap<String, CrateNode>,
 }
 
+/// A table made from the code, which a check then lets only shrink.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Ratchet {
+    /// The modules on a cycle of calls between the `impl` blocks of a struct
+    /// they share.
+    StructKnots,
+}
+
+/// The file that holds `ratchet`, from the repository root, and the source
+/// it would have: with every row the code gives now, or, when `pruned`, with
+/// the rows it has that the code still gives.
+pub fn ratchet_source(repo_root: &Path, ratchet: Ratchet, pruned: bool) -> Result<(&'static str, String), String> {
+    structs::ratchet_source(repo_root, ratchet, pruned)
+}
+
 /// Resolves the repository root from the `xtask` manifest directory.
 pub fn repo_root() -> Option<PathBuf> {
     Path::new(env!("CARGO_MANIFEST_DIR")).parent().map(Path::to_path_buf)
@@ -106,6 +123,7 @@ pub fn check_repo(repo_root: &Path) -> Result<(), Vec<String>> {
     modules::check_module_cycles(repo_root, &member_manifests, &mut errors);
     hygiene::check_unsafe_code(repo_root, &member_manifests, &mut errors);
     hygiene::check_names_with_one_owner(repo_root, &member_manifests, &mut errors);
+    structs::check_shared_structs(repo_root, &mut errors);
 
     if errors.is_empty() { Ok(()) } else { Err(errors) }
 }

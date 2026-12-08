@@ -22,7 +22,7 @@ struct ModuleKnot {
 
 const MODULE_KNOTS: &[ModuleKnot] = &[];
 
-type ModuleGraph = BTreeMap<String, BTreeSet<String>>;
+pub(crate) type ModuleGraph = BTreeMap<String, BTreeSet<String>>;
 
 pub(crate) fn check_module_cycles(repo_root: &Path, member_manifests: &[PathBuf], errors: &mut Vec<String>) {
     let mut src_dirs = BTreeSet::new();
@@ -92,7 +92,7 @@ fn module_cycle_errors(src_dir: &str, graph: &ModuleGraph, knots: &[ModuleKnot])
     errors
 }
 
-fn cycle_text(cycle: &[String]) -> String {
+pub(crate) fn cycle_text(cycle: &[String]) -> String {
     let mut text = cycle.join(" -> ");
     if let Some(first) = cycle.first() {
         text.push_str(" -> ");
@@ -491,7 +491,7 @@ fn use_branch_imports(tokens: &[Token], prefix: &[String], imports: &mut Vec<(Ve
     }
 }
 
-fn module_cycles(graph: &ModuleGraph) -> BTreeSet<Vec<String>> {
+pub(crate) fn module_cycles(graph: &ModuleGraph) -> BTreeSet<Vec<String>> {
     let mut cycles = BTreeSet::new();
     for (from, targets) in graph {
         for to in targets {

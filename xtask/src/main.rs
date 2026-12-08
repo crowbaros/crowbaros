@@ -3,22 +3,30 @@
 
 use std::process::ExitCode;
 
-fn main() -> ExitCode {
-    let mut args = std::env::args().skip(1);
-    match args.next().as_deref() {
-        None | Some("check") if args.next().is_none() => {}
-        _ => {
-            eprintln!("usage: xtask [check]");
-            return ExitCode::FAILURE;
-        }
-    }
+use xtask::Ratchet;
 
+const USAGE: &str = "usage: xtask [check | knots [--prune]]";
+
+fn main() -> ExitCode {
+    let args: Vec<String> = std::env::args().skip(1).collect();
+    let args: Vec<&str> = args.iter().map(String::as_str).collect();
     let Some(root) = xtask::repo_root() else {
         eprintln!("failed to resolve repository root");
         return ExitCode::FAILURE;
     };
+    match args.as_slice() {
+        [] | ["check"] => check(&root),
+        ["knots"] => ratchet(&root, Ratchet::StructKnots, false),
+        ["knots", "--prune"] => ratchet(&root, Ratchet::StructKnots, true),
+        _ => {
+            eprintln!("{USAGE}");
+            ExitCode::FAILURE
+        }
+    }
+}
 
-    match xtask::check_repo(&root) {
+fn check(root: &std::path::Path) -> ExitCode {
+    match xtask::check_repo(root) {
         Ok(()) => {
             println!("xtask: workspace layering and hygiene checks passed");
             ExitCode::SUCCESS
@@ -27,6 +35,30 @@ fn main() -> ExitCode {
             for err in errors {
                 eprintln!("error: {err}");
             }
+            ExitCode::FAILURE
+        }
+    }
+}
+
+fn ratchet(root: &std::path::Path, ratchet: Ratchet, prune: bool) -> ExitCode {
+    let (file, source) = match xtask::ratchet_source(root, ratchet, prune) {
+        Ok(found) => found,
+        Err(err) => {
+            eprintln!("error: {err}");
+            return ExitCode::FAILURE;
+        }
+    };
+    if !prune {
+        print!("{source}");
+        return ExitCode::SUCCESS;
+    }
+    match std::fs::write(root.join(file), source) {
+        Ok(()) => {
+            println!("xtask: pruned {file}");
+            ExitCode::SUCCESS
+        }
+        Err(err) => {
+            eprintln!("error: failed to write {file}: {err}");
             ExitCode::FAILURE
         }
     }
