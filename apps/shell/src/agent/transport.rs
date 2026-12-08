@@ -780,6 +780,9 @@ fn refusal_ends_open_thread(thread: &str, code: &ErrorCode, open: Option<&str>) 
 }
 
 #[cfg(test)]
+mod bootstrap_tests;
+
+#[cfg(test)]
 mod refusal_tests {
     use super::{ErrorCode, refusal_ends_open_thread};
 

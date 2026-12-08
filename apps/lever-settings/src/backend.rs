@@ -983,4 +983,227 @@ mod tests {
         assert_eq!(seen[1]["op"], "remove-instance-secret");
         let _ = std::fs::remove_dir_all(&dir);
     }
+
+    fn framed(body: &str) -> Vec<u8> {
+        [&u32::try_from(body.len()).unwrap().to_be_bytes()[..], body.as_bytes()].concat()
+    }
+
+    fn lever_sending(
+        name: &str,
+        frames: Vec<Vec<u8>>,
+        closes: bool,
+    ) -> (LiveLeverBackend, std::thread::JoinHandle<()>, PathBuf) {
+        let dir = std::env::temp_dir().join(format!("crowbar-ls-{name}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let sock = dir.join("person.sock");
+        let listener = UnixListener::bind(&sock).unwrap();
+        let server = std::thread::spawn(move || {
+            let (mut stream, _) = listener.accept().unwrap();
+            let _ = read_frame_bytes(&mut stream, LARGE_MAX_FRAME).unwrap();
+            stream
+                .write_all(&encode_frame(&serde_json::json!({"version": VERSION_1})))
+                .unwrap();
+            let _ = read_frame_bytes(&mut stream, LARGE_MAX_FRAME).unwrap();
+            for frame in frames {
+                stream.write_all(&frame).unwrap();
+            }
+            if !closes {
+                let _ = std::io::Read::read(&mut stream, &mut [0u8; 1]);
+            }
+        });
+        let backend = LiveLeverBackend::new(sock, None, dir.join("launcher.sock"));
+        (backend, server, dir)
+    }
+
+    fn asked(name: &str, frames: &[&str], closes: bool) -> Result<Reply, BackendError> {
+        let (backend, server, dir) = lever_sending(name, frames.iter().map(|frame| framed(frame)).collect(), closes);
+        let answer = backend.request(&ClientRequest::Instances);
+        drop(backend);
+        server.join().unwrap();
+        let _ = std::fs::remove_dir_all(&dir);
+        answer
+    }
+
+    fn read_from(frames: Vec<Vec<u8>>, closes: bool, wait: Duration) -> Result<Reply, BackendError> {
+        let (ours, mut theirs) = std::os::unix::net::UnixStream::pair().unwrap();
+        for frame in frames {
+            theirs.write_all(&frame).unwrap();
+        }
+        if closes {
+            drop(theirs);
+            let mut stream = FramedStream::from_stream(ours, LARGE_MAX_FRAME);
+            return read_next_reply(&mut stream, Instant::now() + wait);
+        }
+        let mut stream = FramedStream::from_stream(ours, LARGE_MAX_FRAME);
+        let answer = read_next_reply(&mut stream, Instant::now() + wait);
+        drop(theirs);
+        answer
+    }
+
+    const AN_EVENT: &str = r#"{"event":"activity","working":["t-1"],"waiting":[]}"#;
+    const A_LATER_EVENT: &str = r#"{"event":"some-later-event","extra":true}"#;
+    const A_REFUSAL: &str =
+        r#"{"reply":"error","code":"invalid-request","message":"No.","request":"r-1","thread":"t-1"}"#;
+
+    #[test]
+    fn a_request_drops_the_events_before_its_reply_and_gives_the_first_reply() {
+        assert_eq!(
+            asked(
+                "events-first",
+                &[
+                    AN_EVENT,
+                    A_LATER_EVENT,
+                    r#"{"reply":"ok"}"#,
+                    r#"{"reply":"last-pick","last_pick":{}}"#
+                ],
+                true
+            ),
+            Ok(Reply::Ok)
+        );
+        assert_eq!(
+            asked("later-reply", &[r#"{"reply":"some-later-reply","extra":true}"#], true),
+            Ok(Reply::Unknown)
+        );
+    }
+
+    #[test]
+    fn a_request_lever_refuses_is_a_refusal_with_its_code_and_words() {
+        assert_eq!(
+            asked("refused", &[AN_EVENT, A_REFUSAL, r#"{"reply":"ok"}"#], true),
+            Err(BackendError::Refused {
+                code: "invalid-request".into(),
+                message: "No.".into(),
+            })
+        );
+    }
+
+    #[test]
+    fn a_request_whose_reply_does_not_come_says_the_connection_was_lost_and_why() {
+        assert_eq!(
+            asked("closed", &[], true),
+            Err(BackendError::Disconnected(
+                "Lost connection to Lever: peer closed the connection".into()
+            ))
+        );
+        assert_eq!(
+            asked("closed-after-events", &[AN_EVENT, AN_EVENT], true),
+            Err(BackendError::Disconnected(
+                "Lost connection to Lever: peer closed the connection".into()
+            ))
+        );
+        assert_eq!(
+            asked("not-json", &[AN_EVENT, "not json", r#"{"reply":"ok"}"#], false),
+            Err(BackendError::Disconnected(
+                "Lost connection to Lever: invalid JSON frame: expected ident at line 1 column 2".into()
+            ))
+        );
+        assert_eq!(
+            asked("no-message", &[r#"{"neither":1}"#, r#"{"reply":"ok"}"#], false),
+            Err(BackendError::Disconnected(
+                "Lost connection to Lever: invalid JSON frame: expected a Lever message with a \"reply\" or \"event\" field"
+                    .into()
+            ))
+        );
+        assert_eq!(
+            asked(
+                "bad-reply",
+                &[r#"{"reply":"sent","thread":7}"#, r#"{"reply":"ok"}"#],
+                false
+            ),
+            Err(BackendError::Disconnected(
+                "Lost connection to Lever: invalid JSON frame: invalid type: integer `7`, expected a string".into()
+            ))
+        );
+
+        let too_long = u32::try_from(LARGE_MAX_FRAME + 1).unwrap();
+        let (backend, server, dir) = lever_sending("too-long", vec![too_long.to_be_bytes().to_vec()], false);
+        assert_eq!(
+            backend.request(&ClientRequest::Instances),
+            Err(BackendError::Disconnected(format!(
+                "Lost connection to Lever: frame too long ({} bytes, limit {LARGE_MAX_FRAME})",
+                LARGE_MAX_FRAME + 1
+            )))
+        );
+        drop(backend);
+        server.join().unwrap();
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    #[ignore = "waits out the whole of a request's time"]
+    fn a_request_lever_never_answers_ends_when_its_time_is_up() {
+        let began = Instant::now();
+        assert_eq!(
+            asked("silent", &[AN_EVENT], false),
+            Err(BackendError::Disconnected(
+                "Lost connection to Lever: timed out waiting for peer".into()
+            ))
+        );
+        assert!(began.elapsed() >= REQUEST_TIMEOUT);
+    }
+
+    #[test]
+    fn the_watchers_next_reply_drops_events_and_names_a_refusal() {
+        let long = Duration::from_secs(5);
+        assert_eq!(
+            read_from(
+                vec![framed(AN_EVENT), framed(A_LATER_EVENT), framed(r#"{"reply":"ok"}"#)],
+                true,
+                long
+            ),
+            Ok(Reply::Ok)
+        );
+        assert_eq!(
+            read_from(vec![framed(r#"{"reply":"some-later-reply"}"#)], true, long),
+            Ok(Reply::Unknown)
+        );
+        assert_eq!(
+            read_from(vec![framed(AN_EVENT), framed(A_REFUSAL)], true, long),
+            Err(BackendError::Refused {
+                code: "invalid-request".into(),
+                message: "No.".into(),
+            })
+        );
+    }
+
+    #[test]
+    fn the_watchers_next_reply_that_does_not_come_says_only_why() {
+        let long = Duration::from_secs(5);
+        assert_eq!(
+            read_from(vec![framed(AN_EVENT)], true, long),
+            Err(BackendError::Disconnected("peer closed the connection".into()))
+        );
+        assert_eq!(
+            read_from(vec![framed(AN_EVENT), framed("not json")], false, long),
+            Err(BackendError::Disconnected(
+                "invalid JSON frame: expected ident at line 1 column 2".into()
+            ))
+        );
+        assert_eq!(
+            read_from(vec![framed(r#"{"neither":1}"#)], false, long),
+            Err(BackendError::Disconnected(
+                "invalid JSON frame: expected a Lever message with a \"reply\" or \"event\" field".into()
+            ))
+        );
+        let too_long = u32::try_from(LARGE_MAX_FRAME + 1).unwrap();
+        assert_eq!(
+            read_from(vec![too_long.to_be_bytes().to_vec()], false, long),
+            Err(BackendError::Disconnected(format!(
+                "frame too long ({} bytes, limit {LARGE_MAX_FRAME})",
+                LARGE_MAX_FRAME + 1
+            )))
+        );
+        let began = Instant::now();
+        let short = Duration::from_millis(150);
+        assert_eq!(
+            read_from(vec![framed(AN_EVENT), framed(AN_EVENT)], false, short),
+            Err(BackendError::Disconnected("timed out waiting for peer".into()))
+        );
+        assert!(began.elapsed() >= short);
+        assert_eq!(
+            read_from(vec![framed(r#"{"reply":"ok"}"#)], false, Duration::ZERO),
+            Err(BackendError::Disconnected("timed out waiting for peer".into()))
+        );
+    }
 }

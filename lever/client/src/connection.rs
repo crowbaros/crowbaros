@@ -625,4 +625,156 @@ mod tests {
         assert!(matches!(lever.next(Typing::Wanted).unwrap(), Happening::Line(line) if line == "hello"));
         let _theirs = delayed.join().unwrap();
     }
+
+    fn given(lever: &mut Connection) -> Vec<String> {
+        let mut given = Vec::new();
+        while let Some(message) = lever.events.pop_front() {
+            given.push(serde_json::to_string(&message).unwrap());
+        }
+        given
+    }
+
+    const A_MESSAGE: &str = r#"{"event":"message","thread":"t-1","turn":2,"text":"hi"}"#;
+    const A_TURNS_END: &str = r#"{"event":"done","thread":"t-1","turn":2}"#;
+
+    #[test]
+    fn a_request_keeps_the_events_before_its_reply_in_their_order_and_gives_the_first_reply() {
+        let (mut lever, _quiet) = against(
+            1,
+            &[
+                A_MESSAGE,
+                r#"{"event":"some-later-event","extra":true}"#,
+                A_TURNS_END,
+                r#"{"reply":"sent","thread":"t-1","turn":2}"#,
+                r#"{"reply":"ok"}"#,
+            ],
+        );
+        assert_eq!(
+            lever.request(&ClientRequest::Status).unwrap(),
+            Reply::Sent {
+                thread: "t-1".into(),
+                turn: 2,
+            }
+        );
+        assert_eq!(given(&mut lever), [A_MESSAGE, A_TURNS_END]);
+        assert_eq!(lever.owed, 0);
+    }
+
+    #[test]
+    fn a_refusal_and_a_reply_of_a_later_lever_are_each_the_reply_to_a_request() {
+        let (mut lever, _quiet) = against(
+            1,
+            &[
+                A_MESSAGE,
+                r#"{"reply":"error","code":"no-thread","message":"No.","thread":"t-9"}"#,
+            ],
+        );
+        assert_eq!(
+            lever.request(&ClientRequest::Status).unwrap(),
+            Reply::Error {
+                code: "no-thread".into(),
+                message: "No.".into(),
+                request: None,
+                thread: Some("t-9".into()),
+            }
+        );
+        assert_eq!(given(&mut lever), [A_MESSAGE]);
+
+        let (mut lever, _quiet) = against(1, &[r#"{"reply":"some-later-reply","extra":true}"#]);
+        assert_eq!(lever.request(&ClientRequest::Status).unwrap(), Reply::Unknown);
+    }
+
+    #[test]
+    fn a_request_whose_reply_does_not_come_fails_and_keeps_the_events_that_came() {
+        let (mut lever, _quiet) = against_then(1, &[A_MESSAGE], true);
+        let error = lever.request(&ClientRequest::Status).unwrap_err();
+        assert_eq!(error.kind(), ErrorKind::UnexpectedEof);
+        assert_eq!(error.to_string(), "Lever closed the connection");
+        assert_eq!(given(&mut lever), [A_MESSAGE]);
+
+        let (mut lever, _quiet) = against(1, &[A_MESSAGE, "not json", r#"{"reply":"ok"}"#]);
+        let error = lever.request(&ClientRequest::Status).unwrap_err();
+        assert_eq!(error.kind(), ErrorKind::InvalidData);
+        assert_eq!(error.to_string(), "expected ident at line 1 column 2");
+        assert_eq!(given(&mut lever), [A_MESSAGE]);
+
+        let (mut lever, _quiet) = against(1, &[r#"{"neither":1}"#, r#"{"reply":"ok"}"#]);
+        let error = lever.request(&ClientRequest::Status).unwrap_err();
+        assert_eq!(error.kind(), ErrorKind::InvalidData);
+        assert_eq!(
+            error.to_string(),
+            "expected a Lever message with a \"reply\" or \"event\" field"
+        );
+
+        let (mut lever, _quiet) = against(1, &[r#"{"event":"done","thread":"t-1","turn":"two"}"#]);
+        let error = lever.request(&ClientRequest::Status).unwrap_err();
+        assert_eq!(error.kind(), ErrorKind::InvalidData);
+        assert_eq!(error.to_string(), "invalid type: string \"two\", expected u64");
+
+        let (mut lever, _quiet) = against(1, &[]);
+        let too_long = u32::try_from(LARGE_MAX_FRAME + 1).unwrap();
+        lever
+            .decoder
+            .push(&encode_frame(&json!({ "event": "done", "thread": "t-1", "turn": 2 })));
+        lever.decoder.push(&too_long.to_be_bytes());
+        let error = lever.request(&ClientRequest::Status).unwrap_err();
+        assert_eq!(error.kind(), ErrorKind::InvalidData);
+        assert_eq!(error.to_string(), "Lever sent a frame too long to read");
+        assert_eq!(given(&mut lever), [A_TURNS_END]);
+    }
+
+    #[test]
+    fn ctrl_c_ends_the_wait_for_a_reply_unless_the_reply_has_already_come() {
+        let (mut lever, [_quiet, mut pressed]) = against(1, &[]);
+        pressed.write_all(b"c").unwrap();
+        lever
+            .decoder
+            .push(&encode_frame(&json!({ "event": "done", "thread": "t-1", "turn": 2 })));
+        let error = lever.request(&ClientRequest::Status).unwrap_err();
+        assert_eq!(error.kind(), ErrorKind::Interrupted);
+        assert_eq!(error.to_string(), "Ctrl-C");
+        assert_eq!(given(&mut lever), [A_TURNS_END]);
+
+        lever.decoder.push(&encode_frame(&json!({ "reply": "ok" })));
+        assert_eq!(lever.request(&ClientRequest::Status).unwrap(), Reply::Ok);
+    }
+
+    #[test]
+    fn a_request_passes_over_the_replies_still_owed_and_what_a_stop_withdraws() {
+        let (mut lever, _quiet) = against(
+            3,
+            &[
+                r#"{"event":"request","thread":"t-1","turn":1,"request":"r-1","state":"waiting"}"#,
+                r#"{"event":"request","thread":"t-1","turn":2,"request":"r-2","state":"waiting"}"#,
+                r#"{"reply":"error","code":"no-thread","message":"No."}"#,
+                r#"{"event":"request","thread":"t-1","turn":1,"request":"r-1","state":"withdrawn"}"#,
+                r#"{"event":"request","thread":"t-1","turn":1,"request":"r-3","state":"waiting"}"#,
+                r#"{"reply":"ok"}"#,
+                r#"{"event":"request","thread":"t-1","turn":1,"request":"r-4","state":"waiting"}"#,
+                r#"{"reply":"sent","thread":"t-1","turn":3}"#,
+            ],
+        );
+        lever.send(&ClientRequest::Status).unwrap();
+        lever.stop("t-1", 1).unwrap();
+        assert_eq!(lever.owed, 2);
+        assert_eq!(
+            lever.request(&ClientRequest::Status).unwrap(),
+            Reply::Sent {
+                thread: "t-1".into(),
+                turn: 3,
+            }
+        );
+        assert_eq!(lever.owed, 0);
+        assert!(lever.stopping.is_empty());
+        assert_eq!(lever.set_aside, ["r-3"]);
+        let kept: Vec<String> = lever
+            .events
+            .drain(..)
+            .map(|message| match message {
+                ServerMessage::Event(Event::Request { request, .. }) => request.id,
+                other => panic!("unexpected server message: {other:?}"),
+            })
+            .collect();
+        assert_eq!(kept, ["r-2", "r-4"]);
+    }
 }
