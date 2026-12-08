@@ -7,8 +7,8 @@
 //! access to the shell's private control channel.
 
 use crate::error::ActionError;
-use crate::input::InputSettings;
 use crate::power::PowerSettings;
+use crate::settings_model::input::{INPUT_SCHEMA_VERSION, InputSettings};
 use crowbar_ipc::line::{LineError, line_exchange_with_timeouts};
 use serde_json::{Value, json};
 use std::env;
@@ -256,7 +256,7 @@ impl FulcrumBridge for SocketFulcrumBridge {
             .as_bool()
             .ok_or_else(|| FulcrumError::Failed("Invalid natural_scroll in Fulcrum input reply.".into()))?;
         let settings = InputSettings {
-            schema_version: crate::input::INPUT_SCHEMA_VERSION,
+            schema_version: INPUT_SCHEMA_VERSION,
             layout: layout.to_string(),
             repeat_rate,
             repeat_delay,

@@ -7,13 +7,15 @@
 
 use crate::error::ActionError;
 use crate::fulcrum::{FulcrumBridge, FulcrumError, SocketFulcrumBridge};
+pub use crate::settings_model::input::{
+    INPUT_SCHEMA_VERSION, InputSettings, MAX_LAYOUT_LEN, POINTER_SPEED_MAX, POINTER_SPEED_MIN, REPEAT_DELAY_MAX,
+    REPEAT_DELAY_MIN, REPEAT_RATE_MAX, REPEAT_RATE_MIN, validate_layout_syntax, validate_pointer_speed,
+    validate_repeat_delay, validate_repeat_rate,
+};
 use crate::settings_store::{self, StoreSpec};
 use serde::{Deserialize, Serialize};
 use std::fs;
 use std::path::{Path, PathBuf};
-
-/// Schema version of `$XDG_CONFIG_HOME/crowbaros/input.json`.
-pub const INPUT_SCHEMA_VERSION: u32 = 1;
 
 /// Name of the saved input settings file in `$XDG_CONFIG_HOME/crowbaros`.
 pub const INPUT_FILE_NAME: &str = "input.json";
@@ -28,15 +30,6 @@ const INPUT_SPEC: StoreSpec = StoreSpec {
     save_failed_hint: None,
     lock_conflict_msg: "Another input settings save is in progress. Try again.",
 };
-
-/// Validation bounds aligned with Fulcrum's `configure_input` handler.
-pub const MAX_LAYOUT_LEN: usize = 32;
-pub const REPEAT_RATE_MIN: i32 = 10;
-pub const REPEAT_RATE_MAX: i32 = 80;
-pub const REPEAT_DELAY_MIN: i32 = 150;
-pub const REPEAT_DELAY_MAX: i32 = 1000;
-pub const POINTER_SPEED_MIN: i32 = -10;
-pub const POINTER_SPEED_MAX: i32 = 10;
 
 /// Common keyboard layouts surfaced as presets in Studio Settings.
 pub const LAYOUTS: [(&str, &str); 8] = [
@@ -53,64 +46,6 @@ pub const LAYOUTS: [(&str, &str); 8] = [
 pub const REPEAT_RATES: [i32; 5] = [15, 25, 35, 50, 65];
 pub const REPEAT_DELAYS: [i32; 5] = [150, 200, 300, 450, 600];
 pub const POINTER_SPEEDS: [(i32, &str); 5] = [(-6, "Slow"), (-3, "Slower"), (0, "Default"), (4, "Faster"), (8, "Fast")];
-
-/// Strict schema-1 on-disk model for `$XDG_CONFIG_HOME/crowbaros/input.json`.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct InputSettings {
-    pub schema_version: u32,
-    pub layout: String,
-    pub repeat_rate: i32,
-    pub repeat_delay: i32,
-    pub pointer_speed: i32,
-    pub natural_scroll: bool,
-}
-
-impl Default for InputSettings {
-    fn default() -> Self {
-        Self {
-            schema_version: INPUT_SCHEMA_VERSION,
-            layout: "us".into(),
-            repeat_rate: 25,
-            repeat_delay: 200,
-            pointer_speed: 0,
-            natural_scroll: false,
-        }
-    }
-}
-
-impl InputSettings {
-    /// Validates every field against Fulcrum's accepted bounds and syntax.
-    pub fn validate(&self) -> Result<(), ActionError> {
-        if self.schema_version != INPUT_SCHEMA_VERSION {
-            return Err(ActionError::invalid_input(format!(
-                "Unsupported input schema {} (expected {}).",
-                self.schema_version, INPUT_SCHEMA_VERSION
-            )));
-        }
-        validate_layout_syntax(&self.layout)?;
-        validate_repeat_rate(self.repeat_rate)?;
-        validate_repeat_delay(self.repeat_delay)?;
-        validate_pointer_speed(self.pointer_speed)?;
-        Ok(())
-    }
-}
-
-/// Validates XKB layout identifier syntax (matching Fulcrum's `configure_input`
-/// parser) without consulting the local `evdev.lst` registry.
-pub fn validate_layout_syntax(layout: &str) -> Result<(), ActionError> {
-    if layout.is_empty()
-        || layout.len() > MAX_LAYOUT_LEN
-        || !layout
-            .bytes()
-            .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || matches!(b, b'_' | b'-'))
-    {
-        return Err(ActionError::invalid_input(format!(
-            "Invalid keyboard layout '{layout}': must be 1 to {MAX_LAYOUT_LEN} lowercase ASCII letters, digits, '-' or '_'."
-        )));
-    }
-    Ok(())
-}
 
 /// Validates layout syntax and checks that the layout exists in the installed
 /// XKB `! layout` registry (used for new offline layout requests when Fulcrum
@@ -157,33 +92,6 @@ fn is_known_xkb_layout(layout: &str) -> bool {
         return LAYOUTS.iter().any(|(code, _)| *code == layout);
     }
     false
-}
-
-pub fn validate_repeat_rate(rate: i32) -> Result<(), ActionError> {
-    if !(REPEAT_RATE_MIN..=REPEAT_RATE_MAX).contains(&rate) {
-        return Err(ActionError::invalid_input(format!(
-            "Invalid repeat_rate {rate}: must be between {REPEAT_RATE_MIN} and {REPEAT_RATE_MAX} keys per second."
-        )));
-    }
-    Ok(())
-}
-
-pub fn validate_repeat_delay(delay: i32) -> Result<(), ActionError> {
-    if !(REPEAT_DELAY_MIN..=REPEAT_DELAY_MAX).contains(&delay) {
-        return Err(ActionError::invalid_input(format!(
-            "Invalid repeat_delay {delay}: must be between {REPEAT_DELAY_MIN} and {REPEAT_DELAY_MAX} milliseconds."
-        )));
-    }
-    Ok(())
-}
-
-pub fn validate_pointer_speed(speed: i32) -> Result<(), ActionError> {
-    if !(POINTER_SPEED_MIN..=POINTER_SPEED_MAX).contains(&speed) {
-        return Err(ActionError::invalid_input(format!(
-            "Invalid pointer_speed {speed}: must be between {POINTER_SPEED_MIN} and {POINTER_SPEED_MAX}."
-        )));
-    }
-    Ok(())
 }
 
 /// Typed answer returned by `input get` and `input set`.

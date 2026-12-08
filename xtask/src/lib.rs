@@ -137,18 +137,11 @@ struct AllowedModuleCycle {
     reason: &'static str,
 }
 
-const ALLOWED_MODULE_CYCLES: &[AllowedModuleCycle] = &[
-    AllowedModuleCycle {
-        src_dir: "libs/crowbar-actions/src",
-        cycle: &["fulcrum", "input"],
-        reason: "The settings bridge's port is written in the input settings that the input actions define.",
-    },
-    AllowedModuleCycle {
-        src_dir: "libs/crowbar-actions/src",
-        cycle: &["fulcrum", "power"],
-        reason: "The settings bridge's port is written in the power settings that the power actions define.",
-    },
-];
+const ALLOWED_MODULE_CYCLES: &[AllowedModuleCycle] = &[AllowedModuleCycle {
+    src_dir: "libs/crowbar-actions/src",
+    cycle: &["fulcrum", "power"],
+    reason: "The settings bridge's port is written in the power settings that the power actions define.",
+}];
 
 /// Resolves the repository root from the `xtask` manifest directory.
 pub fn repo_root() -> Option<PathBuf> {
