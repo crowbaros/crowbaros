@@ -163,7 +163,11 @@ fn edge_allowed(src_name: &str, src_layer: Layer, dep_name: &str, dep_kind: DepK
             _ => false,
         },
         Layer::Lever => match src_name {
-            "crowbar-lever" => matches!(dst_layer, Layer::Foundation) || dep_name == "fulcrum-wire",
+            "crowbar-lever" => {
+                matches!(dst_layer, Layer::Foundation)
+                    || dep_name == "fulcrum-wire"
+                    || (dep_name == "crowbar-agent" && dep_kind == DepKind::Dev)
+            }
             "crowbar-agent" => matches!(dst_layer, Layer::Foundation),
             _ => false,
         },
@@ -808,6 +812,28 @@ mod tests {
             assert!(links_installer(app), "{app} installs vendor apps");
         }
         assert_edge_rejected("crowbaros-calc", INSTALLER, DepKind::Normal);
+    }
+
+    #[test]
+    fn levers_tests_may_drive_the_terminal_clients_library_and_lever_itself_may_not_link_it() {
+        let with = |kind: DepKind| {
+            let mut graph = valid_baseline_graph();
+            graph.crates.get_mut("crowbar-lever").unwrap().deps.push(DepEdge {
+                name: "crowbar-agent".to_owned(),
+                kind,
+            });
+            validate_graph(&graph)
+        };
+        with(DepKind::Dev).unwrap();
+        for (kind, named) in [(DepKind::Normal, "normal"), (DepKind::Build, "build")] {
+            assert_eq!(
+                with(kind).unwrap_err(),
+                [format!(
+                    "forbidden {named} dependency `crowbar-lever` (Lever) -> `crowbar-agent`"
+                )]
+            );
+        }
+        assert_edge_rejected("crowbar-agent", "crowbar-lever", DepKind::Dev);
     }
 
     #[test]
