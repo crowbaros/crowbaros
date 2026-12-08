@@ -13,7 +13,9 @@ use crate::appearance::{self, AppearanceGetArgs, AppearancePaths, AppearanceSetA
 use crate::apps::{self, AppsListArgs, AppsStartArgs};
 use crate::describe::ActionId;
 use crate::error::ActionError;
-use crate::fulcrum::{FulcrumBridge, SocketFulcrumBridge};
+use crate::fulcrum::FulcrumBridge;
+#[cfg(test)]
+use crate::fulcrum::SocketFulcrumBridge;
 use crate::input::{self, InputGetArgs, InputPaths, InputSetArgs};
 use crate::power::{self, PowerAct, PowerActArgs, PowerGetArgs, PowerPaths, PowerSetArgs};
 #[cfg(test)]
@@ -27,9 +29,10 @@ use crate::vendor_apps::{
     self, VendorAppSaveArgs, VendorAppsInstallArgs, VendorAppsListArgs, VendorAppsRemoveArgs, VendorAppsShowArgs,
     VendorAppsUpdateArgs,
 };
+#[cfg(test)]
+use crate::windows::SocketWindows;
 use crate::windows::{
-    self, SocketWindows, WindowsCloseArgs, WindowsFocusArgs, WindowsListArgs, WindowsMoveArgs, WindowsPort,
-    WorkspacesShowArgs,
+    self, WindowsCloseArgs, WindowsFocusArgs, WindowsListArgs, WindowsMoveArgs, WindowsPort, WorkspacesShowArgs,
 };
 use crowbar_ipc::root_helper::OutputStream;
 use serde_json::Value;
@@ -72,36 +75,6 @@ pub(crate) fn run_json(
             windows: &windows,
             root_helper_socket: &socket,
         },
-    )
-}
-
-/// Execute a named OS action from a JSON arguments object, forwarding any
-/// live root-helper output chunks to `on_output`.
-pub fn run_json_streaming_with(
-    thing: &str,
-    act: &str,
-    args: Value,
-    paths: Option<&AppearancePaths>,
-    root_helper_socket: &Path,
-    on_output: impl FnMut(OutputStream, &str),
-) -> Result<(ActionId, Value), ActionError> {
-    let input_paths = paths.map(|p| InputPaths::in_dir(p.config_dir().to_path_buf()));
-    let power_paths = paths.map(|p| PowerPaths::in_dir(p.config_dir().to_path_buf()));
-    let fulcrum = SocketFulcrumBridge::from_env();
-    let windows = SocketWindows::from_env();
-    run_json_streaming_in(
-        thing,
-        act,
-        args,
-        &DispatchContext {
-            appearance_paths: paths,
-            input_paths: input_paths.as_ref(),
-            power_paths: power_paths.as_ref(),
-            fulcrum: &fulcrum,
-            windows: &windows,
-            root_helper_socket,
-        },
-        on_output,
     )
 }
 

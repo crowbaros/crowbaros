@@ -107,10 +107,6 @@ impl DrawerPlace {
             .ok()
             .map(|v| Self::from_value(&v))
     }
-
-    pub fn to_pretty_json(&self) -> Result<String, serde_json::Error> {
-        serde_json::to_string_pretty(self)
-    }
 }
 
 /// Desktop rectangle of a window in logical pixels.
