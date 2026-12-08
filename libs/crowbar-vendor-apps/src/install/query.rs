@@ -1,6 +1,6 @@
 use std::collections::{BTreeMap, BTreeSet};
 
-use super::{Context, check_home, missing_recipe_error, record_version, refuse_systems_root, reported_version};
+use super::{Context, check_home, missing_recipe_error, record_version, refuse_systems_root};
 use crate::digest::Algorithm;
 use crate::output::Output;
 use crate::{checksum, journal, origin};
@@ -214,21 +214,4 @@ pub(crate) fn save_recipe(cx: &Context, args: &VendorAppSaveArgs) -> Result<Vend
         toml: rendered_toml,
         checked_release,
     })
-}
-
-/// `crowbar-install --list` (legacy CLI output: installed apps only).
-pub fn list(cx: &Context) -> Result<(), String> {
-    let mut out = Output::Stdio;
-    // The lock puts right an install that was stopped partway.
-    let _lock = journal::lock(&cx.home, &mut out)?;
-    let installed = cx.home.installed()?;
-    if installed.is_empty() {
-        out.out_line("No vendor apps are installed.");
-    }
-    let width = installed.keys().map(String::len).max().unwrap_or(0);
-    for (name, record) in &installed {
-        let version = reported_version(cx, name, record).unwrap_or_else(|e| format!("(no version: {e})"));
-        out.out_line(&format!("{name:width$}  {version}"));
-    }
-    Ok(())
 }

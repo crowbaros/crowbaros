@@ -8,18 +8,8 @@ use crate::output::Output;
 use crate::store::{AppImageRecord, Lock, Record, STAGED};
 use crate::{checksum, desktop_entry, digest, fetch, format, launcher, step, version};
 use crowbar_actions::error::ActionError;
-use crowbar_actions::root_helper;
 use crowbar_actions::vendor_apps::VendorAppInstallResult;
 use crowbar_actions::vendor_apps::recipe::{Format, Found, with_version};
-
-/// Runs `crowbar-install <name>` (legacy CLI entrypoint, printing directly to
-/// stdout/stderr and using the default root helper socket).
-pub fn install(cx: &Context, name: &str) -> Result<(), String> {
-    let mut out = Output::Stdio;
-    install_app(cx, &root_helper::default_socket_path(), name, &mut out)
-        .map(|_| ())
-        .map_err(|e| e.message)
-}
 
 /// Typed `vendor-apps install`: carries out the recipe, running any `[root]`
 /// acts through Base's root helper behind one Fulcrum ask before touching

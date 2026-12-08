@@ -4,15 +4,11 @@ version = "0.1.0"
 edition = "2024"
 license = "MIT"
 publish = false
-description = "CrowbarOS vendor-app installer engine and the crowbar-install command. Part of Base."
+description = "CrowbarOS vendor-app installer engine. Part of Base."
 
 [lib]
 name = "crowbar_vendor_apps"
 path = "src/lib.rs"
-
-[[bin]]
-name = "crowbar-install"
-path = "src/bin/crowbar_install.rs"
 
 [dependencies]
 # Reads an AppImage's squashfs in this process, so nothing in it runs at install.

@@ -17,14 +17,11 @@ use crowbar_actions::error::ActionError;
 use crowbar_actions::root_helper;
 use crowbar_actions::vendor_apps::recipe::{Format, Found, Places};
 
-pub use apply::install;
 pub(crate) use apply::install_app;
-pub use lifecycle::{remove, update};
 pub(crate) use lifecycle::{remove_app, update_apps};
-pub use query::list;
 pub(crate) use query::{list_apps, save_recipe, show_app};
 
-pub struct Context {
+pub(crate) struct Context {
     pub(crate) home: Home,
     pub(crate) places: Places,
     pub(crate) arch: &'static str,
@@ -33,7 +30,7 @@ pub struct Context {
 }
 
 impl Context {
-    pub fn from_env() -> Result<Context, String> {
+    pub(crate) fn from_env() -> Result<Context, String> {
         let home = Home::from_env()?;
         let places = Places::new(home.recipes());
         Ok(Context {

@@ -2705,8 +2705,9 @@ class CrowbarInstallChecks(unittest.TestCase):
         self.checks = {name: (command, ok, as_person) for name, command, ok, *as_person in boot_checks.CHECKS}
 
     def test_the_image_ships_the_program_and_the_recipes_as_root_s(self):
-        self.assertIn(('libs/crowbar-vendor-apps', ''), image.PROJECTS)
-        self.assertEqual(image.PROGRAMS['crowbar-install'], 'libs/crowbar-vendor-apps')
+        self.assertEqual(image.PROGRAMS['crowbar'], 'libs/crowbar-actions/cli')
+        self.assertNotIn('crowbar-install', image.PROGRAMS)
+        self.assertNotIn('libs/crowbar-vendor-apps', dict(image.PROJECTS))
         self.assertTrue((rootfs.ROOT / 'libs/crowbar-actions/recipes/codex.toml').is_file())
         script = (rootfs.HERE / 'host/image.sh').read_text()
         self.assertIn('install -d "$R/usr/share/crowbaros/recipes"', script)

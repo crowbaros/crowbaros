@@ -7,17 +7,8 @@ use crate::output::Output;
 use crate::store::Record;
 use crate::{checksum, journal, launcher, origin, version};
 use crowbar_actions::error::ActionError;
-use crowbar_actions::root_helper;
 use crowbar_actions::vendor_apps::recipe::{Format, RootCommand};
 use crowbar_actions::vendor_apps::{VendorAppRemoveResult, VendorAppUpdateItem, VendorAppUpdateResult};
-
-/// `crowbar-install --update [name ...]`.
-pub fn update(cx: &Context, names: &[String]) -> Result<(), String> {
-    let mut out = Output::Stdio;
-    update_apps(cx, &root_helper::default_socket_path(), names, &mut out)
-        .map(|_| ())
-        .map_err(|e| e.message)
-}
 
 /// Typed `vendor-apps update`.
 pub(crate) fn update_apps(
@@ -290,14 +281,6 @@ fn update_one(
         message: None,
         root_acts_ran: res.root_acts_ran,
     })
-}
-
-/// `crowbar-install --remove <name>`.
-pub fn remove(cx: &Context, name: &str) -> Result<(), String> {
-    let mut out = Output::Stdio;
-    remove_app(cx, &root_helper::default_socket_path(), name, &mut out)
-        .map(|_| ())
-        .map_err(|e| e.message)
 }
 
 /// Typed `vendor-apps remove`: runs any recorded `root_remove` commands behind

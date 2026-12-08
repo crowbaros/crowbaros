@@ -191,11 +191,12 @@ pub(crate) fn run(
     out.out_line(&format!("Running {name}'s own install step: {shown}"));
     let program = paths.staged.join(&step.run[0]);
     let mut command = Command::new(&program);
-    command.args(&args).current_dir(paths.staging).stdin(Stdio::null());
-    let capture = out.is_captured();
-    if capture {
-        command.stdout(Stdio::piped()).stderr(Stdio::piped());
-    }
+    command
+        .args(&args)
+        .current_dir(paths.staging)
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
     for variable in XDG {
         command.env_remove(variable);
     }
@@ -390,7 +391,7 @@ mod tests {
             },
             "1.2.3",
             "test",
-            &mut Output::Stdio,
+            &mut Output::Discard,
             &mut |_| Ok(()),
         )
         .unwrap();
@@ -406,7 +407,7 @@ mod tests {
             },
             "1.2.3",
             "test",
-            &mut Output::Stdio,
+            &mut Output::Discard,
             &mut |_| Ok(()),
         )
         .unwrap_err();
@@ -443,7 +444,7 @@ mod tests {
             command,
             Duration::from_secs(1),
             STOP_WAIT,
-            &mut Output::Stdio,
+            &mut Output::Discard,
             &mut |_| Ok(()),
         )
         .unwrap_err();
@@ -506,7 +507,7 @@ mod tests {
             },
             Duration::from_millis(200),
             Duration::ZERO,
-            &mut Output::Stdio,
+            &mut Output::Discard,
             &mut |_| Ok(()),
         )
         .unwrap_err();

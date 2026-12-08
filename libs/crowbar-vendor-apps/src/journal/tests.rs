@@ -5,7 +5,7 @@ use tempfile::TempDir;
 
 impl Home {
     pub(crate) fn lock(&self) -> Result<Lock, String> {
-        lock(self, &mut Output::Stdio)
+        lock(self, &mut Output::Discard)
     }
 }
 
@@ -54,9 +54,9 @@ fn a_committed_install_keeps_no_journal_nor_anything_set_aside() {
     let dir = TempDir::new().unwrap();
     let home = Home::at(dir.path());
     let lock = home.lock().unwrap();
-    let mut out1 = Output::Stdio;
+    let mut out1 = Output::Discard;
     install(&home, &lock, "1", &mut out1).commit(&mut record("1")).unwrap();
-    let mut out2 = Output::Stdio;
+    let mut out2 = Output::Discard;
     install(&home, &lock, "2", &mut out2).commit(&mut record("2")).unwrap();
     assert_eq!(installed(&home), ("codex-2".into(), home.app("codex").join("codex-2")));
     let mut names: Vec<_> = fs::read_dir(home.apps())
@@ -80,9 +80,9 @@ fn an_install_dropped_before_its_record_puts_back_the_folder_and_the_link() {
     let dir = TempDir::new().unwrap();
     let home = Home::at(dir.path());
     let lock = home.lock().unwrap();
-    let mut out1 = Output::Stdio;
+    let mut out1 = Output::Discard;
     install(&home, &lock, "1", &mut out1).commit(&mut record("1")).unwrap();
-    let mut out2 = Output::Stdio;
+    let mut out2 = Output::Discard;
     drop(install(&home, &lock, "2", &mut out2));
     assert_eq!(installed(&home), ("codex-1".into(), home.app("codex").join("codex-1")));
     assert!(home.app("codex").join("codex-1").is_file());
@@ -92,8 +92,8 @@ fn an_install_dropped_before_its_record_puts_back_the_folder_and_the_link() {
 fn an_install_stopped_after_its_link_changed_is_put_back_by_the_next_lock() {
     let dir = TempDir::new().unwrap();
     let home = Home::at(dir.path());
-    let mut out1 = Output::Stdio;
-    let mut out2 = Output::Stdio;
+    let mut out1 = Output::Discard;
+    let mut out2 = Output::Discard;
     {
         let lock = home.lock().unwrap();
         install(&home, &lock, "1", &mut out1).commit(&mut record("1")).unwrap();
@@ -106,7 +106,7 @@ fn an_install_stopped_after_its_link_changed_is_put_back_by_the_next_lock() {
     let other = dir.path().join("other");
     fs::create_dir_all(&other).unwrap();
     let home = Home::at(&other);
-    let mut out3 = Output::Stdio;
+    let mut out3 = Output::Discard;
     {
         let lock = home.lock().unwrap();
         std::mem::forget(install(&home, &lock, "1", &mut out3));
@@ -122,9 +122,9 @@ fn an_install_stopped_after_its_record_keeps_it_and_clears_what_was_set_aside() 
     let home = Home::at(dir.path());
     {
         let lock = home.lock().unwrap();
-        let mut out1 = Output::Stdio;
+        let mut out1 = Output::Discard;
         install(&home, &lock, "1", &mut out1).commit(&mut record("1")).unwrap();
-        let mut out2 = Output::Stdio;
+        let mut out2 = Output::Discard;
         let mut journal = install(&home, &lock, "2", &mut out2);
         journal.state.clean_up_fails = true;
         journal.commit(&mut record("2")).unwrap();
@@ -143,7 +143,7 @@ fn a_journal_that_names_a_path_no_install_takes_is_not_followed() {
     let home = Home::at(dir.path());
     fs::write(dir.path().join(".bashrc"), "mine").unwrap();
     let lock = home.lock().unwrap();
-    let mut out = Output::Stdio;
+    let mut out = Output::Discard;
     let mut journal = Journal::begin(&home, "codex", &lock, &mut out).unwrap();
     assert!(journal.take(".bashrc").is_err());
     assert!(journal.take(".local/bin/../../.bashrc").is_err());
@@ -218,7 +218,7 @@ fn a_stale_set_aside_copy_goes_before_the_journal_names_the_path() {
     fs::create_dir_all(home.bin()).unwrap();
     std::os::unix::fs::symlink("current", home.bin().join("codex")).unwrap();
     std::os::unix::fs::symlink("stale", home.bin().join(".codex.crowbar-install-backup")).unwrap();
-    let mut out = Output::Stdio;
+    let mut out = Output::Discard;
     {
         let lock = home.lock().unwrap();
         let mut journal = Journal::begin(&home, "codex", &lock, &mut out).unwrap();
@@ -237,7 +237,7 @@ fn a_journal_with_no_id_is_undone_even_beside_a_record_with_none() {
     let home = Home::at(dir.path());
     {
         let lock = home.lock().unwrap();
-        let mut out = Output::Stdio;
+        let mut out = Output::Discard;
         install(&home, &lock, "1", &mut out).commit(&mut record("1")).unwrap();
     }
     let mut old = record("1");
@@ -276,8 +276,8 @@ fn a_command_of_the_person_s_own_put_where_a_stopped_install_linked_stays() {
 fn what_cannot_be_put_back_keeps_the_journal_and_the_next_lock_finishes() {
     let dir = TempDir::new().unwrap();
     let home = Home::at(dir.path());
-    let mut out1 = Output::Stdio;
-    let mut out2 = Output::Stdio;
+    let mut out1 = Output::Discard;
+    let mut out2 = Output::Discard;
     {
         let lock = home.lock().unwrap();
         install(&home, &lock, "1", &mut out1).commit(&mut record("1")).unwrap();
@@ -289,7 +289,7 @@ fn what_cannot_be_put_back_keeps_the_journal_and_the_next_lock_finishes() {
     {
         let lock = home.lock().unwrap();
         assert!(home.apps().join(".journal-codex.json").exists());
-        let mut out3 = Output::Stdio;
+        let mut out3 = Output::Discard;
         let error = Journal::begin(&home, "codex", &lock, &mut out3).err().unwrap();
         assert!(error.contains("is kept until it can be"), "{error}");
     }
@@ -316,7 +316,7 @@ fn what_a_step_left_running_past_the_wait_keeps_the_journal_and_nothing_is_put_b
     let mut sleeper;
     {
         let lock = home.lock().unwrap();
-        let mut out = Output::Stdio;
+        let mut out = Output::Discard;
         let mut journal = Journal::begin(&home, "codex", &lock, &mut out).unwrap();
         journal.take_for_step(".local/share/codex").unwrap();
         fs::create_dir_all(home.root().join(".local/share/codex")).unwrap();

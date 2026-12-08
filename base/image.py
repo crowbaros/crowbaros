@@ -25,7 +25,7 @@ PROJECTS = [
     ("apps/calc", ""), ("apps/software", ""), ("apps/theme-studio", ""),
     ("apps/studio-settings", ""), ("apps/lever-settings", ""), ("base/helpers", ""),
     ("base/launcher", ""), ("lever", ""), ("base/portal", ""), ("base/notify", ""),
-    ("libs/crowbar-actions/cli", ""), ("libs/crowbar-vendor-apps", ""),
+    ("libs/crowbar-actions/cli", ""),
 ]
 PROGRAMS = {
     "crowbar-compositor": "compositor", "crowbar-probe": "compositor",
@@ -41,7 +41,6 @@ PROGRAMS = {
     "crowbar-agent": "lever",
     "crowbar-portal": "base/portal",
     "crowbar-notify": "base/notify",
-    "crowbar-install": "libs/crowbar-vendor-apps",
     "crowbar": "libs/crowbar-actions/cli",
 }
 LAB_PROGRAMS = ("crowbar-probe",)

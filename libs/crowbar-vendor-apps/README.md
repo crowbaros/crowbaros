@@ -1,10 +1,11 @@
 # crowbar-vendor-apps
 
-The vendor-app installer engine and the `crowbar-install` command
+The vendor-app installer engine
 ([ADR 0040](../../docs/adr/0040-a-recipe-installs-a-vendor-app-from-its-vendors-own-release.md),
 [ADR 0042](../../docs/adr/0042-crowbar-install-takes-a-deb-from-its-vendors-apt-repository.md),
 [ADR 0065](../../docs/adr/0065-vendor-app-recipes-become-actions-and-may-declare-root-acts-behind-the-ask.md),
-[ADR 0068](../../docs/adr/0068-a-recipe-may-take-a-release-from-its-vendors-release-manifests-checked-by-their-sha-512.md)).
+[ADR 0068](../../docs/adr/0068-a-recipe-may-take-a-release-from-its-vendors-release-manifests-checked-by-their-sha-512.md),
+[ADR 0070](../../docs/adr/0070-the-crowbar-command-is-the-one-way-to-install-a-vendor-app-from-a-terminal.md)).
 It installs a vendor app, one that Void's repositories do not carry, from its
 vendor's own release, as the person and never as root.
 
@@ -38,13 +39,14 @@ that is stopped partway.
 
 - The `crowbar` command ([`crowbar-actions/cli`](../crowbar-actions/cli/README.md))
   hands `Engine`, this crate's implementation of `VendorAppsPort`, to
-  dispatch, so `crowbar vendor-apps ...` and Lever's tools reach it.
+  dispatch, so `crowbar vendor-apps ...` and Lever's tools reach it. It is
+  how a person installs a vendor app at a terminal or over SSH, and how
+  Base's boot check and the lab's checks do.
 - Packages (`apps/software`) and Lever Settings (`apps/lever-settings`)
   install in their own process, through `list`, `show`, `install`,
   `install_at`, `update_at`, and `remove_at`.
-- `crowbar-install` (`src/bin/crowbar_install.rs`, installed by Base at
-  `/usr/local/bin/crowbar-install`) is a thin face on `install` for a person
-  at a terminal or over SSH, and for the lab checks.
+
+The crate is a library alone: it has no program of its own.
 
 The shell, Monitor, Studio Settings, Base's launcher, the root helper, and
 Lever do not depend on this crate. `xtask` refuses a dependency on it from

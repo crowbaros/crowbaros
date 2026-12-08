@@ -6,8 +6,7 @@
 //! `crowbar-actions` holds the six `vendor-apps` actions' arguments, answers,
 //! and recipe model. This crate carries them out, as [`Engine`] behind
 //! `crowbar-actions`'s `VendorAppsPort` for the `crowbar` command, and through
-//! the functions here for an app that installs in its own process. The
-//! `crowbar-install` command is a thin face on [`install`].
+//! the functions here for an app that installs in its own process.
 
 #![deny(unsafe_code)]
 
@@ -18,7 +17,7 @@ mod digest;
 mod exec;
 mod fetch;
 mod format;
-pub mod install;
+mod install;
 mod journal;
 mod launcher;
 mod machine;
@@ -166,7 +165,7 @@ pub fn update_at(
 /// any user namespace too. Root inside a namespace of its own, as Base's
 /// build root runs its tests, is an ordinary account outside it and can
 /// change nothing root owns. A mapping that cannot be read counts as root.
-pub fn is_systems_root() -> bool {
+pub(crate) fn is_systems_root() -> bool {
     let uid = crowbar_ipc::peer::current_euid();
     uid == 0
         && std::fs::read_to_string("/proc/self/uid_map")
