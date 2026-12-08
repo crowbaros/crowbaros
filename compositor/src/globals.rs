@@ -17,70 +17,12 @@ use crate::{
     State,
     client::{ObjectKind, ProtocolError},
     identity::Identity,
-    model::ids::ClientId,
+    model::{
+        globals::{Global, GlobalKind},
+        ids::ClientId,
+    },
     policy,
 };
-
-/// What a global is.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum GlobalKind {
-    /// A `wl_output`, for the output with this number.
-    Output(u64),
-    Compositor,
-    Subcompositor,
-    Shm,
-    XdgWmBase,
-    LayerShell,
-    Seat,
-    DataDeviceManager,
-    Viewporter,
-    Dmabuf,
-    FractionalScaleManager,
-    Presentation,
-    ExplicitSync,
-    PrimarySelection,
-    IdleInhibitManager,
-    CursorShapeManager,
-    Exporter,
-    Importer,
-    AgentManager,
-    AgentContext,
-    AgentOps,
-    AgentTreeBridge,
-    Windows,
-    ForeignToplevelList,
-    VirtualKeyboardManager,
-    VirtualPointerManager,
-    WlrToplevelManager,
-    OutputCaptureSourceManager,
-    ToplevelCaptureSourceManager,
-    XdgOutputManager,
-    ScreencopyManager,
-    CopyCaptureManager,
-    /// A global a test added, of an interface Fulcrum may not even know.
-    Planted,
-}
-
-#[derive(Debug)]
-pub(crate) struct Global {
-    pub name: u32,
-    pub interface: Cow<'static, str>,
-    pub info: Option<&'static InterfaceInfo>,
-    pub version: u32,
-    pub kind: GlobalKind,
-}
-
-#[derive(Debug, Default)]
-pub(crate) struct Globals {
-    pub list: Vec<Global>,
-    next_name: u32,
-}
-
-impl Globals {
-    pub(crate) fn get(&self, name: u32) -> Option<&Global> {
-        self.list.iter().find(|global| global.name == name)
-    }
-}
 
 impl State {
     /// Adds a global of an interface Fulcrum knows, and tells every client

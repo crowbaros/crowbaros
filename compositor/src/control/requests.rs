@@ -318,7 +318,7 @@ impl State {
                     quote(requests.map_or("", |requests| requests.title.as_str())),
                     crate::agent_workspaces::wire_workspace(window.workspace),
                     window.attention,
-                    window.mode == crate::modes::Mode::Fullscreen,
+                    window.mode == crate::model::modes::Mode::Fullscreen,
                     quote(output),
                     window.thread.as_deref().map_or_else(|| "null".to_string(), quote)
                 )

@@ -35,6 +35,7 @@ use crate::{
     event_loop::{TimerKey, Token},
     identity::Identity,
     log,
+    model::connections::PathListener,
 };
 
 /// How long a socket is left alone after it could not accept. The
@@ -58,12 +59,6 @@ pub struct TrustedParts {
     pub shell: TrustedPart,
     /// The apps' socket, and the person's user ID.
     pub apps: TrustedPart,
-}
-
-pub(crate) struct PathListener {
-    listener: UnixListener,
-    uid: u32,
-    identity: Identity,
 }
 
 impl State {

@@ -19,64 +19,15 @@ use fulcrum_wire::protocol::{
 use crate::{
     State,
     client::{Client, ObjectKind, ProtocolError},
-    globals::GlobalKind,
-    model::ids::ClientId,
+    model::{
+        globals::GlobalKind,
+        ids::ClientId,
+        output::{Output, SCALE_ONE},
+    },
 };
 
 /// The `wl_output` version Fulcrum offers: name and description included.
 pub(crate) const OUTPUT_VERSION: u32 = 4;
-
-#[derive(Clone, Debug)]
-pub struct Output {
-    pub number: u64,
-    pub name: String,
-    /// What the layout is kept by: the monitor's identity, or its name
-    /// where the backend knows no other (see `layout.rs`).
-    pub identity: String,
-    /// The modes it can show: width, height, and refresh in millihertz.
-    pub modes: Vec<(i32, i32, i32)>,
-    /// In pixels: its mode.
-    pub size: (i32, i32),
-    /// In millihertz.
-    pub refresh: i32,
-    /// Its top-left corner on the desktop.
-    pub position: (i32, i32),
-    /// Its scale in 120ths: from 120 to 360, in steps of 30.
-    pub scale_120: u32,
-    /// The scale rounded up, as `wl_output.scale` says it.
-    pub scale: i32,
-    pub global: u32,
-    pub(crate) redraw: crate::redraw::Redraw,
-    /// How many times it was drawn, or looked at for drawing.
-    pub(crate) draws: u64,
-    /// The last draw the display showed, by its number in `draws`.
-    pub(crate) presented: u64,
-    /// The draw on its way to the display, which will say when it shows it.
-    /// A backend whose session pauses says so too, though the frame never
-    /// shows: another virtual terminal shows instead of the desktop, so the
-    /// desktop is off the display all the same.
-    pub(crate) flipping: Option<u64>,
-    /// Presentation feedback for the frame on its way to the display.
-    pub(crate) presenting: Vec<(ClientId, u32)>,
-}
-
-/// The scale every output starts at, in 120ths.
-pub(crate) const SCALE_ONE: u32 = 120;
-
-impl Output {
-    /// Its size on the desktop: its pixels over its scale.
-    pub fn logical_size(&self) -> (i32, i32) {
-        let scale = i64::from(self.scale_120.max(1));
-        let over = |pixels: i32| ((i64::from(pixels) * 120 + scale / 2) / scale) as i32;
-        (over(self.size.0), over(self.size.1))
-    }
-
-    /// The rectangle it covers on the desktop.
-    pub fn rect(&self) -> crate::geometry::Rect {
-        let (width, height) = self.logical_size();
-        crate::geometry::Rect::new(self.position.0, self.position.1, width, height)
-    }
-}
 
 impl State {
     pub fn outputs(&self) -> &[Output] {
@@ -107,7 +58,7 @@ impl State {
             scale_120: SCALE_ONE,
             scale: 1,
             global,
-            redraw: crate::redraw::Redraw::Idle,
+            redraw: crate::model::redraw::Redraw::Idle,
             draws: 0,
             presented: 0,
             flipping: None,

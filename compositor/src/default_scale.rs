@@ -12,7 +12,7 @@
 //! be its own: under 4 inches, or of another shape than its pixels, as an
 //! EDID that gives only the aspect ratio is.
 
-use crate::output::SCALE_ONE;
+use crate::model::output::SCALE_ONE;
 
 const MM_PER_INCH: f64 = 25.4;
 /// The density a scale of 1 suits on a monitor, in pixels an inch.

@@ -8,9 +8,11 @@ use super::{BTN_LEFT, BTN_RIGHT, InputConfig, SUPER, pointer_speed_multiplier};
 use crate::{
     State,
     agent_input::HumanInput,
-    layer::LayerSurface,
-    model::ids::{ClientId, SurfaceId},
-    output::Output,
+    model::{
+        ids::{ClientId, SurfaceId},
+        layer::LayerSurface,
+        output::Output,
+    },
     shares::InputSource,
 };
 

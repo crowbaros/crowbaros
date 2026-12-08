@@ -26,7 +26,7 @@ impl State {
             output_number: None,
             output_origin: (0, 0),
             output_logical_size: (0, 0),
-            scale_120: crate::output::SCALE_ONE,
+            scale_120: crate::model::output::SCALE_ONE,
             region_local: Rect::default(),
             card_rect_local: Rect::default(),
             card_rect_desktop: Rect::default(),

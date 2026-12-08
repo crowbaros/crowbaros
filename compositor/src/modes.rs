@@ -8,19 +8,12 @@
 //! layers leave, inside its frame; a fullscreen window fills its output,
 //! and its frame is drawn inside the output's edge.
 
-use crate::{State, geometry::Rect, model::ids::SurfaceId, scene::FRAME_WIDTH};
-
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub(crate) enum Mode {
-    #[default]
-    Floating,
-    Maximized,
-    Fullscreen,
-    /// The left half of the output's usable area.
-    Left,
-    /// The right half.
-    Right,
-}
+use crate::{
+    State,
+    geometry::Rect,
+    model::{ids::SurfaceId, modes::Mode},
+    scene::FRAME_WIDTH,
+};
 
 impl State {
     /// The output a window is on: the one that holds its corner, or the

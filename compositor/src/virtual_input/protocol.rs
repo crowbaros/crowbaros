@@ -15,8 +15,10 @@ use crate::{
     State,
     agent_input::{SealedKeymap, VirtualKey},
     client::{ObjectKind, ProtocolError},
-    model::ids::{ClientId, SurfaceId},
-    output::Output,
+    model::{
+        ids::{ClientId, SurfaceId},
+        output::Output,
+    },
 };
 
 impl State {

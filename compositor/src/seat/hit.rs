@@ -32,14 +32,14 @@ impl State {
             .iter()
             .find(|output| output.rect().contains(point.0, point.1))
             .map_or(self.workspace, |output| self.workspace_on_output(output.number));
-        let showing: Vec<&crate::windows::Window> = self
+        let showing: Vec<&crate::model::windows::Window> = self
             .windows
             .iter()
             .filter(|window| window.workspace == on_point)
             .collect();
         let split = showing
             .iter()
-            .rposition(|window| window.mode == crate::modes::Mode::Fullscreen)
+            .rposition(|window| window.mode == crate::model::modes::Mode::Fullscreen)
             .unwrap_or(showing.len());
         let (below, above) = showing.split_at(split);
         let popup_hit = |of: &dyn Fn(Option<SurfaceId>) -> bool| {
@@ -52,14 +52,14 @@ impl State {
                 self.tree_hit(*popup, (corner.0 - geometry.x, corner.1 - geometry.y), point, 0)
             })
         };
-        let windows_hit = |windows: &[&crate::windows::Window]| {
+        let windows_hit = |windows: &[&crate::model::windows::Window]| {
             windows.iter().rev().find_map(|window| {
                 let geometry = self.window_geometry(window.surface);
                 let origin = (window.location.0 - geometry.x, window.location.1 - geometry.y);
                 self.tree_hit(window.surface, origin, point, 0)
             })
         };
-        let among = |windows: &[&crate::windows::Window], toplevel: Option<SurfaceId>| {
+        let among = |windows: &[&crate::model::windows::Window], toplevel: Option<SurfaceId>| {
             windows.iter().any(|window| Some(window.surface) == toplevel)
         };
         let hit = popup_hit(&|toplevel| toplevel.is_none())

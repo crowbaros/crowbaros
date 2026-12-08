@@ -64,7 +64,7 @@ impl State {
             .filter(|output| entered.contains(&output.number))
             .map(|output| output.scale_120)
             .max()
-            .unwrap_or(crate::output::SCALE_ONE)
+            .unwrap_or(crate::model::output::SCALE_ONE)
     }
 
     /// Tells each surface with a fractional scale object its preferred scale,

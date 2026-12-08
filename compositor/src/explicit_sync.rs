@@ -32,9 +32,9 @@ use crate::{
     State,
     client::{ObjectKind, ProtocolError},
     event_loop::Token,
-    globals::GlobalKind,
     log,
     model::{
+        globals::GlobalKind,
         ids::{ClientId, SurfaceId, TimelineId},
         shm::Source,
         surface::Pending,

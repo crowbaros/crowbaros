@@ -9,8 +9,11 @@
 use fulcrum_wire::protocol::wlr_layer_shell_unstable_v1::zwlr_layer_shell_v1;
 
 use crate::{
-    State, geometry::Rect, image::Image, model::ids::SurfaceId, modes::Mode, surface::MAX_SUBSURFACE_DEPTH,
-    windows::Window,
+    State,
+    geometry::Rect,
+    image::Image,
+    model::{ids::SurfaceId, modes::Mode, windows::Window},
+    surface::MAX_SUBSURFACE_DEPTH,
 };
 
 /// The width of the frame the compositor draws around every window, in
@@ -281,7 +284,7 @@ impl State {
     /// wallpaper (`BACKGROUND` layer, replaced by the theme's flat canvas
     /// colour per ADR 0047), the Agent's surface, floating mark overlay, lock
     /// screen, and any ask cards.
-    fn is_capture_excluded_layer(&self, layer: &crate::layer::LayerSurface) -> bool {
+    fn is_capture_excluded_layer(&self, layer: &crate::model::layer::LayerSurface) -> bool {
         layer.layer() == zwlr_layer_shell_v1::layer::BACKGROUND
             || layer.namespace == crate::agent::AGENT_NAMESPACE
             || layer.namespace == crate::agent::MARK_NAMESPACE
@@ -427,7 +430,7 @@ impl State {
         let scale_120 = self
             .output_of_window(surface)
             .and_then(|number| self.outputs.iter().find(|o| o.number == number))
-            .map_or(crate::output::SCALE_ONE, |o| o.scale_120);
+            .map_or(crate::model::output::SCALE_ONE, |o| o.scale_120);
         let pix_w = ((i64::from(rect.width) * i64::from(scale_120) + 60) / 120).max(1) as u64;
         let pix_h = ((i64::from(rect.height) * i64::from(scale_120) + 60) / 120).max(1) as u64;
         let (dst_w, dst_h) = scaled_dimensions_u64(pix_w, pix_h, MAX_CAPTURE_EDGE);
@@ -472,7 +475,7 @@ impl State {
         let scale_120 = self
             .output_of_window(surface)
             .and_then(|number| self.outputs.iter().find(|o| o.number == number))
-            .map_or(crate::output::SCALE_ONE, |o| o.scale_120);
+            .map_or(crate::model::output::SCALE_ONE, |o| o.scale_120);
         let pix_w = ((src_w * i64::from(scale_120) + 60) / 120).max(1) as u64;
         let pix_h = ((src_h * i64::from(scale_120) + 60) / 120).max(1) as u64;
         let (dst_w, dst_h) = scaled_dimensions_u64(pix_w, pix_h, MAX_CAPTURE_EDGE);
@@ -521,7 +524,7 @@ impl State {
             return scene;
         };
         scene.size = output.size;
-        if output.scale_120 != crate::output::SCALE_ONE {
+        if output.scale_120 != crate::model::output::SCALE_ONE {
             for element in &mut scene.elements {
                 match element {
                     Element::Surface { rect, .. }

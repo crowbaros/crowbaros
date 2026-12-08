@@ -18,40 +18,14 @@ use fulcrum_wire::protocol::wayland::wl_callback;
 use crate::{
     State,
     backend::Drawn,
-    event_loop::{TimerId, TimerKey},
-    model::ids::SurfaceId,
+    event_loop::TimerKey,
+    model::{ids::SurfaceId, redraw::Redraw},
 };
 
 /// Frame-callback pacing rate for active off-screen workspaces, in millihertz.
 /// Independent of any physical display so hidden workspaces (and monitorless
 /// Agent workspaces, ADR 0053) progress without spinning.
 pub(crate) const OFFSCREEN_REFRESH_MHZ: i32 = 60_000;
-
-/// Where an output is in drawing.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub(crate) enum Redraw {
-    /// Nothing changed since the last frame. Nothing is scheduled.
-    #[default]
-    Idle,
-    /// Something changed, and a draw runs at the end of this turn of the
-    /// loop.
-    Queued,
-    /// A draw ran less than one frame time ago. `again` says something has
-    /// changed since.
-    Waiting { again: bool },
-}
-
-/// Off-screen frame-progression state for one hidden workspace.
-#[derive(Clone, Copy, Debug, Default)]
-pub(crate) struct OffscreenRedraw {
-    pub(crate) redraw: Redraw,
-    /// Monotonic draw sequence from `State::offscreen_draws` matching the
-    /// active `OffscreenFrameWait` timer, if any.
-    pub(crate) draw_seq: u64,
-    /// Active `OffscreenFrameWait` timer handle, cancelled whenever this
-    /// workspace entry is cleared or replaced.
-    pub(crate) timer: Option<TimerId>,
-}
 
 impl State {
     /// Something that this output shows has changed.

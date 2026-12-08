@@ -25,7 +25,7 @@ use crate::{
     geometry::Rect,
     identity::Identity,
     image::Image,
-    model::{ids::SurfaceId, surface::Role, xdg::XdgRole},
+    model::{ids::SurfaceId, surface::Role, windows::Window, xdg::XdgRole},
 };
 
 /// How far inside the usable area of an output a new window is put.
@@ -40,29 +40,6 @@ pub const LEVER_SETTINGS_APP_ID: &str = "com.crowbaros.LeverSettings";
 /// The colour behind everything, until the shell's wallpaper covers it:
 /// CrowbarOS Nullkeel Void (`#080D12`).
 pub const BACKGROUND: u32 = 0xff08_0d12;
-
-pub(crate) struct Window {
-    pub surface: SurfaceId,
-    /// Where the window geometry's top-left corner is on the desktop.
-    pub location: (i32, i32),
-    /// The workspace it is on, from 1 to 9.
-    pub workspace: u32,
-    pub mode: crate::modes::Mode,
-    /// Where it floated, to go back to when it leaves its mode.
-    pub floating: Option<Rect>,
-    /// The size to tell it once, as it goes back to floating.
-    pub restore: Option<(i32, i32)>,
-    /// The rectangle its mode last gave it.
-    pub fitted: Option<Rect>,
-    /// The size a resize asks of it.
-    pub requested: Option<(i32, i32)>,
-    /// It opened without the keyboard, and has not had it since: the bar
-    /// shows that it wants attention (ADR 0020).
-    pub attention: bool,
-    /// The thread whose program opened it on that thread's Wayland socket,
-    /// or none for the person's window (`agent_workspaces.rs`).
-    pub thread: Option<String>,
-}
 
 impl State {
     /// The window geometry of an xdg surface, in its own coordinates: what
@@ -163,8 +140,8 @@ impl State {
     }
 
     /// The recommended window geometry bounds for `xdg_toplevel.configure_bounds`.
-    pub(crate) fn configure_bounds(&self, surface: SurfaceId, mode: crate::modes::Mode) -> (i32, i32) {
-        if mode == crate::modes::Mode::Fullscreen {
+    pub(crate) fn configure_bounds(&self, surface: SurfaceId, mode: crate::model::modes::Mode) -> (i32, i32) {
+        if mode == crate::model::modes::Mode::Fullscreen {
             return self
                 .toplevel_mode_rect(surface, mode)
                 .map_or((0, 0), |rect| (rect.width, rect.height));
@@ -251,13 +228,13 @@ impl State {
             };
             let requests = &self.xdg[&surface].toplevel;
             let mode = if requests.fullscreen {
-                crate::modes::Mode::Fullscreen
+                crate::model::modes::Mode::Fullscreen
             } else if requests.maximized {
-                crate::modes::Mode::Maximized
+                crate::model::modes::Mode::Maximized
             } else {
-                crate::modes::Mode::Floating
+                crate::model::modes::Mode::Floating
             };
-            let restore = if mode == crate::modes::Mode::Floating {
+            let restore = if mode == crate::model::modes::Mode::Floating {
                 self.fit_new_window_size(surface, bounds)
             } else {
                 None
@@ -266,7 +243,7 @@ impl State {
                 surface,
                 location,
                 workspace,
-                mode: crate::modes::Mode::Floating,
+                mode: crate::model::modes::Mode::Floating,
                 floating: None,
                 restore,
                 fitted: None,

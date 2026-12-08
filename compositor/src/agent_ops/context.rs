@@ -13,8 +13,10 @@ use crate::{
     State,
     event_loop::TimerKey,
     identity::Identity,
-    model::ids::{ClientId, SurfaceId, window_id},
-    modes::Mode,
+    model::{
+        ids::{ClientId, SurfaceId, window_id},
+        modes::Mode,
+    },
     shares::UseAuthorization,
 };
 

@@ -1,5 +1,12 @@
+pub(crate) mod connections;
+pub(crate) mod globals;
 pub(crate) mod ids;
+pub(crate) mod layer;
+pub(crate) mod modes;
+pub(crate) mod output;
+pub(crate) mod redraw;
 pub(crate) mod shm;
 pub(crate) mod surface;
 pub(crate) mod timeline;
+pub(crate) mod windows;
 pub(crate) mod xdg;

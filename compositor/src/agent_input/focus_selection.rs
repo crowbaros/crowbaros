@@ -94,7 +94,7 @@ impl State {
     /// Returns `true` when every visible on-screen pixel of `surface` is
     /// covered by mapped windows stacked above it on the active workspace.
     pub(crate) fn is_window_fully_covered(&self, surface: SurfaceId) -> bool {
-        let showing: Vec<&crate::windows::Window> = self
+        let showing: Vec<&crate::model::windows::Window> = self
             .windows
             .iter()
             .filter(|w| self.window_is_shown(w.surface))

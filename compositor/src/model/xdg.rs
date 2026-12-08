@@ -1,8 +1,9 @@
+use fulcrum_wire::protocol::xdg_shell::xdg_positioner;
+
 use crate::{
     geometry::Rect,
     model::ids::{ClientId, SurfaceId},
 };
-use fulcrum_wire::protocol::xdg_shell::xdg_positioner;
 
 #[derive(Clone, Copy, Debug, Default)]
 pub(crate) struct Positioner {

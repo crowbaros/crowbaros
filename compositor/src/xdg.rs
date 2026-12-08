@@ -358,25 +358,25 @@ impl State {
             }
             xdg_toplevel::Request::SetMaximized => {
                 self.xdg_mut(surface).toplevel.maximized = true;
-                if self.mode_of(surface) != crate::modes::Mode::Fullscreen {
-                    self.set_mode(surface, crate::modes::Mode::Maximized);
+                if self.mode_of(surface) != crate::model::modes::Mode::Fullscreen {
+                    self.set_mode(surface, crate::model::modes::Mode::Maximized);
                 }
             }
             xdg_toplevel::Request::UnsetMaximized => {
                 self.xdg_mut(surface).toplevel.maximized = false;
-                if self.mode_of(surface) == crate::modes::Mode::Maximized {
-                    self.set_mode(surface, crate::modes::Mode::Floating);
+                if self.mode_of(surface) == crate::model::modes::Mode::Maximized {
+                    self.set_mode(surface, crate::model::modes::Mode::Floating);
                 }
             }
             // Ignore client-requested output; fullscreen on the window's current output.
             xdg_toplevel::Request::SetFullscreen { .. } => {
                 self.xdg_mut(surface).toplevel.fullscreen = true;
-                self.set_mode(surface, crate::modes::Mode::Fullscreen);
+                self.set_mode(surface, crate::model::modes::Mode::Fullscreen);
             }
             xdg_toplevel::Request::UnsetFullscreen => {
                 self.xdg_mut(surface).toplevel.fullscreen = false;
-                if self.mode_of(surface) == crate::modes::Mode::Fullscreen {
-                    self.set_mode(surface, crate::modes::Mode::Floating);
+                if self.mode_of(surface) == crate::model::modes::Mode::Fullscreen {
+                    self.set_mode(surface, crate::model::modes::Mode::Floating);
                 }
             }
             xdg_toplevel::Request::Resize { edges, .. } if edges > xdg_toplevel::resize_edge::BOTTOM_RIGHT => {
@@ -576,11 +576,11 @@ impl State {
         let pending_mode = {
             let requests = &self.xdg[&surface].toplevel;
             match mode {
-                crate::modes::Mode::Floating if !self.windows.iter().any(|w| w.surface == surface) => {
+                crate::model::modes::Mode::Floating if !self.windows.iter().any(|w| w.surface == surface) => {
                     if requests.fullscreen {
-                        crate::modes::Mode::Fullscreen
+                        crate::model::modes::Mode::Fullscreen
                     } else if requests.maximized {
-                        crate::modes::Mode::Maximized
+                        crate::model::modes::Mode::Maximized
                     } else {
                         mode
                     }
@@ -607,7 +607,7 @@ impl State {
                 let version = client.objects.get(&toplevel).map_or(1, |object| object.version);
                 let mut states = Vec::new();
                 let mut state = |value: u32| states.extend_from_slice(&value.to_ne_bytes());
-                use crate::modes::Mode;
+                use crate::model::modes::Mode;
                 use xdg_toplevel::state;
                 match pending_mode {
                     Mode::Floating => {}

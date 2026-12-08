@@ -389,7 +389,7 @@ impl State {
     /// asks the shell for its launcher (see `handle_key`). Every other chord
     /// with Super is taken and does nothing yet.
     fn compositor_key(&mut self, key: u32, shift: bool) {
-        use crate::modes::Mode;
+        use crate::model::modes::Mode;
         match key {
             KEY_ESC => return self.trigger_global_stop_from_key(),
             KEY_L => return self.lock("key"),

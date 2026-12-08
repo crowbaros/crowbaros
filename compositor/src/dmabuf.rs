@@ -38,9 +38,9 @@ use fulcrum_wire::{
 use crate::{
     State,
     client::{ObjectKind, ProtocolError},
-    globals::GlobalKind,
     image::format,
     model::{
+        globals::GlobalKind,
         ids::{ClientId, ParamsId},
         shm::{Buffer, Source},
     },

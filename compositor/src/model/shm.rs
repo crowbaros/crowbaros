@@ -1,9 +1,11 @@
-use crate::model::ids::{ClientId, PoolId};
+use std::rc::Rc;
+
 use fulcrum_sys::{
     gles::{Target, Texture},
     shm::BufferFile,
 };
-use std::rc::Rc;
+
+use crate::model::ids::{ClientId, PoolId};
 
 pub(crate) struct Pool {
     /// Its client, whose budget of shared memory it counts against.

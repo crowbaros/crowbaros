@@ -189,7 +189,7 @@ impl State {
             Some(Cursor::Hidden) => return PointerImage::None,
             Some(Cursor::Surface { .. }) => return PointerImage::Composited,
         };
-        if output.scale_120 != crate::output::SCALE_ONE {
+        if output.scale_120 != crate::model::output::SCALE_ONE {
             return PointerImage::Composited;
         }
         let cursor = self.cursor_theme.image_or_square(shape);

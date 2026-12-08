@@ -28,20 +28,20 @@ use fulcrum_wire::protocol::{
 use crate::{
     backend::Backend,
     client::{Client, ObjectKind, ProtocolError},
-    connections::PathListener,
     event_loop::{EventLoop, Readiness, Remote, TimerKey, Token},
     geometry::Region,
-    globals::{GlobalKind, Globals},
-    layer::LayerSurface,
     log,
     model::{
+        connections::PathListener,
+        globals::{GlobalKind, Globals},
         ids::{BufferId, ClientId, PoolId, PositionerId, RegionId, SurfaceId},
+        layer::LayerSurface,
+        output::Output,
         shm::{Buffer, Pool},
         surface::Surface,
+        windows::Window,
         xdg::{Positioner, XdgSurface},
     },
-    output::Output,
-    windows::Window,
 };
 
 /// How many times one client's socket is read in one turn of the loop,
@@ -91,7 +91,7 @@ pub struct State {
     pub(crate) draw_passes: u64,
     /// Per-workspace off-screen redraw pacing state (independent of physical
     /// displays so hidden workspaces progress without tying to one output).
-    pub(crate) offscreen_redraw: HashMap<u32, crate::redraw::OffscreenRedraw>,
+    pub(crate) offscreen_redraw: HashMap<u32, crate::model::redraw::OffscreenRedraw>,
     /// Hidden workspaces whose off-screen draw is queued for this turn.
     pub(crate) offscreen_draws_due: Vec<u32>,
     /// Hidden-workspace windows nudged for one off-screen frame pass after a

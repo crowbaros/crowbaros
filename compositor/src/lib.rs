@@ -80,8 +80,8 @@ mod xdg_foreign;
 
 pub use agent_input::HUMAN_HOLD_DURATION;
 pub use ask::{ASK_DWELL, AskTestState};
+pub use model::output::Output;
 pub use model::xdg::ToplevelRequests;
-pub use output::Output;
 pub use scene::{CAPTURE_OUTLINE_INNER, FRAME_FOCUSED, FRAME_UNFOCUSED, FRAME_WIDTH};
 pub use shares::InputSource;
 pub use shm::MAX_POOL_SIZE;

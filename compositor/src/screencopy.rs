@@ -13,8 +13,7 @@ use crate::{
     geometry::Rect,
     image::format,
     limits::{CLIENT_PIXEL_BYTES, CLIENT_SCREENCOPY_FRAMES},
-    model::ids::ClientId,
-    output::Output,
+    model::{ids::ClientId, output::Output},
     scene::{Element, scale_rect},
 };
 

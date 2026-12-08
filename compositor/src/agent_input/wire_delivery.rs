@@ -155,7 +155,8 @@ impl State {
     /// Returns the topmost mapped window on `workspace` whose surface tree (or
     /// mapped popup) hits `point`, matching `logical_scene` stacking order.
     fn topmost_window_on_workspace_at(&self, workspace: u32, point: (i32, i32)) -> Option<SurfaceId> {
-        let on_ws: Vec<&crate::windows::Window> = self.windows.iter().filter(|w| w.workspace == workspace).collect();
+        let on_ws: Vec<&crate::model::windows::Window> =
+            self.windows.iter().filter(|w| w.workspace == workspace).collect();
         for window in on_ws.iter().rev() {
             for popup in self.popups.iter().rev() {
                 if !self.xdg.get(popup).is_some_and(|xdg| xdg.mapped)

@@ -12,7 +12,11 @@
 
 use fulcrum_wire::protocol::xdg_shell::xdg_toplevel::resize_edge;
 
-use crate::{State, geometry::Rect, model::ids::SurfaceId, modes::Mode};
+use crate::{
+    State,
+    geometry::Rect,
+    model::{ids::SurfaceId, modes::Mode},
+};
 
 /// What the pointer is doing to a window.
 #[derive(Clone, Copy, Debug, PartialEq)]

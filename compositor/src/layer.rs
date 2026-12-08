@@ -23,6 +23,7 @@ use crate::{
     geometry::Rect,
     model::{
         ids::{ClientId, SurfaceId},
+        layer::{LayerSurface, Placement},
         surface::Role,
     },
 };
@@ -33,45 +34,6 @@ pub(crate) const LAYER_SHELL_VERSION: u32 = 4;
 pub(crate) const CAPTURE_NAMESPACE: &str = "crowbaros-capture";
 
 use zwlr_layer_surface_v1::anchor as edge;
-
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-struct Placement {
-    size: (u32, u32),
-    anchor: u32,
-    exclusive_zone: i32,
-    /// Top, right, bottom, left.
-    margin: (i32, i32, i32, i32),
-    keyboard: u32,
-    layer: u32,
-}
-
-pub(crate) struct LayerSurface {
-    pub surface: SurfaceId,
-    pub client: ClientId,
-    pub object: u32,
-    pub output: u64,
-    pub namespace: String,
-    pending: Placement,
-    current: Placement,
-    /// Where it is on the desktop, from the last arrangement.
-    pub rect: Rect,
-    sent: Vec<u32>,
-    configured: bool,
-    initial_commit: bool,
-    pub mapped: bool,
-}
-
-impl LayerSurface {
-    /// Whether it takes the keyboard when clicked.
-    pub(crate) fn takes_keys(&self) -> bool {
-        self.current.keyboard != zwlr_layer_surface_v1::keyboard_interactivity::NONE
-    }
-
-    /// Which of the four layers it is in.
-    pub(crate) fn layer(&self) -> u32 {
-        self.current.layer
-    }
-}
 
 impl State {
     pub(crate) fn layer_shell_request(
@@ -410,7 +372,7 @@ impl State {
             .outputs
             .iter()
             .find(|candidate| candidate.number == output)
-            .map(super::output::Output::rect)
+            .map(crate::model::output::Output::rect)
         else {
             return;
         };
@@ -498,7 +460,7 @@ impl State {
         self.outputs
             .iter()
             .find(|candidate| candidate.number == output)
-            .map_or(Rect::default(), super::output::Output::rect)
+            .map_or(Rect::default(), crate::model::output::Output::rect)
     }
 
     /// Each layer surface's namespace and place, in the order they were made.
