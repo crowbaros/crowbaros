@@ -1,9 +1,13 @@
 // SPDX-License-Identifier: MIT
 use anyhow::{Context, Result, bail};
+use rustix::{
+    event::{PollFd, PollFlags, Timespec, poll},
+    io::{FdFlags, fcntl_setfd},
+};
 use std::{
     io::Write,
     os::{
-        fd::{AsRawFd, FromRawFd, RawFd},
+        fd::{FromRawFd, IntoRawFd, RawFd},
         unix::net::UnixStream,
     },
     sync::Mutex,
@@ -88,13 +92,15 @@ impl Compositor {
     /// the programs the shell starts do not inherit it.
     pub(super) fn inherited(descriptor: &str, events: Option<Sender<Event>>) -> Result<Self> {
         let fd: RawFd = descriptor.parse().context("Invalid compositor control channel")?;
+        if fd < 0 {
+            bail!("Invalid compositor control channel")
+        }
         // SAFETY: compositor passed this fd for this process and CompositorClient::connect adopts it once.
-        let stream = unsafe {
-            if libc::fcntl(fd, libc::F_SETFD, libc::FD_CLOEXEC) != 0 {
-                bail!("Invalid compositor control channel")
-            }
-            UnixStream::from_raw_fd(fd)
-        };
+        let stream = unsafe { UnixStream::from_raw_fd(fd) };
+        if fcntl_setfd(&stream, FdFlags::CLOEXEC).is_err() {
+            let _unadopted = stream.into_raw_fd();
+            bail!("Invalid compositor control channel")
+        }
         Self::new(stream, events)
     }
 
@@ -432,15 +438,11 @@ impl Adapter for Compositor {
             std::thread::sleep(timeout);
             return;
         };
-        let mut poll = libc::pollfd {
-            fd: copy.as_raw_fd(),
-            events: libc::POLLIN,
-            revents: 0,
-        };
         let millis = timeout.as_millis().min(i32::MAX as u128) as i32;
-        // Safety: one valid pollfd, and the descriptor is open while `copy` lives.
-        unsafe {
-            libc::poll(&mut poll, 1, millis);
-        }
+        let timeout = Timespec {
+            tv_sec: (millis / 1000).into(),
+            tv_nsec: (millis % 1000 * 1_000_000).into(),
+        };
+        let _ = poll(&mut [PollFd::new(&copy, PollFlags::IN)], Some(&timeout));
     }
 }

@@ -405,6 +405,15 @@ fn a_broken_control_channel_gives_no_adapter() {
 }
 
 #[test]
+fn a_control_channel_that_names_no_descriptor_gives_no_adapter() {
+    for descriptor in ["-1", "-7"] {
+        let error = adapter_for(Some(descriptor.into()), None).err().unwrap();
+
+        assert_eq!(error.to_string(), "Invalid compositor control channel");
+    }
+}
+
+#[test]
 fn without_a_control_channel_there_is_no_adapter() {
     let error = adapter_for(None, None).err().unwrap();
 

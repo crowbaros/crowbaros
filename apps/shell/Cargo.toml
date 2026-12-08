@@ -25,7 +25,7 @@ env_logger = { workspace = true }
 log = { workspace = true }
 serde = { workspace = true }
 serde_json = { workspace = true }
-libc = { workspace = true }
+rustix = { workspace = true, features = ["event"] }
 futures = "0.3"
 base64 = { workspace = true }
 crowbar-theme = { path = "../../libs/crowbar-theme" }
