@@ -11,8 +11,8 @@ use crate::error::{ActionError, ErrorKind};
 use crate::terminal::{PasswordAnswer, PasswordTerminal, Waited};
 use crowbar_ipc::frames::{FrameError, FramedStream};
 use crowbar_ipc::root_helper::{
-    MAX_REPLY_FRAME, OutputStream, PROTOCOL_VERSION, RootAct, RootErrorCode, RootReply, RootRequest, password_frame,
-    resolve_socket_path,
+    BeginError, Exchange, MAX_REPLY_FRAME, OutputStream, RootAct, RootErrorCode, RootReply, RootRequest,
+    password_frame, resolve_socket_path,
 };
 use serde_json::Value;
 use std::io;
@@ -162,21 +162,23 @@ fn map_frame_error(err: FrameError, stage: &str) -> ActionError {
     }
 }
 
+fn begin(socket: &Path, request: &RootRequest, deadline: Instant) -> Result<Exchange, ActionError> {
+    let framed =
+        FramedStream::connect_before(socket, MAX_REPLY_FRAME, deadline).map_err(|e| map_frame_error(e, "connect"))?;
+    Exchange::begin(framed, request, deadline).map_err(|e| match e {
+        BeginError::Handshake(e) => map_frame_error(e, "handshake"),
+        BeginError::Request(e) => map_frame_error(e, "request"),
+    })
+}
+
 /// Sends one typed [`RootRequest`] to the root helper at `socket` and reads its
 /// terminal [`RootReply`] (used for fast read-only queries with a 10 s timeout).
 pub fn call(socket: &Path, request: &RootRequest) -> Result<RootReply, ActionError> {
     let deadline = Instant::now() + CALL_TIMEOUT;
-    let mut framed =
-        FramedStream::connect_before(socket, MAX_REPLY_FRAME, deadline).map_err(|e| map_frame_error(e, "connect"))?;
-    framed
-        .handshake_before(PROTOCOL_VERSION, deadline)
-        .map_err(|e| map_frame_error(e, "handshake"))?;
-    framed
-        .write_frame_before(request, deadline)
-        .map_err(|e| map_frame_error(e, "request"))?;
+    let mut exchange = begin(socket, request, deadline)?;
     loop {
-        match framed
-            .read_frame_before::<RootReply>(deadline)
+        match exchange
+            .next_reply_before(deadline)
             .map_err(|e| map_frame_error(e, "reply"))?
         {
             RootReply::Output { .. } | RootReply::Running => {}
@@ -236,22 +238,14 @@ fn call_streaming_with(
     prompt: &mut dyn PasswordPrompt,
     password_peer_uid: u32,
 ) -> Result<RootReply, ActionError> {
-    let deadline = Instant::now() + handshake_timeout;
-    let mut framed =
-        FramedStream::connect_before(socket, MAX_REPLY_FRAME, deadline).map_err(|e| map_frame_error(e, "connect"))?;
-    framed
-        .handshake_before(PROTOCOL_VERSION, deadline)
-        .map_err(|e| map_frame_error(e, "handshake"))?;
-    framed
-        .write_frame_before(request, deadline)
-        .map_err(|e| map_frame_error(e, "request"))?;
+    let mut exchange = begin(socket, request, Instant::now() + handshake_timeout)?;
     // Clear SO_RCVTIMEO after handshake/request so interactive asks and long XBPS runs never time out.
-    framed
-        .set_read_timeout(None)
+    exchange
+        .wait_without_limit()
         .map_err(|e| ActionError::io(format!("Root helper failed clearing read timeout: {e}")))?;
     loop {
         // Wait on helper fd and signal wake pipe so signals restore the terminal and abort cleanly.
-        match prompt.wait_for_helper(framed.as_fd()) {
+        match prompt.wait_for_helper(exchange.as_fd()) {
             Waited::Helper => {}
             Waited::Cancelled => {
                 prompt.done();
@@ -264,9 +258,7 @@ fn call_streaming_with(
                 return Err(interrupted());
             }
         }
-        let reply = framed
-            .read_frame::<RootReply>()
-            .map_err(|e| map_frame_error(e, "reply"))?;
+        let reply = exchange.next_reply().map_err(|e| map_frame_error(e, "reply"))?;
         let RootReply::Password { act, account, wrong } = reply else {
             // Restore the terminal once the helper moves past password prompts.
             prompt.done();
@@ -278,14 +270,14 @@ fn call_streaming_with(
             continue;
         };
         // Verify SO_PEERCRED UID before prompting so a non-root CROWBAR_ROOT_HELPER_SOCKET never sees a password.
-        let peer = crowbar_ipc::peer_uid(&framed.raw_fd())
+        let peer = crowbar_ipc::peer_uid(&exchange)
             .map_err(|e| ActionError::io(format!("Could not tell who serves the root helper's socket: {e}")))?;
         if peer != password_peer_uid {
             return Err(ActionError::permission_denied(format!(
                 "The root helper's socket is served by user ID {peer}, not root, so no password was asked for or sent. Nothing ran."
             )));
         }
-        let password = match prompt.ask(&act, &account, wrong, framed.as_fd()) {
+        let password = match prompt.ask(&act, &account, wrong, exchange.as_fd()) {
             PasswordAnswer::Password(password) => password,
             PasswordAnswer::Cancelled => {
                 prompt.done();
@@ -307,8 +299,8 @@ fn call_streaming_with(
         let frame = password_frame(password.as_bytes())
             .ok_or_else(|| ActionError::invalid_input("The password is too long."))?;
         drop(password);
-        framed
-            .write_secret_frame_before(frame.as_bytes(), Instant::now() + PASSWORD_SEND_TIMEOUT)
+        exchange
+            .answer_password(&frame, Instant::now() + PASSWORD_SEND_TIMEOUT)
             .map_err(|e| map_frame_error(e, "password"))?;
     }
 }
@@ -317,13 +309,10 @@ fn call_streaming_with(
 /// with no ask, within the 10 s of [`call`], forwarding `CROWBAR_THREAD_ID`
 /// when set and non-empty.
 pub fn run_query(socket: &Path, act: RootAct) -> Result<Value, ActionError> {
-    run_query_with_thread(socket, act, thread_id_from_env())
-}
-
-/// Same as [`run_query`] with an explicit optional `thread_id` tag.
-pub fn run_query_with_thread(socket: &Path, act: RootAct, thread_id: Option<String>) -> Result<Value, ActionError> {
-    let thread_id = thread_id.filter(|s| !s.is_empty());
-    let req = RootRequest::Act { act, thread_id };
+    let req = RootRequest::Act {
+        act,
+        thread_id: thread_id_from_env(),
+    };
     match call(socket, &req)? {
         RootReply::Ok { result } => Ok(result),
         RootReply::Error { code, message } => Err(ActionError::new(map_error_code(code), message)),
@@ -382,7 +371,7 @@ pub fn run_acts_streaming_with_thread(
 mod tests {
     use super::*;
     use crowbar_ipc::frames;
-    use crowbar_ipc::root_helper::{MAX_PASSWORD_FRAME, MAX_REQUEST_FRAME, password_from_frame};
+    use crowbar_ipc::root_helper::{MAX_PASSWORD_FRAME, MAX_REQUEST_FRAME, PROTOCOL_VERSION, password_from_frame};
     use crowbar_ipc::secret::Secret;
     use serde_json::json;
     use std::os::unix::net::UnixListener;
