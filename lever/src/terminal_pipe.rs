@@ -8,8 +8,8 @@
 use crate::fulcrum::CLIPBOARD_TEXT_CAP;
 use crate::version::PROTOCOL_VERSION;
 use crowbar_ipc::frames::{self, DEFAULT_MAX_FRAME};
-use crowbar_protocol::lever::default_person_socket_path;
-use serde_json::{Value, json};
+use crowbar_protocol::lever::{ClientRequest, default_person_socket_path};
+use serde_json::Value;
 use std::io::{self, Read};
 use std::os::unix::net::UnixStream;
 use std::path::Path;
@@ -184,13 +184,12 @@ fn send_terminal_text(socket_path: &Path, scope: &str, captured: &CapturedPipeTe
     frames::state_version(&mut stream, PROTOCOL_VERSION as u32, DEFAULT_MAX_FRAME)
         .map_err(|e| format!("Lever person socket handshake failed: {e}"))?;
 
-    let req = json!({
-        "op": "terminal-text",
-        "scope": scope,
-        "text": captured.text,
-        "truncated": captured.truncated,
-        "total_bytes": captured.total_bytes,
-    });
+    let req = ClientRequest::TerminalText {
+        scope: scope.to_string(),
+        text: captured.text.clone(),
+        truncated: Some(captured.truncated),
+        total_bytes: Some(captured.total_bytes),
+    };
     frames::write_frame(&mut stream, &req).map_err(|e| format!("failed to send terminal text to Lever: {e}"))?;
     let reply: Value = frames::read_frame(&mut stream, DEFAULT_MAX_FRAME)
         .map_err(|e| format!("failed reading Lever reply on person socket: {e}"))?;
@@ -207,6 +206,8 @@ fn send_terminal_text(socket_path: &Path, scope: &str, captured: &CapturedPipeTe
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crowbar_protocol::lever::TerminalTextTaken;
+    use serde_json::json;
     use std::os::unix::net::UnixListener;
     use std::thread;
 
@@ -263,8 +264,8 @@ mod tests {
             let ver: Value = frames::read_frame(&mut stream, DEFAULT_MAX_FRAME).unwrap();
             assert_eq!(ver["version"], PROTOCOL_VERSION);
             frames::write_frame(&mut stream, &json!({ "version": PROTOCOL_VERSION })).unwrap();
-            let req: Value = frames::read_frame(&mut stream, DEFAULT_MAX_FRAME).unwrap();
-            frames::write_frame(&mut stream, &json!({ "reply": "ok", "accepted": true })).unwrap();
+            let req = String::from_utf8(frames::read_frame_bytes(&mut stream, DEFAULT_MAX_FRAME).unwrap()).unwrap();
+            frames::write_frame(&mut stream, &TerminalTextTaken { accepted: true }).unwrap();
             req
         });
 
@@ -274,7 +275,12 @@ mod tests {
             total_bytes: 14,
         };
         send_terminal_text(&sock_path, SCOPE_VISIBLE, &captured).unwrap();
-        let req = server.join().unwrap();
+        let sent = server.join().unwrap();
+        assert_eq!(
+            sent,
+            r#"{"op":"terminal-text","scope":"visible","text":"line 1\nline 2\n","truncated":false,"total_bytes":14}"#
+        );
+        let req: Value = serde_json::from_str(&sent).unwrap();
         assert_eq!(req["op"], "terminal-text");
         assert_eq!(req["scope"], "visible");
         assert_eq!(req["text"], "line 1\nline 2\n");

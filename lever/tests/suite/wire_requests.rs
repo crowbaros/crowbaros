@@ -73,7 +73,8 @@ fn sockets_that_take(request: &ClientRequest) -> &'static [Socket] {
         | ClientRequest::SetInstanceSecret { .. }
         | ClientRequest::RemoveInstanceSecret { .. }
         | ClientRequest::SetNewThread { .. }
-        | ClientRequest::SetTitleModel { .. } => PERSON,
+        | ClientRequest::SetTitleModel { .. }
+        | ClientRequest::TerminalText { .. } => PERSON,
         ClientRequest::Notified { .. } => SURFACE,
         ClientRequest::McpListTools { .. } | ClientRequest::McpCall { .. } => TOOL,
     }
@@ -233,6 +234,12 @@ fn one_request_of_each_kind(folder: &Path) -> Vec<ClientRequest> {
         },
         ClientRequest::Notified {
             app: "org.example.App".into(),
+        },
+        ClientRequest::TerminalText {
+            scope: "visible".into(),
+            text: "$ ls".into(),
+            truncated: Some(false),
+            total_bytes: Some(4),
         },
         ClientRequest::McpListTools {
             auth: "not-the-token".into(),

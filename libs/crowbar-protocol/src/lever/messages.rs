@@ -204,6 +204,18 @@ pub enum ClientRequest {
     Notified {
         app: String,
     },
+    /// The text of a terminal the Agent asked to read, from the helper the
+    /// terminal pipes it to. `scope` is `visible` or `scrollback`. Lever
+    /// takes it on the person socket alone, and answers
+    /// [`TerminalTextTaken`].
+    TerminalText {
+        scope: String,
+        text: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        truncated: Option<bool>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        total_bytes: Option<u64>,
+    },
     McpListTools {
         auth: String,
     },
@@ -369,6 +381,23 @@ pub enum Reply {
     /// accounting instead of dropping the connection.
     #[serde(other)]
     Unknown,
+}
+
+/// Lever's answer to `stop-all`: an `ok` reply that names the threads it
+/// stopped. Read as a [`Reply`], it is [`Reply::Ok`].
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "reply", rename = "ok")]
+pub struct StoppedAll {
+    #[serde(default)]
+    pub stopped: Vec<String>,
+}
+
+/// Lever's answer to `terminal-text`: an `ok` reply that says whether a read
+/// was waiting for the text. Read as a [`Reply`], it is [`Reply::Ok`].
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "reply", rename = "ok")]
+pub struct TerminalTextTaken {
+    pub accepted: bool,
 }
 
 /// Every Lever-to-client broadcast event frame (`{"event": ...}`).

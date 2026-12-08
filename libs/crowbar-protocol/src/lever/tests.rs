@@ -907,3 +907,75 @@ fn drawer_place_validates_bounds_and_tolerates_malformed_fields() {
         None
     );
 }
+
+#[test]
+fn terminal_text_and_the_two_ok_replies_that_say_more_keep_their_wire_form() {
+    let whole = ClientRequest::TerminalText {
+        scope: "visible".into(),
+        text: "$ ls".into(),
+        truncated: Some(false),
+        total_bytes: Some(4),
+    };
+    assert_eq!(
+        serde_json::to_string(&whole).unwrap(),
+        r#"{"op":"terminal-text","scope":"visible","text":"$ ls","truncated":false,"total_bytes":4}"#
+    );
+    assert_eq!(
+        serde_json::from_value::<ClientRequest>(serde_json::to_value(&whole).unwrap()).unwrap(),
+        whole
+    );
+    assert_eq!(
+        serde_json::from_value::<ClientRequest>(json!({
+            "op": "terminal-text", "scope": "scrollback", "text": "", "truncated": null, "total_bytes": null
+        }))
+        .unwrap(),
+        ClientRequest::TerminalText {
+            scope: "scrollback".into(),
+            text: String::new(),
+            truncated: None,
+            total_bytes: None,
+        }
+    );
+    assert_eq!(
+        serde_json::to_value(ClientRequest::TerminalText {
+            scope: "scrollback".into(),
+            text: String::new(),
+            truncated: None,
+            total_bytes: None,
+        })
+        .unwrap(),
+        json!({ "op": "terminal-text", "scope": "scrollback", "text": "" })
+    );
+
+    let stopped = StoppedAll {
+        stopped: vec!["t-1".into(), "t-2".into()],
+    };
+    assert_eq!(
+        serde_json::to_string(&stopped).unwrap(),
+        r#"{"reply":"ok","stopped":["t-1","t-2"]}"#
+    );
+    let stopped_value = serde_json::to_value(&stopped).unwrap();
+    assert_eq!(
+        serde_json::from_value::<StoppedAll>(stopped_value.clone()).unwrap(),
+        stopped
+    );
+    assert_eq!(
+        serde_json::from_value::<ServerMessage>(stopped_value).unwrap(),
+        ServerMessage::Reply(Reply::Ok)
+    );
+
+    let taken = TerminalTextTaken { accepted: true };
+    assert_eq!(
+        serde_json::to_string(&taken).unwrap(),
+        r#"{"reply":"ok","accepted":true}"#
+    );
+    let taken_value = serde_json::to_value(&taken).unwrap();
+    assert_eq!(
+        serde_json::from_value::<TerminalTextTaken>(taken_value.clone()).unwrap(),
+        taken
+    );
+    assert_eq!(
+        serde_json::from_value::<ServerMessage>(taken_value).unwrap(),
+        ServerMessage::Reply(Reply::Ok)
+    );
+}
