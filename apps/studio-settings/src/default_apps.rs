@@ -431,4 +431,64 @@ text/plain=foot.desktop
         assert_eq!(parsed.get_default("text/html"), Some("firefox.desktop"));
         let _ = fs::remove_dir_all(&dir);
     }
+
+    #[test]
+    fn a_launcher_entry_is_a_candidate_whatever_its_type_or_try_exec_and_keeps_every_repeated_key() {
+        let read = |text: &str| parse_desktop_entry("a.desktop".into(), text);
+        let info = read(
+            "[Desktop Entry]\nType=Link\nName=First\nName=Second\nName[en_US]=Third\nTryExec=no-such-crowbar-tool\n\
+             OnlyShowIn=GNOME;\nNotShowIn=CrowbarOS;\nMimeType=text/html;\nMimeType=text/html; text/plain\n\
+             Categories=WebBrowser;\nCategories=Network;\n[Desktop Action new]\nName=Other\nMimeType=image/png;\n",
+        )
+        .unwrap();
+        assert_eq!(info.desktop_id, "a.desktop");
+        assert_eq!(info.name, "First");
+        assert_eq!(info.mimes, ["text/html", "text/html", "text/plain"]);
+        assert_eq!(info.categories, ["WebBrowser", "Network"]);
+
+        let unnamed = read("[Desktop Entry]\nName[en_US]=Localized\n").unwrap();
+        assert_eq!(unnamed.name, "a");
+        assert!(unnamed.mimes.is_empty() && unnamed.categories.is_empty());
+        assert_eq!(read("Name=Outside\n").unwrap().name, "a");
+    }
+
+    #[test]
+    fn a_launcher_entry_hidden_in_any_case_or_on_any_line_is_no_candidate() {
+        let read =
+            |hidden: &str| parse_desktop_entry("a.desktop".into(), &format!("[Desktop Entry]\nName=A\n{hidden}"));
+        for hidden in [
+            "Hidden=true\n",
+            "Hidden=TRUE\n",
+            "NoDisplay=True\n",
+            "Hidden=true\nHidden=false\n",
+            "NoDisplay = true \nNoDisplay=false\n",
+        ] {
+            assert!(read(hidden).is_none(), "{hidden:?}");
+        }
+        for shown in [
+            "Hidden=false\n",
+            "#Hidden=true\n",
+            "Hidden=yes\n",
+            "[Desktop Action new]\nHidden=true\n",
+        ] {
+            assert!(read(shown).is_some(), "{shown:?}");
+        }
+    }
+
+    #[test]
+    fn a_line_that_opens_a_bracket_and_never_closes_it_does_not_end_the_main_group() {
+        let info = parse_desktop_entry(
+            "a.desktop".into(),
+            "[Desktop Entry]\nName=A\n[oops\nMimeType=text/html;\n[Other]\nMimeType=text/plain;\n",
+        )
+        .unwrap();
+        assert_eq!(info.mimes, ["text/html"]);
+        assert!(
+            parse_desktop_entry(
+                "a.desktop".into(),
+                "[Desktop Entry]\nName=A\n[Desktop Entry] again\nHidden=true\n"
+            )
+            .is_none()
+        );
+    }
 }
