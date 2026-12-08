@@ -49,7 +49,7 @@ use journal::WriteBehindJournal;
 use mcp_tools::McpTools;
 use record::{Recorded, Recorder};
 use share_cards::ShareCards;
-use shares::{CaptureEntry, short_app_label};
+use shares::{CaptureEntry, ShareAnswer, short_app_label};
 use titles::refused_for_thread;
 use turns::{TurnDispatch, TurnTracker};
 use wire::{ACTIVITY, error_outcome, refusal_about, store_failed};
@@ -1466,7 +1466,17 @@ impl Service {
                 thread,
                 request,
                 answer,
-            } => self.handle_answer_share(peer_id, &thread, &request, &answer),
+            } => match self.handle_answer_share(peer_id, &thread, &request, &answer) {
+                ShareAnswer::Given(outcome) => outcome,
+                ShareAnswer::DrawWait(wait) => self.start_draw_wait(
+                    wait.peer_id,
+                    &thread,
+                    wait.turn,
+                    wait.subagent_id,
+                    wait.op,
+                    Some(wait.answer),
+                ),
+            },
             ClientRequest::SetMode { thread, mode } => self.handle_set_mode(peer_id, &thread, &mode, log),
             ClientRequest::SetDefaultMode { mode } => self.handle_set_default_mode(&mode, log),
             ClientRequest::Watch => {

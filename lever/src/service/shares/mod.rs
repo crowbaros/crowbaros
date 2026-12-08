@@ -84,6 +84,30 @@ pub(super) struct AnswerShareCtx {
     pub(super) answer: String,
 }
 
+/// What an answered Share card comes to.
+pub(super) enum ShareAnswer {
+    /// The answer was taken or refused, and this is what its sender is told.
+    Given(RequestOutcome),
+    /// The card was for a wait on a window's next frame, which starts now.
+    DrawWait(DrawWaitOwed),
+}
+
+impl From<RequestOutcome> for ShareAnswer {
+    fn from(outcome: RequestOutcome) -> Self {
+        Self::Given(outcome)
+    }
+}
+
+/// The wait on a window's next frame that an answered Share card leaves to
+/// start, for the tool call that waits on the card.
+pub(super) struct DrawWaitOwed {
+    pub(super) peer_id: u64,
+    pub(super) turn: u64,
+    pub(super) subagent_id: Option<String>,
+    pub(super) op: PendingInputOp,
+    pub(super) answer: AnswerShareCtx,
+}
+
 /// Maximum time an inline Share card pauses an MCP tool call before expiring.
 pub(super) const SHARE_REQUEST_TIMEOUT: Duration = Duration::from_secs(180);
 
@@ -124,20 +148,22 @@ impl Service {
         }
     }
 
-    /// Handles `op: "answer-share"` from the drawer's inline Share card.
+    /// Handles `op: "answer-share"` from the drawer's inline Share card, but
+    /// for a card of a wait on a window's next frame, which is left to start.
     pub(super) fn handle_answer_share(
         &mut self,
         peer_id: u64,
         thread_id: &str,
         request_id: &str,
         answer: &str,
-    ) -> RequestOutcome {
+    ) -> ShareAnswer {
         if !matches!(answer, "once" | "allowance" | "no") {
             return error_outcome_for_request(
                 ErrorCode::InvalidAnswer,
                 &format!("Share requests offer once, allowance, or no, not {answer}."),
                 request_id,
-            );
+            )
+            .into();
         }
         self.share_cards().turn_reached_fulcrum(thread_id);
         let Some((waiting_peer_id, tool, kind, target, turn, subagent_id, input_op, resolving)) = self
@@ -157,14 +183,16 @@ impl Service {
                 )
             })
         else {
-            return error_outcome_for_request(ErrorCode::NoRequest, "That share request no longer waits.", request_id);
+            return error_outcome_for_request(ErrorCode::NoRequest, "That share request no longer waits.", request_id)
+                .into();
         };
         if resolving {
             return error_outcome_for_request(
                 ErrorCode::Working,
                 "That share request is already being answered.",
                 request_id,
-            );
+            )
+            .into();
         }
 
         if answer == "no" {
@@ -173,7 +201,8 @@ impl Service {
                     ErrorCode::NoRequest,
                     "That share request no longer waits.",
                     request_id,
-                );
+                )
+                .into();
             };
             let what = share_kind_noun(&kind);
             let refusal = if kind == "use_window" || kind == "use_display" {
@@ -206,12 +235,15 @@ impl Service {
                 reply: Some(ok_reply()),
                 subscribe: None,
                 broadcasts,
-            };
+            }
+            .into();
         }
 
         if let Some(op) = input_op {
             if let PendingInputOp::ReadTerminal { id, scope } = op {
-                return self.handle_answer_share_read_terminal(request_id, thread_id, answer, &id, &scope);
+                return self
+                    .handle_answer_share_read_terminal(request_id, thread_id, answer, &id, &scope)
+                    .into();
             }
             let answer_ctx = AnswerShareCtx {
                 shell_peer_id: peer_id,
@@ -227,26 +259,35 @@ impl Service {
             } = op
             {
                 self.share_cards().answer_under_way(request_id);
-                return self.start_mcp_zoom_capture(
-                    CaptureSite {
-                        peer_id: waiting_peer_id,
-                        thread_id,
-                        turn,
-                    },
-                    id,
-                    ZoomRegion { x, y, width, height },
-                    Some(answer_ctx),
-                );
+                return self
+                    .start_mcp_zoom_capture(
+                        CaptureSite {
+                            peer_id: waiting_peer_id,
+                            thread_id,
+                            turn,
+                        },
+                        id,
+                        ZoomRegion { x, y, width, height },
+                        Some(answer_ctx),
+                    )
+                    .into();
             }
             if let PendingInputOp::Wait { .. } = op {
                 self.share_cards().answer_under_way(request_id);
-                return self.start_draw_wait(waiting_peer_id, thread_id, turn, subagent_id, op, Some(answer_ctx));
+                return ShareAnswer::DrawWait(DrawWaitOwed {
+                    peer_id: waiting_peer_id,
+                    turn,
+                    subagent_id,
+                    op,
+                    answer: answer_ctx,
+                });
             }
             return match self.execute_input_op(thread_id, &op) {
                 Ok(done) => {
                     if op.wants_capture() {
                         self.share_cards().answer_under_way(request_id);
-                        return self.start_post_input_capture(
+                        return self
+                            .start_post_input_capture(
                             CaptureSite {
                                 peer_id: waiting_peer_id,
                                 thread_id,
@@ -258,14 +299,16 @@ impl Service {
                                 drawn: done.drawn,
                             },
                             Some(answer_ctx),
-                        );
+                        )
+                        .into();
                     }
                     let Some(waiting) = self.share_cards().take(request_id) else {
                         return error_outcome_for_request(
                             ErrorCode::NoRequest,
                             "That share request no longer waits.",
                             request_id,
-                        );
+                        )
+                        .into();
                     };
                     let text = describe_input_done(&op, done.drawn);
                     let mut broadcasts =
@@ -293,7 +336,8 @@ impl Service {
                             ErrorCode::NoRequest,
                             "That share request no longer waits.",
                             request_id,
-                        );
+                        )
+                        .into();
                     };
                     let msg = format_input_refusal(&err, &kind, true);
                     let mut broadcasts =
@@ -310,7 +354,8 @@ impl Service {
                         broadcasts,
                     }
                 }
-            };
+            }
+            .into();
         }
 
         if matches!(
@@ -318,27 +363,30 @@ impl Service {
             mcp::TOOL_CAPTURE_WINDOW | mcp::TOOL_CAPTURE | mcp::TOOL_CAPTURE_DISPLAY
         ) {
             let Some(target) = target else {
-                return error_outcome_for_request(ErrorCode::InvalidRequest, "Missing capture target.", request_id);
+                return error_outcome_for_request(ErrorCode::InvalidRequest, "Missing capture target.", request_id)
+                    .into();
             };
             self.share_cards().answer_under_way(request_id);
-            return self.start_mcp_visual_capture(
-                CaptureSite {
-                    peer_id: waiting_peer_id,
-                    thread_id,
-                    turn,
-                },
-                VisualCaptureRequest {
-                    tool: &tool,
-                    kind: &kind,
-                    target,
-                    fresh: true,
-                },
-                Some(AnswerShareCtx {
-                    shell_peer_id: peer_id,
-                    request_id: request_id.to_string(),
-                    answer: answer.to_string(),
-                }),
-            );
+            return self
+                .start_mcp_visual_capture(
+                    CaptureSite {
+                        peer_id: waiting_peer_id,
+                        thread_id,
+                        turn,
+                    },
+                    VisualCaptureRequest {
+                        tool: &tool,
+                        kind: &kind,
+                        target,
+                        fresh: true,
+                    },
+                    Some(AnswerShareCtx {
+                        shell_peer_id: peer_id,
+                        request_id: request_id.to_string(),
+                        answer: answer.to_string(),
+                    }),
+                )
+                .into();
         }
 
         // Verify the grant with Fulcrum first (authoritative trust boundary); try request-bound token then untokened fallback.
@@ -350,14 +398,15 @@ impl Service {
         } else {
             self.read_share_from_fulcrum(thread_id, &tool, target.as_deref(), None)
         };
-        match read_result {
+        let outcome = match read_result {
             Ok((text, image, audit)) => {
                 let Some(waiting) = self.share_cards().take(request_id) else {
                     return error_outcome_for_request(
                         ErrorCode::NoRequest,
                         "That share request no longer waits.",
                         request_id,
-                    );
+                    )
+                    .into();
                 };
                 let payload_hint = (audit.mime != "empty"
                     && (image.is_none() || matches!(kind.as_str(), "window" | "display")))
@@ -394,7 +443,8 @@ impl Service {
                         .collect(),
                 }
             }
-        }
+        };
+        outcome.into()
     }
 
     /// Withdraws all paused MCP share requests matching `which`, replying
