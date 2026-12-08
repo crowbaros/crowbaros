@@ -384,7 +384,6 @@ impl ViewState {
 mod tests {
     use super::*;
     use std::io::Write;
-    use std::os::unix::ffi::OsStrExt;
     use std::os::unix::fs::symlink;
 
     #[test]
@@ -426,9 +425,10 @@ mod tests {
         symlink("/dev/zero", &link).unwrap();
         assert!(load_image(&link).unwrap_err().contains("regular files"));
         let fifo = dir.path().join("pipe.png");
-        let name = std::ffi::CString::new(fifo.as_os_str().as_bytes()).unwrap();
-        // SAFETY: CString provides a live NUL-terminated filename.
-        assert_eq!(unsafe { libc::mkfifo(name.as_ptr(), 0o600) }, 0);
+        assert_eq!(
+            rustix::fs::mkfifoat(rustix::fs::CWD, &fifo, rustix::fs::Mode::from_raw_mode(0o600)),
+            Ok(())
+        );
         assert!(load_image(&fifo).unwrap_err().contains("regular files"));
     }
 

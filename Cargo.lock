@@ -1786,6 +1786,7 @@ dependencies = [
  "kamadak-exif",
  "libc",
  "resvg",
+ "rustix",
  "serde_json",
  "tempfile",
 ]

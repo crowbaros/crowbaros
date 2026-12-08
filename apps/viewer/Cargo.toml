@@ -21,6 +21,9 @@ crowbar-fs = { path = "../../libs/crowbar-fs" }
 crowbar-ui = { path = "../../libs/crowbar-ui", features = ["gpui-component"] }
 crowbar-theme = { path = "../../libs/crowbar-theme" }
 
+[dev-dependencies]
+rustix = { workspace = true, features = ["fs"] }
+
 [package.metadata.cargo-machete]
 ignored = ["kamadak-exif"]
 

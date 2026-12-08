@@ -425,10 +425,10 @@ mod tests {
         assert!(!has_pdf_header(dir.path()));
         assert!(PdfDocument::open(dir.path()).is_err());
         let fifo = dir.path().join("fifo.pdf");
-        let name = std::ffi::CString::new(fifo.as_os_str().as_encoded_bytes()).unwrap();
-        // SAFETY: name is a valid, terminated local pathname; no borrowed
-        // memory is retained by mkfifo.
-        assert_eq!(unsafe { libc::mkfifo(name.as_ptr(), 0o600) }, 0);
+        assert_eq!(
+            rustix::fs::mkfifoat(rustix::fs::CWD, &fifo, rustix::fs::Mode::from_raw_mode(0o600)),
+            Ok(())
+        );
         assert!(!has_pdf_header(&fifo));
         assert!(PdfDocument::open(&fifo).is_err());
         let mut file = NamedTempFile::new().unwrap();
