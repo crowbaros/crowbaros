@@ -518,9 +518,11 @@ impl Service {
         }
     }
 
-    fn thread_harness_identity(&self, thread_id: &str) -> (Option<u32>, Vec<u32>) {
+    /// The process of a thread's harness, and those of every other harness
+    /// Lever has running: what tells a thread's own processes from theirs.
+    pub(super) fn thread_harness_identity(&self, thread_id: &str) -> (Option<u32>, Vec<u32>) {
         let key = super::HarnessKey::Thread(thread_id.to_string());
-        let harness_pid = self.harnesses.get(&key).and_then(|s| s.harness.pid());
+        let harness_pid = self.thread_harness(thread_id).and_then(crate::harness::Harness::pid);
         let other_harnesses = self.active_harness_pids(Some(&key));
         (harness_pid, other_harnesses)
     }

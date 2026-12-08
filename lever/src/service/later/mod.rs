@@ -643,9 +643,7 @@ impl Service {
         let mut what = new.what;
         let mut on = new.on;
         if let On::Process { pid, .. } = on {
-            let key = super::HarnessKey::Thread(thread_id.to_string());
-            let harness_pid = self.harnesses.get(&key).and_then(|s| s.harness.pid());
-            let others = self.active_harness_pids(Some(&key));
+            let (harness_pid, others) = self.thread_harness_identity(thread_id);
             if !self.cgroups.pid_belongs_to_thread(thread_id, pid, harness_pid, &others) {
                 return fail(format!("Process {pid} is not running in this thread's control group."));
             }
