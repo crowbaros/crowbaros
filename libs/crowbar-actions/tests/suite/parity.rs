@@ -123,13 +123,6 @@ const EXCEPTIONS: &[Exception] = &[
         bypasses: "It saves the image the person is viewing as the custom wallpaper, and removes it, with a writer of its own. No action sets a wallpaper from an image, and `apply_theme`'s writer differs: it refuses a symbolic link in any folder above the file where Viewer checks two, makes a missing folder private, ignores a folder that cannot be synced, and words each refusal another way.",
     },
     Exception {
-        surface: "The shell",
-        rule: "Studio Settings — Appearance",
-        file: "apps/shell/src/wallpaper.rs",
-        token: "wallpaper::FILE_NAME",
-        bypasses: "It reads the custom wallpaper in a development session that has no launcher, and writes nothing.",
-    },
-    Exception {
         surface: "Base's launcher",
         rule: "Studio Settings — Appearance",
         file: "base/launcher/src/person_state.rs",
