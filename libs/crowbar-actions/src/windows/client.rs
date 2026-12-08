@@ -14,8 +14,6 @@ use crate::error::ActionError;
 const CALL_TIMEOUT: Duration = Duration::from_secs(4);
 /// The most windows one list may hold.
 const MAX_LISTED_WINDOWS: usize = 4096;
-/// The longest one wait on the socket lasts before the deadline is looked at
-/// again.
 const WAIT_SLICE: Duration = Duration::from_millis(100);
 
 #[derive(Clone, Debug)]
@@ -194,8 +192,6 @@ impl Client {
         self.sent(queued)
     }
 
-    /// Writes a request the session queued, and gives back what queuing it
-    /// made.
     fn sent<T>(&mut self, queued: Result<T, SendError>) -> Result<T, ActionError> {
         let made = match queued {
             Ok(made) => made,
