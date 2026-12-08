@@ -3,8 +3,6 @@
 //! its person socket, drives harnesses over ACP or Claude Code stream-json, and
 //! keeps the record of every thread in the person's home.
 
-#![deny(unsafe_code)]
-
 use crowbar_lever::cgroup::{CgroupManager, DEFAULT_CGROUP_DIR};
 use crowbar_lever::channel::{Broadcast, Channel, Effects, EventFrame, Peer, PeerReply};
 use crowbar_lever::factory::ProductionHarnessFactory;

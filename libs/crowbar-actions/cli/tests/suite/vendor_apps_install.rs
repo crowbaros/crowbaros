@@ -1640,6 +1640,10 @@ fn a_failed_reinstall_stops_what_its_step_left_running_before_it_puts_back_the_o
 }
 
 #[test]
+#[expect(
+    unsafe_code,
+    reason = "test ignores SIGHUP in the child through pre_exec and sends it with libc::kill"
+)]
 fn an_install_started_to_ignore_a_hang_up_keeps_ignoring_it() {
     use std::os::unix::process::CommandExt;
     let person = Person::new();

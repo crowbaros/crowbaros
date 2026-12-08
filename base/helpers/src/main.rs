@@ -3,7 +3,6 @@
 //! README.md.
 //!
 //! `unsafe` code lives in `sys` and in `crypt`, libcrypt's binding, alone.
-#![deny(unsafe_code)]
 
 #[expect(unsafe_code, reason = "libcrypt FFI bindings and crypt_rn calls")]
 mod crypt;

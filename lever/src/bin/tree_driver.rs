@@ -1,8 +1,6 @@
 //! `crowbar-tree-driver`: Lever's tree bridge alone, for the lab's compositor
 //! check. Base installs it only in an image built with the lab account.
 
-#![deny(unsafe_code)]
-
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 

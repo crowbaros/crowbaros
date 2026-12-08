@@ -8,8 +8,6 @@
 //! `crowbar-actions`'s `VendorAppsPort` for the `crowbar` command, and through
 //! the functions here for an app that installs in its own process.
 
-#![deny(unsafe_code)]
-
 mod beneath;
 mod checksum;
 mod desktop_entry;

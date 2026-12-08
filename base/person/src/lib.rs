@@ -8,7 +8,6 @@
 //!   launcher and the unlock helper both give the programs they start.
 //!
 //! `unsafe` code lives in [`account`] alone.
-#![deny(unsafe_code)]
 
 #[expect(unsafe_code, reason = "POSIX account lookups and credential syscalls use libc")]
 pub mod account;

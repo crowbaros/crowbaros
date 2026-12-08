@@ -2,8 +2,6 @@
 //! harnesses behind a protocol-agnostic [`harness::Harness`] port and keeps
 //! the record of every thread in the person's home.
 
-#![deny(unsafe_code)]
-
 pub(crate) mod acp;
 pub(crate) mod actions;
 pub(crate) mod agent_ops;

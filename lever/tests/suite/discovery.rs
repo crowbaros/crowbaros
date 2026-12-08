@@ -1701,6 +1701,7 @@ fn missing_store_directory_is_promoted_when_created_later() {
 }
 
 #[test]
+#[expect(unsafe_code, reason = "test reads the uid with libc::geteuid")]
 fn a_thread_becomes_a_project_by_control_and_continues_in_the_new_folder_with_history() {
     let dir = TempDir::new();
     let home = dir.0.join("lever-home");

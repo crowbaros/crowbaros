@@ -3,7 +3,6 @@
 //! or a harness, holds no thread of its own, and keeps no credential.
 //!
 //! `unsafe` code lives in `sys` alone.
-#![deny(unsafe_code)]
 
 mod cli;
 mod commands;

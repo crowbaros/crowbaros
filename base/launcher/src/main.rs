@@ -22,8 +22,6 @@
 //! keeps it running. Beside it, it keeps the person's accessibility bus
 //! running (ADR 0046, ADR 0047).
 
-#![deny(unsafe_code)]
-
 mod accessibility_bus;
 mod app;
 mod entries;

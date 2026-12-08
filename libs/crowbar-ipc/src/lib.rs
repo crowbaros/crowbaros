@@ -30,8 +30,6 @@
 //! zero a secret in [`secret`], and the adoption of the descriptor the shell
 //! is handed in [`shell_control`].
 
-#![deny(unsafe_code)]
-
 pub mod cgroup;
 pub mod frames;
 pub mod line;

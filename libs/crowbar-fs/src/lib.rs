@@ -5,8 +5,6 @@
 //! - Byte-preserving `file://` URI decoding and percent-encoding.
 //! - A non-blocking Linux `inotify` instance, with every call into the kernel interface behind it.
 
-#![deny(unsafe_code)]
-
 pub mod config;
 #[cfg(target_os = "linux")]
 pub mod inotify;

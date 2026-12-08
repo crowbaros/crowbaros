@@ -61,6 +61,10 @@ pub(crate) fn another_uid() -> u32 {
 
 /// The directory `XDG_RUNTIME_DIR` names for this process: where a compositor
 /// with a public socket would put it. The tests leave it empty.
+#[expect(
+    unsafe_code,
+    reason = "XDG_RUNTIME_DIR is set once for the test process, before any compositor thread starts"
+)]
 pub(crate) fn runtime_dir() -> PathBuf {
     static SET: OnceLock<PathBuf> = OnceLock::new();
     let dir = SET.get_or_init(|| {

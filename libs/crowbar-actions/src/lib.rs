@@ -21,6 +21,10 @@ pub(crate) mod settings_model;
 pub(crate) mod settings_store;
 pub mod snapshots;
 pub mod software;
+#[expect(
+    unsafe_code,
+    reason = "sigaction, the handler's write to its wake pipe, and re-raising a caught signal use libc"
+)]
 pub mod terminal;
 pub mod vendor_apps;
 pub mod watch;

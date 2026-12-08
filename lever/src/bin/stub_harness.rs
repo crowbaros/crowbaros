@@ -34,7 +34,6 @@
 //! Usage:
 //!   crowbar-stub-harness --script <path> [--log <path>]
 
-#![deny(unsafe_code)]
 #![expect(clippy::unwrap_used, reason = "test-only stub harness binary")]
 #![expect(clippy::expect_used, reason = "test-only stub harness binary")]
 

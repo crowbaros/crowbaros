@@ -1,6 +1,5 @@
 //! Scripted Claude Code `stream-json` stub binary for Lever CI integration tests.
 
-#![deny(unsafe_code)]
 #![expect(clippy::unwrap_used, reason = "test-only stub harness binary")]
 
 use serde::{Deserialize, Serialize};

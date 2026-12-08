@@ -300,6 +300,10 @@ fn search_pages(text: &str, query: &str, page_count: usize) -> Vec<SearchHit> {
     hits
 }
 
+#[expect(
+    unsafe_code,
+    reason = "the limits on the poppler child are set in a pre_exec hook, which is unsafe by signature"
+)]
 fn run_poppler(program: &str, args: &[OsString], output_limit: u64) -> Result<Vec<u8>, String> {
     let mut output = NamedTempFile::new().map_err(io_error)?;
     let stdout = output.reopen().map_err(io_error)?;
