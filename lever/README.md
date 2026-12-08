@@ -26,6 +26,9 @@ This workspace also holds:
 - `crowbar-stub-claude` (`src/bin/stub_claude.rs`): a scripted Claude Code
   `stream-json` stdio stub binary for `lever`'s Claude Code integration tests
   (`tests/claude_code.rs`).
+- `crowbar-tree-driver` (`src/bin/tree_driver.rs`): Lever's tree bridge alone,
+  for the lab's compositor check. Only an image built with the lab account
+  holds it.
 - [`client/`](client/README.md) (`crowbar-agent`): the person's terminal client
   of Lever's person socket.
 
@@ -1137,13 +1140,16 @@ accessibility bus that Base keeps beside the session bus (#530).
   record keeps the share's metadata (`text/plain;tree;controls=N`) and none
   of the controls' text: any `<shared-…>` block in a tool's output is left
   out of the record, whatever the harness titled the call.
-- **`crowbar-lever tree-driver <fulcrum-agent-socket> <listen-socket>`** runs
-  the bridge alone, for the lab's compositor check, holding Lever's connection
-  to Fulcrum, and reads a window's tree when asked (`socket THREAD`,
-  `read THREAD WINDOW`, `context`, one JSON line each). Fulcrum takes one
-  connection of Lever's at a time, so it runs only where Lever's service does
-  not. Lever's own tests read no accessibility bus: the bridge is tested
-  against a fake bus, and the bus itself in the guest.
+- **`crowbar-tree-driver <fulcrum-agent-socket> <listen-socket>`**
+  (`src/bin/tree_driver.rs`) runs the bridge alone, for the lab's compositor
+  check, holding Lever's connection to Fulcrum, and reads a window's tree when
+  asked (`socket THREAD`, `read THREAD WINDOW`, `context`, one JSON line
+  each). It is a program of its own, which Base installs only in an image
+  built with the lab account: `crowbar-lever` has no such command, and a
+  person's image has no tree driver. Fulcrum takes one connection of Lever's
+  at a time, so it runs only where Lever's service does not. Lever's own tests
+  read no accessibility bus: the bridge is tested against a fake bus, and the
+  bus itself in the guest.
 
 ## Channels and framing
 
