@@ -20,6 +20,7 @@ use crate::root_helper;
 use crowbar_ipc::root_helper::{
     OutputStream, SERVICE_DIR, is_valid_service_name, kept_up_service, service_act_refusal,
 };
+use crowbar_protocol::service_report::{self, StateWord};
 use serde::{Deserialize, Serialize};
 use serde_json::json;
 use std::io::Read;
@@ -27,7 +28,7 @@ use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 /// Where Base publishes `sv status` of every enabled service.
-pub const DEFAULT_REPORT_PATH: &str = "/run/crowbar-monitor/services";
+pub const DEFAULT_REPORT_PATH: &str = service_report::PATH;
 
 /// Optional environment variable overriding [`DEFAULT_REPORT_PATH`] (for tests).
 pub const ENV_REPORT_PATH: &str = "CROWBAR_SERVICES_REPORT";
@@ -36,7 +37,7 @@ pub const ENV_REPORT_PATH: &str = "CROWBAR_SERVICES_REPORT";
 pub const MAX_REPORT_AGE: Duration = Duration::from_secs(20);
 
 /// Base's publisher writes at most 64 KiB; anything longer is not its report.
-const MAX_REPORT_BYTES: u64 = 64 * 1024;
+const MAX_REPORT_BYTES: u64 = service_report::MAX_BYTES;
 
 /// The report's path: [`ENV_REPORT_PATH`] when set and non-empty, otherwise
 /// [`DEFAULT_REPORT_PATH`].
@@ -309,9 +310,11 @@ pub fn parse_report(text: &str) -> Vec<Service> {
 }
 
 fn parse_line(line: &str) -> Option<Service> {
-    let (word, rest) = line.split_once(": ")?;
+    let (word, rest) = service_report::split_state_word(line)?;
+    let state_word = StateWord::from_word(word);
     // Service names may contain ": ", so split before "(pid " or the duration field.
-    let status_at = matches!(word, "run" | "down" | "finish")
+    let status_at = state_word
+        .is_some()
         .then(|| {
             rest.match_indices(": ").map(|(at, _)| at).find(|&at| {
                 let after = &rest[at + 2..];
@@ -329,11 +332,11 @@ fn parse_line(line: &str) -> Option<Service> {
         return None;
     }
     let kept_up = kept_up_service(name).map(str::to_string);
-    let state = match word {
-        "run" => ServiceState::Run,
-        "down" => ServiceState::Down,
-        "finish" => ServiceState::Finish,
-        _ => {
+    let state = match state_word {
+        Some(StateWord::Run) => ServiceState::Run,
+        Some(StateWord::Down) => ServiceState::Down,
+        Some(StateWord::Finish) => ServiceState::Finish,
+        None => {
             return Some(Service {
                 name: name.to_string(),
                 state: ServiceState::Unknown,

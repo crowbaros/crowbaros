@@ -16,6 +16,7 @@
 //! A service taken down on purpose (`sv down`) neither starts nor fails.
 
 use crowbar_fs::inotify::Inotify;
+use crowbar_protocol::service_report::{StateWord, split_state_word};
 use std::collections::BTreeMap;
 use std::io::Read;
 use std::path::{Path, PathBuf};
@@ -64,11 +65,10 @@ pub(crate) fn valid_name(name: &str) -> bool {
 /// Reads one line `sv status` prints, as
 /// `run: /var/service/sshd: (pid 812) 4021s; run: log: (pid 811) 4021s`.
 fn parse_line(line: &str) -> Option<(String, ServiceState)> {
-    let (state, rest) = line.split_once(": ")?;
-    let running = match state {
-        "run" => true,
-        "down" | "finish" => false,
-        _ => return None,
+    let (word, rest) = split_state_word(line)?;
+    let running = match StateWord::from_word(word)? {
+        StateWord::Run => true,
+        StateWord::Down | StateWord::Finish => false,
     };
     let (path, rest) = rest.split_once(": ")?;
     if path.split('/').any(|part| part == "..") {

@@ -43,6 +43,13 @@ links none of what is here (`xtask` checks it,
   service (`base/notify`) to the shell: `ToShell`, `ToService`, `CloseReason`,
   `Urgency`, how long a card stays (`timeout_for`, `clamp_timeout`), and
   `clean_text`, which both ends use to bound and clean what an app sent.
+- **`service_report`**: Base's service report, which root's
+  `crowbar-monitor-status` (`base/desktop/monitor-status-run`) publishes and
+  `crowbar-actions` and Lever read: where it is (`PATH`), the most the
+  publisher writes (`MAX_BYTES`), and the start of a line, which
+  `split_state_word` takes off and `StateWord` names (`run`, `down`,
+  `finish`). Its tests hold `PATH` and `MAX_BYTES` to the publisher's script.
+  Past the state word each reader reads a line by its own rules.
 
 ## Test
 
