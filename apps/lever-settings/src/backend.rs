@@ -7,7 +7,7 @@ use crate::drawer_place::{
 };
 use crowbar_actions::vendor_apps::{self, VendorAppDetails};
 use crowbar_ipc::frames::{FramedStream, LARGE_MAX_FRAME, VERSION_1};
-use crowbar_ipc::protocol::{
+use crowbar_protocol::lever::{
     ClientRequest, EffortInfo, Event, HarnessInstanceConfig, HarnessInstanceStatus, InstancesSnapshot, NewThreadStart,
     Offer, Reply, SecretValue, ServerMessage, StatusInfo, TitleModel,
 };
@@ -114,7 +114,7 @@ impl LiveLeverBackend {
 
     pub(crate) fn system(socket_override: Option<PathBuf>) -> Self {
         Self {
-            socket: socket_override.unwrap_or_else(crowbar_ipc::protocol::default_person_socket_path),
+            socket: socket_override.unwrap_or_else(crowbar_protocol::lever::default_person_socket_path),
             drawer_path: default_drawer_path(),
             launcher_socket: crowbar_actions::apps::default_launcher_socket_path(),
         }
@@ -541,7 +541,7 @@ impl LeverBackend for LiveLeverBackend {
 mod tests {
     use super::*;
     use crowbar_ipc::frames::{encode_frame, read_frame_bytes};
-    use crowbar_ipc::protocol::{HarnessKind, InstanceModelsConfig, InstanceState, LastPick};
+    use crowbar_protocol::lever::{HarnessKind, InstanceModelsConfig, InstanceState, LastPick};
     use std::collections::BTreeMap;
     use std::io::Write;
     use std::os::unix::net::UnixListener;

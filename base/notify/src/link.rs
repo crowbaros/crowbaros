@@ -6,7 +6,7 @@
 //! is no history.
 
 use crowbar_ipc::frames::{FramedStream, VERSION_1};
-use crowbar_ipc::notifications::{CloseReason, MAX_FRAME, ToService, ToShell};
+use crowbar_protocol::notifications::{CloseReason, MAX_FRAME, ToService, ToShell};
 use std::io;
 use std::os::unix::net::UnixStream;
 use std::path::{Path, PathBuf};
@@ -179,7 +179,7 @@ fn serve(stream: UnixStream, waiting: &Receiver<ToShell>, on_closed: &OnClosed) 
 mod tests {
     use super::*;
     use crowbar_ipc::frames::{read_frame, read_frame_bytes, states_version, write_frame};
-    use crowbar_ipc::notifications::Urgency;
+    use crowbar_protocol::notifications::Urgency;
     use serde_json::json;
     use std::os::unix::net::UnixListener;
     use std::sync::Mutex;

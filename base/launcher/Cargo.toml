@@ -15,6 +15,7 @@ base64 = "0.23"
 crowbar-actions = { path = "../../libs/crowbar-actions" }
 crowbar-fs = { path = "../../libs/crowbar-fs" }
 crowbar-ipc = { path = "../../libs/crowbar-ipc" }
+crowbar-protocol = { path = "../../libs/crowbar-protocol" }
 crowbar-person = { path = "../person" }
 crowbar-theme = { path = "../../libs/crowbar-theme", features = ["images"] }
 image = { version = "=0.25.10", default-features = false, features = ["png"] }

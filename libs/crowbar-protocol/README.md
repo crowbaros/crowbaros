@@ -1,0 +1,54 @@
+# crowbar-protocol
+
+The desktop's wire contracts for CrowbarOS Rust components (`base/launcher`,
+`base/notify`, `lever`, `lever/client`, `libs/crowbar-actions`, `apps/shell`,
+and `apps/lever-settings`): what each service and its clients say to one
+another, defined once so both ends share one definition.
+
+It depends on [`crowbar-ipc`](../crowbar-ipc/README.md) for the transport
+these contracts travel over and the items they take from it: the request
+limits in `line` and `request`, `peer::current_euid`, and `secret::wipe`.
+`crowbar-ipc` never depends on this crate, and neither do `crowbar-helpers`,
+which holds the root helper, or `crowbar-person`: the root helper's own
+contract is `crowbar_ipc::root_helper`, so the process that acts as root
+links none of what is here (`xtask` checks it,
+[the layers](../../docs/architecture.md)). This crate has no `unsafe` code.
+
+- **`describe`**: The action catalog `crowbar describe` prints
+  ([ADR 0049](../../docs/adr/0049-every-act-has-a-name-and-the-person-and-the-agent-call-the-same-one.md)):
+  `CatalogDescription`, `ActionDescriptor`, and `DESCRIPTION_SCHEMA_VERSION`.
+  `crowbar-actions` builds and prints these types and Lever reads the same
+  ones back, so a field has one definition. A reader takes an action that
+  leaves out `summary`, `description`, or `output_schema`.
+  `ActionDescriptor::secret_inputs` names the input fields whose schema says
+  `"writeOnly": true`.
+- **`launcher`**: The wire contract of Base's launcher service
+  (`base/launcher`), which the service reads and the shell and
+  `crowbar-actions` write: `Request` for the shell's socket and
+  `PersonRequest` for the person's, each one line of JSON named by `op`, with
+  `PowerAction`; where the sockets are (`SHELL_SOCKET`, `person_socket`,
+  `SOCKET_ENV`, `socket_for_caller`); and the limits both ends hold to: the
+  longest request each socket reads (`MAX_SHELL_REQUEST_BYTES`,
+  `MAX_PERSON_REQUEST_BYTES`), the longest replies (`MAX_REPLY_BYTES`,
+  `MAX_THEMES_REPLY_BYTES`, `MAX_ENTRIES_REPLY_BYTES`), the icon square
+  (`ICON_EDGE`), a launch's arguments and time (`MAX_LAUNCH_ARGS`,
+  `MAX_LAUNCH_ARG_BYTES`, `LAUNCH_TIMEOUT`), and the dock's pins
+  (`MAX_DOCK_PINS`). Its tests hold each request to the line its client
+  wrote before the types were shared. Replies stay untyped JSON.
+- **`lever`**: Strongly typed `serde` contract for Lever's surface, person,
+  and tool sockets (`ClientRequest`, `Reply`, `Event`, `ServerMessage`,
+  `DesktopContext`, `TurnWire`, `ActWire`, `RequestWire`, `SubagentWire`,
+  `Offer`, `StatusInfo`, and shared formatting/mode helpers).
+- **`notifications`**: The versioned link from the person's notification
+  service (`base/notify`) to the shell: `ToShell`, `ToService`, `CloseReason`,
+  `Urgency`, how long a card stays (`timeout_for`, `clamp_timeout`), and
+  `clean_text`, which both ends use to bound and clean what an app sent.
+
+## Test
+
+```sh
+cd libs/crowbar-protocol
+cargo fmt --check
+cargo clippy --locked --all-targets -- -D warnings
+cargo test --locked
+```

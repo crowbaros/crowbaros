@@ -1,6 +1,6 @@
 use super::super::shares::{AttachedSharePayload, PendingInputOp};
 use crate::wayland::CaptureWorker;
-use crowbar_ipc::protocol::SendShare;
+use crowbar_protocol::lever::SendShare;
 use serde_json::Value;
 use std::collections::HashMap;
 use std::os::fd::RawFd;

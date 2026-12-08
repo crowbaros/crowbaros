@@ -25,7 +25,7 @@ pub use waits::WaitRecord;
 
 use crate::harness::STARTING_MODE;
 use crate::sys;
-use crowbar_ipc::protocol::LastPick;
+use crowbar_protocol::lever::LastPick;
 use rusqlite::{Connection, OptionalExtension, params};
 use std::borrow::Cow;
 use std::fs::OpenOptions;

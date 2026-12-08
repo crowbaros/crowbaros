@@ -3,14 +3,14 @@
 //! for Lever's surface socket (ADR 0036).
 
 #[cfg(test)]
-pub(crate) use crowbar_ipc::protocol::DesktopDisplay;
-pub(crate) use crowbar_ipc::protocol::{
+pub(crate) use crowbar_protocol::lever::DesktopDisplay;
+pub(crate) use crowbar_protocol::lever::{
     CommandInfo, DesktopContext, DirEntry, DirListing, EffortInfo, InstancesSnapshot, LastPick, ModeInfo, ModelInfo,
     NewThreadStart, Offer, RequestAnswer, RequestQuestion, SendShare, ShareAudit, SubagentMessage, ThreadSummary,
     WaitWire, answer_label, mode_name,
 };
 #[cfg(any(test, feature = "gallery"))]
-pub(crate) use crowbar_ipc::protocol::{DesktopWindow, RequestQuestionOption};
+pub(crate) use crowbar_protocol::lever::{DesktopWindow, RequestQuestionOption};
 
 mod events;
 mod formatting;

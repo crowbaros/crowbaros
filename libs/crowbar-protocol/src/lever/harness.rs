@@ -211,7 +211,7 @@ impl std::fmt::Debug for SecretValue {
 impl Drop for SecretValue {
     fn drop(&mut self) {
         let mut bytes = std::mem::take(&mut self.0).into_bytes();
-        crate::secret::wipe(&mut bytes);
+        crowbar_ipc::secret::wipe(&mut bytes);
     }
 }
 

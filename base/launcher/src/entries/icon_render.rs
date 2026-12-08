@@ -1,4 +1,4 @@
-use crowbar_ipc::launcher::ICON_EDGE;
+use crowbar_protocol::launcher::ICON_EDGE;
 use resvg::{tiny_skia, usvg};
 use std::io;
 

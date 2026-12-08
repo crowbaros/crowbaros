@@ -4,7 +4,7 @@
 //! requests, and errors go to standard error with control characters neutralized.
 
 use crate::connection::plain;
-use crowbar_ipc::protocol::{
+use crowbar_protocol::lever::{
     ActWire, Event, NoteWire, QueuedWire, Reply, RequestWire, SubagentEventWire, SubagentWire, TurnWire,
     canonical_mode_name, steer_offset,
 };

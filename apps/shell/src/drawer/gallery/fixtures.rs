@@ -612,7 +612,7 @@ pub(super) fn on(mut thread: ThreadSummary, instance: &str, harness: &str, model
 /// The harness instances Lever has: OpenCode, a Claude Code, and a second
 /// Claude Code for work that is switched off.
 pub(super) fn instances() -> AgentEvent {
-    use crowbar_ipc::protocol::{
+    use crowbar_protocol::lever::{
         HarnessInstanceConfig, HarnessInstanceStatus, HarnessKind, InstanceModelsConfig, InstanceState,
         InstancesSnapshot,
     };

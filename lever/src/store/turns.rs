@@ -654,10 +654,10 @@ impl Store {
         let safe_title = super::strip_base64_png_payloads(request.title).into_owned();
         let safe_detail = super::sanitize_act_detail_for_storage(request.detail);
         let answers = serde_json::to_string(request.answers).map_err(|e| format!("could not encode answers: {e}"))?;
-        let sanitized_questions: Vec<crowbar_ipc::protocol::RequestQuestion> = request
+        let sanitized_questions: Vec<crowbar_protocol::lever::RequestQuestion> = request
             .questions
             .iter()
-            .map(|q| crowbar_ipc::protocol::RequestQuestion {
+            .map(|q| crowbar_protocol::lever::RequestQuestion {
                 id: q.id.clone(),
                 header: q
                     .header
@@ -668,7 +668,7 @@ impl Store {
                 options: q
                     .options
                     .iter()
-                    .map(|opt| crowbar_ipc::protocol::RequestQuestionOption {
+                    .map(|opt| crowbar_protocol::lever::RequestQuestionOption {
                         id: opt.id.clone(),
                         label: super::strip_base64_png_payloads(&opt.label).into_owned(),
                         description: opt

@@ -2,7 +2,7 @@
 //! Quick Settings popover, transient volume/brightness OSD pill, and media key
 //! handler.
 
-use crowbar_ipc::launcher::PowerAction;
+use crowbar_protocol::launcher::PowerAction;
 use gpui::{layer_shell::Anchor, layer_shell::*, prelude::*, *};
 use std::time::Instant;
 

@@ -12,7 +12,7 @@ use super::{HarnessKey, Service};
 use crate::fulcrum::DesktopContext;
 use crate::log::Log;
 use crate::store::{QueuedRecord, RequestRecord, StreamingPngRedactor, ThreadMeta};
-use crowbar_ipc::protocol::ShareAudit;
+use crowbar_protocol::lever::ShareAudit;
 use serde_json::{Value, json};
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::time::{Duration, Instant};

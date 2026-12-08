@@ -8,7 +8,7 @@
 
 use std::path::PathBuf;
 
-use crowbar_ipc::launcher::{MAX_DOCK_PINS, MAX_SHELL_REQUEST_BYTES, Request, is_dock_pin_id};
+use crowbar_protocol::launcher::{MAX_DOCK_PINS, MAX_SHELL_REQUEST_BYTES, Request, is_dock_pin_id};
 
 use crate::{
     catalog::AppEntry,

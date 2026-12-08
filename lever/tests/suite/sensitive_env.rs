@@ -10,7 +10,6 @@ use crate::common;
 
 use common::TempDir;
 use common::fake_harness::{FakeHarnessFactory, FakeHarnessHandle};
-use crowbar_ipc::protocol::{HarnessInstanceConfig, HarnessKind, InstanceState};
 use crowbar_lever::harness::{Harness, HarnessConfig, HarnessFactory, HarnessLaunchOptions, HarnessSpawnError};
 use crowbar_lever::keyring::{Keyring, KeyringError, KeyringSignal, MemoryKeyring};
 use crowbar_lever::log::Log;
@@ -18,6 +17,7 @@ use crowbar_lever::probe::{InstanceProber, KeyringProbe, ProbeResult};
 use crowbar_lever::service::{Service, unix_now};
 use crowbar_lever::settings::{LeverSettings, SettingsManager};
 use crowbar_lever::store::Store;
+use crowbar_protocol::lever::{HarnessInstanceConfig, HarnessKind, InstanceState};
 use serde_json::{Value, json};
 use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex};

@@ -1,7 +1,17 @@
 # crowbar-ipc
 
 Shared local IPC primitives for CrowbarOS Rust components (`base/helpers`, `base/launcher`,
-`base/notify`, `lever`, `lever/client`, `libs/crowbar-actions`, `apps/shell`, and `apps/studio-settings`):
+`base/notify`, `lever`, `lever/client`, `libs/crowbar-actions`, `libs/crowbar-protocol`,
+`apps/shell`, `apps/lever-settings`, and `apps/studio-settings`): the transport, the checks
+of who is at the other end of a socket, and the root helper's own wire contract.
+
+The desktop's other wire contracts (Lever's protocol, the launcher's requests,
+the notification link, and the action catalog) are
+[`crowbar-protocol`](../crowbar-protocol/README.md), which depends on this
+crate. This crate never depends on it, and `crowbar-helpers`, which holds the
+root helper, links this crate and never that one, so a change to one of those
+contracts is not compiled into the process that acts as root (`xtask` checks
+both, [the layers](../../docs/architecture.md)).
 
 - **`cgroup`**: Lever's per-thread Linux control group (cgroup v2) path
   contract and `/proc/<pid>/cgroup` parser ([ADR 0050](../../docs/adr/0050-a-thread-has-a-harness-process-and-a-process-group-of-its-own.md),
@@ -28,44 +38,19 @@ Shared local IPC primitives for CrowbarOS Rust components (`base/helpers`, `base
   namespace, the contract assumes the reader runs in the initial cgroup
   namespace (as Base's root helper does under runit), so a thread cannot spoof
   its path via `unshare(CLONE_NEWCGROUP)`.
-- **`describe`**: The action catalog `crowbar describe` prints
-  ([ADR 0049](../../docs/adr/0049-every-act-has-a-name-and-the-person-and-the-agent-call-the-same-one.md)):
-  `CatalogDescription`, `ActionDescriptor`, and `DESCRIPTION_SCHEMA_VERSION`.
-  `crowbar-actions` builds and prints these types and Lever reads the same
-  ones back, so a field has one definition. A reader takes an action that
-  leaves out `summary`, `description`, or `output_schema`.
-  `ActionDescriptor::secret_inputs` names the input fields whose schema says
-  `"writeOnly": true`.
 - **`frames`**: 4-byte big-endian length-prefixed JSON framing, incremental
   `FrameDecoder`, version-1 handshakes, and monotonic deadline `FramedStream`
   I/O. (`compositor/src/frames.rs` stays independent and zero-`serde`.)
-- **`launcher`**: The wire contract of Base's launcher service
-  (`base/launcher`), which the service reads and the shell and
-  `crowbar-actions` write: `Request` for the shell's socket and
-  `PersonRequest` for the person's, each one line of JSON named by `op`, with
-  `PowerAction`; where the sockets are (`SHELL_SOCKET`, `person_socket`,
-  `SOCKET_ENV`, `socket_for_caller`); and the limits both ends hold to: the
-  longest request each socket reads (`MAX_SHELL_REQUEST_BYTES`,
-  `MAX_PERSON_REQUEST_BYTES`), the longest replies (`MAX_REPLY_BYTES`,
-  `MAX_THEMES_REPLY_BYTES`, `MAX_ENTRIES_REPLY_BYTES`), the icon square
-  (`ICON_EDGE`), a launch's arguments and time (`MAX_LAUNCH_ARGS`,
-  `MAX_LAUNCH_ARG_BYTES`, `LAUNCH_TIMEOUT`), and the dock's pins
-  (`MAX_DOCK_PINS`). Its tests hold each request to the line its client
-  wrote before the types were shared. Replies stay untyped JSON.
 - **`line`**: Bounded newline-delimited JSON request/reply exchange over Unix
   stream sockets (`line_exchange`, `line_exchange_stream`, `write_json_line`,
   `read_bounded_line`, `read_buffered_bounded_bytes`), with best-effort zeroing of serialized request buffers
   before drop.
-- **`notifications`**: The versioned link from the person's notification
-  service (`base/notify`) to the shell: `ToShell`, `ToService`, `CloseReason`,
-  `Urgency`, how long a card stays (`timeout_for`, `clamp_timeout`), and
-  `clean_text`, which both ends use to bound and clean what an app sent.
+- **`login`**: Whether a peer came from a login, a text console or SSH, by
+  the kernel's login user ID (`peer_login_uid`, `login_uid_from`,
+  `NO_LOGIN_UID`), which the root helper reads to tell an act off the desktop
+  (ADR 0054).
 - **`peer`**: Safe `SO_PEERCRED` (`peer_cred`, `peer_uid`), `SO_PEERPIDFD`
   (`peer_pidfd`), and `current_euid` identity lookups.
-- **`protocol`**: Strongly typed `serde` contract for Lever's surface, person,
-  and tool sockets (`ClientRequest`, `Reply`, `Event`, `ServerMessage`,
-  `DesktopContext`, `TurnWire`, `ActWire`, `RequestWire`, `SubagentWire`,
-  `Offer`, `StatusInfo`, and shared formatting/mode helpers).
 - **`request`**: The one line of JSON in and one out on the unlock helper's
   socket and the launcher's: the 4096-byte bound (`MAX_REQUEST`), `read_line`,
   `read_buffered_line`, `parse_object`, and the `refusal` reply.
@@ -80,6 +65,10 @@ Shared local IPC primitives for CrowbarOS Rust components (`base/helpers`, `base
   the services Base keeps up (`KEPT_UP_SERVICES`, `service_act_refusal`),
   which `services start` may start and `services stop` and
   `services restart` refuse.
+- **`secret`**: `Secret`, a buffer for the person's password that has all the
+  room it will ever have from the start, never moves, and is zeroed when
+  dropped, and `wipe`, which zeroes bytes with writes the compiler may not
+  leave out.
 
 ## Test
 

@@ -24,7 +24,7 @@ use super::wire::{
 };
 use crate::fulcrum::{self, FulcrumError};
 use crate::mcp;
-use crowbar_ipc::protocol::ShareRequestWire;
+use crowbar_protocol::lever::ShareRequestWire;
 use serde_json::{Value, json};
 use std::time::{Duration, Instant};
 

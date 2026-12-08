@@ -6,8 +6,8 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::time::{Duration, Instant};
 
-use crowbar_ipc::launcher::{self, PersonRequest};
 use crowbar_ipc::line::{LineError, MAX_LAUNCH_REQUEST_BYTES, line_exchange_with_timeouts};
+use crowbar_protocol::launcher::{self, PersonRequest};
 use serde_json::Value;
 
 use super::catalog::{current_locale, discover_personal_and_system, personal_application_dir, system_application_dirs};

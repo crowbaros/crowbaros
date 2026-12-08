@@ -4,7 +4,7 @@ use super::super::types::{
     unix_now,
 };
 use super::AgentState;
-use crowbar_ipc::protocol::InstanceState;
+use crowbar_protocol::lever::InstanceState;
 
 impl AgentState {
     /// Says whose a refused archive or delete is. Asked of the thread in

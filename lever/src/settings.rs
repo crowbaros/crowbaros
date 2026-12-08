@@ -10,7 +10,7 @@
 use crate::harness::{self, HarnessConfig, HarnessDialect};
 use crate::watcher::{StoreWatcher, WatchSpec};
 use crowbar_fs::{ReadError, crowbar_config_path, read_regular_bounded, write_private_atomic, xdg_config_dir};
-use crowbar_ipc::protocol::{
+use crowbar_protocol::lever::{
     HarnessInstanceConfig, HarnessKind, InstanceModelsConfig, NewThreadStart, SecretValue, TitleModel,
 };
 use serde::{Deserialize, Serialize};

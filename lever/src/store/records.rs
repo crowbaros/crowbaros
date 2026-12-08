@@ -1,6 +1,6 @@
 //! Record and patch DTOs persisted in Lever's SQLite store.
 
-use crowbar_ipc::protocol::{RequestQuestion, ShareAudit, ShareRequestWire};
+use crowbar_protocol::lever::{RequestQuestion, ShareAudit, ShareRequestWire};
 
 #[derive(Debug, Clone)]
 pub struct ThreadSummary {

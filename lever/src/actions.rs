@@ -11,7 +11,7 @@ use crate::log::{Event, Log};
 use crate::mcp;
 use crate::sys::{SpawnHarnessError, WorkerChild};
 use crate::watcher::{StoreWatcher, WatchSpec};
-use crowbar_ipc::describe::{CatalogDescription, DESCRIPTION_SCHEMA_VERSION};
+use crowbar_protocol::describe::{CatalogDescription, DESCRIPTION_SCHEMA_VERSION};
 use serde_json::{Value, json};
 use std::collections::HashSet;
 use std::io::{Read, Write};

@@ -17,7 +17,7 @@ use crate::log::Log;
 use crate::store::NewThread;
 use crate::sys;
 use crate::version::LEVER_VERSION;
-use crowbar_ipc::protocol::SendShare;
+use crowbar_protocol::lever::SendShare;
 use serde_json::{Value, json};
 use std::path::Path;
 
@@ -247,7 +247,7 @@ impl Service {
                 super::instances::SURFACE_SETTINGS_ERROR.to_string()
             }
         });
-        let status = crowbar_ipc::protocol::StatusInfo {
+        let status = crowbar_protocol::lever::StatusInfo {
             lever_version: LEVER_VERSION.to_string(),
             harness_started: !self.harnesses.is_empty(),
             harnesses: self.enabled_harness_infos(),
@@ -260,7 +260,7 @@ impl Service {
             settings_error,
         };
         RequestOutcome {
-            reply: Some(super::wire::to_wire(&crowbar_ipc::protocol::Reply::Status(status))),
+            reply: Some(super::wire::to_wire(&crowbar_protocol::lever::Reply::Status(status))),
             subscribe: None,
             broadcasts: Vec::new(),
         }

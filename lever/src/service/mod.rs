@@ -55,7 +55,7 @@ use crate::probe::InstanceProber;
 use crate::settings::{self, LeverSettings, SettingsManager};
 use crate::store::Store;
 use crate::wayland::FulcrumWaylandManager;
-use crowbar_ipc::protocol::{HarnessInstanceConfig, HarnessKind, InstanceModelsConfig};
+use crowbar_protocol::lever::{HarnessInstanceConfig, HarnessKind, InstanceModelsConfig};
 use serde_json::json;
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::os::fd::RawFd;

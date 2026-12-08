@@ -363,8 +363,8 @@ pub(crate) fn read_frame(stream: &mut UnixStream) -> io::Result<Value> {
     read_frame_up_to(stream, MAX_FRAME)
 }
 
-fn assert_lenient_lists_preserved(raw: &Value, parsed: &crowbar_ipc::protocol::ServerMessage) {
-    use crowbar_ipc::protocol::{Event, Offer, Reply, ServerMessage};
+fn assert_lenient_lists_preserved(raw: &Value, parsed: &crowbar_protocol::lever::ServerMessage) {
+    use crowbar_protocol::lever::{Event, Offer, Reply, ServerMessage};
 
     fn array_len(val: &Value, key: &str) -> usize {
         val.get(key).and_then(Value::as_array).map_or(0, Vec::len)
@@ -472,8 +472,8 @@ pub(crate) fn read_frame_up_to(stream: &mut UnixStream, limit: usize) -> io::Res
     stream.read_exact(&mut body)?;
     let value: Value = serde_json::from_slice(&body).unwrap();
     if !crowbar_ipc::frames::states_version(&body, crowbar_ipc::frames::VERSION_1) {
-        let parsed = crowbar_ipc::protocol::ServerMessage::try_from_value(&value)
-            .unwrap_or_else(|err| panic!("Lever emitted frame outside crowbar_ipc::protocol: {err}: {value}"));
+        let parsed = crowbar_protocol::lever::ServerMessage::try_from_value(&value)
+            .unwrap_or_else(|err| panic!("Lever emitted frame outside crowbar_protocol::lever: {err}: {value}"));
         assert!(
             !parsed.is_unknown(),
             "Lever emitted unrecognized protocol variant: {value}"

@@ -93,7 +93,7 @@ pub fn repo_root() -> Option<PathBuf> {
 /// Classifies a CrowbarOS workspace crate name into its architectural [`Layer`].
 pub fn classify_crate(name: &str) -> Option<Layer> {
     match name {
-        "crowbar-calc" | "crowbar-fs" | "crowbar-ipc" => Some(Layer::Foundation),
+        "crowbar-calc" | "crowbar-fs" | "crowbar-ipc" | "crowbar-protocol" => Some(Layer::Foundation),
         "crowbar-theme" | "crowbar-actions" => Some(Layer::Domain),
         "crowbar-ui" => Some(Layer::Ui),
         "crowbaros-calc"
@@ -137,7 +137,8 @@ fn edge_allowed(src_name: &str, src_layer: Layer, dep_name: &str, dep_kind: DepK
     }
 
     match src_layer {
-        Layer::Foundation | Layer::Tooling | Layer::CompositorCodegen | Layer::CompositorLowLevel => false,
+        Layer::Foundation => src_name == "crowbar-protocol" && dep_name == "crowbar-ipc",
+        Layer::Tooling | Layer::CompositorCodegen | Layer::CompositorLowLevel => false,
         Layer::Domain => match src_name {
             "crowbar-theme" => matches!(dst_layer, Layer::Foundation),
             "crowbar-actions" => {
@@ -653,12 +654,17 @@ mod tests {
             ("crowbar-calc", vec![]),
             ("crowbar-fs", vec![("libc", DepKind::Normal)]),
             ("crowbar-ipc", vec![("serde", DepKind::Normal)]),
+            (
+                "crowbar-protocol",
+                vec![("crowbar-ipc", DepKind::Normal), ("serde", DepKind::Normal)],
+            ),
             ("crowbar-theme", vec![("crowbar-fs", DepKind::Normal)]),
             (
                 "crowbar-actions",
                 vec![
                     ("crowbar-fs", DepKind::Normal),
                     ("crowbar-ipc", DepKind::Normal),
+                    ("crowbar-protocol", DepKind::Normal),
                     ("crowbar-theme", DepKind::Normal),
                     ("fulcrum-wire", DepKind::Normal),
                 ],
@@ -697,22 +703,30 @@ mod tests {
                 vec![
                     ("crowbar-fs", DepKind::Normal),
                     ("crowbar-ipc", DepKind::Normal),
+                    ("crowbar-protocol", DepKind::Normal),
                     ("crowbar-theme", DepKind::Normal),
                     ("crowbar-actions", DepKind::Normal),
                     ("crowbar-person", DepKind::Normal),
                 ],
             ),
-            ("crowbar-notify", vec![("crowbar-ipc", DepKind::Normal)]),
+            (
+                "crowbar-notify",
+                vec![("crowbar-ipc", DepKind::Normal), ("crowbar-protocol", DepKind::Normal)],
+            ),
             ("crowbar-portal", vec![("crowbar-theme", DepKind::Normal)]),
             (
                 "crowbar-lever",
                 vec![
                     ("crowbar-fs", DepKind::Normal),
                     ("crowbar-ipc", DepKind::Normal),
+                    ("crowbar-protocol", DepKind::Normal),
                     ("fulcrum-wire", DepKind::Normal),
                 ],
             ),
-            ("crowbar-agent", vec![("crowbar-ipc", DepKind::Normal)]),
+            (
+                "crowbar-agent",
+                vec![("crowbar-ipc", DepKind::Normal), ("crowbar-protocol", DepKind::Normal)],
+            ),
             ("xtask", vec![("serde_json", DepKind::Normal)]),
             ("fulcrum-codegen", vec![]),
             (
@@ -776,6 +790,8 @@ mod tests {
     #[test]
     fn rejects_forbidden_layer_edges() {
         assert_edge_rejected("crowbar-fs", "crowbaros-calc", DepKind::Normal);
+        assert_edge_rejected("crowbar-fs", "crowbar-ipc", DepKind::Normal);
+        assert_edge_rejected("crowbar-protocol", "crowbar-fs", DepKind::Normal);
         assert_edge_rejected("crowbar-helpers", "crowbar-ui", DepKind::Normal);
         assert_edge_rejected("crowbar-helpers", "crowbar-actions", DepKind::Normal);
         assert_edge_rejected("crowbar-helpers", "crowbar-theme", DepKind::Normal);
@@ -803,6 +819,9 @@ mod tests {
         assert_edge_rejected("crowbar-person", "serde", DepKind::Normal);
         assert_edge_rejected("crowbar-ipc", "crowbar-fs", DepKind::Normal);
         assert_edge_rejected("crowbar-ipc", "rustix", DepKind::Normal);
+        assert_edge_rejected("crowbar-helpers", "crowbar-protocol", DepKind::Normal);
+        assert_edge_rejected("crowbar-person", "crowbar-protocol", DepKind::Normal);
+        assert_edge_rejected("crowbar-ipc", "crowbar-protocol", DepKind::Normal);
 
         let mut graph = valid_baseline_graph();
         graph.crates.get_mut("crowbar-helpers").unwrap().deps.push(DepEdge {

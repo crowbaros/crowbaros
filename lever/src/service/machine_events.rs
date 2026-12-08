@@ -32,7 +32,7 @@ use std::time::{Duration, Instant};
 /// notifications', and each thread's files'.
 pub(crate) const MAX_MACHINE_EVENTS: usize = 64;
 /// The longest app name a notification event carries.
-pub(crate) const MAX_APP_NAME: usize = crowbar_ipc::notifications::MAX_APP_NAME;
+pub(crate) const MAX_APP_NAME: usize = crowbar_protocol::notifications::MAX_APP_NAME;
 /// How often Lever tries again to watch Base's service report when it could not.
 const REPORT_RETRY: Duration = Duration::from_secs(5);
 /// A report older than this is not being written: Monitor refuses one too.
@@ -373,7 +373,7 @@ impl Service {
         let Some(raw) = value.get("app").and_then(Value::as_str) else {
             return error_outcome("invalid-request", "Expected a string app field.");
         };
-        let app = crowbar_ipc::notifications::clean_text(raw, MAX_APP_NAME, false);
+        let app = crowbar_protocol::notifications::clean_text(raw, MAX_APP_NAME, false);
         let app = app.trim().to_string();
         if app.is_empty() {
             return error_outcome("invalid-request", "Expected the name of the app that sent it.");

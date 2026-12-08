@@ -38,7 +38,7 @@ use super::wire::{Broadcast, RequestOutcome, error_outcome, store_failed, unix_n
 use crate::log::Log;
 use crate::store::WaitRecord;
 use crate::sys::{self, PidFd, ProcessExitStatus};
-use crowbar_ipc::protocol::WaitWire;
+use crowbar_protocol::lever::WaitWire;
 use serde_json::{Value, json};
 use std::collections::{HashMap, HashSet};
 use std::time::{Duration, Instant};

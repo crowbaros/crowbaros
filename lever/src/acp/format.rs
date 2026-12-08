@@ -437,7 +437,7 @@ fn raw_output_to_detail(val: &Value) -> Option<String> {
     let is_snapshot_obj = parsed
         .as_object()
         .is_some_and(|obj| obj.contains_key("workspace") && obj.contains_key("windows"));
-    if is_snapshot_obj && serde_json::from_value::<crowbar_ipc::protocol::DesktopContext>(parsed).is_ok() {
+    if is_snapshot_obj && serde_json::from_value::<crowbar_protocol::lever::DesktopContext>(parsed).is_ok() {
         return Some(candidate);
     }
     None

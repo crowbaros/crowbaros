@@ -9,7 +9,7 @@ use crate::view::widgets::{
     settings_group, settings_row,
 };
 use crate::view::{Dropdown, LeverSettingsView};
-use crowbar_ipc::protocol::{HarnessKind, InstanceState};
+use crowbar_protocol::lever::{HarnessKind, InstanceState};
 use crowbar_ui::{TEXT_SECTION, TEXT_SUPPORTING, UiPalette};
 use gpui::{Context, FontWeight, IntoElement, Window, div, prelude::*, px, rgb};
 

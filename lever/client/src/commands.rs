@@ -5,7 +5,7 @@
 use crate::connection::{Connection, plain};
 use crate::render::{mode_name, refused};
 use crate::talk::Ended;
-use crowbar_ipc::protocol::{
+use crowbar_protocol::lever::{
     ClientRequest, HarnessInstanceConfig, HarnessInstanceStatus, HarnessKind, InstanceModelsConfig, InstanceState,
     InstancesSnapshot, NewThreadStart, Reply,
 };

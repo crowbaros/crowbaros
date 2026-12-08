@@ -2,10 +2,10 @@
 //! and process launching in a new session.
 
 use crate::sys::{self, Account};
-use crowbar_ipc::launcher::{LAUNCH_TIMEOUT, MAX_LAUNCH_ARG_BYTES, MAX_LAUNCH_ARGS};
 #[cfg(test)]
 pub(super) use crowbar_person::app_environment::app_environment;
 pub(super) use crowbar_person::app_environment::{LOCALE, app_command, app_path, system_locale};
+use crowbar_protocol::launcher::{LAUNCH_TIMEOUT, MAX_LAUNCH_ARG_BYTES, MAX_LAUNCH_ARGS};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::time::{Duration, Instant};

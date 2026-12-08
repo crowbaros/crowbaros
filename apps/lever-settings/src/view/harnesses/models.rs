@@ -2,7 +2,7 @@
 use crate::state::LeverSettingsState;
 use crate::view::LeverSettingsView;
 use crate::view::widgets::{WidgetCtx, attach_activation, ghost_action, ghost_icon_action, subtle_button, switch};
-use crowbar_ipc::protocol::HarnessInstanceStatus;
+use crowbar_protocol::lever::HarnessInstanceStatus;
 use crowbar_ui::{FONT_MONO, TEXT_BODY, TEXT_SECTION, TEXT_SUPPORTING, TEXT_TECHNICAL, UiPalette};
 use gpui::{Context, Div, FontWeight, Role, Window, div, prelude::*, px, rgb};
 
@@ -70,7 +70,9 @@ pub(super) fn render_models_section(
                         refresh_id,
                         "Refresh",
                         false,
-                        connected && inst.config.enabled && inst.state != crowbar_ipc::protocol::InstanceState::Locked,
+                        connected
+                            && inst.config.enabled
+                            && inst.state != crowbar_protocol::lever::InstanceState::Locked,
                         WidgetCtx::new(&refresh_focus, refresh_focused, palette),
                         view.action_cb(cx, move |this, _, cx| {
                             this.spawn_refresh_models(id_refresh.clone(), true, cx);

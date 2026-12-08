@@ -1723,10 +1723,10 @@ fn claude_regenerate_title_is_answered_at_once_and_holds_nothing_the_peer_sends_
 
 #[test]
 fn claude_signed_in_by_a_token_in_the_keyring_is_reported_signed_in() {
-    use crowbar_ipc::protocol::{HarnessInstanceConfig, InstanceState};
     use crowbar_lever::keyring::{Keyring, MemoryKeyring};
     use crowbar_lever::probe::{InstanceProber, SystemInstanceProber};
     use crowbar_lever::settings::builtin_claude_code;
+    use crowbar_protocol::lever::{HarnessInstanceConfig, InstanceState};
     use std::sync::Arc;
 
     let dir = TempDir::new();

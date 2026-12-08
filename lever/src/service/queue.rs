@@ -9,7 +9,7 @@ use super::wire::{
 };
 use crate::log::{Event, Log};
 use crate::store::{QueuedRecord, ThreadMeta};
-use crowbar_ipc::protocol::SendShare;
+use crowbar_protocol::lever::SendShare;
 use serde_json::{Value, json};
 
 pub(super) struct PendingTurnInput<'a> {

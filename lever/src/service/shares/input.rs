@@ -10,7 +10,7 @@ use crate::mcp;
 use crate::store::{ActPatch, SubagentActPatch};
 use crate::sys;
 use crate::wayland::UnchangedCapture;
-use crowbar_ipc::protocol::{McpImageBlock, Reply as WireReply, ShareAudit, ShareRequestWire};
+use crowbar_protocol::lever::{McpImageBlock, Reply as WireReply, ShareAudit, ShareRequestWire};
 use serde_json::Value;
 use std::time::{Duration, Instant};
 

@@ -15,7 +15,7 @@ use crate::harness::PromptImage;
 use crate::log::Log;
 use crate::sys;
 use crate::wayland::{CaptureOutcome, CaptureTarget};
-use crowbar_ipc::protocol::{ShareAudit, ShareRequestWire};
+use crowbar_protocol::lever::{ShareAudit, ShareRequestWire};
 use serde_json::{Value, json};
 use std::time::Instant;
 

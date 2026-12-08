@@ -12,7 +12,7 @@
 
 use crate::events::{Event, Sender};
 use crowbar_ipc::frames::{FrameError, VERSION_1, read_frame, read_frame_bytes, states_version, write_frame};
-use crowbar_ipc::notifications::{CloseReason, MAX_FRAME, ToService, ToShell};
+use crowbar_protocol::notifications::{CloseReason, MAX_FRAME, ToService, ToShell};
 use serde_json::json;
 use std::fs;
 use std::os::unix::fs::PermissionsExt;
@@ -296,7 +296,7 @@ mod tests {
     use super::*;
     use crate::events;
     use crowbar_ipc::frames::FramedStream;
-    use crowbar_ipc::notifications::Urgency;
+    use crowbar_protocol::notifications::Urgency;
     use std::time::Instant;
 
     fn temp_sock(label: &str) -> PathBuf {

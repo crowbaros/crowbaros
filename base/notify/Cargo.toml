@@ -12,6 +12,7 @@ path = "src/main.rs"
 
 [dependencies]
 crowbar-ipc = { path = "../../libs/crowbar-ipc" }
+crowbar-protocol = { path = "../../libs/crowbar-protocol" }
 env_logger = "0.11"
 log = "0.4"
 # async-io runs the bus thread while the service uses the blocking API.

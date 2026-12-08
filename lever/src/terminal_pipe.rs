@@ -8,7 +8,7 @@
 use crate::fulcrum::CLIPBOARD_TEXT_CAP;
 use crate::version::PROTOCOL_VERSION;
 use crowbar_ipc::frames::{self, DEFAULT_MAX_FRAME};
-use crowbar_ipc::protocol::default_person_socket_path;
+use crowbar_protocol::lever::default_person_socket_path;
 use serde_json::{Value, json};
 use std::io::{self, Read};
 use std::os::unix::net::UnixStream;

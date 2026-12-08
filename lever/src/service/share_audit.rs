@@ -1,7 +1,7 @@
 //! In-memory Share audit attribution, turn-wide payload fingerprinting, and FIPS 180-4 SHA-256.
 
 use super::turns::TurnTracker;
-use crowbar_ipc::protocol::ShareAudit;
+use crowbar_protocol::lever::ShareAudit;
 use serde_json::Value;
 use std::collections::VecDeque;
 

@@ -3,13 +3,16 @@
 The programs at the desktop's security boundaries, in one Rust
 binary, `crowbar-helpers`. Base installs it in `/usr/local/bin` with a link
 for each helper, and the binary takes the helper from the name it runs by.
-It depends on [`crowbar-ipc`](../../libs/crowbar-ipc/README.md), on
+It depends on [`crowbar-ipc`](../../libs/crowbar-ipc/README.md), which holds
+the transport and the root helper's own wire contract, on
 [`crowbar-person`](../person/README.md), which holds the person's account
 and the environment their programs start with, and on no other crate of
 ours, which `xtask` checks ([the layers](../../docs/architecture.md)), so
-the root helper links none of what the launcher needs to start apps and draw
-their icons. The launcher service, `crowbar-launcher`, is a program of its
-own, in [`../launcher/`](../launcher/README.md).
+the root helper links none of the desktop's other wire contracts
+([`crowbar-protocol`](../../libs/crowbar-protocol/README.md)) and none of
+what the launcher needs to start apps and draw their icons. The launcher
+service, `crowbar-launcher`, is a program of its own, in
+[`../launcher/`](../launcher/README.md).
 
 | Command | Runs as | What it does |
 | --- | --- | --- |

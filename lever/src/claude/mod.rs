@@ -17,7 +17,7 @@ use crate::harness::{
 };
 use crate::mcp::{self, McpServerSpec};
 use crate::sys::normalize_lexical;
-use crowbar_ipc::protocol::RequestQuestion;
+use crowbar_protocol::lever::RequestQuestion;
 use format::{
     crowbar_mcp_tool_name, format_exit_plan_mode, format_permission_request, format_tool_call,
     format_tool_result_detail, from_claude_mode, parse_account_auth, parse_ask_user_question, parse_initialize_catalog,

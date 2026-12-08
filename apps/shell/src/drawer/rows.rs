@@ -5,7 +5,7 @@
 //! reader are told what the row shows.
 
 use crate::agent::types::ThreadSummary;
-use crowbar_ipc::protocol::{HarnessInstanceStatus, HarnessKind, InstanceState};
+use crowbar_protocol::lever::{HarnessInstanceStatus, HarnessKind, InstanceState};
 
 /// What the right of a row's first line says.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -400,7 +400,7 @@ pub(crate) fn copy_menu(thread: &ThreadSummary, connected: bool) -> Vec<MenuEntr
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crowbar_ipc::protocol::HarnessInstanceConfig;
+    use crowbar_protocol::lever::HarnessInstanceConfig;
 
     const NOW: i64 = 1_800_000_000;
 

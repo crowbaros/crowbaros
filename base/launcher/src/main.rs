@@ -31,11 +31,11 @@ mod session_bus;
 #[expect(unsafe_code, reason = "POSIX credential, session, and parent-death syscalls")]
 mod sys;
 
-use crowbar_ipc::launcher::{
-    MAX_PERSON_REQUEST_BYTES, MAX_SHELL_REQUEST_BYTES, PersonRequest, PowerAction, Request, SHELL_SOCKET, person_socket,
-};
 use crowbar_ipc::request;
 use crowbar_person::account::PERSON_UID;
+use crowbar_protocol::launcher::{
+    MAX_PERSON_REQUEST_BYTES, MAX_SHELL_REQUEST_BYTES, PersonRequest, PowerAction, Request, SHELL_SOCKET, person_socket,
+};
 use serde_json::{Value, json};
 use std::io::{self, Read, Write};
 use std::os::unix::fs::{DirBuilderExt, PermissionsExt};
@@ -633,7 +633,7 @@ mod tests {
         assert_eq!(reply["ok"], true, "{reply}");
         assert_eq!(reply["entries"][0]["id"], "mine.desktop");
         assert_eq!(reply["entries"][0]["path"], entry.to_str().unwrap());
-        assert!(reply.to_string().len() < crowbar_ipc::launcher::MAX_ENTRIES_REPLY_BYTES);
+        assert!(reply.to_string().len() < crowbar_protocol::launcher::MAX_ENTRIES_REPLY_BYTES);
         assert!(ran.is_empty());
         for (line, peer) in [
             (json!({"op": "launcher_entries"}), SHELL_UID + 1),
@@ -860,7 +860,7 @@ mod tests {
         let (read, _) = ask(b"{\"op\":\"dock_pins\"}\n", SHELL_UID, &person);
         assert_eq!(read["pins"], json!({"pins": []}));
 
-        let too_many: Vec<String> = (0..=crowbar_ipc::launcher::MAX_DOCK_PINS)
+        let too_many: Vec<String> = (0..=crowbar_protocol::launcher::MAX_DOCK_PINS)
             .map(|n| format!("a{n}.desktop"))
             .collect();
         for (peer, request) in [
@@ -1470,10 +1470,10 @@ mod tests {
             assert_eq!(runner.launched.len(), launches, "{arg}");
         }
 
-        let too_many: Vec<String> = (0..=crowbar_ipc::launcher::MAX_LAUNCH_ARGS)
+        let too_many: Vec<String> = (0..=crowbar_protocol::launcher::MAX_LAUNCH_ARGS)
             .map(|i| format!("/tmp/f{i}"))
             .collect();
-        let oversized = "a".repeat(crowbar_ipc::launcher::MAX_LAUNCH_ARG_BYTES + 1);
+        let oversized = "a".repeat(crowbar_protocol::launcher::MAX_LAUNCH_ARG_BYTES + 1);
         for bad_args in [json!([""]), json!(["bad\0arg"]), json!(too_many), json!([oversized])] {
             let mut runner = FakeRunner::new();
             let req = format!("{}\n", json!({"op": "launch", "desktop": entry, "args": bad_args}));

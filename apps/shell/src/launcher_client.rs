@@ -1,14 +1,14 @@
 // SPDX-License-Identifier: MIT
 //! Typed client for Base's launcher service (`CROWBAR_LAUNCH_SOCKET`), which
 //! runs as the person's account and takes requests from the shell's UID alone
-//! (ADR 0032, ADR 0038). It writes the requests `crowbar_ipc::launcher`
+//! (ADR 0032, ADR 0038). It writes the requests `crowbar_protocol::launcher`
 //! defines, which the launcher service reads.
 
 use anyhow::{Context, Result, bail};
-use crowbar_ipc::launcher::{
+use crowbar_ipc::line::{LineError, line_exchange_with_timeouts};
+use crowbar_protocol::launcher::{
     MAX_ENTRIES_REPLY_BYTES, MAX_REPLY_BYTES, MAX_THEMES_REPLY_BYTES, PowerAction, Request, SOCKET_ENV,
 };
-use crowbar_ipc::line::{LineError, line_exchange_with_timeouts};
 use serde_json::Value;
 use std::{
     collections::HashMap,
@@ -34,7 +34,7 @@ pub(crate) const THEME_STUDIO_DESKTOP: &str = "/usr/share/applications/com.crowb
 
 /// Each icon the launcher service draws is a square this many pixels on a
 /// side.
-pub(crate) const ICON_EDGE: usize = crowbar_ipc::launcher::ICON_EDGE as usize;
+pub(crate) const ICON_EDGE: usize = crowbar_protocol::launcher::ICON_EDGE as usize;
 
 /// One of the person's launcher entries, as the launcher service read it.
 #[derive(Clone, Debug, Default, PartialEq, serde::Deserialize)]

@@ -9,7 +9,7 @@ use gpui::{layer_shell::Anchor, layer_shell::*, prelude::*, *};
 
 use super::{Card, Hide};
 use crate::ui::{BAR_HEIGHT, Model, layer, with_margin};
-use crowbar_ipc::notifications::{CloseReason, MAX_APP_NAME, ToShell, clean_text};
+use crowbar_protocol::notifications::{CloseReason, MAX_APP_NAME, ToShell, clean_text};
 
 /// The cards' width, and the gaps around and between them.
 pub(crate) const WIDTH: f32 = 320.;
@@ -376,7 +376,7 @@ mod tests {
     // Not `super::*`: GPUI's prelude brings its own `test` attribute.
     use super::{Beside, Card, EDGE, GAP, WIDTH, card_height, lines, place, word_for_lever};
     use crate::agent::types::AgentCommand;
-    use crowbar_ipc::notifications::Urgency;
+    use crowbar_protocol::notifications::Urgency;
 
     fn card(summary: &str, body: &str) -> Card {
         Card {

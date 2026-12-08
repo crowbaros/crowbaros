@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: MIT
 //! Core Agent state machine updated by Lever surface events.
 
-use crowbar_ipc::protocol::{HarnessInstanceStatus, HarnessKind};
+use crowbar_protocol::lever::{HarnessInstanceStatus, HarnessKind};
 use serde::Serialize;
 mod events;
 mod models;

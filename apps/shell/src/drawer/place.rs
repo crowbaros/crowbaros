@@ -5,7 +5,7 @@
 //! of the machine. With no launcher service, as in a same-user session, the
 //! shell keeps them beside the active thread in its runtime directory.
 
-pub(crate) use crowbar_ipc::protocol::DrawerPlace;
+pub(crate) use crowbar_protocol::lever::DrawerPlace;
 
 use std::path::{Path, PathBuf};
 

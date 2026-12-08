@@ -11,7 +11,7 @@
 
 use crate::version::{LEVER_VERSION, PROTOCOL_VERSION};
 use crowbar_ipc::frames::{self, DEFAULT_MAX_FRAME, LARGE_MAX_FRAME};
-use crowbar_ipc::protocol::{ClientRequest, McpImageBlock, Reply};
+use crowbar_protocol::lever::{ClientRequest, McpImageBlock, Reply};
 use serde_json::{Value, json};
 use std::io::{self, BufRead, Write};
 use std::os::unix::net::UnixStream;

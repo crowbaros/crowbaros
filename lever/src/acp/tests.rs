@@ -79,7 +79,7 @@ fn desktop_context_mcp_tool_output_extracts_from_content_and_raw_output() {
         "metadata": { "sessionID": "ses_1", "truncated": false }
     });
     let from_opencode = tool_detail(&[], Some(&opencode_raw), Some(&json!({}))).expect("opencode rawOutput detail");
-    let parsed: crowbar_ipc::protocol::DesktopContext = serde_json::from_str(&from_opencode).unwrap();
+    let parsed: crowbar_protocol::lever::DesktopContext = serde_json::from_str(&from_opencode).unwrap();
     assert_eq!(parsed.workspace, 2);
     assert_eq!(parsed.pointer_display.as_deref(), Some("DP-1"));
     assert_eq!(parsed.displays.len(), 1);
@@ -88,7 +88,7 @@ fn desktop_context_mcp_tool_output_extracts_from_content_and_raw_output() {
         "content": [{ "type": "text", "text": snapshot_json }]
     });
     let from_mcp = tool_detail(&[], Some(&mcp_raw), None).expect("mcp rawOutput detail");
-    let parsed_mcp: crowbar_ipc::protocol::DesktopContext = serde_json::from_str(&from_mcp).unwrap();
+    let parsed_mcp: crowbar_protocol::lever::DesktopContext = serde_json::from_str(&from_mcp).unwrap();
     assert_eq!(parsed_mcp.windows[0].id, "0x2");
 
     let unrelated_out = json!({ "output": "total 42\ndrwxr-xr-x", "exit": 0 });
@@ -127,7 +127,7 @@ fn desktop_context_mcp_tool_output_extracts_from_content_and_raw_output() {
     assert_eq!(act.kind, "other");
     assert_eq!(act.title, "crowbar_desktop_context");
     assert_eq!(act.state, "done");
-    let act_ctx: crowbar_ipc::protocol::DesktopContext =
+    let act_ctx: crowbar_protocol::lever::DesktopContext =
         serde_json::from_str(act.detail.as_deref().expect("act detail")).unwrap();
     assert_eq!(act_ctx.workspace, 2);
     assert_eq!(act_ctx.windows[0].id, "0x2");

@@ -13,8 +13,8 @@
 //! the real Secret Service is exercised in Base's boot check inside the guest.
 
 use crate::sys::{WakePipe, WakeSender};
-use crowbar_ipc::protocol::SecretValue;
 use crowbar_ipc::secret::wipe;
+use crowbar_protocol::lever::SecretValue;
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, HashMap};
 use std::io;

@@ -614,7 +614,7 @@ historical behavior evidence, not a current Fedora workflow.
   shell's (`CROWBAR_NOTIFY_SOCKET`) that takes only the person's user ID
   (`CROWBAR_NOTIFY_UID`) and the shell's own, states version 1, and sends each
   notification as a frame of JSON
-  ([`crowbar-ipc`](../../libs/crowbar-ipc/src/notifications.rs)). One service
+  ([`crowbar-protocol`](../../libs/crowbar-protocol/src/notifications.rs)). One service
   is connected at a time, and a new one takes the last one's place and its
   cards down. A peer has 2 s to state its version, and at most four may be
   stating theirs at once. The shell answers when a card goes, so the app hears why.

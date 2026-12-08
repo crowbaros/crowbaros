@@ -19,7 +19,7 @@ use crate::{
     },
     wayland::TreeBridgeEvent,
 };
-use crowbar_ipc::protocol::ShareAudit;
+use crowbar_protocol::lever::ShareAudit;
 
 /// How long the tree tool waits for a tree: longer than Fulcrum waits for
 /// the bridge to give one.

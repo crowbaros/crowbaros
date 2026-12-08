@@ -8,7 +8,7 @@ use super::wire::{
 };
 use crate::log::Log;
 use crate::store::{ActPatch, NewRequest, SubagentActPatch};
-use crowbar_ipc::protocol::RequestQuestion;
+use crowbar_protocol::lever::RequestQuestion;
 use serde_json::{Value, json};
 use std::collections::BTreeMap;
 
@@ -440,7 +440,7 @@ fn summarize_question_responses(questions: &[RequestQuestion], map: &BTreeMap<St
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crowbar_ipc::protocol::RequestQuestionOption;
+    use crowbar_protocol::lever::RequestQuestionOption;
 
     #[test]
     fn summarize_question_responses_resolves_option_ids_and_avoids_raw_question_ids() {

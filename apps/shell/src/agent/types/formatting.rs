@@ -166,7 +166,7 @@ pub(crate) fn fullscreen_mark_overlay_output(
         .map(|c| c.output.clone())
 }
 
-fn format_window_summary(win: &crowbar_ipc::protocol::DesktopWindow) -> String {
+fn format_window_summary(win: &crowbar_protocol::lever::DesktopWindow) -> String {
     let base = if win.title.trim().is_empty() {
         format!("(untitled) ({})", win.app_id)
     } else {

@@ -9,7 +9,7 @@ use crate::keyring::{KEYRING_LOCKED_DETAIL, Keyring, KeyringStatus, LockedKeyrin
 use crate::opencode;
 use crate::settings;
 use crate::sys::WakePipe;
-use crowbar_ipc::protocol::{HarnessInstanceConfig, HarnessKind, InstanceState};
+use crowbar_protocol::lever::{HarnessInstanceConfig, HarnessKind, InstanceState};
 use rusqlite::{Connection, OpenFlags};
 use std::collections::HashMap;
 use std::io::{self, Read};

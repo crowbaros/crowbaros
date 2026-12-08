@@ -4,7 +4,7 @@ use super::super::waits::EventMatcher;
 use super::super::wire::Broadcast;
 use crate::store::WaitRecord;
 use crate::sys::{self, PidFd};
-use crowbar_ipc::protocol::WaitWire;
+use crowbar_protocol::lever::WaitWire;
 use serde_json::{Value, json};
 use std::collections::{HashMap, HashSet};
 use std::os::fd::RawFd;

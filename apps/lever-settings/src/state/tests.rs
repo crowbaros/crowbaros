@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: MIT
 use super::*;
-use crowbar_ipc::protocol::ModelInfo;
+use crowbar_protocol::lever::ModelInfo;
 use std::sync::Mutex;
 
 struct FakeBackend {

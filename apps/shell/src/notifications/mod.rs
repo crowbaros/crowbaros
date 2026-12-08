@@ -4,7 +4,7 @@
 //! The person's notification service (`base/notify`) owns the notification
 //! name on their session bus and connects to a socket here that only the
 //! person's account, and the shell's own, may reach. It sends each
-//! notification as a frame ([`crowbar_ipc::notifications`]); the shell draws
+//! notification as a frame ([`crowbar_protocol::notifications`]); the shell draws
 //! it as a plain-text card at the top right, under the bar, and answers when
 //! the card goes away.
 //!
@@ -19,7 +19,7 @@ mod view;
 pub(crate) use link::{Link, start_from_env};
 pub(crate) use view::{CardsView, Place, close_all, connection_ended, dismiss, follow_agent, receive};
 
-use crowbar_ipc::notifications::{
+use crowbar_protocol::notifications::{
     CloseReason, MAX_APP_NAME, MAX_BODY, MAX_SUMMARY, Urgency, clamp_timeout, clean_text,
 };
 use std::time::Duration;

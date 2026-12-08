@@ -1,7 +1,7 @@
 //! Fulcrum desktop context formatting, deltas, and Share payload types for
 //! Lever (delivered over Fulcrum's Wayland protocol `crowbar_agent_v1`).
 
-pub(crate) use crowbar_ipc::protocol::{
+pub(crate) use crowbar_protocol::lever::{
     DesktopContext, DesktopContextDelta, DesktopDisplay, DesktopWindow, MovedWindow, RetitledWindow, WindowRect,
 };
 use serde_json::json;
@@ -80,7 +80,7 @@ fn format_window_for(window: &DesktopWindow, thread: Option<&str>) -> String {
 /// Where a window is, as the Agent reads it: one of the person's workspaces,
 /// or a thread's Agent's workspace.
 fn workspace_label(workspace: i32, owner: Option<&str>, thread: Option<&str>) -> String {
-    if workspace != crowbar_ipc::protocol::AGENT_WORKSPACE {
+    if workspace != crowbar_protocol::lever::AGENT_WORKSPACE {
         return format!("Workspace {workspace}");
     }
     match owner {
@@ -209,9 +209,9 @@ pub(crate) fn format_desktop_context(ctx: &DesktopContext, thread: Option<&str>)
         for (key, group) in by_ws {
             let label = match &key {
                 GroupKey::Person(ws) => workspace_label(*ws, None, thread),
-                GroupKey::OwnAgent => workspace_label(crowbar_ipc::protocol::AGENT_WORKSPACE, thread, thread),
+                GroupKey::OwnAgent => workspace_label(crowbar_protocol::lever::AGENT_WORKSPACE, thread, thread),
                 GroupKey::OtherAgent(owner) => workspace_label(
-                    crowbar_ipc::protocol::AGENT_WORKSPACE,
+                    crowbar_protocol::lever::AGENT_WORKSPACE,
                     Some(owner.as_str()).filter(|o| !o.is_empty()),
                     thread,
                 ),
@@ -269,7 +269,7 @@ pub(crate) fn format_desktop_context_delta(
     if !delta.moved.is_empty() {
         lines.push("Moved:".to_string());
         for moved in &delta.moved {
-            let agent = crowbar_ipc::protocol::AGENT_WORKSPACE;
+            let agent = crowbar_protocol::lever::AGENT_WORKSPACE;
             let route = if moved.from_workspace != agent && moved.window.workspace != agent {
                 format!("Workspace {} -> {}", moved.from_workspace, moved.window.workspace)
             } else {

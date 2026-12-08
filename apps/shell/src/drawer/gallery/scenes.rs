@@ -502,7 +502,7 @@ pub(super) fn scene(name: &str) -> Scene {
         },
         "picker" => Scene {
             events: {
-                use crowbar_ipc::protocol::{
+                use crowbar_protocol::lever::{
                     HarnessInstanceConfig, HarnessInstanceStatus, HarnessKind, InstanceModelsConfig, InstanceState,
                     InstancesSnapshot,
                 };
@@ -612,7 +612,7 @@ pub(super) fn scene(name: &str) -> Scene {
         },
         "picker-instances" => Scene {
             events: {
-                use crowbar_ipc::protocol::{
+                use crowbar_protocol::lever::{
                     HarnessInstanceConfig, HarnessInstanceStatus, HarnessKind, InstanceModelsConfig, InstanceState,
                     InstancesSnapshot,
                 };
@@ -723,7 +723,7 @@ pub(super) fn scene(name: &str) -> Scene {
         },
         "picker-claude" => Scene {
             events: {
-                use crowbar_ipc::protocol::{
+                use crowbar_protocol::lever::{
                     HarnessInstanceConfig, HarnessInstanceStatus, HarnessKind, InstanceModelsConfig, InstanceState,
                     InstancesSnapshot,
                 };
@@ -784,7 +784,7 @@ pub(super) fn scene(name: &str) -> Scene {
                                 keyring_locked: false,
                             },
                         ],
-                        new_thread: crowbar_ipc::protocol::NewThreadStart {
+                        new_thread: crowbar_protocol::lever::NewThreadStart {
                             instance: Some("claude-code".into()),
                             model: Some("claude-sonnet-4-6".into()),
                             effort: None,

@@ -111,7 +111,7 @@ pub(crate) fn turn_context_label(contexts: &[(Option<usize>, &agent::types::Desk
                 let total: usize = many
                     .iter()
                     .filter_map(|(_, ctx)| ctx.delta.as_deref())
-                    .map(crowbar_ipc::protocol::DesktopContextDelta::change_count)
+                    .map(crowbar_protocol::lever::DesktopContextDelta::change_count)
                     .sum();
                 Some(match total {
                     0 => "Desktop updated".to_string(),

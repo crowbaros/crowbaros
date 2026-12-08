@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT
-use crowbar_ipc::protocol::{HarnessInstanceStatus, HarnessKind, InstanceState};
+use crowbar_protocol::lever::{HarnessInstanceStatus, HarnessKind, InstanceState};
 
 use super::super::types::{CommandInfo, LastPick, Mark, ModelInfo, NewThreadStart, Offer, TurnState};
 use super::{AgentState, ModePick, SettingPick};

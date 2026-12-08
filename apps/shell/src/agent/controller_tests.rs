@@ -3743,7 +3743,7 @@ fn first_run_card_shows_when_unready_or_no_harness_is_on() {
 
 #[test]
 fn multi_instance_picker_fetches_each_enabled_instance_and_sends_chosen_instance() {
-    use crowbar_ipc::protocol::{
+    use crowbar_protocol::lever::{
         HarnessInstanceConfig, HarnessInstanceStatus, HarnessKind, InstanceModelsConfig, InstanceState,
         InstancesSnapshot,
     };
@@ -3891,7 +3891,7 @@ fn multi_instance_picker_fetches_each_enabled_instance_and_sends_chosen_instance
 
 #[test]
 fn pending_instance_does_not_leak_to_later_threads_after_send_or_new_thread() {
-    use crowbar_ipc::protocol::{
+    use crowbar_protocol::lever::{
         HarnessInstanceConfig, HarnessInstanceStatus, HarnessKind, InstanceModelsConfig, InstanceState,
         InstancesSnapshot, NewThreadStart,
     };
@@ -3962,7 +3962,7 @@ fn pending_instance_does_not_leak_to_later_threads_after_send_or_new_thread() {
 
 #[test]
 fn instances_update_invalidates_cached_offers_when_models_config_changes() {
-    use crowbar_ipc::protocol::{
+    use crowbar_protocol::lever::{
         HarnessInstanceConfig, HarnessInstanceStatus, HarnessKind, InstanceModelsConfig, InstanceState,
         InstancesSnapshot,
     };
@@ -4106,7 +4106,7 @@ fn picking_settings_from_slash_menu_clears_slash_draft() {
 
 #[test]
 fn two_opencode_instances_keep_free_models_switch_display_and_target_aligned() {
-    use crowbar_ipc::protocol::{
+    use crowbar_protocol::lever::{
         HarnessInstanceConfig, HarnessInstanceStatus, HarnessKind, InstanceModelsConfig, InstanceState,
         InstancesSnapshot, NewThreadStart,
     };
@@ -4166,7 +4166,7 @@ fn two_opencode_instances_keep_free_models_switch_display_and_target_aligned() {
 
 #[test]
 fn empty_offer_on_unready_instance_does_not_block_when_another_instance_is_ready() {
-    use crowbar_ipc::protocol::{
+    use crowbar_protocol::lever::{
         HarnessInstanceConfig, HarnessInstanceStatus, HarnessKind, InstanceModelsConfig, InstanceState,
         InstancesSnapshot, NewThreadStart,
     };
@@ -4270,7 +4270,7 @@ fn empty_offer_on_unready_instance_does_not_block_when_another_instance_is_ready
 
 #[test]
 fn live_instances_broadcast_dismisses_first_run_card_and_focuses_composer() {
-    use crowbar_ipc::protocol::{
+    use crowbar_protocol::lever::{
         HarnessInstanceConfig, HarnessInstanceStatus, HarnessKind, InstanceModelsConfig, InstanceState,
         InstancesSnapshot,
     };
@@ -4375,7 +4375,7 @@ fn live_instances_broadcast_dismisses_first_run_card_and_focuses_composer() {
 
 #[test]
 fn disabling_pending_instance_and_pinning_another_harness_do_not_leak_model_or_effort() {
-    use crowbar_ipc::protocol::{
+    use crowbar_protocol::lever::{
         HarnessInstanceConfig, HarnessInstanceStatus, HarnessKind, InstanceModelsConfig, InstanceState,
         InstancesSnapshot, LastPick, NewThreadStart,
     };
@@ -4457,7 +4457,7 @@ fn disabling_pending_instance_and_pinning_another_harness_do_not_leak_model_or_e
 
 #[test]
 fn switching_instances_with_same_model_id_refetches_efforts() {
-    use crowbar_ipc::protocol::{
+    use crowbar_protocol::lever::{
         HarnessInstanceConfig, HarnessInstanceStatus, HarnessKind, InstanceModelsConfig, InstanceState,
         InstancesSnapshot,
     };
@@ -4530,7 +4530,7 @@ fn switching_instances_with_same_model_id_refetches_efforts() {
 
 #[test]
 fn disabling_pinned_harness_clears_its_pinned_model_and_launch_edits_evict_offers() {
-    use crowbar_ipc::protocol::{
+    use crowbar_protocol::lever::{
         HarnessInstanceConfig, HarnessInstanceStatus, HarnessKind, InstanceModelsConfig, InstanceState,
         InstancesSnapshot, NewThreadStart,
     };

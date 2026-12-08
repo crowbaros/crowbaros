@@ -7,7 +7,7 @@ use crate::keyring::{KeyringError, KeyringStatus};
 use crate::log::{Event, Log};
 use crate::probe::ProbeRunner;
 use crate::settings;
-use crowbar_ipc::protocol::{
+use crowbar_protocol::lever::{
     HarnessInstanceConfig, HarnessKind, InstanceState, LastPick, NewThreadStart, Reply as WireReply, SecretValue,
 };
 use serde_json::{Value, json};

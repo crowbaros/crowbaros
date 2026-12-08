@@ -22,6 +22,7 @@ members = [
     "libs/crowbar-calc",
     "libs/crowbar-fs",
     "libs/crowbar-ipc",
+    "libs/crowbar-protocol",
     "libs/crowbar-theme",
     "libs/crowbar-ui",
     "xtask",

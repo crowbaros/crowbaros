@@ -8,7 +8,7 @@ use crate::log::Log;
 use crate::probe::ProbeResult;
 use crate::settings;
 use crate::store::ThreadMeta;
-use crowbar_ipc::protocol::{
+use crowbar_protocol::lever::{
     HarnessInfo, HarnessInstanceConfig, HarnessInstanceStatus, HarnessKind, InstanceState, InstancesSnapshot, LastPick,
     ModelInfo, NewThreadStart,
 };
@@ -26,7 +26,7 @@ impl Service {
     pub(in super::super) fn instances_broadcast(&self) -> Broadcast {
         Broadcast {
             thread_id: ACTIVITY.to_string(),
-            message: to_wire(&crowbar_ipc::protocol::Event::Instances(self.instances_snapshot())),
+            message: to_wire(&crowbar_protocol::lever::Event::Instances(self.instances_snapshot())),
         }
     }
 

@@ -487,7 +487,7 @@ impl Turn {
             };
         }
         let whole = self.answer.as_str();
-        let place = |from: usize, at: usize| crowbar_ipc::protocol::steer_offset(whole, from, at);
+        let place = |from: usize, at: usize| crowbar_protocol::lever::steer_offset(whole, from, at);
         let mut work = Vec::new();
         let mut steers = self.steered.iter().peekable();
         let mut from = 0;
@@ -529,7 +529,7 @@ impl Turn {
         let mut parts = Vec::new();
         let mut from = 0;
         for steer in &self.steered {
-            let at = crowbar_ipc::protocol::steer_offset(&self.answer, from, steer.at);
+            let at = crowbar_protocol::lever::steer_offset(&self.answer, from, steer.at);
             if at > from {
                 parts.push(AnswerPart::Text(&self.answer[from..at]));
             }

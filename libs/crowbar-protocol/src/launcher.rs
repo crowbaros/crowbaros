@@ -4,14 +4,14 @@
 //! hold to.
 //!
 //! A client writes one request as a line of JSON and reads one line back
-//! ([`crate::line`], [`crate::request`]). The shell's socket reads a
+//! ([`crowbar_ipc::line`], [`crowbar_ipc::request`]). The shell's socket reads a
 //! [`Request`] from the shell's user ID alone. The person's socket reads a
 //! [`PersonRequest`] from the person's user ID alone. The launcher service
 //! deserializes these types and its clients serialize them, so an op or a
 //! field has one definition.
 //!
 //! A reply is a JSON object with `"ok": true` and what the request asked
-//! for, or `"ok": false` and an `error` ([`crate::request::refusal`]).
+//! for, or `"ok": false` and an `error` ([`crowbar_ipc::request::refusal`]).
 
 use serde::{Deserialize, Serialize};
 use std::ffi::OsString;
@@ -51,10 +51,10 @@ pub fn socket_for_caller(explicit: Option<OsString>, runtime_dir: Option<OsStrin
 }
 
 /// The longest request line the shell's socket reads, newline included.
-pub const MAX_SHELL_REQUEST_BYTES: usize = crate::request::MAX_REQUEST;
+pub const MAX_SHELL_REQUEST_BYTES: usize = crowbar_ipc::request::MAX_REQUEST;
 
 /// The longest request line the person's socket reads, newline included.
-pub const MAX_PERSON_REQUEST_BYTES: usize = crate::line::MAX_LAUNCH_REQUEST_BYTES;
+pub const MAX_PERSON_REQUEST_BYTES: usize = crowbar_ipc::line::MAX_LAUNCH_REQUEST_BYTES;
 
 /// The longest reply a client reads, newline included, to a request whose
 /// reply has no bound of its own.

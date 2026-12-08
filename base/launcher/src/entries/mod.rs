@@ -18,7 +18,7 @@ use crate::sys::Account;
 use base64::Engine;
 use crowbar_actions::apps as actions_apps;
 use crowbar_fs::open_regular_nonblock;
-use crowbar_ipc::launcher::{ICON_EDGE, MAX_ENTRIES_REPLY_BYTES};
+use crowbar_protocol::launcher::{ICON_EDGE, MAX_ENTRIES_REPLY_BYTES};
 use icon_cache::{DRAW_BUDGET, LATE, Lookup};
 use icon_render::draw;
 use serde_json::{Value, json};

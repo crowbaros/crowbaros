@@ -81,7 +81,7 @@ pub(crate) enum Event {
     },
     /// A message from the person's notification service, and which
     /// connection of it sent it.
-    Notification(u64, crowbar_ipc::notifications::ToShell),
+    Notification(u64, crowbar_protocol::notifications::ToShell),
     /// The notification service went, or another took its place.
     NotificationsEnded,
 }

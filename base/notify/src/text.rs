@@ -2,9 +2,9 @@
 //! markup, and many send it anyway: every tag is removed, a link keeps its
 //! words and loses where it points, and the entities markup uses are read as
 //! the characters they stand for. Then the text is bounded and cleaned as the
-//! shell will check it again ([`crowbar_ipc::notifications::clean_text`]).
+//! shell will check it again ([`crowbar_protocol::notifications::clean_text`]).
 
-use crowbar_ipc::notifications::{MAX_APP_NAME, MAX_BODY, MAX_SUMMARY, clean_text};
+use crowbar_protocol::notifications::{MAX_APP_NAME, MAX_BODY, MAX_SUMMARY, clean_text};
 
 /// The longest entity read, `&#x10FFFF;` with room to spare.
 const MAX_ENTITY: usize = 12;

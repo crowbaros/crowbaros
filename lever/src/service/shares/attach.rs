@@ -5,7 +5,7 @@ use crate::harness::PromptImage;
 use crate::log::Log;
 use crate::runtime_dir;
 use crate::sys;
-use crowbar_ipc::protocol::{SendShare, ShareAudit};
+use crowbar_protocol::lever::{SendShare, ShareAudit};
 use serde_json::Value;
 use std::ffi::OsStr;
 use std::os::fd::AsFd;

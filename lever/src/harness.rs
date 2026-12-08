@@ -14,7 +14,7 @@ pub const STARTING_MODE: &str = "ask-first";
 
 /// The person's name for one of Lever's modes.
 pub fn mode_name(lever_id: &str) -> Option<&'static str> {
-    crowbar_ipc::protocol::canonical_mode_name(lever_id)
+    crowbar_protocol::lever::canonical_mode_name(lever_id)
 }
 
 /// Whether `id` is one of Lever's modes.
@@ -355,7 +355,7 @@ pub enum HarnessEvent {
         /// Lever's answers with the harness's names for them.
         answers: Vec<(String, String)>,
         /// Structured questions when `kind == Some("question")`.
-        questions: Vec<crowbar_ipc::protocol::RequestQuestion>,
+        questions: Vec<crowbar_protocol::lever::RequestQuestion>,
     },
     /// The harness withdrew a request it asked.
     PermissionWithdrawn {

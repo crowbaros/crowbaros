@@ -47,17 +47,17 @@ fn parse_args(raw: &str) -> Vec<String> {
 impl LeverSettingsView {
     pub(crate) fn clear_edit_secret_input(&mut self, cx: &mut Context<Self>) {
         self.edit_secret_input.update(cx, |i, cx| {
-            drop(crowbar_ipc::protocol::SecretValue::new(i.take_text(cx)));
+            drop(crowbar_protocol::lever::SecretValue::new(i.take_text(cx)));
         });
     }
 
     pub(crate) fn clear_secret_inputs(&mut self, cx: &mut Context<Self>) {
         self.new_env_secret_input.update(cx, |i, cx| {
-            drop(crowbar_ipc::protocol::SecretValue::new(i.take_text(cx)));
+            drop(crowbar_protocol::lever::SecretValue::new(i.take_text(cx)));
         });
         self.clear_edit_secret_input(cx);
         self.wiz_new_env_secret_input.update(cx, |i, cx| {
-            drop(crowbar_ipc::protocol::SecretValue::new(i.take_text(cx)));
+            drop(crowbar_protocol::lever::SecretValue::new(i.take_text(cx)));
         });
         self.editing_secret_var = None;
     }

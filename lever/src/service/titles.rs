@@ -11,7 +11,7 @@ use crate::harness::{Harness, HarnessConfig, HarnessEvent, HarnessLaunchOptions,
 use crate::log::{Event, Log};
 use crate::settings;
 use crate::store::{ThreadMeta, ThreadRecord, TitleBy};
-use crowbar_ipc::protocol::{HarnessKind, Reply as WireReply, TitleModel};
+use crowbar_protocol::lever::{HarnessKind, Reply as WireReply, TitleModel};
 use serde_json::{Value, json};
 use std::collections::{BTreeMap, VecDeque};
 use std::time::{Duration, Instant};

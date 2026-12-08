@@ -1,4 +1,4 @@
-//! Wire-protocol types, typed `crowbar-ipc` serializers, and shared message
+//! Wire-protocol types, typed `crowbar-protocol` serializers, and shared message
 //! constants for Lever's Unix socket API.
 
 use crate::harness::{self, EffortOption, HarnessCommand, ModelCatalog};
@@ -7,7 +7,7 @@ use crate::store::{
     ActRecord, NoteRecord, QueuedRecord, RequestRecord, SteerRecord, SubagentRecord, ThreadRecord, ThreadSummary,
     TurnRecord,
 };
-use crowbar_ipc::protocol::{
+use crowbar_protocol::lever::{
     self as wire, ActWire, CommandInfo, DesktopContext, EffortInfo, ModeInfo, ModelInfo, NoteWire, Offer, QueuedWire,
     RequestAnswer, RequestWire, ResumedWire, ShareAudit, ShareRequestWire, SteerWire, SubagentEventWire,
     SubagentMessage, SubagentWire, TurnWire,
@@ -87,7 +87,7 @@ pub struct RequestOutcome {
     pub broadcasts: Vec<Broadcast>,
 }
 
-/// Serializes any typed `crowbar-ipc` wire message to a JSON `Value`.
+/// Serializes any typed `crowbar-protocol` wire message to a JSON `Value`.
 #[expect(clippy::expect_used, reason = "wire protocol messages are always JSON-serializable")]
 pub(super) fn to_wire<T: Serialize>(msg: &T) -> Value {
     serde_json::to_value(msg).expect("wire protocol message always serializes to JSON")

@@ -11,7 +11,7 @@ use crate::log::{Event, Log};
 use crate::settings;
 use crate::sys;
 use crate::watcher::StoreWatcher;
-use crowbar_ipc::protocol::HarnessInstanceConfig;
+use crowbar_protocol::lever::HarnessInstanceConfig;
 use serde_json::{Value, json};
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::os::fd::RawFd;

@@ -6,7 +6,7 @@
 use crate::connection::{Connection, Happening, Typing};
 use crate::render::refused;
 use crate::talk::Ended;
-use crowbar_ipc::protocol::{ClientRequest, HarnessInstanceConfig, HarnessKind, InstancesSnapshot, Reply};
+use crowbar_protocol::lever::{ClientRequest, HarnessInstanceConfig, HarnessKind, InstancesSnapshot, Reply};
 use std::io::{Result, Write, stderr};
 use std::os::unix::process::ExitStatusExt;
 use std::path::PathBuf;
@@ -365,7 +365,9 @@ pub(crate) fn ensure_model_choice(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crowbar_ipc::protocol::{HarnessInstanceStatus, InstanceModelsConfig, InstanceState, LastPick, NewThreadStart};
+    use crowbar_protocol::lever::{
+        HarnessInstanceStatus, InstanceModelsConfig, InstanceState, LastPick, NewThreadStart,
+    };
     use std::collections::BTreeMap;
 
     fn sample_instance(id: &str, kind: HarnessKind, config_dir: Option<&str>) -> HarnessInstanceConfig {

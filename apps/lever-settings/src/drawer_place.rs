@@ -3,7 +3,7 @@
 //! service and the shell's Agent surface.
 
 use crowbar_fs::{config, read};
-pub(crate) use crowbar_ipc::protocol::DrawerPlace;
+pub(crate) use crowbar_protocol::lever::DrawerPlace;
 use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
 use std::time::SystemTime;

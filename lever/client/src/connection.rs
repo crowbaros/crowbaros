@@ -1,12 +1,12 @@
 //! One connection to Lever's person socket, and everything the client waits on
 //! at once: Lever, the person's typing, and Ctrl-C.
 //!
-//! Uses `crowbar-ipc` for 4-byte big-endian JSON framing, version-1 handshakes,
-//! and Lever's typed wire protocol.
+//! Uses `crowbar-ipc` for 4-byte big-endian JSON framing and version-1
+//! handshakes, and `crowbar-protocol` for Lever's typed wire protocol.
 
 use crate::sys;
 use crowbar_ipc::frames::{FrameDecoder, LARGE_MAX_FRAME, VERSION_1, encode_frame, states_version};
-use crowbar_ipc::protocol::{ClientRequest, Event, Reply, ServerMessage, default_person_socket_path};
+use crowbar_protocol::lever::{ClientRequest, Event, Reply, ServerMessage, default_person_socket_path};
 use serde_json::json;
 use std::borrow::Cow;
 use std::collections::VecDeque;

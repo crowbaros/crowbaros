@@ -1,9 +1,9 @@
 // SPDX-License-Identifier: MIT
-//! Lever surface-socket wire framing and typed `crowbar-ipc` message decoding.
+//! Lever surface-socket wire framing and typed `crowbar-protocol` message decoding.
 
 use anyhow::Result;
 use crowbar_ipc::frames::{self, FrameError};
-use crowbar_ipc::protocol::{
+use crowbar_protocol::lever::{
     ActWire, Event as WireEvent, NoteWire, QueuedWire, Reply as WireReply, RequestWire, ServerMessage,
     ShareRequestWire, SteerWire, SubagentEventWire, SubagentWire, TurnWire,
 };
@@ -64,7 +64,7 @@ pub(super) fn read_frame(stream: &mut UnixStream) -> Result<serde_json::Value> {
 }
 
 /// Translates one message from Lever's surface socket into a [`LeverMessage`]
-/// using `crowbar-ipc`'s typed [`ServerMessage`] schema.
+/// using `crowbar-protocol`'s typed [`ServerMessage`] schema.
 #[cfg(test)]
 pub(crate) fn parse_lever_message(msg: &serde_json::Value) -> Option<LeverMessage> {
     match ServerMessage::try_from_value(msg) {

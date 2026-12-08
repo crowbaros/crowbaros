@@ -4,7 +4,7 @@
 //!
 //! The service runs as the person and connects to a socket the shell listens
 //! on. Each end first states version 1 in a frame of its own
-//! ([`crate::frames`]). Then the service sends [`ToShell`] frames, and the
+//! ([`crowbar_ipc::frames`]). Then the service sends [`ToShell`] frames, and the
 //! shell answers with [`ToService`] frames when a card goes away, so the
 //! service can tell the app why.
 //!

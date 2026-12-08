@@ -10,7 +10,7 @@ use super::CommandRunner;
 use super::app::person_tool;
 use crate::sys::Account;
 use crowbar_actions::power::PowerAct;
-use crowbar_ipc::launcher::PowerAction;
+use crowbar_protocol::launcher::PowerAction;
 use serde_json::{Value, json};
 use std::path::{Path, PathBuf};
 

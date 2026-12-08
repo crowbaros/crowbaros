@@ -118,10 +118,10 @@ pub(crate) fn picker_list_room(lists_room: f32) -> f32 {
 /// picker's rail and its list tell the person. `offer_known` is whether
 /// Lever has said what the harness offers.
 pub(crate) fn instance_trouble(
-    inst: &crowbar_ipc::protocol::HarnessInstanceStatus,
+    inst: &crowbar_protocol::lever::HarnessInstanceStatus,
     offer_known: bool,
 ) -> Option<&'static str> {
-    use crowbar_ipc::protocol::{HarnessKind, InstanceState};
+    use crowbar_protocol::lever::{HarnessKind, InstanceState};
     let free_hosted = inst.config.kind == HarnessKind::OpenCode && inst.config.free_hosted_models;
     match inst.state {
         _ if !inst.config.enabled => Some("Off"),
@@ -872,7 +872,7 @@ impl AgentSurface {
         );
         if searching {
             let groups: Vec<(
-                Option<&crowbar_ipc::protocol::HarnessInstanceStatus>,
+                Option<&crowbar_protocol::lever::HarnessInstanceStatus>,
                 &[agent::types::ModelInfo],
             )> = if offering.is_empty() {
                 vec![(None, state.models.as_slice())]

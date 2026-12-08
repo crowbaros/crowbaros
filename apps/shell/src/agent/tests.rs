@@ -2992,7 +2992,7 @@ fn selecting_new_thread_clears_the_previous_threads_work_and_mode() {
     );
 }
 
-fn harness_instance(id: &str, kind: &str, name: &str) -> crowbar_ipc::protocol::HarnessInstanceStatus {
+fn harness_instance(id: &str, kind: &str, name: &str) -> crowbar_protocol::lever::HarnessInstanceStatus {
     serde_json::from_value(serde_json::json!({
         "id": id, "kind": kind, "name": name, "program": "harness", "state": "signed-in",
     }))
@@ -3045,7 +3045,7 @@ fn the_picker_starts_with_the_harness_since_two_may_have_models_of_one_provider(
         )),
         true,
     );
-    let ids = |list: Vec<&crowbar_ipc::protocol::HarnessInstanceStatus>| {
+    let ids = |list: Vec<&crowbar_protocol::lever::HarnessInstanceStatus>| {
         list.iter().map(|inst| inst.config.id.clone()).collect::<Vec<_>>()
     };
     let names = |models: Option<&[ModelInfo]>| models.map(|list| list.iter().map(|m| m.id.clone()).collect::<Vec<_>>());
@@ -3906,9 +3906,9 @@ fn instances_snapshot_preserves_local_pick_when_unchanged_and_clears_when_server
     assert_eq!(state.last_model.as_deref(), Some("acme/large"));
 
     assert_eq!(state.pick_model("acme/small"), SettingPick::Pending);
-    let unchanged = crowbar_ipc::protocol::InstancesSnapshot {
+    let unchanged = crowbar_protocol::lever::InstancesSnapshot {
         instances: Vec::new(),
-        new_thread: crowbar_ipc::protocol::NewThreadStart {
+        new_thread: crowbar_protocol::lever::NewThreadStart {
             instance: None,
             model: Some("acme/large".into()),
             effort: Some("high".into()),
@@ -3922,7 +3922,7 @@ fn instances_snapshot_preserves_local_pick_when_unchanged_and_clears_when_server
     state.apply(AgentEvent::Instances(unchanged), true);
     assert_eq!(state.last_model.as_deref(), Some("acme/small"));
 
-    let cleared = crowbar_ipc::protocol::InstancesSnapshot {
+    let cleared = crowbar_protocol::lever::InstancesSnapshot {
         instances: Vec::new(),
         new_thread: Default::default(),
         last_pick: Default::default(),
@@ -4851,16 +4851,16 @@ fn format_context_summary_renders_deltas_clearly() {
         pointer_display: None,
         windows: Vec::new(),
         displays: Vec::new(),
-        delta: Some(Box::new(crowbar_ipc::protocol::DesktopContextDelta {
+        delta: Some(Box::new(crowbar_protocol::lever::DesktopContextDelta {
             workspace_changed: Some((1, 2)),
             active_changed: true,
             opened: vec![win.clone()],
             closed: Vec::new(),
-            moved: vec![crowbar_ipc::protocol::MovedWindow {
+            moved: vec![crowbar_protocol::lever::MovedWindow {
                 from_workspace: 1,
                 window: win.clone(),
             }],
-            retitled: vec![crowbar_ipc::protocol::RetitledWindow {
+            retitled: vec![crowbar_protocol::lever::RetitledWindow {
                 previous_title: "draft.md".into(),
                 previous_app_id: None,
                 window: win,
@@ -5392,7 +5392,7 @@ fn a_subagents_act_falls_where_its_answer_had_come_to_and_an_update_leaves_it_th
 #[test]
 fn claude_question_plan_rendering_and_pending_mode_switch_reset() {
     use super::types::{DetailLine, RequestQuestion, RequestQuestionOption, request_detail_lines};
-    use crowbar_ipc::protocol::{
+    use crowbar_protocol::lever::{
         HarnessInstanceConfig, HarnessInstanceStatus, HarnessKind, InstanceModelsConfig, InstancesSnapshot,
         NewThreadStart,
     };
@@ -5483,7 +5483,7 @@ fn claude_question_plan_rendering_and_pending_mode_switch_reset() {
                     },
                     builtin: true,
                     installed: true,
-                    state: crowbar_ipc::protocol::InstanceState::SignedIn,
+                    state: crowbar_protocol::lever::InstanceState::SignedIn,
                     version: None,
                     signed_in_as: None,
                     state_detail: None,
@@ -5508,7 +5508,7 @@ fn claude_question_plan_rendering_and_pending_mode_switch_reset() {
                     },
                     builtin: true,
                     installed: true,
-                    state: crowbar_ipc::protocol::InstanceState::Ready,
+                    state: crowbar_protocol::lever::InstanceState::Ready,
                     version: None,
                     signed_in_as: None,
                     state_detail: None,

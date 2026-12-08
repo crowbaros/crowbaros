@@ -12,7 +12,7 @@ use super::coordinator::{AnswerShareCtx, PendingCapture, PendingCaptureKind};
 use super::{CaptureSite, PostInputOutcome, VisualCaptureRequest, ZoomRegion};
 use crate::fulcrum::{self, DesktopContext, FulcrumError};
 use crate::wayland::{CaptureOutcome, CaptureSpec, CaptureTarget, DamageMode, LogicalCrop};
-use crowbar_ipc::protocol::SendShare;
+use crowbar_protocol::lever::SendShare;
 use serde_json::{Value, json};
 use std::path::PathBuf;
 

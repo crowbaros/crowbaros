@@ -11,7 +11,7 @@ use crate::keyring::{KEYRING_LOCKED_DETAIL, Keyring, KeyringSignal};
 use crate::log::{Event, Log};
 use crate::probe::{InstanceProber, KeyringProbe, ProbeBatchResults, ProbeResult, ProbeRunner};
 use crate::settings::{self, LeverSettings, ReloadOutcome, SettingsManager};
-use crowbar_ipc::protocol::{
+use crowbar_protocol::lever::{
     HarnessInstanceConfig, HarnessKind, InstanceState, InstancesSnapshot, LastPick, Reply as WireReply,
 };
 use serde_json::Value;
@@ -209,10 +209,10 @@ pub(crate) fn sanitize_snapshot_for_surface(mut snapshot: InstancesSnapshot) -> 
 /// failing closed to an empty snapshot if deserialization fails.
 pub fn sanitize_instances_event_for_surface(msg: &Value) -> Value {
     let snapshot = match serde_json::from_value(msg.clone()) {
-        Ok(crowbar_ipc::protocol::Event::Instances(s)) => sanitize_snapshot_for_surface(s),
+        Ok(crowbar_protocol::lever::Event::Instances(s)) => sanitize_snapshot_for_surface(s),
         _ => InstancesSnapshot::default(),
     };
-    to_wire(&crowbar_ipc::protocol::Event::Instances(snapshot))
+    to_wire(&crowbar_protocol::lever::Event::Instances(snapshot))
 }
 
 impl Service {
@@ -462,7 +462,7 @@ impl Service {
             let _ = log.write(Event::Harness, "updated harness instance states");
             vec![Broadcast {
                 thread_id: ACTIVITY.to_string(),
-                message: to_wire(&crowbar_ipc::protocol::Event::Instances(snapshot)),
+                message: to_wire(&crowbar_protocol::lever::Event::Instances(snapshot)),
             }]
         } else {
             Vec::new()

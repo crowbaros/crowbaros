@@ -30,7 +30,7 @@ pub fn default_person_socket_path() -> PathBuf {
     person_socket_path_from(
         std::env::var_os(PERSON_SOCKET_ENV).as_deref(),
         std::env::var_os("XDG_RUNTIME_DIR").as_deref(),
-        crate::peer::current_euid(),
+        crowbar_ipc::peer::current_euid(),
     )
 }
 

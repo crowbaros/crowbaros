@@ -14,7 +14,7 @@ mod wizard;
 use crate::backend::{BackendError, LeverBackend};
 use crate::drawer_place::DrawerPlace;
 use crowbar_actions::vendor_apps::VendorAppDetails;
-use crowbar_ipc::protocol::{
+use crowbar_protocol::lever::{
     AddedModel, EffortInfo, HarnessInstanceConfig, HarnessInstanceStatus, HarnessKind, InstanceModelsConfig,
     InstanceState, InstancesSnapshot, LastPick, NewThreadStart, Offer, SecretValue, StatusInfo, TitleModel,
 };

@@ -10,7 +10,7 @@ use super::wire::{
 use super::{HarnessKey, Service};
 use crate::harness::{self, EffortOption, EffortSelector, HarnessCommand, ModelCatalog};
 use crate::log::Log;
-use crowbar_ipc::protocol::{HarnessKind, InstanceState};
+use crowbar_protocol::lever::{HarnessKind, InstanceState};
 use serde_json::{Value, json};
 use std::collections::{HashMap, HashSet};
 use std::time::{Duration, Instant};

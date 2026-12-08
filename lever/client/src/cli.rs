@@ -1,5 +1,5 @@
 use crate::commands::{AddHarnessArgs, SetHarnessArgs};
-use crowbar_ipc::protocol::{HarnessKind, NewThreadStart};
+use crowbar_protocol::lever::{HarnessKind, NewThreadStart};
 use std::collections::BTreeMap;
 
 pub(crate) const USAGE: &str = "\

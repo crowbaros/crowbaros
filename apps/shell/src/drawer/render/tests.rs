@@ -21,7 +21,7 @@ fn the_list_and_a_thread_offer_a_new_one_from_the_header_unless_the_list_is_besi
 #[test]
 fn the_picker_says_why_a_harness_has_no_models_to_pick() {
     let instance = |kind: &str, state: &str, free: bool, enabled: bool| {
-        serde_json::from_value::<crowbar_ipc::protocol::HarnessInstanceStatus>(serde_json::json!({
+        serde_json::from_value::<crowbar_protocol::lever::HarnessInstanceStatus>(serde_json::json!({
             "id": "h", "kind": kind, "name": "H", "program": "h", "state": state,
             "free_hosted_models": free, "enabled": enabled,
         }))
@@ -272,7 +272,7 @@ fn a_folded_desktop_context_says_how_many_windows_or_changes_it_named() {
         delta: None,
     };
     assert_eq!(context_label(&ctx), "Desktop · no windows");
-    let window = crowbar_ipc::protocol::DesktopWindow {
+    let window = crowbar_protocol::lever::DesktopWindow {
         id: "0x1".into(),
         app_id: "foot".into(),
         title: "~".into(),
@@ -288,7 +288,7 @@ fn a_folded_desktop_context_says_how_many_windows_or_changes_it_named() {
     ctx.windows.push(window.clone());
     assert_eq!(context_label(&ctx), "Desktop · 2 windows");
 
-    ctx.delta = Some(Box::new(crowbar_ipc::protocol::DesktopContextDelta {
+    ctx.delta = Some(Box::new(crowbar_protocol::lever::DesktopContextDelta {
         workspace_changed: Some((1, 2)),
         ..Default::default()
     }));
@@ -543,7 +543,7 @@ fn turn_contexts_include_steer_deltas_in_delivery_order() {
         pointer_display: None,
         windows: Vec::new(),
         displays: Vec::new(),
-        delta: Some(Box::new(crowbar_ipc::protocol::DesktopContextDelta {
+        delta: Some(Box::new(crowbar_protocol::lever::DesktopContextDelta {
             workspace_changed: Some((1, 2)),
             ..Default::default()
         })),
@@ -837,7 +837,7 @@ fn docked_ask_hidden_when_picker_or_share_menu_open() {
 fn send_again_is_hidden_while_structured_question_is_pending() {
     use super::can_offer_send_again;
     use crate::agent::PendingQuestionSnapshot;
-    use crowbar_ipc::protocol::{RequestQuestion, RequestQuestionOption};
+    use crowbar_protocol::lever::{RequestQuestion, RequestQuestionOption};
 
     let mut snap = crate::agent::AgentController::new(true).render_snapshot();
     snap.state.thread = Some("t-1".into());

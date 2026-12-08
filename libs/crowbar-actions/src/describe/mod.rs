@@ -8,7 +8,7 @@ mod system;
 mod tests;
 mod vendor_apps;
 
-pub use crowbar_ipc::describe::{ActionDescriptor, CatalogDescription, DESCRIPTION_SCHEMA_VERSION};
+pub use crowbar_protocol::describe::{ActionDescriptor, CatalogDescription, DESCRIPTION_SCHEMA_VERSION};
 use serde_json::{Value, json};
 
 /// Exhaustive registry of every OS action offered by `crowbar-actions`.

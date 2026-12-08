@@ -12,7 +12,7 @@ mod limits;
 mod link;
 mod text;
 
-use crowbar_ipc::notifications::{CloseReason, ToShell, Urgency, timeout_for};
+use crowbar_protocol::notifications::{CloseReason, ToShell, Urgency, timeout_for};
 use limits::Limits;
 use link::Link;
 use std::collections::HashMap;

@@ -18,7 +18,7 @@ use crate::fulcrum::{self, DesktopWindow, FulcrumError};
 use crate::mcp;
 use crate::sys;
 use crate::terminal_pipe::{SCOPE_SCROLLBACK, SCOPE_VISIBLE};
-use crowbar_ipc::protocol::{ShareAudit, ShareRequestWire};
+use crowbar_protocol::lever::{ShareAudit, ShareRequestWire};
 use serde_json::{Value, json};
 use std::collections::VecDeque;
 use std::time::{Duration, Instant};

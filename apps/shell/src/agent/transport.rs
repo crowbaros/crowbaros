@@ -4,7 +4,7 @@
 
 use anyhow::Result;
 use crowbar_ipc::frames::{FrameError, FramedStream};
-use crowbar_ipc::protocol::ClientRequest;
+use crowbar_protocol::lever::ClientRequest;
 use std::{
     io::{self, ErrorKind, Write},
     os::unix::net::UnixStream,
@@ -264,7 +264,7 @@ pub(super) fn start_with_stream_clone(
                     model,
                     effort,
                 } => ClientRequest::SetLastPick {
-                    last_pick: crowbar_ipc::protocol::LastPick {
+                    last_pick: crowbar_protocol::lever::LastPick {
                         instance,
                         model,
                         effort,

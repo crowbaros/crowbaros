@@ -7,7 +7,7 @@ use crate::view::widgets::{
     WidgetCtx, attach_activation_custom_border, ghost_action, ghost_icon_action, hairline, harness_icon, subtle_button,
     switch,
 };
-use crowbar_ipc::protocol::{HarnessKind, SecretValue};
+use crowbar_protocol::lever::{HarnessKind, SecretValue};
 use crowbar_ui::{
     FONT_MONO, RADIUS_CONTROL, TEXT_BODY, TEXT_LABEL, TEXT_SUPPORTING, TEXT_TECHNICAL, TextInput, UiPalette,
 };

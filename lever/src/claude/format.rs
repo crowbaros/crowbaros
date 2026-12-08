@@ -4,7 +4,7 @@
 use crate::actions::ActionPermission;
 use crate::harness::{EffortOption, HarnessCommand, ModelCatalog, ModelOption};
 use crate::mcp;
-use crowbar_ipc::protocol::{RequestQuestion, RequestQuestionOption};
+use crowbar_protocol::lever::{RequestQuestion, RequestQuestionOption};
 use serde_json::{Map, Value};
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::Path;

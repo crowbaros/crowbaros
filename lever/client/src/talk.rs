@@ -7,7 +7,7 @@ use crate::render::{
     Answer, Subagents, answers_of, message_line, refused, show_act, show_note, show_queued, show_request,
     show_subagent, show_subagent_act, show_subagent_answer, write_answer,
 };
-use crowbar_ipc::protocol::{ClientRequest, Event, Reply, RequestQuestion, RequestWire, ServerMessage};
+use crowbar_protocol::lever::{ClientRequest, Event, Reply, RequestQuestion, RequestWire, ServerMessage};
 use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
 use std::io::{ErrorKind, IsTerminal, Result, Write, stderr};
 
@@ -978,7 +978,7 @@ pub(crate) fn repl(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crowbar_ipc::protocol::RequestQuestionOption;
+    use crowbar_protocol::lever::RequestQuestionOption;
 
     #[test]
     fn resolves_cli_structured_question_inputs_for_single_multi_and_custom() {

@@ -1094,7 +1094,7 @@ fn session_ids_are_scoped_per_harness_instance_and_v12_migrates_to_opencode() {
 
 #[test]
 fn requests_table_persists_structured_questions() {
-    use crowbar_ipc::protocol::{RequestQuestion, RequestQuestionOption};
+    use crowbar_protocol::lever::{RequestQuestion, RequestQuestionOption};
 
     let dir = std::env::temp_dir().join(format!(
         "crowbar-lever-store-questions-{}-{}",

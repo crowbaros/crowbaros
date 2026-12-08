@@ -4,7 +4,7 @@
 //! is keyboard-focusable (Tab + Enter/Space) and sets AccessKit roles and
 //! labels for Fulcrum.
 
-use crowbar_ipc::protocol::{HarnessInstanceStatus, HarnessKind, InstanceState};
+use crowbar_protocol::lever::{HarnessInstanceStatus, HarnessKind, InstanceState};
 use crowbar_ui::{
     FONT_MONO, RADIUS_CARD, RADIUS_CONTROL, TEXT_BODY, TEXT_LABEL, TEXT_SUPPORTING, TEXT_TECHNICAL, UiPalette,
     harness_marks,
