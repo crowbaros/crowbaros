@@ -1,0 +1,340 @@
+use crate::common;
+
+use common::TempDir;
+use common::fake_harness::FakeHarnessHandle;
+use crowbar_lever::harness::{HarnessCapabilities, HarnessConfig, HarnessDialect};
+use crowbar_lever::log::Log;
+use crowbar_lever::service::{
+    DEFAULT_DISCOVERY_DEBOUNCE, DEFAULT_IDLE_TIMEOUT, DEFAULT_STOP_TIMEOUT, DEFAULT_WAKE_QUIET, Service, unix_now,
+};
+use crowbar_lever::store::Store;
+use crowbar_protocol::lever::{
+    ClientRequest, HarnessInstanceConfig, HarnessKind, InstanceModelsConfig, LastPick, NewThreadStart, SecretValue,
+    TitleModel,
+};
+use serde_json::{Value, json};
+use std::collections::{BTreeMap, BTreeSet};
+use std::path::Path;
+
+const NO_SUCH_OP: &str = "no-such-op";
+const NO_SUCH_THREAD: &str = "no-such-thread";
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Socket {
+    Surface,
+    Person,
+    Tool,
+}
+
+const EVERY_SOCKET: [Socket; 3] = [Socket::Surface, Socket::Person, Socket::Tool];
+const SURFACE_AND_PERSON: &[Socket] = &[Socket::Surface, Socket::Person];
+const SURFACE: &[Socket] = &[Socket::Surface];
+const PERSON: &[Socket] = &[Socket::Person];
+const TOOL: &[Socket] = &[Socket::Tool];
+
+fn sockets_that_take(request: &ClientRequest) -> &'static [Socket] {
+    match request {
+        ClientRequest::Status
+        | ClientRequest::Watch
+        | ClientRequest::List { .. }
+        | ClientRequest::Resume { .. }
+        | ClientRequest::Send { .. }
+        | ClientRequest::Stop { .. }
+        | ClientRequest::StopAll
+        | ClientRequest::Answer { .. }
+        | ClientRequest::AnswerShare { .. }
+        | ClientRequest::Unqueue { .. }
+        | ClientRequest::Archive { .. }
+        | ClientRequest::Delete { .. }
+        | ClientRequest::Rename { .. }
+        | ClientRequest::RegenerateTitle { .. }
+        | ClientRequest::MarkUnread { .. }
+        | ClientRequest::Seen { .. }
+        | ClientRequest::Transcript { .. }
+        | ClientRequest::MakeProject { .. }
+        | ClientRequest::ListDirs { .. }
+        | ClientRequest::Models { .. }
+        | ClientRequest::SetFreeModels { .. }
+        | ClientRequest::SetModel { .. }
+        | ClientRequest::Efforts { .. }
+        | ClientRequest::SetEffort { .. }
+        | ClientRequest::Commands { .. }
+        | ClientRequest::SetMode { .. }
+        | ClientRequest::SetDefaultMode { .. }
+        | ClientRequest::Instances
+        | ClientRequest::CheckInstances { .. }
+        | ClientRequest::SetLastPick { .. }
+        | ClientRequest::Waits { .. }
+        | ClientRequest::EndWait { .. } => SURFACE_AND_PERSON,
+        ClientRequest::AddInstance { .. }
+        | ClientRequest::UpdateInstance { .. }
+        | ClientRequest::RemoveInstance { .. }
+        | ClientRequest::ResetInstance { .. }
+        | ClientRequest::SetInstanceSecret { .. }
+        | ClientRequest::RemoveInstanceSecret { .. }
+        | ClientRequest::SetNewThread { .. }
+        | ClientRequest::SetTitleModel { .. } => PERSON,
+        ClientRequest::Notified { .. } => SURFACE,
+        ClientRequest::McpListTools { .. } | ClientRequest::McpCall { .. } => TOOL,
+    }
+}
+
+fn an_instance() -> HarnessInstanceConfig {
+    HarnessInstanceConfig {
+        id: "added".into(),
+        kind: HarnessKind::Acp,
+        name: "Added".into(),
+        accent: "#6D8191".into(),
+        enabled: false,
+        program: "no-such-harness".into(),
+        config_dir: None,
+        args: Vec::new(),
+        env: BTreeMap::new(),
+        sensitive_env: Vec::new(),
+        free_hosted_models: false,
+        models: InstanceModelsConfig::default(),
+        watch_paths: Vec::new(),
+    }
+}
+
+fn one_request_of_each_kind(folder: &Path) -> Vec<ClientRequest> {
+    let thread = || NO_SUCH_THREAD.to_string();
+    vec![
+        ClientRequest::Status,
+        ClientRequest::Watch,
+        ClientRequest::List {
+            watch: false,
+            archived: false,
+        },
+        ClientRequest::Resume { thread: thread() },
+        ClientRequest::Send {
+            thread: Some(thread()),
+            text: "hello".into(),
+            cwd: None,
+            instance: None,
+            mode: None,
+            model: None,
+            effort: None,
+            shares: Vec::new(),
+        },
+        ClientRequest::Stop {
+            thread: thread(),
+            turn: None,
+        },
+        ClientRequest::StopAll,
+        ClientRequest::Answer {
+            thread: thread(),
+            request: "no-such-request".into(),
+            answer: "allow".into(),
+            responses: None,
+        },
+        ClientRequest::AnswerShare {
+            thread: thread(),
+            request: "no-such-request".into(),
+            answer: "deny".into(),
+        },
+        ClientRequest::Unqueue {
+            thread: thread(),
+            queued: "no-such-message".into(),
+        },
+        ClientRequest::Archive {
+            thread: thread(),
+            archived: None,
+        },
+        ClientRequest::Delete { thread: thread() },
+        ClientRequest::Rename {
+            thread: thread(),
+            title: "A title".into(),
+        },
+        ClientRequest::RegenerateTitle { thread: thread() },
+        ClientRequest::MarkUnread { thread: thread() },
+        ClientRequest::Seen { thread: thread() },
+        ClientRequest::Transcript { thread: thread() },
+        ClientRequest::MakeProject {
+            thread: thread(),
+            name: Some("project".into()),
+            place: None,
+            path: None,
+        },
+        ClientRequest::ListDirs {
+            path: Some(folder.to_string_lossy().into_owned()),
+        },
+        ClientRequest::Models {
+            instance: None,
+            refresh: false,
+            include_hidden: false,
+        },
+        ClientRequest::SetFreeModels {
+            instance: None,
+            enabled: false,
+        },
+        ClientRequest::SetModel {
+            thread: thread(),
+            model: "a/model".into(),
+        },
+        ClientRequest::Efforts {
+            instance: None,
+            model: "a/model".into(),
+        },
+        ClientRequest::SetEffort {
+            thread: thread(),
+            effort: None,
+        },
+        ClientRequest::Commands {
+            thread: None,
+            instance: None,
+        },
+        ClientRequest::SetMode {
+            thread: thread(),
+            mode: "ask-first".into(),
+        },
+        ClientRequest::SetDefaultMode {
+            mode: "ask-first".into(),
+        },
+        ClientRequest::Instances,
+        ClientRequest::AddInstance {
+            instance: an_instance(),
+            secrets: BTreeMap::new(),
+        },
+        ClientRequest::UpdateInstance {
+            instance: an_instance(),
+        },
+        ClientRequest::RemoveInstance {
+            id: "no-such-instance".into(),
+        },
+        ClientRequest::ResetInstance {
+            id: "no-such-instance".into(),
+        },
+        ClientRequest::SetInstanceSecret {
+            instance: "no-such-instance".into(),
+            name: "EXAMPLE_KEY".into(),
+            value: SecretValue::new("not-a-secret"),
+        },
+        ClientRequest::RemoveInstanceSecret {
+            instance: "no-such-instance".into(),
+            name: "EXAMPLE_KEY".into(),
+        },
+        ClientRequest::CheckInstances { id: None },
+        ClientRequest::SetNewThread {
+            new_thread: NewThreadStart::default(),
+        },
+        ClientRequest::SetLastPick {
+            last_pick: LastPick::default(),
+        },
+        ClientRequest::SetTitleModel {
+            titles: TitleModel::default(),
+        },
+        ClientRequest::Waits {
+            thread: None,
+            watch: false,
+        },
+        ClientRequest::EndWait {
+            wait: "no-such-wait".into(),
+        },
+        ClientRequest::Notified {
+            app: "org.example.App".into(),
+        },
+        ClientRequest::McpListTools {
+            auth: "not-the-token".into(),
+        },
+        ClientRequest::McpCall {
+            auth: "not-the-token".into(),
+            session: "no-such-session".into(),
+            meta_session: None,
+            tool: "no-such-tool".into(),
+            arguments: json!({}),
+        },
+    ]
+}
+
+fn ops_the_wire_defines() -> BTreeSet<String> {
+    let refused = serde_json::from_value::<ClientRequest>(json!({ "op": NO_SUCH_OP }))
+        .expect_err("no request has this op")
+        .to_string();
+    let (_, expected) = refused
+        .split_once("expected one of ")
+        .unwrap_or_else(|| panic!("serde no longer lists the ops it expects: {refused}"));
+    expected.split('`').skip(1).step_by(2).map(str::to_string).collect()
+}
+
+fn answer_on(socket: Socket, frame: &Value) -> Option<Value> {
+    let dir = TempDir::new();
+    let store = Store::open(&dir.0.join("lever.db"), unix_now()).expect("open store");
+    let mut log = Log::open(dir.0.join("lever.log")).expect("open log");
+    let harness = FakeHarnessHandle::new(HarnessCapabilities::default());
+    let mut service = Service::new(
+        store,
+        Some(HarnessConfig {
+            id: "fake".into(),
+            name: "Fake".into(),
+            program: "fake-harness".into(),
+            args: Vec::new(),
+            env: Vec::new(),
+            watch_paths: Vec::new(),
+            dialect: Some(HarnessDialect::GenericAcp),
+        }),
+        Box::new(harness.factory()),
+        None,
+        None,
+        dir.0.join("tool.sock"),
+        DEFAULT_IDLE_TIMEOUT,
+        DEFAULT_STOP_TIMEOUT,
+        DEFAULT_WAKE_QUIET,
+        DEFAULT_DISCOVERY_DEBOUNCE,
+    );
+    service
+        .handle_request(1, socket == Socket::Person, socket == Socket::Tool, frame, &mut log)
+        .reply
+}
+
+#[test]
+fn every_request_the_wire_defines_reaches_a_handler_on_each_socket_that_takes_it() {
+    let folder = TempDir::new();
+    let requests = one_request_of_each_kind(&folder.0);
+
+    let frames: Vec<Value> = requests
+        .iter()
+        .map(|request| serde_json::to_value(request).expect("a request is JSON"))
+        .collect();
+    let ops: Vec<String> = frames
+        .iter()
+        .map(|frame| frame["op"].as_str().expect("a request names its op").to_string())
+        .collect();
+    let distinct: BTreeSet<String> = ops.iter().cloned().collect();
+    assert_eq!(distinct.len(), ops.len(), "an op is listed twice: {ops:?}");
+    assert_eq!(
+        distinct,
+        ops_the_wire_defines(),
+        "this test sends one request of every kind the wire defines"
+    );
+
+    for (request, frame) in requests.iter().zip(&frames) {
+        assert_eq!(
+            serde_json::from_value::<ClientRequest>(frame.clone()).expect("a request reads back"),
+            *request
+        );
+    }
+
+    for socket in EVERY_SOCKET {
+        let refusal = answer_on(socket, &json!({ "op": NO_SUCH_OP })).expect("an unknown op is answered");
+        assert_eq!(refusal["reply"], "error", "{socket:?}: {refusal}");
+        assert_eq!(refusal["code"], "unsupported", "{socket:?}: {refusal}");
+
+        for ((request, frame), op) in requests.iter().zip(&frames).zip(&ops) {
+            let reply = answer_on(socket, frame);
+            if sockets_that_take(request).contains(&socket) {
+                assert_ne!(
+                    reply.as_ref(),
+                    Some(&refusal),
+                    "{op} on the {socket:?} socket was refused as an op Lever does not know"
+                );
+            } else {
+                assert_eq!(
+                    reply.as_ref(),
+                    Some(&refusal),
+                    "{op} on the {socket:?} socket is not one that socket takes"
+                );
+            }
+        }
+    }
+}
