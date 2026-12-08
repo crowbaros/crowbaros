@@ -7,8 +7,8 @@
 pub(super) use gpui::{prelude::*, *};
 
 pub(super) use super::{
-    AGENT_HEADER_HEIGHT, AgentSurface, ControlFrame, ProjectStep, code, controls_on_display, project_sources, rows,
-    should_answer_with_alt_digit, should_take_composer_enter,
+    AGENT_HEADER_HEIGHT, AgentSurface, ControlFrame, ProjectStep, bar_mark_asset, code, controls_on_display,
+    project_sources, rows, should_answer_with_alt_digit, should_take_composer_enter,
     style::{self, Layout},
     thread_list, tracked,
 };
@@ -19,7 +19,7 @@ pub(super) use crate::{
         slash::{Menu, MenuKind, Run},
         validate_project_form,
     },
-    chrome as shell_chrome, composer, drawer_place, markdown,
+    composer, drawer_place, markdown,
     theme::Palette,
     ui::{Next, Previous, SendMessage, icon},
 };
@@ -78,7 +78,7 @@ impl Render for AgentSurface {
             let m = self.model.read(cx);
             (
                 m.palette(),
-                shell_chrome::bar_mark_asset(&m.preferences),
+                bar_mark_asset(&m.preferences),
                 m.agent.render_snapshot(),
                 m.agent_view.clone(),
             )

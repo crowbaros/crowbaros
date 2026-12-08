@@ -379,7 +379,7 @@ pub(crate) struct Model {
     /// True while a background poll of `drawer.json` is already running.
     pub(crate) drawer_place_polling: Arc<std::sync::atomic::AtomicBool>,
     /// The floating Agent mark shown over a fullscreen window.
-    pub(crate) mark_overlay: Option<(WindowHandle<chrome::MarkOverlay>, String)>,
+    pub(crate) mark_overlay: Option<(WindowHandle<drawer::MarkOverlay>, String)>,
     /// Monotonic sequence number for clearing transient `share_take` highlights on the bar mark.
     pub(crate) share_take_seq: u64,
     /// Unified MVU controller for the Agent's surface and mark.

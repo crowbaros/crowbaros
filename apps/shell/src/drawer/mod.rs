@@ -8,6 +8,7 @@ mod code;
 mod effects;
 #[cfg(feature = "gallery")]
 pub(crate) mod gallery;
+mod mark;
 mod render;
 mod rows;
 mod style;
@@ -15,6 +16,7 @@ mod thread_list;
 mod window;
 
 pub(crate) use effects::{apply_effects_from_app, stop_all_from_mark, yolo_off_from_mark};
+pub(crate) use mark::{MarkOverlay, bar_mark_asset, render_mark_pill, render_mark_stop, render_root_sign};
 pub(crate) use window::{
     handle_agent_event, put_drawer_away, reconcile_drawer_window, spawn_sync_external_drawer_place, summoned,
     sync_mark_overlay,

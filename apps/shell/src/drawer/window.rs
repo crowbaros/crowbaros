@@ -3,7 +3,7 @@ use gpui::{layer_shell::Anchor, layer_shell::*, *};
 
 use crate::{
     agent::{self, AgentEffect, AgentIntent, fullscreen_mark_overlay_output},
-    chrome, compositor, drawer_place,
+    compositor, drawer_place,
     ui::{AGENT_LAYER, MARK_LAYER, Model, close_active_popover, layer, with_margin},
 };
 
@@ -46,7 +46,7 @@ pub(crate) fn sync_mark_overlay(model: &Entity<Model>, cx: &mut App) -> bool {
                     ),
                     (px(8.), px(12.), px(0.), px(0.)),
                 ),
-                move |_, cx| cx.new(|_| chrome::MarkOverlay { model: overlay_model }),
+                move |_, cx| cx.new(|_| super::MarkOverlay { model: overlay_model }),
             ) {
                 Ok(w) => {
                     log::info!(

@@ -1,21 +1,12 @@
 // SPDX-License-Identifier: MIT
 use gpui::{prelude::*, *};
 
-use super::mark::{render_mark_pill, render_mark_stop, render_root_sign};
 use crate::{
-    agent, agent_workspaces, appearance, calendar, compositor, drawer, launcher, quick_settings, theme,
+    agent, agent_workspaces, appearance, calendar, compositor,
+    drawer::{self, bar_mark_asset, render_mark_pill, render_mark_stop, render_root_sign},
+    launcher, quick_settings,
     ui::{Model, icon},
 };
-
-pub(crate) fn bar_mark_asset(preferences: &theme::Preferences) -> &'static str {
-    if preferences.studio {
-        "mark-frost"
-    } else if matches!(preferences.theme, theme::Theme::Dark) {
-        "mark-micro"
-    } else {
-        "mark-dark"
-    }
-}
 
 pub(crate) fn occupied_workspaces(clients: &[compositor::Client]) -> Vec<i32> {
     let mut ids: Vec<i32> = clients.iter().map(|c| c.workspace.id).filter(|id| *id > 0).collect();

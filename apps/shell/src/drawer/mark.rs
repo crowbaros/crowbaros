@@ -1,10 +1,21 @@
 // SPDX-License-Identifier: MIT
 use gpui::{prelude::*, *};
 
+use super::{stop_all_from_mark, yolo_off_from_mark};
 use crate::{
-    agent, drawer, theme,
+    agent, theme,
     ui::{Model, icon},
 };
+
+pub(crate) fn bar_mark_asset(preferences: &theme::Preferences) -> &'static str {
+    if preferences.studio {
+        "mark-frost"
+    } else if matches!(preferences.theme, theme::Theme::Dark) {
+        "mark-micro"
+    } else {
+        "mark-dark"
+    }
+}
 
 pub(crate) fn render_mark_pill(mark: agent::Mark, highlight: bool, p: theme::Palette) -> Option<Stateful<Div>> {
     match mark {
@@ -219,7 +230,7 @@ fn record_mark_bounds(
     }
 }
 
-pub(super) fn render_mark_stop(
+pub(crate) fn render_mark_stop(
     p: theme::Palette,
     track: Option<(std::sync::Arc<std::sync::Mutex<agent::AgentViewSnapshot>>, f32, f32)>,
 ) -> Stateful<Div> {
@@ -303,7 +314,7 @@ impl Render for MarkOverlay {
                                 render_root_sign(sign, p, Some((agent_view.clone(), offset_x, 8.))).on_click(
                                     cx.listener(move |this, _, _, cx| {
                                         if sign == agent::RootSign::Yolo {
-                                            drawer::yolo_off_from_mark(&this.model, cx);
+                                            yolo_off_from_mark(&this.model, cx);
                                         }
                                     }),
                                 ),
@@ -312,12 +323,69 @@ impl Render for MarkOverlay {
                         .when_some(pill, gpui::ParentElement::child)
                         .when(show_stop, |row| {
                             row.child(
-                                render_mark_stop(p, Some((agent_view.clone(), offset_x, 8.))).on_click(
-                                    cx.listener(|this, _, _, cx| drawer::stop_all_from_mark(&this.model, cx)),
-                                ),
+                                render_mark_stop(p, Some((agent_view.clone(), offset_x, 8.)))
+                                    .on_click(cx.listener(|this, _, _, cx| stop_all_from_mark(&this.model, cx))),
                             )
                         }),
                 )
             })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::bar_mark_asset;
+    use crate::theme::{Preferences, Theme};
+
+    #[test]
+    fn bar_mark_matches_theme_and_studio_override() {
+        assert_eq!(bar_mark_asset(&Preferences::default()), "mark-micro");
+        assert_eq!(
+            bar_mark_asset(&Preferences {
+                theme: Theme::Light,
+                ..Default::default()
+            }),
+            "mark-dark"
+        );
+        assert_eq!(
+            bar_mark_asset(&Preferences {
+                theme: Theme::WarmPaper,
+                ..Default::default()
+            }),
+            "mark-dark"
+        );
+        assert_eq!(
+            bar_mark_asset(&Preferences {
+                theme: Theme::Light,
+                studio: true,
+                ..Default::default()
+            }),
+            "mark-frost"
+        );
+    }
+
+    #[test]
+    fn yolo_modes_state_and_a_root_allowance_draw_as_their_own_pills() {
+        let palette = crate::theme::Palette::default();
+        for sign in [crate::agent::RootSign::Yolo, crate::agent::RootSign::Allowance] {
+            let _ = super::render_root_sign(sign, palette, None);
+        }
+        for theme in [crate::theme::Theme::Dark, crate::theme::Theme::Light] {
+            let p = crate::theme::Palette::for_preferences(&crate::theme::Preferences {
+                theme,
+                ..Default::default()
+            });
+            let amber = crowbar_theme::ensure_contrast(p.warning(), p.canvas, 3.0);
+            assert!(crowbar_theme::contrast_ratio(amber, p.canvas) >= 3.0, "{theme:?}");
+        }
+    }
+
+    #[test]
+    fn render_mark_pill_produces_using_pill_and_hides_unhighlighted_idle() {
+        let palette = crate::theme::Palette::default();
+        assert!(super::render_mark_pill(crate::agent::Mark::Idle, false, palette).is_none());
+        assert!(super::render_mark_pill(crate::agent::Mark::Idle, true, palette).is_some());
+        assert!(super::render_mark_pill(crate::agent::Mark::Using, false, palette).is_some());
+        assert!(super::render_mark_pill(crate::agent::Mark::Using, true, palette).is_some());
     }
 }

@@ -310,7 +310,7 @@ pub(crate) fn run(args: Vec<String>) -> anyhow::Result<()> {
                     ),
                     (px(36.), px(12.), px(0.), px(0.)),
                 ),
-                move |_, cx| cx.new(|_| chrome::MarkOverlay { model: overlay_model }),
+                move |_, cx| cx.new(|_| super::MarkOverlay { model: overlay_model }),
             );
             cx.refresh_windows();
             return;

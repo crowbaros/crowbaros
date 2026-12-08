@@ -1,60 +1,28 @@
 // SPDX-License-Identifier: MIT
-//! Persistent desktop chrome: Bar, Dock, Background, and the fullscreen
-//! Agent MarkOverlay.
+//! Persistent desktop chrome: Bar, Dock, and Background.
 
 mod background;
 mod bar;
 mod dock;
-mod mark;
 
 pub(crate) use background::Background;
 #[cfg(test)]
 pub(crate) use background::background_asset;
-pub(crate) use bar::{Bar, bar_mark_asset};
+pub(crate) use bar::Bar;
 #[cfg(test)]
 pub(crate) use bar::{bar_workspaces, occupied_workspaces};
 pub(crate) use dock::{Dock, DockMenu, activate_app, dock_layer_width, pin_app, reconcile_dock, unpin_app};
 #[cfg(test)]
 pub(crate) use dock::{DockMenuItem, DockPinState, dock_fit, dock_pill_width, dock_pin_state, slot_offset};
-pub(crate) use mark::MarkOverlay;
-#[cfg(test)]
-pub(crate) use mark::{render_mark_pill, render_root_sign};
 
 #[cfg(test)]
 mod tests {
-    use super::{DockPinState, background_asset, bar_mark_asset, bar_workspaces, dock_pin_state, occupied_workspaces};
+    use super::{DockPinState, background_asset, bar_workspaces, dock_pin_state, occupied_workspaces};
     use crate::catalog::AppEntry;
     use crate::compositor;
-    use crate::theme::{Preferences, Theme, Wallpaper};
+    use crate::theme::{Preferences, Wallpaper};
     use crate::ui::asset;
     use std::path::PathBuf;
-
-    #[test]
-    fn bar_mark_matches_theme_and_studio_override() {
-        assert_eq!(bar_mark_asset(&Preferences::default()), "mark-micro");
-        assert_eq!(
-            bar_mark_asset(&Preferences {
-                theme: Theme::Light,
-                ..Default::default()
-            }),
-            "mark-dark"
-        );
-        assert_eq!(
-            bar_mark_asset(&Preferences {
-                theme: Theme::WarmPaper,
-                ..Default::default()
-            }),
-            "mark-dark"
-        );
-        assert_eq!(
-            bar_mark_asset(&Preferences {
-                theme: Theme::Light,
-                studio: true,
-                ..Default::default()
-            }),
-            "mark-frost"
-        );
-    }
 
     #[test]
     fn background_asset_follows_wallpaper_and_studio_neutral_canvas() {
@@ -240,30 +208,5 @@ mod tests {
             assert!(fit.icon() >= 11.);
         }
         assert_eq!(dock_fit(4, Some(1024.)), dock_fit(4, None));
-    }
-
-    #[test]
-    fn yolo_modes_state_and_a_root_allowance_draw_as_their_own_pills() {
-        let palette = crate::theme::Palette::default();
-        for sign in [crate::agent::RootSign::Yolo, crate::agent::RootSign::Allowance] {
-            let _ = super::render_root_sign(sign, palette, None);
-        }
-        for theme in [crate::theme::Theme::Dark, crate::theme::Theme::Light] {
-            let p = crate::theme::Palette::for_preferences(&crate::theme::Preferences {
-                theme,
-                ..Default::default()
-            });
-            let amber = crowbar_theme::ensure_contrast(p.warning(), p.canvas, 3.0);
-            assert!(crowbar_theme::contrast_ratio(amber, p.canvas) >= 3.0, "{theme:?}");
-        }
-    }
-
-    #[test]
-    fn render_mark_pill_produces_using_pill_and_hides_unhighlighted_idle() {
-        let palette = crate::theme::Palette::default();
-        assert!(super::render_mark_pill(crate::agent::Mark::Idle, false, palette).is_none());
-        assert!(super::render_mark_pill(crate::agent::Mark::Idle, true, palette).is_some());
-        assert!(super::render_mark_pill(crate::agent::Mark::Using, false, palette).is_some());
-        assert!(super::render_mark_pill(crate::agent::Mark::Using, true, palette).is_some());
     }
 }
