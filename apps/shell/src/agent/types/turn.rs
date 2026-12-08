@@ -2,7 +2,7 @@
 use serde::{Deserialize, Serialize};
 
 use super::formatting::format_context_summary;
-use super::requests::{Request, ShareRequest, format_share_audit_line, window_short_label};
+use super::requests::{Request, RequestState, RequestView, ShareRequest, format_share_audit_line, window_short_label};
 use super::{DesktopContext, ShareAudit, SubagentMessage};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -553,49 +553,6 @@ impl Turn {
     }
 }
 
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "lowercase")]
-pub(crate) enum Mark {
-    #[default]
-    Idle,
-    Working,
-    /// One or more threads have the Agent's pointer at work in a window.
-    Using,
-    /// One or more threads hold a live Share Allowance in Fulcrum.
-    Looking,
-    /// A request of some thread waits for the person.
-    Waiting,
-    Done,
-}
-
-/// What the mark shows of root beside its state, for as long as it holds
-/// (ADR 0054): YOLO mode, which one click on it turns off, or that a thread
-/// holds a root allowance, which its thread's header turns off.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum RootSign {
-    Yolo,
-    Allowance,
-}
-
-impl Mark {
-    pub(crate) fn label(self) -> &'static str {
-        match self {
-            Mark::Idle => "idle",
-            Mark::Working => "working",
-            Mark::Using => "using",
-            Mark::Looking => "looking",
-            Mark::Waiting => "waiting",
-            Mark::Done => "done",
-        }
-    }
-}
-
-/// The stop control sits beside the Agent mark whenever the Agent is actively
-/// using a window, working on a turn, or waiting on a request.
-pub(crate) fn mark_shows_stop(mark: Mark) -> bool {
-    matches!(mark, Mark::Using | Mark::Working | Mark::Waiting)
-}
-
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum ActTone {
     Active,
@@ -695,4 +652,46 @@ pub(crate) fn format_act_detail(raw: &str) -> String {
         out.push('…');
     }
     out
+}
+
+/// A request waits as long as Lever says it does, after its turn ended too:
+/// a harness may ask after a turn, and the request waits on it all the same.
+/// Only one in a turn the drawer saw interrupted, as when Lever went away,
+/// is shown as withdrawn, with no answer controls: Lever withdraws what a
+/// harness asked when it ends.
+pub(crate) fn request_view(turn_state: &TurnState, request: &Request) -> RequestView {
+    match request.state {
+        RequestState::Answered => RequestView::Answered(
+            request
+                .answer
+                .as_deref()
+                .map(|a| request.answer_name(a))
+                .unwrap_or_else(|| "Answered".into()),
+        ),
+        RequestState::Withdrawn => RequestView::Withdrawn,
+        RequestState::Waiting if matches!(turn_state, TurnState::Interrupted) => RequestView::Withdrawn,
+        RequestState::Waiting => match &request.sending {
+            Some(answer) => RequestView::Sending(request.answer_name(answer)),
+            None => RequestView::Waiting,
+        },
+    }
+}
+
+pub(crate) fn share_request_view(turn_state: &TurnState, request: &ShareRequest) -> RequestView {
+    match request.state {
+        RequestState::Answered => RequestView::Answered(
+            request
+                .answer
+                .as_deref()
+                .map(|a| request.answer_label_for(a))
+                .unwrap_or("Answered")
+                .to_string(),
+        ),
+        RequestState::Withdrawn => RequestView::Withdrawn,
+        RequestState::Waiting if matches!(turn_state, TurnState::Interrupted) => RequestView::Withdrawn,
+        RequestState::Waiting => match &request.sending {
+            Some(answer) => RequestView::Sending(request.answer_label_for(answer).to_string()),
+            None => RequestView::Waiting,
+        },
+    }
 }

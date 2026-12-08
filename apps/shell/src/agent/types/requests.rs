@@ -1,7 +1,6 @@
 // SPDX-License-Identifier: MIT
 use serde::{Deserialize, Serialize};
 
-use super::turn::TurnState;
 use super::{RequestAnswer, RequestQuestion, ShareAudit, answer_label};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -62,29 +61,6 @@ pub(crate) enum RequestView {
     Answered(String),
     /// Withdrawn, or no longer waiting because its turn was interrupted.
     Withdrawn,
-}
-
-/// A request waits as long as Lever says it does, after its turn ended too:
-/// a harness may ask after a turn, and the request waits on it all the same.
-/// Only one in a turn the drawer saw interrupted, as when Lever went away,
-/// is shown as withdrawn, with no answer controls: Lever withdraws what a
-/// harness asked when it ends.
-pub(crate) fn request_view(turn_state: &TurnState, request: &Request) -> RequestView {
-    match request.state {
-        RequestState::Answered => RequestView::Answered(
-            request
-                .answer
-                .as_deref()
-                .map(|a| request.answer_name(a))
-                .unwrap_or_else(|| "Answered".into()),
-        ),
-        RequestState::Withdrawn => RequestView::Withdrawn,
-        RequestState::Waiting if matches!(turn_state, TurnState::Interrupted) => RequestView::Withdrawn,
-        RequestState::Waiting => match &request.sending {
-            Some(answer) => RequestView::Sending(request.answer_name(answer)),
-            None => RequestView::Waiting,
-        },
-    }
 }
 
 /// An inline Share request raised when the Agent asks for an unshared resource
@@ -237,25 +213,6 @@ pub(crate) fn window_short_label(app_id: Option<&str>, title: Option<&str>, targ
         return Some(t.to_string());
     }
     target.map(str::trim).filter(|s| !s.is_empty()).map(str::to_string)
-}
-
-pub(crate) fn share_request_view(turn_state: &TurnState, request: &ShareRequest) -> RequestView {
-    match request.state {
-        RequestState::Answered => RequestView::Answered(
-            request
-                .answer
-                .as_deref()
-                .map(|a| request.answer_label_for(a))
-                .unwrap_or("Answered")
-                .to_string(),
-        ),
-        RequestState::Withdrawn => RequestView::Withdrawn,
-        RequestState::Waiting if matches!(turn_state, TurnState::Interrupted) => RequestView::Withdrawn,
-        RequestState::Waiting => match &request.sending {
-            Some(answer) => RequestView::Sending(request.answer_label_for(answer).to_string()),
-            None => RequestView::Waiting,
-        },
-    }
 }
 
 /// Concise work-header label for turn-attached shares

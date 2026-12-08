@@ -14,11 +14,13 @@ pub(crate) use crowbar_protocol::lever::{DesktopWindow, RequestQuestionOption};
 
 mod events;
 mod formatting;
+mod mark;
 mod requests;
 mod turn;
 
 pub(crate) use events::*;
 pub(crate) use formatting::*;
+pub(crate) use mark::*;
 pub(crate) use requests::*;
 pub(crate) use turn::*;
 

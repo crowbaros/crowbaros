@@ -1,9 +1,7 @@
 // SPDX-License-Identifier: MIT
 use std::collections::BTreeMap;
 
-use super::turn::{Mark, RootSign};
 use super::{DesktopContext, ModelInfo};
-use crate::compositor;
 
 /// The modes new threads may start in.
 pub(crate) const DEFAULT_MODES: [&str; 2] = ["ask-first", "full-access"];
@@ -141,29 +139,6 @@ pub(crate) fn calm_turn_error(raw: &str) -> String {
     } else {
         stripped.to_string()
     }
-}
-
-/// Returns the display name where the floating fullscreen mark overlay should
-/// appear, or `None` when it should be hidden.
-/// While YOLO mode or a root allowance is on, the overlay shows whatever the
-/// mark's state, so its sign is always in view.
-pub(crate) fn fullscreen_mark_overlay_output(
-    mark: Mark,
-    root_sign: Option<RootSign>,
-    snapshot: &compositor::Snapshot,
-    drawer_up: bool,
-) -> Option<String> {
-    if (mark == Mark::Idle && root_sign.is_none()) || drawer_up || snapshot.locked || !snapshot.connected {
-        return None;
-    }
-    if snapshot.active.fullscreen && snapshot.active.workspace.id == snapshot.workspace {
-        return Some(snapshot.active.output.clone());
-    }
-    snapshot
-        .clients
-        .iter()
-        .find(|c| c.fullscreen && c.workspace.id == snapshot.workspace)
-        .map(|c| c.output.clone())
 }
 
 fn format_window_summary(win: &crowbar_protocol::lever::DesktopWindow) -> String {
