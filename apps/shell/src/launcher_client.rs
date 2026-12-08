@@ -177,12 +177,8 @@ impl LauncherClient {
     }
 
     /// The person's launcher entries and the icons launcher entries name,
-    /// through the launcher socket on Base. A same-user development session
-    /// has none here: the catalog reads that account's own entries itself.
+    /// through the launcher socket.
     pub(crate) fn launcher_entries(&self) -> Result<PersonEntries> {
-        if !self.is_configured() {
-            return Ok(PersonEntries::default());
-        }
         self.request_bounded(&Request::LauncherEntries {}, MAX_ENTRIES_REPLY_BYTES)
             .map(person_entries)
     }
@@ -642,7 +638,6 @@ mod tests {
         );
         assert_eq!(got.icons.keys().collect::<Vec<_>>(), ["mine"]);
         assert_eq!(got.icons["mine"].len(), ICON_EDGE * ICON_EDGE * 4);
-        assert!(LauncherClient::default().launcher_entries().unwrap().entries.is_empty());
     }
 
     type Asked = std::thread::JoinHandle<Vec<(Value, Vec<u8>)>>;
@@ -1329,6 +1324,14 @@ mod tests {
             .collect();
         asked.join().unwrap();
         assert!(differences.is_empty(), "\n{}", differences.join("\n"));
+    }
+
+    #[test]
+    fn with_no_launcher_service_the_persons_entries_are_refused() {
+        assert_eq!(
+            told(LauncherClient::default().launcher_entries()).map(|got| got.entries),
+            Err("No launcher service".to_string())
+        );
     }
 
     #[test]

@@ -75,8 +75,7 @@ fn locale() -> String {
 }
 
 /// The system's entries and this account's own. On Base the shell's account
-/// has none, and the person's come from the launcher service ([`merge`]). In
-/// a same-user session with no launcher service these are the person's.
+/// has none, and the person's come from the launcher service ([`merge`]).
 pub(crate) fn discover() -> Vec<AppEntry> {
     discover_in(
         actions_apps::personal_application_dir().as_deref(),
