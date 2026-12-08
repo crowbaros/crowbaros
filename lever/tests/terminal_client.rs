@@ -19,7 +19,7 @@ use std::process::{Child, Command, Output, Stdio};
 use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::{Arc, Mutex};
 use std::thread::JoinHandle;
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, SystemTime};
 
 fn uid() -> u32 {
     // SAFETY: `getuid` takes nothing and cannot fail.
@@ -28,23 +28,57 @@ fn uid() -> u32 {
 
 const LEVER: &str = env!("CARGO_BIN_EXE_crowbar-lever");
 
-const STUB_HARNESS: &str = env!("CARGO_BIN_EXE_crowbar-stub-harness");
-
 const CLIENT_EXAMPLE: &str = "terminal-client";
 
+const STUB_HARNESS_EXAMPLE: &str = "crowbar-stub-harness";
+
+const BUILD_EXAMPLES: &str = "cargo build --locked -p crowbar-lever --examples";
+
 fn client() -> PathBuf {
-    let lever = Path::new(LEVER);
-    let client = lever
+    built_example(CLIENT_EXAMPLE)
+}
+
+fn stub_harness() -> String {
+    built_example(STUB_HARNESS_EXAMPLE)
+        .to_str()
+        .expect("the target directory's path is UTF-8")
+        .to_owned()
+}
+
+fn built_example(name: &str) -> PathBuf {
+    let built = Path::new(LEVER)
         .parent()
         .expect("crowbar-lever lives in target/<profile>")
         .join("examples")
-        .join(CLIENT_EXAMPLE);
+        .join(name);
+    let built_at = fs::metadata(&built)
+        .and_then(|file| file.modified())
+        .unwrap_or_else(|err| panic!("{} is missing ({err}): run `{BUILD_EXAMPLES}`", built.display()));
+    let examples = Path::new(env!("CARGO_MANIFEST_DIR")).join("examples");
+    let changed_at = [examples.join(name), examples.join(format!("{name}.rs"))]
+        .iter()
+        .filter_map(|source| newest_change(source))
+        .max()
+        .unwrap_or_else(|| panic!("{} holds no source for the example {name}", examples.display()));
     assert!(
-        client.exists(),
-        "{} is missing (`cargo test -p crowbar-lever` builds it, and so does `cargo build -p crowbar-lever --example {CLIENT_EXAMPLE}`)",
-        client.display()
+        changed_at <= built_at,
+        "{} is older than its source under {}: run `{BUILD_EXAMPLES}`",
+        built.display(),
+        examples.display()
     );
-    client
+    built
+}
+
+fn newest_change(source: &Path) -> Option<SystemTime> {
+    let file = fs::metadata(source).ok()?;
+    if !file.is_dir() {
+        return file.modified().ok();
+    }
+    fs::read_dir(source)
+        .ok()?
+        .flatten()
+        .filter_map(|entry| newest_change(&entry.path()))
+        .max()
 }
 
 fn wait_for(what: &str, mut met: impl FnMut() -> bool) {
@@ -124,7 +158,7 @@ impl Lab {
                     "name": "Stub",
                     "accent": "#8a7a6a",
                     "enabled": true,
-                    "program": STUB_HARNESS,
+                    "program": stub_harness(),
                     "args": [
                         "--script",
                         script_path.to_str().unwrap(),
@@ -2425,7 +2459,7 @@ fn harnesses_command_lists_states_and_starts_thread_on_named_instance() {
                 "name": "Primary ACP",
                 "accent": "#5d87a8",
                 "enabled": true,
-                "program": STUB_HARNESS,
+                "program": stub_harness(),
                 "args": ["--script", script_a.to_str().unwrap()],
             },
             {
@@ -2434,7 +2468,7 @@ fn harnesses_command_lists_states_and_starts_thread_on_named_instance() {
                 "name": "Secondary ACP",
                 "accent": "#6a8a5d",
                 "enabled": true,
-                "program": STUB_HARNESS,
+                "program": stub_harness(),
                 "args": ["--script", script_b.to_str().unwrap()],
             },
             {
@@ -2443,7 +2477,7 @@ fn harnesses_command_lists_states_and_starts_thread_on_named_instance() {
                 "name": "Old OpenCode",
                 "accent": "#8a7a6a",
                 "enabled": true,
-                "program": STUB_HARNESS,
+                "program": stub_harness(),
                 "config_dir": lab.directory.join("old-oc").to_str().unwrap(),
                 "args": ["--script", script_a.to_str().unwrap()],
                 "env": { "STUB_VERSION": "1.5.0" },
@@ -2515,7 +2549,7 @@ fn harnesses_command_lists_states_and_starts_thread_on_named_instance() {
             "add",
             "temp-acp",
             "acp",
-            STUB_HARNESS,
+            &stub_harness(),
             "--name",
             "Temp ACP",
             "--off",
@@ -2587,9 +2621,9 @@ fn onboarding_sign_in_runs_selected_opencode_instance_with_isolated_env() {
              fi\n\
              exec \"{}\" --script \"{}\"\n",
             login_env_log.display(),
-            STUB_HARNESS,
+            stub_harness(),
             signed_script.display(),
-            STUB_HARNESS,
+            stub_harness(),
             unsigned_script.display(),
         ),
     )

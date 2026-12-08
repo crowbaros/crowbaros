@@ -1772,7 +1772,7 @@ fn mcp_make_project_works_with_relative_and_long_state_directories() {
                     "name": "Stub",
                     "accent": "#8a7a6a",
                     "enabled": true,
-                    "program": STUB_BIN,
+                    "program": stub_bin(),
                     "args": ["--script", script.to_str().unwrap()],
                 }]
             }))

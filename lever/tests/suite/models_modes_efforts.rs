@@ -479,7 +479,7 @@ fn surface_send_attaches_fulcrum_desktop_context_and_falls_back_when_fulcrum_is_
         "--fulcrum-wayland-socket".into(),
         fulcrum_sock.to_str().unwrap().into(),
         "--harness".into(),
-        STUB_BIN.into(),
+        stub_bin().into(),
         "--harness-name".into(),
         "Stub".into(),
         "--harness-arg".into(),
@@ -893,7 +893,7 @@ fn stop_and_the_ends_of_lever_and_its_harness_withdraw_a_waiting_request() {
         .filter_map(|e| e.file_name().to_str()?.parse::<u32>().ok())
         .filter(|pid| {
             std::fs::read_to_string(format!("/proc/{pid}/cmdline"))
-                .is_ok_and(|c| c.starts_with(&format!("{STUB_BIN}\0")) && c.contains(script.to_str().unwrap()))
+                .is_ok_and(|c| c.starts_with(&format!("{}\0", stub_bin())) && c.contains(script.to_str().unwrap()))
         })
         .collect();
     assert_eq!(stub_pid.len(), 1, "one stub harness runs");

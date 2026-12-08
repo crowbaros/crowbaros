@@ -181,7 +181,7 @@ fn two_instances_run_concurrent_threads_with_own_catalogs_and_persist_across_res
                 "name": "Work OpenCode",
                 "accent": "#8a7a6a",
                 "enabled": true,
-                "program": STUB_BIN,
+                "program": stub_bin(),
                 "config_dir": dir.0.join("oc-work-cfg").to_str().unwrap(),
                 "args": ["--script", script_a.to_str().unwrap()],
             },
@@ -191,7 +191,7 @@ fn two_instances_run_concurrent_threads_with_own_catalogs_and_persist_across_res
                 "name": "Custom ACP",
                 "accent": "#5d87a8",
                 "enabled": true,
-                "program": STUB_BIN,
+                "program": stub_bin(),
                 "args": ["--script", script_b.to_str().unwrap()],
             }
         ]
@@ -359,7 +359,7 @@ fn live_file_change_applies_to_next_process_without_stopping_turn_and_bad_file_k
             "name": "Alpha",
             "accent": "#5d87a8",
             "enabled": true,
-            "program": STUB_BIN,
+            "program": stub_bin(),
             "config_dir": dir.0.join("alpha-cfg").to_str().unwrap(),
             "args": ["--script", script_v1.to_str().unwrap()],
         }]
@@ -385,7 +385,7 @@ fn live_file_change_applies_to_next_process_without_stopping_turn_and_bad_file_k
                 "name": "Alpha v2",
                 "accent": "#5d87a8",
                 "enabled": true,
-                "program": STUB_BIN,
+                "program": stub_bin(),
                 "config_dir": dir.0.join("alpha-cfg").to_str().unwrap(),
                 "args": ["--script", script_v2.to_str().unwrap()],
             },
@@ -395,7 +395,7 @@ fn live_file_change_applies_to_next_process_without_stopping_turn_and_bad_file_k
                 "name": "Beta",
                 "accent": "#6a8a5d",
                 "enabled": true,
-                "program": STUB_BIN,
+                "program": stub_bin(),
                 "args": ["--script", script_beta.to_str().unwrap()],
             }
         ]
@@ -478,7 +478,7 @@ fn refusals_for_off_removed_not_installed_unsupported_version_and_missing_instan
                 "name": "Alpha",
                 "accent": "#5d87a8",
                 "enabled": true,
-                "program": STUB_BIN,
+                "program": stub_bin(),
                 "args": ["--script", script.to_str().unwrap()],
             },
             {
@@ -495,7 +495,7 @@ fn refusals_for_off_removed_not_installed_unsupported_version_and_missing_instan
                 "name": "Old OpenCode",
                 "accent": "#8a7a6a",
                 "enabled": true,
-                "program": STUB_BIN,
+                "program": stub_bin(),
                 "config_dir": dir.0.join("old-oc-cfg").to_str().unwrap(),
                 "args": ["--script", script.to_str().unwrap()],
                 "env": { "STUB_VERSION": "1.5.0" },
@@ -506,7 +506,7 @@ fn refusals_for_off_removed_not_installed_unsupported_version_and_missing_instan
                 "name": "Claude Code",
                 "accent": "#c97b4b",
                 "enabled": true,
-                "program": STUB_BIN,
+                "program": stub_bin(),
                 "env": { "STUB_VERSION": "2.1.0" },
             }
         ]
@@ -629,7 +629,7 @@ fn new_thread_uses_configured_start_or_persisted_last_pick_across_restart() {
                 "name": "One",
                 "accent": "#8a7a6a",
                 "enabled": true,
-                "program": STUB_BIN,
+                "program": stub_bin(),
                 "config_dir": dir.0.join("one-cfg").to_str().unwrap(),
                 "args": ["--script", s1.to_str().unwrap()],
             },
@@ -639,7 +639,7 @@ fn new_thread_uses_configured_start_or_persisted_last_pick_across_restart() {
                 "name": "Two",
                 "accent": "#5d87a8",
                 "enabled": true,
-                "program": STUB_BIN,
+                "program": stub_bin(),
                 "args": ["--script", s2.to_str().unwrap()],
             }
         ]
@@ -719,7 +719,8 @@ fn second_opencode_instance_isolates_config_and_xdg_directories() {
     std::fs::write(
         &wrapper,
         format!(
-            "#!/bin/sh\nif [ \"$1\" = \"--version\" ]; then echo 'opencode v2.4.1'; exit 0; fi\nprintf 'CFG=%s\\nDATA=%s\\nSTATE=%s\\nCACHE=%s\\n' \"$OPENCODE_CONFIG_DIR\" \"$XDG_DATA_HOME\" \"$XDG_STATE_HOME\" \"$XDG_CACHE_HOME\" > \"$ENV_DUMP_FILE\"\nexec \"{STUB_BIN}\" \"$@\"\n"
+            "#!/bin/sh\nif [ \"$1\" = \"--version\" ]; then echo 'opencode v2.4.1'; exit 0; fi\nprintf 'CFG=%s\\nDATA=%s\\nSTATE=%s\\nCACHE=%s\\n' \"$OPENCODE_CONFIG_DIR\" \"$XDG_DATA_HOME\" \"$XDG_STATE_HOME\" \"$XDG_CACHE_HOME\" > \"$ENV_DUMP_FILE\"\nexec \"{}\" \"$@\"\n",
+            stub_bin()
         ),
     )
     .unwrap();
@@ -797,7 +798,7 @@ fn surface_socket_sanitizes_instances_reply_and_broadcast() {
                 "name": "Secret ACP",
                 "accent": "#49D7E8",
                 "enabled": true,
-                "program": STUB_BIN,
+                "program": stub_bin(),
                 "config_dir": "/tmp/private-config",
                 "args": ["--secret-flag"],
                 "env": { "API_TOKEN": "top-secret-token" },
@@ -894,7 +895,7 @@ fn clearing_full_access_in_new_thread_starts_next_thread_in_ask_first() {
                 "name": "ACP 1",
                 "accent": "#49D7E8",
                 "enabled": true,
-                "program": STUB_BIN,
+                "program": stub_bin(),
                 "args": ["--script", script.to_str().unwrap()]
             }
         ]
@@ -949,8 +950,9 @@ fn mid_reload_new_thread_starts_with_new_settings_while_active_thread_finishes()
     std::fs::write(
         &wrapper,
         format!(
-            "#!/bin/sh\nif [ \"$1\" = \"--version\" ]; then echo 'opencode v2.4.1'; exit 0; fi\necho \"$ENV_TAG\" >> \"{}\"\nexec \"{STUB_BIN}\" \"$@\"\n",
-            seen_file.display()
+            "#!/bin/sh\nif [ \"$1\" = \"--version\" ]; then echo 'opencode v2.4.1'; exit 0; fi\necho \"$ENV_TAG\" >> \"{}\"\nexec \"{}\" \"$@\"\n",
+            seen_file.display(),
+            stub_bin()
         ),
     )
     .unwrap();
@@ -1058,7 +1060,7 @@ fn disabling_new_thread_instance_falls_through_and_independent_instances_share_s
                 "name": "Inst A",
                 "accent": "#49D7E8",
                 "enabled": true,
-                "program": STUB_BIN,
+                "program": stub_bin(),
                 "config_dir": dir.0.join("inst-a-cfg").to_str().unwrap(),
                 "args": ["--script", script_a.to_str().unwrap()]
             },
@@ -1068,7 +1070,7 @@ fn disabling_new_thread_instance_falls_through_and_independent_instances_share_s
                 "name": "Inst B",
                 "accent": "#6D8191",
                 "enabled": true,
-                "program": STUB_BIN,
+                "program": stub_bin(),
                 "args": ["--script", script_b.to_str().unwrap()]
             }
         ],
@@ -1144,7 +1146,7 @@ fn removing_instance_unblocks_pending_models_and_bad_settings_blocks_writes() {
                 "name": "Slow ACP",
                 "accent": "#49D7E8",
                 "enabled": true,
-                "program": STUB_BIN,
+                "program": stub_bin(),
                 "args": ["--script", script.to_str().unwrap()]
             }
         ]
@@ -1192,7 +1194,7 @@ fn sensitive_env_instance_reports_locked_and_refuses_send_and_models() {
                 "name": "Secret ACP",
                 "accent": "#49D7E8",
                 "enabled": true,
-                "program": STUB_BIN,
+                "program": stub_bin(),
                 "sensitive_env": ["API_KEY"]
             }
         ]
@@ -1290,7 +1292,7 @@ fn live_subagent_child_session_on_one_instance_does_not_hide_discovery_on_anothe
                 "name": "Inst A",
                 "accent": "#49D7E8",
                 "enabled": true,
-                "program": STUB_BIN,
+                "program": stub_bin(),
                 "config_dir": dir.0.join("inst-a-cfg").to_str().unwrap(),
                 "args": ["--script", script_a.to_str().unwrap()]
             },
@@ -1300,7 +1302,7 @@ fn live_subagent_child_session_on_one_instance_does_not_hide_discovery_on_anothe
                 "name": "Inst B",
                 "accent": "#6D8191",
                 "enabled": true,
-                "program": STUB_BIN,
+                "program": stub_bin(),
                 "args": ["--script", script_b.to_str().unwrap()],
                 "watch_paths": [watch_dir_b.to_str().unwrap()]
             }
@@ -1394,7 +1396,7 @@ fn off_instance_says_whether_its_program_is_installed_and_a_terminal_install_swi
     );
 
     std::fs::create_dir_all(program.parent().unwrap()).unwrap();
-    std::os::unix::fs::symlink(STUB_BIN, &program).unwrap();
+    std::os::unix::fs::symlink(stub_bin(), &program).unwrap();
 
     write_frame(&mut person, &json!({ "op": "check-instances", "id": "claude-code" })).unwrap();
     let after = read_reply(&mut person);

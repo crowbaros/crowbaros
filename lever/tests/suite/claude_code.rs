@@ -5,14 +5,13 @@ use crate::common;
 
 use common::fake_fulcrum::FakeFulcrum;
 use common::{
-    RunningLever, TempDir, handshake, my_uid, read_frame, read_until, resume, text_of, turn_events, write_frame,
+    RunningLever, TempDir, handshake, my_uid, read_frame, read_until, resume, stub_claude_bin, text_of, turn_events,
+    write_frame,
 };
 use serde_json::{Value, json};
 use std::os::unix::net::UnixStream;
 use std::path::Path;
 use std::time::Duration;
-
-const STUB_CLAUDE_BIN: &str = env!("CARGO_BIN_EXE_crowbar-stub-claude");
 
 fn write_claude_settings(dir: &Path, instances: Value) -> std::path::PathBuf {
     let settings_path = dir.join("lever-settings.json");
@@ -37,7 +36,7 @@ fn claude_instance_json(id: &str, name: &str, script: &Path, log: Option<&Path>,
         "name": name,
         "accent": "#d97757",
         "enabled": true,
-        "program": STUB_CLAUDE_BIN,
+        "program": stub_claude_bin(),
         "args": args,
         "env": {},
     });
@@ -1742,7 +1741,7 @@ fn claude_signed_in_by_a_token_in_the_keyring_is_reported_signed_in() {
         let instance = HarnessInstanceConfig {
             id: id.clone(),
             enabled: true,
-            program: STUB_CLAUDE_BIN.to_string(),
+            program: stub_claude_bin().to_string(),
             args: vec!["--script".into(), script.to_str().unwrap().into()],
             config_dir: Some(config_dir.to_str().unwrap().into()),
             sensitive_env: vec![var.to_string()],

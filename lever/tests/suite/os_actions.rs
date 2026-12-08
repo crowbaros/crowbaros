@@ -6,7 +6,7 @@
 use crate::common;
 
 use common::fake_root_helper::{FakeRootHelper, result_of};
-use common::{BIN, RunningLever, STUB_BIN, TempDir, handshake, read_frame, read_until, write_frame, write_script};
+use common::{BIN, RunningLever, TempDir, handshake, read_frame, read_until, stub_bin, write_frame, write_script};
 use serde_json::{Value, json};
 use std::fs;
 use std::io::Write;
@@ -203,7 +203,7 @@ fn lever_makes_os_action_tools_from_description_and_enforces_mode_rules() {
     let uid = unsafe { libc::geteuid() };
     let extra = vec![
         "--harness".into(),
-        STUB_BIN.into(),
+        stub_bin().into(),
         "--harness-name".into(),
         "Stub".into(),
         "--harness-arg".into(),
@@ -369,7 +369,7 @@ fn lever_reloads_tools_and_permissions_when_crowbar_command_changes() {
     let uid = unsafe { libc::geteuid() };
     let extra = vec![
         "--harness".into(),
-        STUB_BIN.into(),
+        stub_bin().into(),
         "--harness-name".into(),
         "Stub".into(),
         "--harness-arg".into(),
@@ -591,7 +591,7 @@ fn four_kind_actions_avoid_double_prompt_and_pass_thread_id_end_to_end() {
     let uid = unsafe { libc::geteuid() };
     let extra = vec![
         "--harness".into(),
-        STUB_BIN.into(),
+        stub_bin().into(),
         "--harness-name".into(),
         "Stub".into(),
         "--harness-arg".into(),
@@ -779,7 +779,7 @@ fn person_opencode_rules_override_default_allow_on_root_actions() {
     let uid = unsafe { libc::geteuid() };
     let extra = vec![
         "--harness".into(),
-        STUB_BIN.into(),
+        stub_bin().into(),
         "--harness-name".into(),
         "Stub".into(),
         "--harness-arg".into(),
@@ -979,7 +979,7 @@ fn crowbar_tool_call_runs_in_threads_real_cgroup_v2_when_delegated() {
                 "name": "Stub",
                 "accent": "#8a7a6a",
                 "enabled": true,
-                "program": STUB_BIN,
+                "program": stub_bin(),
                 "args": ["--script", script.to_str().unwrap()],
             }]
         }))
@@ -1276,7 +1276,7 @@ printf '{"done":true}\n'
     let uid = unsafe { libc::geteuid() };
     let extra = vec![
         "--harness".into(),
-        STUB_BIN.into(),
+        stub_bin().into(),
         "--harness-name".into(),
         "Stub".into(),
         "--harness-arg".into(),
@@ -1377,7 +1377,7 @@ exec sleep 30
     let uid = unsafe { libc::geteuid() };
     let extra = vec![
         "--harness".into(),
-        STUB_BIN.into(),
+        stub_bin().into(),
         "--harness-name".into(),
         "Stub".into(),
         "--harness-arg".into(),

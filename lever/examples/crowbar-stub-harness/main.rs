@@ -37,11 +37,8 @@
 #![expect(clippy::unwrap_used, reason = "test-only stub harness binary")]
 #![expect(clippy::expect_used, reason = "test-only stub harness binary")]
 
-#[path = "stub_harness/script.rs"]
 mod script;
-#[path = "stub_harness/steps.rs"]
 mod steps;
-#[path = "stub_harness/subagent.rs"]
 mod subagent;
 
 use agent_client_protocol_schema::ProtocolVersion;

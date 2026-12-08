@@ -909,7 +909,7 @@ fn lever_speaks_every_message_documented_in_readme() {
 
     let extra: Vec<String> = vec![
         "--harness".into(),
-        STUB_BIN.into(),
+        stub_bin().into(),
         "--harness-name".into(),
         "Stub".into(),
         "--harness-arg".into(),
@@ -2280,10 +2280,9 @@ fn harness_env_disables_autoupdate_and_free_models_until_chosen_and_selects_mode
         }),
     );
     let env_out = dir.0.join("env.json");
-    let stub_bin = env!("CARGO_BIN_EXE_crowbar-stub-harness");
     let extra = vec![
         "--harness".into(),
-        stub_bin.into(),
+        stub_bin().into(),
         "--harness-name".into(),
         "OpenCode".into(),
         "--harness-arg".into(),

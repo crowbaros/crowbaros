@@ -9,12 +9,59 @@ use std::io::{self, Read, Write};
 use std::os::unix::net::UnixStream;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
+use std::sync::OnceLock;
 use std::sync::atomic::{AtomicUsize, Ordering};
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, SystemTime};
 
 pub(crate) const BIN: &str = env!("CARGO_BIN_EXE_crowbar-lever");
 
-pub(crate) const STUB_BIN: &str = env!("CARGO_BIN_EXE_crowbar-stub-harness");
+pub(crate) fn stub_bin() -> &'static str {
+    static BUILT: OnceLock<String> = OnceLock::new();
+    BUILT.get_or_init(|| built_example("crowbar-stub-harness"))
+}
+
+pub(crate) fn stub_claude_bin() -> &'static str {
+    static BUILT: OnceLock<String> = OnceLock::new();
+    BUILT.get_or_init(|| built_example("crowbar-stub-claude"))
+}
+
+const BUILD_EXAMPLES: &str = "cargo build --locked -p crowbar-lever --examples";
+
+fn built_example(name: &str) -> String {
+    let built = Path::new(BIN)
+        .parent()
+        .expect("crowbar-lever lives in target/<profile>")
+        .join("examples")
+        .join(name);
+    let built_at = std::fs::metadata(&built)
+        .and_then(|file| file.modified())
+        .unwrap_or_else(|err| panic!("{} is missing ({err}): run `{BUILD_EXAMPLES}`", built.display()));
+    let examples = Path::new(env!("CARGO_MANIFEST_DIR")).join("examples");
+    let changed_at = [examples.join(name), examples.join(format!("{name}.rs"))]
+        .iter()
+        .filter_map(|source| newest_change(source))
+        .max()
+        .unwrap_or_else(|| panic!("{} holds no source for the example {name}", examples.display()));
+    assert!(
+        changed_at <= built_at,
+        "{} is older than its source under {}: run `{BUILD_EXAMPLES}`",
+        built.display(),
+        examples.display()
+    );
+    built.to_str().expect("the target directory's path is UTF-8").to_owned()
+}
+
+fn newest_change(source: &Path) -> Option<SystemTime> {
+    let file = std::fs::metadata(source).ok()?;
+    if !file.is_dir() {
+        return file.modified().ok();
+    }
+    std::fs::read_dir(source)
+        .ok()?
+        .flatten()
+        .filter_map(|entry| newest_change(&entry.path()))
+        .max()
+}
 
 pub(crate) const MAX_FRAME: usize = 4 * 1024 * 1024;
 
@@ -64,7 +111,7 @@ impl RunningLever {
     ) -> Self {
         let mut extra: Vec<String> = vec![
             "--harness".into(),
-            STUB_BIN.into(),
+            stub_bin().into(),
             "--harness-name".into(),
             "Stub".into(),
             "--harness-arg".into(),
@@ -603,7 +650,7 @@ pub(crate) fn refuse_writes(db: &rusqlite::Connection, what: &str) {
 pub(crate) fn stub_args(script: &Path, log: &Path, more: &[&str]) -> Vec<String> {
     let mut args: Vec<String> = [
         "--harness",
-        STUB_BIN,
+        stub_bin(),
         "--harness-name",
         "OpenCode",
         "--harness-arg",
@@ -730,7 +777,7 @@ pub(crate) fn stub_prompts(log: &Path) -> Vec<String> {
 pub(crate) fn stub_extra(script: &Path, more: &[&str]) -> Vec<String> {
     let mut extra: Vec<String> = [
         "--harness",
-        STUB_BIN,
+        stub_bin(),
         "--harness-name",
         "Stub",
         "--harness-arg",

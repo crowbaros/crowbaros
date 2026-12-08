@@ -10,7 +10,7 @@ use std::time::{Duration, Instant};
 fn start_lever_with_discovery(dir: &Path, script: &Path, log: Option<&Path>, watch_dir: &Path) -> RunningLever {
     let mut extra: Vec<String> = vec![
         "--harness".into(),
-        STUB_BIN.into(),
+        stub_bin().into(),
         "--harness-name".into(),
         "Stub".into(),
         "--harness-arg".into(),
@@ -1156,7 +1156,7 @@ fn a_session_lever_opened_to_read_the_models_is_never_a_thread() {
     );
     let mut extra: Vec<String> = [
         "--harness",
-        STUB_BIN,
+        stub_bin(),
         "--harness-name",
         "Stub",
         "--harness-arg",
@@ -1322,7 +1322,7 @@ fn a_running_harness_that_never_answers_a_listing_does_not_stall_discovery() {
     );
     let mut extra: Vec<String> = [
         "--harness",
-        STUB_BIN,
+        stub_bin(),
         "--harness-name",
         "Stub",
         "--harness-arg",
@@ -1569,7 +1569,7 @@ fn exports_while_lever_cannot_write(export: &str, refuse: &str) -> usize {
     );
     let extra: Vec<String> = [
         "--harness",
-        STUB_BIN,
+        stub_bin(),
         "--harness-name",
         "OpenCode",
         "--harness-arg",

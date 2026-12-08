@@ -18,14 +18,6 @@ path = "src/main.rs"
 name = "crowbar-tree-driver"
 path = "src/bin/tree_driver.rs"
 
-[[bin]]
-name = "crowbar-stub-harness"
-path = "src/bin/stub_harness.rs"
-
-[[bin]]
-name = "crowbar-stub-claude"
-path = "src/bin/stub_claude.rs"
-
 [dependencies]
 # The tree's vocabulary (ADR 0047): roles and acts by AccessKit's names.
 accesskit = { version = "0.25", default-features = false }

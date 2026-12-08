@@ -431,7 +431,7 @@ fn external_session_started_by_hand_is_listed_and_its_process_is_not_moved_or_en
     );
     let extra: Vec<String> = vec![
         "--harness".into(),
-        STUB_BIN.into(),
+        stub_bin().into(),
         "--harness-name".into(),
         "Stub".into(),
         "--harness-arg".into(),
@@ -647,7 +647,7 @@ fn start_lever_in_cgroup(dir: &Path, cgroup: &DelegatedCgroupGuard, script: &Pat
                 "name": "Stub",
                 "accent": "#8a7a6a",
                 "enabled": true,
-                "program": STUB_BIN,
+                "program": stub_bin(),
                 "args": ["--script", script.to_str().unwrap()],
             }]
         }))
@@ -958,7 +958,7 @@ fn a_deleted_threads_own_files_go_with_it_and_an_archived_ones_stay() {
     );
     let extra: Vec<String> = vec![
         "--harness".into(),
-        STUB_BIN.into(),
+        stub_bin().into(),
         "--harness-name".into(),
         "Stub".into(),
         "--harness-arg".into(),
