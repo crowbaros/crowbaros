@@ -38,7 +38,7 @@ static STOP_EPOCH: AtomicU64 = AtomicU64::new(0);
 /// immediate stop calls `stop_agent` holding it too, unless a resume for a
 /// message sent after its Stop has already begun. So a resume from before a
 /// Stop never lands after it, and a Stop never lands after the person's next
-/// message gave the hands back. The UI thread never takes this lock.
+/// message gave the hands back.
 static RESUMED_EPOCH: std::sync::Mutex<u64> = std::sync::Mutex::new(0);
 
 use crate::{
@@ -229,8 +229,7 @@ pub fn yolo_off_from_mark(model: &Entity<Model>, cx: &mut App) {
 pub fn sync_mark_overlay(model: &Entity<Model>, cx: &mut App) -> bool {
     let (want_output, existing_output, mark) = {
         let m = model.read(cx);
-        // A window of the Agent's own does not cover a fullscreen window as the
-        // drawer does, so the mark still shows over one.
+        // A popped-out window does not cover a fullscreen window like the drawer, so keep showing the mark.
         let drawer_shows = m.agent_window.is_some() && !m.drawer_place.popped;
         let effective_mark = if m.agent.state().take_highlight && m.agent.state().mark == agent::Mark::Idle {
             agent::Mark::Looking
@@ -569,8 +568,7 @@ fn execute_shell_effect(model: &Entity<Model>, effect: ShellEffect, cx: &mut App
                 let m = model.read(cx);
                 (m.compositor.clone(), m.tx.clone())
             };
-            // On the share worker, so a press's ask never overtakes a grant
-            // made with an earlier one.
+            // Serialize on the share worker so root asks stay ordered behind prior share grants.
             enqueue_share_work(move || {
                 let (result, what) = match &op {
                     agent::RootOp::AskYoloMode => (compositor.ask_yolo_mode(), "ask for YOLO mode"),
@@ -644,13 +642,11 @@ fn execute_shell_effect(model: &Entity<Model>, effect: ShellEffect, cx: &mut App
                 if STOP_EPOCH.load(Ordering::Acquire) != epoch {
                     return not_sent(&tx, STOPPED_BEFORE_SEND);
                 }
-                // The shares first, so a grant that fails leaves the hands
-                // stopped rather than given back for a message never sent.
+                // Apply share grants before resuming hands so a grant failure leaves hands stopped.
                 if !apply_grants(&compositor, &tx, &grants) {
                     return;
                 }
-                // A turn sent while Fulcrum still holds the Agent's hands
-                // would have every input refused, so it is not sent.
+                // Abort send if Fulcrum still holds the Agent's hands, or its inputs will be refused.
                 let resumed = {
                     let mut resumed_epoch = RESUMED_EPOCH.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
                     if STOP_EPOCH.load(Ordering::Acquire) != epoch {
@@ -678,11 +674,7 @@ fn execute_shell_effect(model: &Entity<Model>, effect: ShellEffect, cx: &mut App
                 let m = model.read(cx);
                 (m.compositor.clone(), m.agent_tx.clone())
             };
-            // At once, so the person's Stop never waits behind slow share
-            // work, and again on the worker, so a resume already queued there
-            // cannot clear it. Stopping twice is harmless. Lever's stop-all
-            // goes at once too, and again behind any send already past its
-            // Stop check on the worker.
+            // Stop immediately (not behind slow share work) and again on the worker so queued resumes/sends cannot override it.
             let now = compositor.clone();
             std::thread::spawn(move || {
                 let resumed_epoch = RESUMED_EPOCH.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
@@ -963,7 +955,7 @@ impl AgentSurface {
         });
         let filter_sub = cx.observe(&filter_input, |_, _, cx| cx.notify());
         let rename_input = cx.new(|cx| {
-            // Enter and Escape are the row's, which knows what they end.
+            // Let the thread row handle Enter and Escape so rename commit/cancel closes the inline field.
             let mut field = crowbar_ui::TextInput::new("Thread title", 200, cx)
                 .with_style(crowbar_ui::TextInputStyle::Bare)
                 .with_text_size(13.)
@@ -1217,12 +1209,11 @@ impl AgentSurface {
                     match target {
                         FocusTarget::Surface => window.focus(&self.focus, cx),
                         FocusTarget::Composer => window.focus(&self.input.focus_handle(cx), cx),
-                        // The name's field shows only at its step of the popup;
-                        // until then the keyboard is in the popup's search.
+                        // Only focus project_name_input on ProjectStep::Name; earlier steps focus the popup search.
                         FocusTarget::ProjectName if self.project_step == ProjectStep::Name => {
                             window.focus(&self.project_name_input.focus_handle(cx), cx)
                         }
-                        // Its first step has no field: the keys go to the popup.
+                        // ProjectStep::Sources has no text field, so focus the popup itself.
                         FocusTarget::ProjectName | FocusTarget::ProjectFolder
                             if self.project_step == ProjectStep::Sources =>
                         {
@@ -1342,7 +1333,7 @@ impl AgentSurface {
 
     /// Brings up the picker of Model, effort, and mode, or puts it away.
     pub(crate) fn toggle_picker(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        // The press that closed it from outside was on the control itself.
+        // Debounce re-open when the outside-click that closed the picker landed on its toggle button.
         if self
             .picker_closed
             .take()
@@ -1406,8 +1397,7 @@ impl AgentSurface {
         if self.popped {
             return;
         }
-        // The display may have changed its size since the summon that said
-        // how wide it was, so the limit is from the display as it is now.
+        // Refresh display width from the window in case the output mode changed since summon.
         self.display_width = place::display_width_now(
             self.display_width,
             window.display(cx).map(|display| display.bounds().size.width.into()),
@@ -1440,9 +1430,7 @@ impl AgentSurface {
             self.end_resize(cx);
             return;
         }
-        // While a button is held the compositor places the pointer from
-        // where the surface's corner was at the press, so how far it has
-        // moved says how far the edge goes, whatever width is drawn by now.
+        // During a pointer grab, coordinates are relative to the press-time origin, so offset from initial width.
         self.set_width(place::dragged_width(width, (x - grab).into()), window, cx);
     }
 
@@ -1478,8 +1466,7 @@ impl AgentSurface {
     /// the change to `drawer.json` only when initiated locally (not when
     /// mirroring a change already saved by Lever Settings).
     fn move_to_with_persist(&mut self, popped: bool, persist: bool, window: &mut Window, cx: &mut Context<Self>) {
-        // A form the person is filling in stays where it is: moving the
-        // surface would put it away, and what they typed with it.
+        // Do not recreate the surface while the project form is open, which would discard typed input.
         if self.popped == popped || self.model.read(cx).agent.project_form_open() {
             return;
         }
@@ -1490,8 +1477,7 @@ impl AgentSurface {
             keyboard: false,
         };
         self.put_away(window, cx);
-        // The new surface is made once the old one is gone from the display,
-        // so nothing the compositor says of the old one finds it half there.
+        // Wait 40ms after closing the old surface so the compositor finishes tearing it down first.
         cx.defer(move |cx| {
             cx.spawn(async move |cx| {
                 cx.background_executor().timer(Duration::from_millis(40)).await;
@@ -1609,7 +1595,7 @@ fn agent_window_options() -> WindowOptions {
             size(px(width), px(height)),
         ))),
         window_min_size: Some(size(px(min_width), px(min_height))),
-        // As the shell's layers: no frame limit when unfocused or in low power.
+        // Override GPUI's 30fps default for unfocused/low-power windows.
         inactive_frame_interval: None,
         low_power_frame_interval: None,
         thermal_frame_interval: None,
@@ -1713,7 +1699,6 @@ pub fn spawn_sync_external_drawer_place(model: &Entity<Model>, cx: &mut App) {
                 return;
             }
             if let Some(handle) = window {
-                // Do not fight an active edge-resize drag.
                 let dragging = handle
                     .read_with(cx, |surface, _| surface.resize_grab.is_some())
                     .unwrap_or(false);
@@ -1721,8 +1706,7 @@ pub fn spawn_sync_external_drawer_place(model: &Entity<Model>, cx: &mut App) {
                     return;
                 }
                 if latest.popped != current.popped {
-                    // Defer popping/docking while the project form is open so the
-                    // next poll applies it once the person finishes the form.
+                    // Leave drawer_place unchanged while project form is open so a later poll applies the pop/dock transition.
                     if project_form_open {
                         return;
                     }
@@ -1784,7 +1768,6 @@ pub fn summoned(model: &Entity<Model>, summon: compositor::Summon, cx: &mut App)
         Gesture::Show => show_agent_surface(model, &summon, cx),
         Gesture::TakeKeyboard => {
             log::info!("SHELL agent-surface keyboard=true");
-            // Each gesture says how wide its display is now.
             if let Some(w) = agent {
                 let _ = w.update(cx, |view, _, _| {
                     if view.output == summon.output {
@@ -1851,7 +1834,6 @@ mod tests {
             settings_error: None,
         };
 
-        // Control case: live window keeps drawer open and re-fetches commands on epoch bump.
         let mut live_ctrl = AgentController::new(true);
         let _ = live_ctrl.handle_event(AgentEvent::Connected {
             status: status(true),
@@ -1887,10 +1869,6 @@ mod tests {
             AgentEffect::SendLeverCommand(AgentCommand::FetchCommands { thread: None, .. })
         )));
 
-        // External close (e.g. compositor removed the display): without any explicit
-        // DrawerClosed intent or summon gesture, the next Lever Status event reconciles
-        // the dead window first, clears the slot, marks the drawer closed, and emits no
-        // catalog fetch.
         let mut dead_ctrl = AgentController::new(true);
         let _ = dead_ctrl.handle_event(AgentEvent::Connected {
             status: status(true),
@@ -2156,5 +2134,88 @@ mod tests {
         assert_eq!(secondary.text, p.text);
         assert_eq!(secondary.focus_bg, Some(p.surface));
         assert_eq!(secondary.hover_bg, Some(p.surface));
+    }
+
+    #[test]
+    fn resumed_epoch_is_only_locked_on_background_threads() {
+        let non_test = include_str!("mod.rs")
+            .split("\n#[cfg(test)]")
+            .next()
+            .expect("drawer/mod.rs test section");
+        let bytes = non_test.as_bytes();
+        let mut i = 0usize;
+        let mut depth = 0usize;
+        let mut pending_worker = false;
+        let mut worker_depths: Vec<usize> = Vec::new();
+        let mut lock_sites = 0usize;
+
+        while i < bytes.len() {
+            if non_test[i..].starts_with("//") {
+                if let Some(nl) = non_test[i..].find('\n') {
+                    i += nl + 1;
+                } else {
+                    break;
+                }
+                continue;
+            }
+            if bytes[i] == b'"' {
+                i += 1;
+                while i < bytes.len() {
+                    if bytes[i] == b'\\' {
+                        i += 2;
+                        continue;
+                    }
+                    if bytes[i] == b'"' {
+                        i += 1;
+                        break;
+                    }
+                    i += 1;
+                }
+                continue;
+            }
+            if non_test[i..].starts_with("enqueue_share_work(") || non_test[i..].starts_with("thread::spawn(") {
+                pending_worker = true;
+            } else if non_test[i..].starts_with("RESUMED_EPOCH") {
+                let prev = i
+                    .checked_sub(1)
+                    .is_some_and(|p| bytes[p].is_ascii_alphanumeric() || bytes[p] == b'_');
+                let next = bytes
+                    .get(i + "RESUMED_EPOCH".len())
+                    .is_some_and(|b| b.is_ascii_alphanumeric() || *b == b'_');
+                if !prev && !next {
+                    let is_decl = non_test[..i].trim_end().ends_with("static");
+                    if !is_decl {
+                        assert!(
+                            !worker_depths.is_empty(),
+                            "RESUMED_EPOCH accessed outside enqueue_share_work / thread::spawn at byte {i}"
+                        );
+                        lock_sites += 1;
+                    }
+                }
+                i += "RESUMED_EPOCH".len();
+                continue;
+            }
+            match bytes[i] {
+                b'{' => {
+                    depth += 1;
+                    if pending_worker {
+                        worker_depths.push(depth);
+                        pending_worker = false;
+                    }
+                }
+                b'}' => {
+                    if worker_depths.last().copied() == Some(depth) {
+                        worker_depths.pop();
+                    }
+                    depth = depth.saturating_sub(1);
+                }
+                _ => {}
+            }
+            i += 1;
+        }
+        assert!(
+            lock_sites >= 2,
+            "expected at least two RESUMED_EPOCH worker sites, found {lock_sites}"
+        );
     }
 }

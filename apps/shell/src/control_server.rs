@@ -261,8 +261,7 @@ fn restore_saved_preferences(compositor: &CompositorClient, launcher: &LauncherC
         return;
     }
     for kind in ["input", "power"] {
-        // runit starts the launcher and shell independently. Allow the
-        // launcher time to bind, without blocking the shell's interface.
+        // runit starts launcher and shell independently; retry briefly while the launcher binds.
         let deadline = Instant::now() + Duration::from_secs(5);
         let saved = loop {
             match launcher.saved_preferences(kind) {

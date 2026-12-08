@@ -202,7 +202,6 @@ pub fn receive(model: &Entity<Model>, number: u64, message: ToShell, cx: &mut Ap
         return;
     };
     link.taken();
-    // What a service sent before another took its place is not drawn.
     if !link.is_live(number) {
         return;
     }
@@ -216,8 +215,7 @@ pub fn receive(model: &Entity<Model>, number: u64, message: ToShell, cx: &mut Ap
             urgency,
             timeout_ms,
         } => {
-            // A thread may wait on a notification: Lever hears which app sent
-            // it, whether or not it is drawn, and never its words.
+            // Notify Lever of the app name only (never summary/body), even when locked or suppressed.
             if let Some(word) = word_for_lever(&app)
                 && let Some(tx) = model.read(cx).agent_tx.as_ref()
             {
@@ -419,9 +417,7 @@ mod tests {
         assert_eq!(alone.height, card_height(&cards[0]) + card_height(&cards[1]) + GAP);
         let beside = |drawer: f32| place(&cards, Some(Beside { drawer, display: 1280. })).unwrap().right;
         assert_eq!(beside(400.), EDGE + 400.);
-        // The widest drawer that leaves a card room beside it.
         assert_eq!(beside(1280. - WIDTH - 2. * EDGE), EDGE + 1280. - WIDTH - 2. * EDGE);
-        // Wider than that, the cards sit over the drawer: none is off the display.
         assert_eq!(beside(1280. - WIDTH - 2. * EDGE + 1.), EDGE);
         assert_eq!(beside(1160.), EDGE);
     }

@@ -63,8 +63,7 @@ fn ask_unlock_helper(mut stream: UnixStream, password: String) -> Result<()> {
     stream.set_write_timeout(Some(Duration::from_secs(2)))?;
 
     let sent = write_json_line(&mut stream, &UnlockRequest { password: &password });
-    // Clear the plaintext password before waiting on the helper's reply
-    // (including when the write fails).
+    // Zeroize plaintext password before propagating write errors or waiting on the reply.
     let mut secret = password.into_bytes();
     zeroize_bytes(&mut secret);
     drop(secret);
@@ -83,8 +82,6 @@ mod tests {
     use super::*;
     use std::io::{BufRead, BufReader, Write};
 
-    /// The lock screen sends the unlock helper the password alone, and says
-    /// why it did not unlock.
     #[test]
     fn the_unlock_helper_hears_the_password_and_its_answer_is_said() {
         for (reply, expected) in [

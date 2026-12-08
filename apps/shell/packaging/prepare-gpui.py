@@ -22,15 +22,13 @@ import urllib.request
 
 ROOT = Path(__file__).resolve().parents[1]
 VERSION = "0.3.15"
-# Each crate: its name on crates.io, the directory it is unpacked to, and the
-# SHA-256 of its archive. `gpui-pre` is the crates.io snapshot of Zed's GPUI
-# at zed@a36d485, the one the component library our apps use is built on.
+# (crates.io name, unpack dir, sha256); gpui-pre@0.3.15 is Zed's zed@a36d485 snapshot used by crowbar-ui.
 CRATES = [
     ("gpui-pre", "gpui", "933811cd383807da1024c6804f7edc070075d2459c36b2f6981e159f11407086"),
     ("gpui-pre-linux", "gpui_linux", "e91cb845a791ee8ce6b8b150eb2214eda5ccbf23b84367cc366422e2269754cb"),
     ("gpui-pre-wgpu", "gpui_wgpu", "84c135df80a9c3d2b359653561b47c2ff07658bfab0f87ca68ef2ee3ce44b696"),
 ]
-# Applied in this order, from `gpui-source`. See patches/README.md.
+# Applied in order from `gpui-source`; see patches/README.md.
 PATCHES = [
     "gpui-pre-0.3.15-optional-axis-source.patch",
     "gpui-pre-0.3.15-run-backgrounds.patch",

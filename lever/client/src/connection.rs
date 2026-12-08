@@ -78,7 +78,6 @@ pub enum Happening {
 
 pub struct Connection {
     stream: UnixStream,
-    /// Incremental bounded frame decoder for bytes from Lever.
     decoder: FrameDecoder,
     /// Events that came while a reply was waited for.
     events: VecDeque<ServerMessage>,
@@ -135,7 +134,6 @@ impl Connection {
         match answered {
             Ok(answer) if states_version(&answer, VERSION_1) => Ok(connection),
             Err(error) if error.kind() == ErrorKind::Interrupted => Err(Unconnected::Interrupted),
-            // Lever closes a peer it does not serve, or whose version it does not speak, and says nothing.
             _ => Err(Unconnected::Why(format!(
                 "Lever at {} closed the connection: it serves another account, or speaks another version than {VERSION_1}.",
                 path.display()
@@ -143,7 +141,6 @@ impl Connection {
         }
     }
 
-    /// A connection over `stream`, which hears Ctrl-C on `interrupts`.
     fn over(stream: UnixStream, interrupts: RawFd) -> Connection {
         Connection {
             stream,
@@ -165,7 +162,6 @@ impl Connection {
         self.stream.write_all(&frame)
     }
 
-    /// Reads more from Lever. An error at its end.
     fn receive(&mut self) -> Result<()> {
         let mut bytes = [0u8; 65536];
         let count = self.stream.read(&mut bytes)?;
@@ -176,7 +172,6 @@ impl Connection {
         Ok(())
     }
 
-    /// Waits for the next raw frame payload from Lever; Ctrl-C interrupts.
     fn next_raw_frame(&mut self) -> Result<Vec<u8>> {
         loop {
             if let Some(frame) = self
@@ -193,7 +188,6 @@ impl Connection {
         }
     }
 
-    /// Takes the next complete typed [`ServerMessage`] already buffered, if any.
     fn take_decoded(&mut self) -> Result<Option<ServerMessage>> {
         let Some(frame) = self
             .decoder
@@ -250,7 +244,6 @@ impl Connection {
         Ok(())
     }
 
-    /// Takes note of a reply: one fewer is still to come before the Stop's.
     fn replied(&mut self) {
         self.stopping.retain_mut(|(_, _, left)| {
             *left -= 1;
@@ -265,8 +258,7 @@ impl Connection {
             return false;
         };
         if request.state != "waiting" {
-            // Its end is set aside only as the Stop's withdrawal: an answer
-            // from another terminal, which came first, is shown.
+            // Drop from set_aside on any end, but suppress only withdrawals (other terminals' answers still show).
             let before = self.set_aside.len();
             self.set_aside.retain(|r| r != &request.id);
             return self.set_aside.len() < before && request.state == "withdrawn";
@@ -293,8 +285,7 @@ impl Connection {
     /// Waits for the next thing to happen: a server message, Ctrl-C, or, as
     /// `typing` has it, a line from the person or the end of their typing.
     pub fn next(&mut self, typing: Typing) -> Result<Happening> {
-        // A line is wanted, so whatever waits in the terminal is looked at
-        // afresh: it may have been dropped since it was seen there.
+        // Re-check stdin when a line is wanted; Ctrl-C may have dropped earlier type-ahead.
         if typing == Typing::Wanted {
             self.typed_ahead = false;
         }
@@ -322,7 +313,6 @@ impl Connection {
                     ));
                 }
                 if self.typing_ended {
-                    // What was typed before the end, with no line end after it, is a line all the same.
                     if self.typed.is_empty() {
                         return Ok(Happening::EndOfInput);
                     }
@@ -336,8 +326,7 @@ impl Connection {
             let mut waited = vec![self.interrupts, self.stream.as_raw_fd()];
             let looked_at = match typing {
                 Typing::Waits => false,
-                // Not while part of a message of Lever's is here and the rest on its way:
-                // it comes before anything typed, as a whole one does.
+                // Drain partial server frames before polling stdin so server output precedes typed lines.
                 _ if !self.decoder.is_empty() => false,
                 Typing::Wanted => true,
                 // Its end is read once, and cannot be seen past anything typed before it.
@@ -352,16 +341,13 @@ impl Connection {
                 sys::read(self.interrupts, &mut byte)?;
                 return Ok(Happening::Interrupt);
             }
-            // What Lever sent comes before anything typed, which stays the
-            // terminal's until nothing of Lever's waits: a turn another client
-            // began is then on the screen before a line is taken, and Ctrl-C
-            // in it drops that line as a terminal does.
+            // Drain Lever before reading stdin so server output displays first and Ctrl-C can still drop typed lines.
             if ready[1] {
                 self.receive()?;
                 continue;
             }
             if ready.get(2) == Some(&true) {
-                // Something typed, and no line is wanted: it is left where it is.
+                // Leave unread type-ahead in the terminal driver when only watching for EOF.
                 if typing == Typing::UntilItEnds && sys::waiting(self.input).is_some_and(|count| count > 0) {
                     self.typed_ahead = true;
                     continue;
@@ -500,7 +486,6 @@ mod tests {
                 .into_boxed_slice(),
         );
         let (mut lever, _quiet) = against_then(2, frames, true);
-        // Two Stops go before Lever replies to either.
         lever.stop("t-1", 1).unwrap();
         lever.stop("t-1", 3).unwrap();
         let mut given = Vec::new();
@@ -514,7 +499,6 @@ mod tests {
                 _ => panic!("only Lever speaks here"),
             }
         }
-        // What each Stop withdraws is set aside; what comes after its reply is not.
         assert_eq!(given, ["reply", "r-6", "reply", "r-7"]);
     }
 
@@ -596,5 +580,67 @@ mod tests {
             lever.next(Typing::Waits).unwrap(),
             Happening::Server(msg) if matches!(*msg, ServerMessage::Event(Event::Done { ref thread, turn: 1 }) if thread == "t-1")
         ));
+    }
+
+    #[test]
+    fn withdrawn_by_stop_keeps_other_terminal_answers_and_clears_set_aside() {
+        let frames: Vec<String> = vec![
+            r#"{"event":"request","thread":"t-1","turn":1,"request":"r-1","state":"waiting"}"#.to_string(),
+            r#"{"event":"request","thread":"t-1","turn":1,"request":"r-2","state":"waiting"}"#.to_string(),
+            r#"{"event":"request","thread":"t-1","turn":1,"request":"r-1","state":"answered","answer":"once"}"#
+                .to_string(),
+            r#"{"event":"request","thread":"t-1","turn":1,"request":"r-2","state":"withdrawn"}"#.to_string(),
+            r#"{"reply":"ok"}"#.to_string(),
+        ];
+        let frames: &'static [&'static str] = Box::leak(
+            frames
+                .into_iter()
+                .map(|f| &*Box::leak(f.into_boxed_str()))
+                .collect::<Vec<_>>()
+                .into_boxed_slice(),
+        );
+        let (mut lever, _quiet) = against_then(1, frames, true);
+        lever.stop("t-1", 1).unwrap();
+        let mut given = Vec::new();
+        for _ in 0..2 {
+            match lever.next(Typing::Waits).unwrap() {
+                Happening::Server(msg) => match *msg {
+                    ServerMessage::Event(Event::Request { request, .. }) => {
+                        given.push(format!("{}:{}", request.id, request.state));
+                    }
+                    ServerMessage::Reply(_) => given.push("reply".to_string()),
+                    _ => panic!("unexpected server message"),
+                },
+                _ => panic!("only Lever speaks here"),
+            }
+        }
+        assert_eq!(given, ["r-1:answered", "reply"]);
+        assert!(lever.set_aside.is_empty());
+    }
+
+    #[test]
+    fn until_it_ends_leaves_unread_typing_in_input_for_next_wanted_line() {
+        let (ours, mut theirs) = UnixStream::pair().unwrap();
+        let (quiet, _kept) = UnixStream::pair().unwrap();
+        let mut lever = Connection::over(ours, quiet.as_raw_fd());
+        let (typing, mut keys) = UnixStream::pair().unwrap();
+        lever.input = typing.as_raw_fd();
+        keys.write_all(b"hello\n").unwrap();
+        let delayed = std::thread::spawn(move || {
+            std::thread::sleep(std::time::Duration::from_millis(50));
+            let msg = r#"{"event":"done","thread":"t-1","turn":1}"#;
+            let framed = [&(msg.len() as u32).to_be_bytes(), msg.as_bytes()].concat();
+            theirs.write_all(&framed).unwrap();
+            theirs
+        });
+        assert!(matches!(
+            lever.next(Typing::UntilItEnds).unwrap(),
+            Happening::Server(msg) if matches!(*msg, ServerMessage::Event(Event::Done { ref thread, turn: 1 }) if thread == "t-1")
+        ));
+        assert!(lever.typed_ahead);
+        assert!(lever.typed.is_empty());
+        assert_eq!(sys::waiting(lever.input), Some(6));
+        assert!(matches!(lever.next(Typing::Wanted).unwrap(), Happening::Line(line) if line == "hello"));
+        let _theirs = delayed.join().unwrap();
     }
 }

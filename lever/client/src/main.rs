@@ -66,17 +66,14 @@ or full-access. A command of the harness's is sent as a request that begins
 with / and its name. Ctrl-C stops the turn the Agent is working on. Ctrl-D
 leaves.";
 
-/// What the command line asks for.
 #[derive(Debug, PartialEq)]
 enum Command {
-    /// A thread, a line at a time: a new one, or the one named.
     Talk {
         resumed: Option<String>,
         instance: Option<String>,
         model: Option<String>,
         mode: Option<String>,
     },
-    /// One turn, in a new thread or the one named.
     Once {
         resumed: Option<String>,
         instance: Option<String>,
@@ -358,10 +355,7 @@ fn parse_default_start(args: &[String]) -> Result<Command, String> {
     })
 }
 
-/// Reads the command line, without the program's name. `status`, `models`,
-/// `efforts`, `commands`, `waits`, `end-wait`, `free-models`, and `login` are commands only as the
-/// first word: a request
-/// that starts with one goes in quotes with the rest of it, or after `--`.
+/// Parses CLI arguments after argv[0]; subcommands apply only as the first word (quote or use `--` for message text).
 fn command(args: &[String]) -> Result<Command, String> {
     if let Some(first) = args.first().map(String::as_str) {
         if matches!(first, "--archive" | "--delete") {
@@ -866,15 +860,16 @@ fn main() -> ExitCode {
         Command::Status => commands::status(&mut lever),
         Command::Login { .. } | Command::Help | Command::Version => Ok(Ended::Done),
     };
+    const {
+        assert!(128 + libc::SIGINT == 130);
+    }
     match ended {
         Ok(Ended::Done) => ExitCode::SUCCESS,
         Ok(Ended::Failed | Ended::Refused) => ExitCode::FAILURE,
-        // As a program that Ctrl-C ended.
+        // 128 + SIGINT: conventional exit status for Ctrl-C interruption.
         Ok(Ended::Stopped) => ExitCode::from(130),
-        // Ctrl-C while Lever was waited for.
         Err(error) if error.kind() == std::io::ErrorKind::Interrupted => ExitCode::from(130),
         Err(error) => {
-            // A turn the Agent was working on goes on without this client.
             eprintln!("crowbar-agent: Lever went away: {error}.");
             ExitCode::FAILURE
         }
@@ -928,7 +923,6 @@ mod tests {
                 message: "what is my hostname?".into()
             })
         );
-        // Words that were not put in quotes are one request all the same.
         assert_eq!(
             read(&["what", "time", "is", "it"]),
             Ok(Command::Once {
@@ -1257,7 +1251,6 @@ mod tests {
                 message: "--list".into()
             })
         );
-        // A dash inside a request is the request's.
         assert_eq!(
             read(&["what", "does", "-h", "do"]),
             Ok(Command::Once {

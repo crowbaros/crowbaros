@@ -219,7 +219,6 @@ mod tests {
         assert_eq!(cards.show(4, "a", "s", "", Urgency::Critical, None), None);
         assert_eq!(cards.show(5, "a", "s", "", Urgency::Low, None), None);
         assert_eq!(ids(&cards), [3, 2, 1]);
-        // A critical card that is up may still be updated.
         assert!(cards.show(2, "a", "new", "", Urgency::Critical, None).is_some());
         assert_eq!(cards.shown()[1].summary, "new");
     }

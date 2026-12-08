@@ -573,9 +573,7 @@ impl Render for QuickSettingsPopover {
             panel = panel.child(div().text_size(px(11.)).text_color(rgb(p.muted)).child(err));
         }
 
-        // Each power act goes to Base's launcher, which asks the root helper as
-        // the person. Fulcrum's ask then shows the exact act and waits for the
-        // person's yes, so Quick Settings asks nothing of its own (#567).
+        // No local confirm: launcher invokes the root helper and Fulcrum prompts the person (#567).
         let power_btn = |id: &'static str, label: &'static str, action: &'static str| {
             div()
                 .id(id)

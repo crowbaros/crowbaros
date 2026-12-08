@@ -423,7 +423,6 @@ mod tests {
                     visiting: false,
                     using: false,
                 },
-                // A thread the shell has no title for shows its ID.
                 AgentChip {
                     thread: "t-b".into(),
                     title: "t-b".into(),

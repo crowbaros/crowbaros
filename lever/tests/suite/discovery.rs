@@ -92,7 +92,6 @@ fn a_listing_that_writes_to_the_store_it_watches_does_not_start_the_harness_agai
         });
     }
 
-    // Each listing writes to the store, which must not bring the next.
     std::thread::sleep(Duration::from_millis(1500));
     let settled = count_lines(&starts);
     assert!(settled <= 2, "the harness started {settled} times for one store change");
@@ -103,7 +102,6 @@ fn a_listing_that_writes_to_the_store_it_watches_does_not_start_the_harness_agai
         "the harness kept starting on a quiet store"
     );
 
-    // A change of the person's is still seen.
     let mut sessions: Value = serde_json::from_slice(&std::fs::read(&sessions_file).unwrap()).unwrap();
     sessions.as_array_mut().unwrap().push(json!({
         "session_id": "ses_hand_2",
@@ -134,8 +132,6 @@ fn a_session_written_while_a_follow_up_lists_is_still_found(before_answer: bool)
         })
     };
     write_sessions_file(&sessions_file, &json!([session("ses_first", "First")]));
-    // The first listing's own writes bring a follow-up; the person's session
-    // is written once that follow-up has listed, and nothing writes after.
     let script = write_script(
         &dir.0,
         &json!({
@@ -145,9 +141,7 @@ fn a_session_written_while_a_follow_up_lists_is_still_found(before_answer: bool)
             "change_after_list": {
                 "on_start": 2,
                 "before_answer": before_answer,
-                // After the second listing's answer, the change only the
-                // watch to the pass's end sees; before the first's, the
-                // change the second listing has in it.
+                // Listing 1 fires before listing 2 reads; listing 2 fires after, so only the trailing watch sees it.
                 "listing": if before_answer { 1 } else { 2 },
                 "sessions": [session("ses_first", "First"), session("ses_late", "Late")]
             }
@@ -198,9 +192,6 @@ fn a_session_written_while_the_running_harness_lists_is_still_found_at(listing: 
             "history": [{ "kind": "user_text", "text": "hi" }, { "kind": "text", "text": "hello" }]
         })
     };
-    // Lever's own harness runs, and its turn writes to the store as it
-    // lists; the person's session is written after the running harness's
-    // follow-up has read its sessions, and nothing writes after.
     let script = write_script(
         &dir.0,
         &json!({
@@ -268,9 +259,6 @@ fn a_new_store_is_not_listed_until_whoever_made_it_has_set_it_up() {
     write_frame(&mut watcher, &json!({ "op": "list", "watch": true })).unwrap();
     assert_eq!(read_frame(&mut watcher).unwrap()["reply"], "list");
 
-    // A harness run for the first time makes its store and sets it up,
-    // writing as it does: a listing then would start a second harness that
-    // sets it up too.
     write_sessions_file(
         &sessions_file,
         &json!([{
@@ -298,7 +286,6 @@ fn a_new_store_is_not_listed_until_whoever_made_it_has_set_it_up() {
         "a listing started a harness while the new store was being set up:\n{rpc}"
     );
 
-    // Once it has been quiet a moment, the session is listed.
     read_until(&mut watcher, |f| {
         f["event"] == "threads" && f["threads"].as_array().is_some_and(|t| t.len() == 1)
     });
@@ -321,7 +308,6 @@ fn a_session_appears_while_its_store_keeps_changing() {
     let dir = TempDir::new();
     let store_dir = dir.0.join("harness-store");
     std::fs::create_dir_all(&store_dir).unwrap();
-    // A store the harness has used before.
     std::fs::write(store_dir.join("parts.log"), b"part\n").unwrap();
     let sessions_file = store_dir.join("sessions.json");
     let cwd = dir.0.join("project");
@@ -345,8 +331,6 @@ fn a_session_appears_while_its_store_keeps_changing() {
             "history": [{ "kind": "user_text", "text": "go" }]
         }]),
     );
-    // The session's turn goes on writing to the store, faster than the
-    // debounce, for longer than the longest wait.
     let stop = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
     let writer = {
         let stop = std::sync::Arc::clone(&stop);
@@ -416,8 +400,6 @@ fn external_sessions_appear_on_store_change_without_keeping_harness_running_and_
     assert_eq!(initial["reply"], "list");
     assert_eq!(initial["threads"].as_array().unwrap().len(), 0);
 
-    // Write an external session, a second external session (to exercise pagination),
-    // and two subagent sessions that must never become threads.
     write_sessions_file(
         &sessions_file,
         &json!([
@@ -509,7 +491,6 @@ fn external_sessions_appear_on_store_change_without_keeping_harness_running_and_
     let term1_id = term1["thread"].as_str().unwrap().to_string();
     assert!(term1_id.starts_with("t-"), "expected Lever thread ID, got {term1_id}");
 
-    // Discovery must not keep the harness process running.
     let mut peer = handshake(&lever.person);
     peer.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
     write_frame(&mut peer, &json!({ "op": "status" })).unwrap();
@@ -519,7 +500,6 @@ fn external_sessions_appear_on_store_change_without_keeping_harness_running_and_
         "discovery must not keep harness running: {status}"
     );
 
-    // Updating the external session's title while unopened updates the list.
     let mut updated_sessions: Value = serde_json::from_slice(&std::fs::read(&sessions_file).unwrap()).unwrap();
     updated_sessions[0]["title"] = json!("Terminal renamed");
     updated_sessions[0]["updated_at"] = json!("2026-04-10T12:05:00Z");
@@ -533,7 +513,6 @@ fn external_sessions_appear_on_store_change_without_keeping_harness_running_and_
     });
     assert!(renamed["threads"].as_array().unwrap().len() == 2);
 
-    // Opening (`resume`) imports the full multi-turn history into Lever's record.
     let record = resume(&mut peer, &term1_id);
     let record_blob = serde_json::to_string(&record).unwrap();
     assert!(
@@ -555,7 +534,6 @@ fn external_sessions_appear_on_store_change_without_keeping_harness_running_and_
     assert_eq!(turns[1]["subagents"][0]["messages"][0]["role"], "prompt");
     assert_eq!(turns[1]["subagents"][0]["messages"][0]["text"], "Look around");
 
-    // Sending from Lever continues the SAME harness session as turn 3.
     let (sent_thread, sent_turn) = send(&mut peer, Some(&term1_id), "follow-up from drawer");
     assert_eq!(sent_thread, term1_id);
     assert_eq!(sent_turn, 3);
@@ -573,13 +551,9 @@ fn external_sessions_appear_on_store_change_without_keeping_harness_running_and_
         "expected session/prompt on ses_term_1 in rpc log:\n{rpc}"
     );
 
-    // After restarting Lever, re-opening the already-imported thread reads from
-    // SQLite without starting the harness.
     lever.signal(libc::SIGTERM);
     assert_eq!(lever.wait().code(), Some(0));
 
-    // Remove sessions_file so startup doesn't run a scan; re-opening must still
-    // serve the imported record from SQLite with harness_started == false.
     std::fs::remove_file(&sessions_file).unwrap();
     let mut lever = start_lever_with_discovery(&dir.0, &script, Some(&rpc_log), &store_dir);
     let mut peer = handshake(&lever.person);
@@ -647,8 +621,6 @@ fn external_session_sent_directly_before_resume_imports_history_first() {
     });
     let tid = pushed["threads"][0]["thread"].as_str().unwrap().to_string();
 
-    // Send directly without calling `resume` first: history is imported as turn 1
-    // and this message runs as turn 2.
     let mut peer = handshake(&lever.person);
     peer.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
     let (sent_thread, sent_turn) = send(&mut peer, Some(&tid), "second message");
@@ -723,7 +695,6 @@ fn a_send_to_an_unopened_thread_still_goes_when_its_client_leaves_while_history_
         ]),
     );
 
-    // The client sends while the history is still being read, and leaves.
     let mut leaving = handshake(&lever.person);
     write_frame(
         &mut leaving,
@@ -781,7 +752,6 @@ fn a_stop_while_an_unopened_threads_history_is_read_drops_the_message_waiting_on
     write_frame(&mut stopper, &json!({ "op": "stop", "thread": tid })).unwrap();
     assert_eq!(read_frame(&mut stopper).unwrap()["reply"], "ok");
 
-    // Once the history is read, the message is answered, and not sent.
     let reply = read_until(&mut sender, |f| f.get("reply").is_some());
     assert_eq!(reply["reply"], "error", "{reply}");
     assert_eq!(reply["code"], "working", "{reply}");
@@ -908,12 +878,10 @@ fn lever_started_session_and_its_subagent_are_never_duplicated_by_discovery() {
     write_frame(&mut watcher, &json!({ "op": "list", "watch": true })).unwrap();
     assert_eq!(read_frame(&mut watcher).unwrap()["reply"], "list");
 
-    // Start a thread from Lever itself.
     let (lever_tid, turn) = send(&mut peer, None, "start from lever");
     let events = turn_events(&mut peer, &lever_tid, turn);
     assert_eq!(events.last().unwrap()["event"], "done");
 
-    // Find the harness session ID that stub-harness assigned to Lever's thread.
     let lever_sid = std::fs::read_to_string(&rpc_log)
         .unwrap()
         .lines()
@@ -927,8 +895,6 @@ fn lever_started_session_and_its_subagent_are_never_duplicated_by_discovery() {
         })
         .expect("harness session ID for Lever thread");
 
-    // Now have the harness list Lever's own session, Lever's subagent session
-    // (even WITHOUT any is_subagent marker!), and one genuinely external session.
     write_sessions_file(
         &sessions_file,
         &json!([
@@ -1022,7 +988,6 @@ fn external_session_load_failure_is_retryable_and_delete_does_not_resurrect() {
     });
     let tid = pushed["threads"][0]["thread"].as_str().unwrap().to_string();
 
-    // First resume fails cleanly and keeps the thread eligible to retry.
     let mut peer = handshake(&lever.person);
     peer.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
     write_frame(&mut peer, &json!({ "op": "resume", "thread": tid })).unwrap();
@@ -1034,7 +999,6 @@ fn external_session_load_failure_is_retryable_and_delete_does_not_resurrect() {
         "harness session ID leaked: {err}"
     );
 
-    // Restart Lever with a working script (no load_session_error) and retry resume.
     lever.signal(libc::SIGTERM);
     assert_eq!(lever.wait().code(), Some(0));
 
@@ -1054,15 +1018,11 @@ fn external_session_load_failure_is_retryable_and_delete_does_not_resurrect() {
     assert_eq!(record["turns"].as_array().unwrap().len(), 1, "{record}");
     assert_eq!(record["turns"][0]["answer"], "World");
 
-    // Deleting when harness does not support delete_session returns a warning
-    // and records the session as ignored so later store changes do not resurrect it.
     write_frame(&mut peer, &json!({ "op": "delete", "thread": tid })).unwrap();
     let deleted = read_until(&mut peer, |f| f.get("reply").is_some());
     assert_eq!(deleted["reply"], "deleted", "{deleted}");
     assert!(deleted.get("warning").is_some(), "{deleted}");
 
-    // Add a second session to trigger another discovery scan and verify the
-    // deleted session stays gone while the new one appears.
     let mut watcher = handshake(&lever.surface);
     watcher.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
     write_frame(&mut watcher, &json!({ "op": "list", "watch": true })).unwrap();
@@ -1117,8 +1077,6 @@ fn a_thread_the_harness_deleted_stays_deleted_and_is_not_opened_while_deleting()
         &sessions_file,
         &json!([session("ses_gone", "Gone"), session("ses_slow", "Slow")]),
     );
-    // The harness deletes its copy, but a listing taken before that still
-    // shows it: the stub's list keeps every session in its file.
     let script = write_script(
         &dir.0,
         &json!({
@@ -1156,7 +1114,6 @@ fn a_thread_the_harness_deleted_stays_deleted_and_is_not_opened_while_deleting()
     let mut peer = handshake(&lever.person);
     peer.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
     write_frame(&mut peer, &json!({ "op": "delete", "thread": gone })).unwrap();
-    // While the harness deletes it, the thread is not opened from its session.
     let mut other = handshake(&lever.person);
     other.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
     write_frame(&mut other, &json!({ "op": "resume", "thread": gone })).unwrap();
@@ -1166,7 +1123,6 @@ fn a_thread_the_harness_deleted_stays_deleted_and_is_not_opened_while_deleting()
     assert_eq!(deleted["reply"], "deleted", "{deleted}");
     assert!(deleted["warning"].is_null(), "{deleted}");
 
-    // The next listing still has it, and it does not come back.
     let mut sessions: Value = serde_json::from_slice(&std::fs::read(&sessions_file).unwrap()).unwrap();
     sessions.as_array_mut().unwrap().push(session("ses_new", "New"));
     write_sessions_file(&sessions_file, &sessions);
@@ -1240,7 +1196,6 @@ fn a_session_lever_opened_to_read_the_models_is_never_a_thread() {
     let models = read_until(&mut peer, |f| f.get("reply").is_some());
     assert_eq!(models["reply"], "models", "{models}");
 
-    // Once the harness that opened it is gone, a listing still shows it.
     let deadline = Instant::now() + Duration::from_secs(5);
     loop {
         write_frame(&mut peer, &json!({ "op": "status" })).unwrap();
@@ -1335,8 +1290,6 @@ fn an_opened_hand_started_thread_keeps_its_mode_and_the_persons_chosen_effort() 
     let mut peer = handshake(&lever.person);
     peer.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
 
-    // Opened, it keeps the mode it was listed with, though the harness
-    // reports its own default for the loaded session.
     let listed_mode = listed["threads"]
         .as_array()
         .unwrap()
@@ -1350,7 +1303,6 @@ fn an_opened_hand_started_thread_keeps_its_mode_and_the_persons_chosen_effort() 
     let events = turn_events(&mut peer, &planned, turn);
     assert_eq!(events.last().unwrap()["event"], "done", "{events:?}");
 
-    // An effort chosen before it is opened outlives the import.
     write_frame(
         &mut peer,
         &json!({ "op": "set-effort", "thread": effort, "effort": "high" }),
@@ -1406,7 +1358,6 @@ fn a_running_harness_that_never_answers_a_listing_does_not_stall_discovery() {
     let mut lever = RunningLever::start_with_extra(&dir.0, my_uid(), my_uid(), &extra);
     let mut peer = handshake(&lever.person);
     peer.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
-    // The harness runs, and has taken a prompt.
     let (thread, turn) = send(&mut peer, None, "hello");
     assert_eq!(turn_events(&mut peer, &thread, turn).last().unwrap()["event"], "done");
 
@@ -1423,7 +1374,6 @@ fn a_running_harness_that_never_answers_a_listing_does_not_stall_discovery() {
             "history": [{ "kind": "user_text", "text": "hi" }, { "kind": "text", "text": "hello" }]
         }]),
     );
-    // The running harness never answers; a one-shot listing does.
     read_until(&mut watcher, |f| {
         f["event"] == "threads"
             && f["threads"]
@@ -1445,7 +1395,6 @@ fn a_session_found_empty_is_no_thread_until_it_changes() {
         &dir.0,
         &json!({ "list_sessions": true, "sessions_file": sessions_file.to_str().unwrap() }),
     );
-    // A pass before this one found it empty, as OpenCode's export does.
     let lever = start_lever_with_discovery(&dir.0, &script, None, &store_dir);
     let mut lever = {
         let mut lever = lever;
@@ -1493,7 +1442,6 @@ fn a_session_found_empty_is_no_thread_until_it_changes() {
         .collect();
     assert_eq!(titles, ["Real"], "a session found empty was made a thread");
 
-    // Once it changes, it is looked at again.
     write_sessions_file(
         &sessions_file,
         &json!([
@@ -1527,7 +1475,6 @@ fn a_session_that_cannot_be_written_is_listed_again_later_each_time() {
             "touch_on_start": starts.to_str().unwrap(),
         }),
     );
-    // Lever's database reads, but will not take a new thread.
     let mut lever = start_lever_with_discovery(&dir.0, &script, None, &store_dir);
     lever.signal(libc::SIGTERM);
     assert_eq!(lever.wait().code(), Some(0));
@@ -1546,7 +1493,7 @@ fn a_session_that_cannot_be_written_is_listed_again_later_each_time() {
     );
     let mut lever = start_lever_with_discovery(&dir.0, &script, None, &store_dir);
     std::thread::sleep(Duration::from_millis(6500));
-    // Tried at once, then after 1, 2 and 4 s: not every second.
+    // Exponential backoff (0s, 1s, 2s, 4s) yields 2-4 attempts in 6.5s.
     let tried = count_lines(&starts);
     assert!((2..=4).contains(&tried), "listed {tried} times in 6.5 s");
 
@@ -1587,8 +1534,6 @@ fn a_session_that_could_not_be_written_waits_through_a_failed_listing() {
             "history": [{ "kind": "user_text", "text": "hi" }, { "kind": "text", "text": "hello" }]
         }]),
     );
-    // Its thread cannot be written; the pass that tries again cannot list;
-    // then both are fine again, and nothing writes to the store.
     let mut lever = start_lever_with_discovery(&dir.0, &script, None, &store_dir);
     let mut watcher = handshake(&lever.surface);
     watcher.set_read_timeout(Some(Duration::from_secs(10))).unwrap();
@@ -1619,8 +1564,6 @@ fn a_session_that_could_not_be_written_waits_through_a_failed_listing() {
 /// and returns how often the session was exported in 6.5 s.
 fn exports_while_lever_cannot_write(export: &str, refuse: &str) -> usize {
     let dir = TempDir::new();
-    // The stub stands in for OpenCode: its store is OpenCode's, it writes to
-    // it as it starts, and it answers `session export` as OpenCode does.
     let store_dir = dir.0.join("data").join("opencode");
     std::fs::create_dir_all(&store_dir).unwrap();
     let sessions_file = store_dir.join("opencode.db");
@@ -1657,7 +1600,6 @@ fn exports_while_lever_cannot_write(export: &str, refuse: &str) -> usize {
     .iter()
     .map(|s| s.to_string())
     .collect();
-    // Lever's database reads, but will not take a new thread.
     let mut lever = RunningLever::start_with_extra(&dir.0, my_uid(), my_uid(), &extra);
     lever.signal(libc::SIGTERM);
     assert_eq!(lever.wait().code(), Some(0));
@@ -1710,7 +1652,6 @@ fn a_harness_that_cannot_list_brings_no_more_passes_for_its_own_writes() {
     let store_dir = dir.0.join("harness-store");
     std::fs::create_dir_all(&store_dir).unwrap();
     let starts = store_dir.join("starts.log");
-    // It writes to its store as it starts, and offers no `session/list`.
     let script = write_script(&dir.0, &json!({ "touch_on_start": starts.to_str().unwrap() }));
     let mut lever = start_lever_with_discovery(&dir.0, &script, None, &store_dir);
     std::fs::write(store_dir.join("changed"), "x").unwrap();
@@ -1737,7 +1678,6 @@ fn missing_store_directory_is_promoted_when_created_later() {
         }),
     );
 
-    // Start Lever BEFORE `nested/store` exists.
     let mut lever = start_lever_with_discovery(&dir.0, &script, None, &store_dir);
     let mut peer = handshake(&lever.person);
     write_frame(&mut peer, &json!({ "op": "status" })).unwrap();
@@ -1748,7 +1688,6 @@ fn missing_store_directory_is_promoted_when_created_later() {
     write_frame(&mut watcher, &json!({ "op": "list", "watch": true })).unwrap();
     assert_eq!(read_frame(&mut watcher).unwrap()["reply"], "list");
 
-    // Create the nested store directory and write a session file.
     write_sessions_file(
         &sessions_file,
         &json!([
@@ -1809,7 +1748,6 @@ fn a_thread_becomes_a_project_by_control_and_continues_in_the_new_folder_with_hi
     let mut client = handshake(&lever.person);
     client.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
 
-    // Turn 1 starts in $HOME.
     write_frame(
         &mut client,
         &json!({ "op": "send", "text": "Remember PRIOR_CONTEXT_ALPHA" }),
@@ -1820,7 +1758,6 @@ fn a_thread_becomes_a_project_by_control_and_continues_in_the_new_folder_with_hi
     let tid = sent["thread"].as_str().unwrap().to_string();
     let _ = read_until(&mut client, |f| f["event"] == "done" && f["turn"] == 1);
 
-    // Make this thread a project using default ~/Projects/<name>.
     write_frame(
         &mut client,
         &json!({ "op": "make-project", "thread": tid, "name": "alpha" }),
@@ -1835,7 +1772,6 @@ fn a_thread_becomes_a_project_by_control_and_continues_in_the_new_folder_with_hi
     assert_eq!(made["created"], true);
     assert!(expected.is_dir());
 
-    // Subscribed peer receives `thread-updated` with new cwd, and list watcher sees it under the project folder.
     let updated = read_until(&mut client, |f| {
         f["event"] == "thread-updated" && f["cwd"] == expected_str
     });
@@ -1848,7 +1784,6 @@ fn a_thread_becomes_a_project_by_control_and_continues_in_the_new_folder_with_hi
     });
     assert_eq!(listed["threads"].as_array().unwrap().len(), 1);
 
-    // Turn 2 opens a new session in the project folder and receives `<thread-history>` containing Turn 1.
     write_frame(
         &mut client,
         &json!({ "op": "send", "thread": tid, "text": "check after project" }),
@@ -1869,7 +1804,6 @@ fn a_thread_becomes_a_project_by_control_and_continues_in_the_new_folder_with_hi
     assert!(turn2_text.contains("<thread-history>"), "got: {turn2_text}");
     assert!(turn2_text.contains("PRIOR_CONTEXT_ALPHA"), "got: {turn2_text}");
 
-    // Turn 3 continues in the same new session without re-injecting `<thread-history>`.
     write_frame(
         &mut client,
         &json!({ "op": "send", "thread": tid, "text": "third turn" }),
@@ -1892,7 +1826,6 @@ fn a_thread_becomes_a_project_by_control_and_continues_in_the_new_folder_with_hi
     );
     assert!(!turn3_text.contains("<thread-history>"), "got: {turn3_text}");
 
-    // Lever's record stays one thread with all 3 turns and the project's cwd.
     write_frame(&mut client, &json!({ "op": "resume", "thread": tid })).unwrap();
     let resumed = read_frame(&mut client).unwrap();
     assert_eq!(resumed["reply"], "resumed");

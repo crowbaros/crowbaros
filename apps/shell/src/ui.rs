@@ -69,7 +69,6 @@ impl AssetSource for Assets {
             "mark-frost" => include_bytes!("../assets/mark-frost.png"),
             "logo-horizontal-primary" => include_bytes!("../assets/logo-horizontal-primary.png"),
             "logo-horizontal-frost" => include_bytes!("../assets/logo-horizontal-frost.png"),
-            // The harnesses' marks, which Lever Settings shows too.
             _ => return Ok(crowbar_ui::harness_marks::load(path).map(Cow::Borrowed)),
         })))
     }
@@ -193,8 +192,7 @@ pub fn layer_with_margin(
             keyboard_interactivity: keyboard,
             ..Default::default()
         }),
-        // GPUI holds an unfocused window, or one in low power, to 30 frames
-        // a second by default. The shell's layers draw every frame they ask for.
+        // Override GPUI's 30fps default for unfocused/low-power windows so shell layers never throttle.
         inactive_frame_interval: None,
         low_power_frame_interval: None,
         thermal_frame_interval: None,
@@ -207,7 +205,6 @@ pub fn bind_keys(cx: &mut App) {
     cx.bind_keys(key_bindings());
 }
 
-/// The shell's own keys, each in the key context it acts in.
 fn key_bindings() -> Vec<KeyBinding> {
     vec![
         KeyBinding::new("escape", Close, Some("Screenshot")),
@@ -511,7 +508,6 @@ mod tests {
         };
         assert!(next_icons(&mut icons, catalog(&[("a", 1), ("b", 2)])).is_empty());
         let (a, b) = (icons["a"].1.clone(), icons["b"].1.clone());
-        // The same pixels, read again: the same images.
         assert!(next_icons(&mut icons, catalog(&[("a", 1), ("b", 2)])).is_empty());
         assert!(Arc::ptr_eq(&icons["a"].1, &a));
         let gone = next_icons(&mut icons, catalog(&[("a", 3)]));
@@ -529,7 +525,6 @@ mod tests {
             QuickSettings,
         }
 
-        // Live popover: view's close sees the slot still open, logs once, and clears it.
         let mut slot = Some(Kind::Calendar);
         let mut logged = 0usize;
         close_popover_slot(
@@ -547,7 +542,6 @@ mod tests {
         assert_eq!(logged, 1);
         assert_eq!(slot, None);
 
-        // Stale handle (view already gone): close returns false, coordinator clears slot.
         let mut slot = Some(Kind::QuickSettings);
         close_popover_slot(
             &mut slot,

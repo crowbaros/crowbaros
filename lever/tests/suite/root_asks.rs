@@ -220,7 +220,6 @@ fn run_as_root_reaches_the_root_helper_as_the_thread_and_answers_in_the_turn() {
     );
     assert_eq!(kept_root_asks(&dir.0), 0, "an answered act is no longer kept");
 
-    // A shell string is no root command.
     let refused = call(
         &mut svc,
         &mut log,
@@ -315,7 +314,6 @@ fn a_stop_withdraws_the_threads_waiting_act_as_root() {
         &mut log,
     );
     assert_eq!(stopped.reply.unwrap()["reply"], "ok");
-    // The root helper sees Lever go, and cancels the ask with Fulcrum.
     root.wait_for_withdrawn(1);
     let answer = answer_of_call(&mut svc, &mut log);
     assert_eq!(answer["ok"], false);
@@ -380,13 +378,10 @@ fn a_parked_act_is_sent_again_when_lever_restarts() {
         );
         before.wait_for_requests(1);
         turn.thread
-        // Lever stops here, with the person yet to answer.
     };
     before.wait_for_withdrawn(1);
     assert_eq!(kept_root_asks(&dir.0), 1);
 
-    // Lever starts again: the act is sent again, as the same thread's, and
-    // its answer goes to the thread as its next message.
     let after = FakeRootHelper::always_yes(&dir.0.join("root-2.sock"));
     let (mut svc, handle, mut log) = service(&dir.0, &after.path);
     svc.on_wake(&mut log);
@@ -396,7 +391,6 @@ fn a_parked_act_is_sent_again_when_lever_restarts() {
         request["act"],
         json!({ "kind": "command", "argv": ["true"], "cwd": "/" })
     );
-    // No turn works after the restart, so the answer begins one at once.
     let message = next_turn_prompt(&mut svc, &handle, &mut log, &thread);
     assert!(message.starts_with("[CrowbarOS]"), "{message}");
     assert!(message.contains("The person said yes"), "{message}");
@@ -477,7 +471,6 @@ fn a_kept_act_waits_for_the_root_helper_when_lever_starts_before_it() {
     };
     before.wait_for_withdrawn(1);
 
-    // Lever starts again before the root helper is there: the act stays kept.
     let later = dir.0.join("root-2.sock");
     let (mut svc, _handle, mut log) = service(&dir.0, &later);
     for _ in 0..5 {
@@ -491,7 +484,6 @@ fn a_kept_act_waits_for_the_root_helper_when_lever_starts_before_it() {
     let store = Store::open(&dir.0.join("lever.db"), unix_now()).unwrap();
     assert!(store.queued_of(&thread, false).unwrap().is_empty());
 
-    // The root helper comes up: the act is sent, as the thread's.
     let after = FakeRootHelper::always_yes(&later);
     let deadline = Instant::now() + Duration::from_secs(10);
     while after.requests().is_empty() {
@@ -519,7 +511,6 @@ fn an_act_that_has_begun_is_kept_no_more_and_is_never_asked_for_again_after_a_re
         let parked = answer_of_call(&mut svc, &mut log);
         assert!(parked["text"].as_str().unwrap().contains("still running"), "{parked}");
         assert_eq!(kept_root_asks(&dir.0), 0, "an act that has begun is kept no more");
-        // Lever stops while the act runs.
     }
     before.wait_for_withdrawn(1);
 
@@ -547,7 +538,6 @@ fn a_stop_withdraws_a_kept_act_that_waits_for_the_root_helper_to_come_back() {
     }
     before.wait_for_withdrawn(1);
 
-    // Lever starts with the root helper away, and the person stops every thread.
     let later = dir.0.join("root-2.sock");
     let (mut svc, _handle, mut log) = service(&dir.0, &later);
     svc.on_wake(&mut log);
@@ -556,7 +546,6 @@ fn a_stop_withdraws_a_kept_act_that_waits_for_the_root_helper_to_come_back() {
     assert_eq!(stopped.reply.unwrap()["stopped"].as_array().unwrap().len(), 1);
     assert_eq!(kept_root_asks(&dir.0), 0, "the Stop left the kept act to be sent later");
 
-    // The root helper comes back: nothing is sent.
     let after = FakeRootHelper::always_yes(&later);
     for _ in 0..60 {
         svc.on_wake(&mut log);

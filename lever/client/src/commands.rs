@@ -45,8 +45,6 @@ pub fn set_mode(lever: &mut Connection, thread: &str, mode: &str) -> Result<Ende
     Ok(Ended::Done)
 }
 
-/// Parses an explicit JSON response map passed via `--answer` for structured
-/// questions (e.g. `{"q-1": "PostgreSQL", "q-2": "Auth, Metrics"}`).
 fn parse_answer_responses(answer: &str) -> Option<std::collections::BTreeMap<String, String>> {
     let trimmed = answer.trim();
     if !trimmed.starts_with('{') {
@@ -95,7 +93,6 @@ pub fn unqueue(lever: &mut Connection, thread: &str, queued: &str) -> Result<End
     Ok(Ended::Done)
 }
 
-/// How long until `at`, as the person reads it.
 fn from_now(at: i64, now: i64) -> String {
     let secs = (at - now).max(0);
     match secs {
@@ -415,8 +412,7 @@ pub fn stop(lever: &mut Connection, thread: &str) -> Result<Ended> {
     if !matches!(reply, Reply::Ok) {
         return Ok(Ended::Failed);
     }
-    // Lever has taken the request. The turn's own end, which `--resume` and
-    // `--list` show, says whether it stopped.
+    // Lever only acknowledges the stop request here; `--resume` or `--list` shows whether the turn stopped.
     eprintln!("Asked the Agent to stop.");
     Ok(Ended::Done)
 }
@@ -467,7 +463,6 @@ pub fn status(lever: &mut Connection) -> Result<Ended> {
     Ok(Ended::Done)
 }
 
-/// How long ago a time was, in words.
 fn ago(seconds: u64) -> String {
     let count = |count: u64, unit: &str| format!("{count} {unit}{} ago", if count == 1 { "" } else { "s" });
     match seconds {

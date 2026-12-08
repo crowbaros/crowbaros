@@ -545,7 +545,7 @@ pub fn toggle(model: Entity<Model>, cx: &mut App) {
     }
     close_active_popover(&model, cx);
     log::info!("SHELL launcher open=true");
-    // The list it had, at once, and the one read again when that comes.
+    // Open immediately with cached entries while refreshing asynchronously.
     let (apps, client, tx) = {
         let m = model.read(cx);
         (m.apps.clone(), m.launcher_client.clone(), m.tx.clone())

@@ -174,8 +174,6 @@ fn a_wait_returns_when_a_service_fails_and_when_one_starts() {
 
     let mut seen = Vec::new();
     wait_parked(&mut peer, &tid, &mut seen);
-    // cups is taken down on purpose: that is no failure. sshd runs as a new
-    // process: it ended, and runit started it again.
     write_report(
         &report,
         "run: /var/service/sshd: (pid 4410) 1s; run: log: (pid 811) 4026s\n\
@@ -216,7 +214,6 @@ fn a_wait_returns_when_a_service_fails_and_when_one_starts() {
 #[test]
 fn a_wait_on_a_service_fails_closed_when_lever_has_no_report() {
     let dir = TempDir::new();
-    // Given a report whose folder is not there.
     let report = dir.0.join("nowhere/services");
     let script = write_script(
         &dir.0,
@@ -262,7 +259,6 @@ fn a_notification_event_says_which_app_and_when_and_never_its_text() {
     let mut lever = start_lever(&dir.0, &script, &report);
     let mut peer = handshake(&lever.person);
 
-    // The person's socket cannot say a notification came: only the shell's can.
     let refused = ask_lever(&mut peer, json!({ "op": "notified", "app": "Firefox" }));
     assert_eq!(refused["code"], "unsupported", "{refused}");
 
@@ -275,7 +271,6 @@ fn a_notification_event_says_which_app_and_when_and_never_its_text() {
     let mut shell = handshake(&lever.surface);
     let other = ask_lever(&mut shell, json!({ "op": "notified", "app": "Editor" }));
     assert_eq!(other["reply"], "ok", "{other}");
-    // Whatever else the shell sends goes nowhere.
     let said = ask_lever(
         &mut shell,
         json!({ "op": "notified", "app": "Firefox", "summary": "Your code is 4821", "body": "secret words" }),
@@ -319,21 +314,18 @@ fn a_file_event_reaches_a_thread_only_from_its_own_project_folder() {
                     wait_step("c4", json!({ "on": "file_changed", "path": "away", "timeout_ms": 100 }), "LINK")
                 ] },
                 came_turn(),
-                // The other thread watches its own project, so Lever watches it too.
                 { "match": "theirs", "steps": [ set_wait_step("t1", json!({ "on": "file_changed", "repeat": true }), "THEIRS") ] }
             ]
         }),
     );
     let mut lever = start_lever(&dir.0, &script, &report);
     let mut peer = handshake(&lever.person);
-    // Another thread waits on a file in the other project.
     let (other, other_turn) = send_in(&mut peer, None, "theirs", &theirs);
     let set = turn_events(&mut peer, &other, other_turn);
     assert!(tool_result(&set, "THEIRS=")["wait"].is_string(), "{set:?}");
 
     let (tid, turn) = send_in(&mut peer, None, "files", &mine);
     wait_parked(&mut peer, &tid, &mut Vec::new());
-    // Changes in another project, and outside through a link in this one.
     std::fs::write(theirs.join("src/theirs.rs"), "x").unwrap();
     std::fs::write(outside.join("src/secret"), "x").unwrap();
     std::fs::write(mine.join("away/src/through-the-link"), "x").unwrap();
@@ -420,7 +412,6 @@ fn waits_that_outlast_the_turn_start_it_on_a_file_a_service_and_a_notification()
         "A notification comes from Builder"
     );
 
-    // The other project's `out` starts the other thread's turn, and nothing here.
     std::fs::write(theirs.join("out/app"), "x").unwrap();
     let theirs_came = next_wait_turn(&mut peer, &other);
     assert!(theirs_came["text"].as_str().unwrap().contains(r#""path":"out/app""#));
@@ -475,7 +466,6 @@ fn an_in_turn_wait_on_a_file_hears_only_what_changes_once_it_waits() {
             "modes": true,
             "turns": [
                 came_turn(),
-                // A wait that outlasts the turn keeps the project watched.
                 { "match": "set", "steps": [ set_wait_step("c1", json!({ "on": "file_changed" }), "SET") ] },
                 { "match": "late", "steps": [
                     { "kind": "spawn", "pid_file": dir.0.join("pid").to_str().unwrap(),
@@ -527,7 +517,6 @@ fn a_wait_on_a_file_follows_its_thread_to_a_new_project() {
     let moved = PathBuf::from(resume(&mut peer, &tid)["cwd"].as_str().unwrap().to_string());
     assert_ne!(moved, mine);
 
-    // The old folder is no longer the thread's.
     std::fs::write(mine.join("src/old.rs"), "x").unwrap();
     assert!(!a_turn_begins_within(&mut peer, &tid, 600));
     std::fs::write(moved.join("new.rs"), "x").unwrap();
@@ -556,7 +545,6 @@ fn a_repeating_file_wait_is_not_held_for_what_changes_while_its_own_turn_works()
     turn_events(&mut peer, &tid, turn);
     std::fs::write(mine.join("out/a"), "x").unwrap();
     let message = next_wait_turn(&mut peer, &tid);
-    // A change while the turn it started works, as its own edits.
     std::thread::sleep(Duration::from_millis(150));
     std::fs::write(mine.join("out/b"), "x").unwrap();
     turn_events(&mut peer, &tid, message["turn"].as_u64().unwrap());
@@ -588,7 +576,6 @@ fn a_wait_on_a_folder_hears_it_removed_and_made_again() {
     let mut peer = handshake(&lever.person);
     let (tid, turn) = send_in(&mut peer, None, "set", &mine);
     turn_events(&mut peer, &tid, turn);
-    // A build that removes its folder, makes it again, and writes at once.
     std::fs::remove_dir(mine.join("out")).unwrap();
     std::fs::create_dir(mine.join("out")).unwrap();
     std::fs::write(mine.join("out/app"), "x").unwrap();
@@ -606,7 +593,6 @@ fn a_wait_on_a_service_is_refused_while_no_one_writes_the_report() {
     let script = write_script(
         &dir.0,
         &json!({ "modes": true, "turns": [
-            // A wait that outlasts the turn keeps Lever watching the report.
             { "match": "fresh", "steps": [ set_wait_step("c1", json!({ "on": "service_failed", "service": "cups" }), "FRESH") ] },
             { "match": "stale", "steps": [
                 wait_step("c2", json!({ "on": "service_failed", "timeout_ms": 5000 }), "STALE")
@@ -620,7 +606,6 @@ fn a_wait_on_a_service_is_refused_while_no_one_writes_the_report() {
     let events = turn_events(&mut peer, &tid, turn);
     assert!(tool_result(&events, "FRESH=")["wait"].is_string(), "{events:?}");
 
-    // No one writes it any more.
     let old = std::time::SystemTime::now() - Duration::from_secs(120);
     std::fs::File::options()
         .write(true)
@@ -646,7 +631,6 @@ fn cpu_ticks(pid: u32) -> u64 {
 #[test]
 fn a_turn_does_not_spin_lever_while_the_service_report_is_not_there() {
     let dir = TempDir::new();
-    // Its folder is there; no report is yet.
     let report = report_path(&dir.0);
     let script = write_script(
         &dir.0,
@@ -691,8 +675,7 @@ fn a_repeating_wait_on_a_folder_not_there_yet_hears_what_is_written_in_it() {
             .contains(r#""path":"out","change":"created""#)
     );
     turn_events(&mut peer, &tid, message["turn"].as_u64().unwrap());
-    // A write inside it is heard. Within the minute, the wait is held for
-    // coming too often: so it heard it.
+    // Within the cooldown minute, Lever signals it heard the write by setting held = "too-often".
     std::fs::write(mine.join("out/app"), "x").unwrap();
     wait_until("the wait to hear the write", || {
         let waits = ask_lever(&mut handshake(&lever.person), json!({ "op": "waits" }));
@@ -717,7 +700,6 @@ fn a_wait_on_a_file_hears_its_folder_swapped_and_a_folder_it_cannot_read_refuses
             came_turn(),
             { "match": "set", "steps": [
                 set_wait_step("c1", json!({ "on": "file_changed", "path": "out/app" }), "FILE"),
-                // The whole project, with a folder in it the account cannot read.
                 wait_step("c2", json!({ "on": "file_changed", "timeout_ms": 0 }), "WHOLE")
             ] }
         ] }),
@@ -726,7 +708,7 @@ fn a_wait_on_a_file_hears_its_folder_swapped_and_a_folder_it_cannot_read_refuses
     let mut peer = handshake(&lever.person);
     let (tid, turn) = send_in(&mut peer, None, "set", &mine);
     let events = turn_events(&mut peer, &tid, turn);
-    // Readable again before any assertion, so the test leaves nothing behind.
+    // Restore 0o755 before asserting so TempDir cleanup succeeds if an assertion fails.
     std::fs::set_permissions(mine.join("locked"), std::fs::Permissions::from_mode(0o755)).unwrap();
     assert!(tool_result(&events, "FILE=")["wait"].is_string(), "{events:?}");
     assert_eq!(tool_result(&events, "WHOLE=")["timed_out"], true, "{events:?}");
@@ -755,13 +737,10 @@ fn a_wait_on_a_file_not_there_hears_nothing_when_its_folder_goes() {
     let mut peer = handshake(&lever.person);
     let (tid, turn) = send_in(&mut peer, None, "set", &mine);
     turn_events(&mut peer, &tid, turn);
-    // Nothing is at out/result.txt: moving the empty folder away removes nothing of the wait's.
     std::fs::rename(mine.join("out"), mine.join("out.old")).unwrap();
     assert!(!a_turn_begins_within(&mut peer, &tid, 1000));
     let waits = ask_lever(&mut peer, json!({ "op": "waits" }));
     assert_eq!(waits["waits"].as_array().unwrap().len(), 1, "{waits}");
-    // It still waits: once the folder is made again, Lever watches it again
-    // (within 5 s), and the file written there is heard.
     std::fs::create_dir(mine.join("out")).unwrap();
     std::thread::sleep(Duration::from_millis(5600));
     std::fs::write(mine.join("out/result.txt"), "x").unwrap();

@@ -380,7 +380,6 @@ impl LauncherClient {
     ) {
         let client = self.clone();
         std::thread::spawn(move || {
-            // The app's first window takes the keyboard, as the person started it.
             if let Err(e) = compositor.launching() {
                 log::warn!("Launching: {e}");
             }
@@ -572,7 +571,6 @@ mod tests {
         let listener = UnixListener::bind(&path).unwrap();
 
         let peer = std::thread::spawn(move || {
-            // 1. Explicit error reply
             {
                 let (stream, _) = listener.accept().unwrap();
                 let mut line = String::new();
@@ -583,7 +581,6 @@ mod tests {
                     .write_all(b"{\"ok\":false,\"error\":\"theme not found\"}\n")
                     .unwrap();
             }
-            // 2. Malformed JSON reply
             {
                 let (stream, _) = listener.accept().unwrap();
                 let mut line = String::new();
@@ -592,7 +589,6 @@ mod tests {
                     .unwrap();
                 (&stream).write_all(b"{not-json\n").unwrap();
             }
-            // 3. Oversized reply exceeding DEFAULT_MAX_REPLY_BYTES
             {
                 let (stream, _) = listener.accept().unwrap();
                 let mut line = String::new();
