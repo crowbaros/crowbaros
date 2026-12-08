@@ -13,7 +13,7 @@ use crate::{
     client::{ObjectKind, ProtocolError},
     model::{
         agent_input::{SealedKeymap, VirtualKey},
-        ids::{ClientId, SurfaceId},
+        ids::ClientId,
         output::Output,
         virtual_input::{PointerAt, Queue, VirtualEvent, VirtualKeyboard, VirtualPointer},
     },
@@ -452,14 +452,6 @@ impl State {
         Some(self.outputs().iter().find(|o| o.number == number).map(Output::rect))
     }
 
-    /// The window that has the thread's Agent's keyboard, with its size.
-    pub(super) fn virtual_keyboard_window(&self, thread: &str) -> Option<(SurfaceId, (i32, i32))> {
-        let surface = self.agent_input.threads.get(thread)?.keyboard_window?;
-        let window = self.window_stack().iter().find(|w| w.surface == surface)?;
-        let rect = self.window_rect(window);
-        (rect.width > 0 && rect.height > 0).then_some((surface, (rect.width, rect.height)))
-    }
-
     fn virtual_pointer_moved_by(&self, device: VirtualDeviceId, dx: f64, dy: f64) -> Option<PointerAt> {
         let pointer = self.virtual_input.pointer(device)?;
         match self.virtual_pointer_output(device) {
@@ -502,33 +494,6 @@ impl State {
                 ))
             }
             None => Some(PointerAt::WindowAt(fx, fy)),
-        }
-    }
-
-    pub(crate) fn forget_virtual_keyboard(&mut self, device: VirtualDeviceId) {
-        let Some(keyboard) = self.virtual_input.take_keyboard(device) else {
-            return;
-        };
-        if let Some(keymap) = keyboard.keymap {
-            for key in keyboard.pressed {
-                self.enqueue_virtual(
-                    keyboard.thread_socket,
-                    VirtualEvent::Key(VirtualKey {
-                        keymap: keymap.clone(),
-                        modifiers: keyboard.modifiers,
-                        key: Some((key, false)),
-                    }),
-                );
-            }
-        }
-    }
-
-    pub(crate) fn forget_virtual_pointer(&mut self, device: VirtualDeviceId) {
-        let Some(pointer) = self.virtual_input.take_pointer(device) else {
-            return;
-        };
-        for button in pointer.pressed {
-            self.enqueue_virtual(pointer.thread_socket, VirtualEvent::Button { button, pressed: false });
         }
     }
 }

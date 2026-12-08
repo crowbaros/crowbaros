@@ -1,12 +1,13 @@
 use std::{collections::VecDeque, time::Instant};
 
-use super::{BUTTONS, MAX_QUEUED_VIRTUAL_EVENTS, Ran, VIRTUAL_KEY_PACE};
+use super::{BUTTONS, MAX_QUEUED_VIRTUAL_EVENTS, Ran, VIRTUAL_KEY_PACE, VirtualDeviceId};
 use crate::{
     State,
     agent_input::AgentWindowOp,
     event_loop::TimerKey,
     log,
     model::{
+        agent_input::VirtualKey,
         agent_ops::AgentOpReplyTarget,
         ids::{SurfaceId, window_id},
         virtual_input::{PointerAt, Queue, VirtualEvent},
@@ -450,6 +451,41 @@ impl State {
             });
         if held_by_thread {
             self.leave_client_pointer(client_id);
+        }
+    }
+
+    /// The window that has the thread's Agent's keyboard, with its size.
+    fn virtual_keyboard_window(&self, thread: &str) -> Option<(SurfaceId, (i32, i32))> {
+        let surface = self.agent_input.threads.get(thread)?.keyboard_window?;
+        let window = self.window_stack().iter().find(|w| w.surface == surface)?;
+        let rect = self.window_rect(window);
+        (rect.width > 0 && rect.height > 0).then_some((surface, (rect.width, rect.height)))
+    }
+
+    pub(crate) fn forget_virtual_keyboard(&mut self, device: VirtualDeviceId) {
+        let Some(keyboard) = self.virtual_input.take_keyboard(device) else {
+            return;
+        };
+        if let Some(keymap) = keyboard.keymap {
+            for key in keyboard.pressed {
+                self.enqueue_virtual(
+                    keyboard.thread_socket,
+                    VirtualEvent::Key(VirtualKey {
+                        keymap: keymap.clone(),
+                        modifiers: keyboard.modifiers,
+                        key: Some((key, false)),
+                    }),
+                );
+            }
+        }
+    }
+
+    pub(crate) fn forget_virtual_pointer(&mut self, device: VirtualDeviceId) {
+        let Some(pointer) = self.virtual_input.take_pointer(device) else {
+            return;
+        };
+        for button in pointer.pressed {
+            self.enqueue_virtual(pointer.thread_socket, VirtualEvent::Button { button, pressed: false });
         }
     }
 }
