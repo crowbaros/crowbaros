@@ -102,9 +102,9 @@ pub fn render_image_from_rgba(width: u32, height: u32, mut rgba: Vec<u8>) -> Opt
         px.swap(0, 2);
     }
     let image = image::RgbaImage::from_raw(width, height, rgba)?;
-    Some(std::sync::Arc::new(gpui::RenderImage::new(vec![
-        image::Frame::new(image),
-    ])))
+    Some(std::sync::Arc::new(gpui::RenderImage::new(vec![image::Frame::new(
+        image,
+    )])))
 }
 
 /// Quit the GPUI application automatically once its last window closes.
