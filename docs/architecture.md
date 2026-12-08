@@ -40,7 +40,7 @@ CrowbarOS organizes its Rust crates into two Cargo workspaces:
 | **Domain** | `crowbar-theme`, `crowbar-actions` | Foundation crates; `crowbar-actions` may also use `crowbar-theme` and `fulcrum-wire` ([ADR 0057](adr/0057-arranging-the-persons-windows-needs-no-share-and-never-moves-the-keyboard-while-they-type.md)) | `crowbar-ui`, GPUI/UI crates, `apps/*`, `base/*`, `lever/*`, `crowbar-compositor`, `fulcrum-sys` |
 | **UI toolkit** | `crowbar-ui` | `crowbar-theme`, Foundation crates, `gpui-pre` / `gpui-component` | `crowbar-actions`, `apps/*`, `base/*`, `lever/*`, `compositor/*` |
 | **Apps** | `apps/*` (10 workspace crates) | `libs/*`, GPUI crates | Other `apps/*`, `base/*`, `lever/*`, `compositor/*` |
-| **Base** | `crowbar-helpers`, `crowbar-launcher`, `crowbar-notify`, `crowbar-portal`, and the library `crowbar-person` | Foundation crates. `crowbar-helpers` and `crowbar-launcher` may also use `crowbar-person`, the one library in Base, which holds the person's account and the environment their programs start with, and itself takes Foundation crates only. `crowbar-launcher`, `crowbar-notify`, and `crowbar-portal` may also use `crowbar-theme`, and `crowbar-launcher` uses `crowbar-actions` for power and desktop entries per [ADR 0049](adr/0049-every-act-has-a-name-and-the-person-and-the-agent-call-the-same-one.md) and [ADR 0054](adr/0054-the-root-helper-acts-on-fulcrums-word-and-fulcrum-draws-every-ask.md) | `crowbar-ui`, GPUI/UI crates, `apps/*`, other `base/*` but for `crowbar-person`, `lever/*`, `compositor/*`; `crowbar-helpers`, which holds the root helper, and `crowbar-person` also take no Domain crate; nothing outside `crowbar-helpers` and `crowbar-launcher` may depend on `crowbar-person` |
+| **Base** | `crowbar-helpers`, `crowbar-launcher`, `crowbar-notify`, `crowbar-portal`, and the library `crowbar-person` | Foundation crates. `crowbar-helpers` and `crowbar-launcher` may also use `crowbar-person`, the one library in Base, which holds the person's account and the environment their programs start with, and itself takes Foundation crates only. `crowbar-launcher`, `crowbar-notify`, and `crowbar-portal` may also use `crowbar-theme`, and `crowbar-launcher` uses `crowbar-actions` for power, desktop entries, and applying a theme per [ADR 0049](adr/0049-every-act-has-a-name-and-the-person-and-the-agent-call-the-same-one.md) and [ADR 0054](adr/0054-the-root-helper-acts-on-fulcrums-word-and-fulcrum-draws-every-ask.md) | `crowbar-ui`, GPUI/UI crates, `apps/*`, other `base/*` but for `crowbar-person`, `lever/*`, `compositor/*`; `crowbar-helpers`, which holds the root helper, and `crowbar-person` also take no Domain crate; nothing outside `crowbar-helpers` and `crowbar-launcher` may depend on `crowbar-person` |
 | **Lever** | `crowbar-lever`, `crowbar-agent` | Foundation crates; `crowbar-lever` also uses `fulcrum-wire` ([ADR 0047](adr/0047-fulcrum-holds-each-windows-tree-and-the-agents-ops-and-frames-share-one-wayland-wire.md)) | `crowbar-actions` ([ADR 0049](adr/0049-every-act-has-a-name-and-the-person-and-the-agent-call-the-same-one.md): discovers actions dynamically via `crowbar describe`), `crowbar-theme`, `crowbar-ui`, GPUI/UI crates, `apps/*`, `base/*`, `crowbar-agent -> crowbar-lever`, `crowbar-compositor`, `fulcrum-sys` |
 | **Tooling** | `xtask` | Standard library and workspace metadata parsers | No crate may depend on `xtask`, and Base never builds it |
 
@@ -65,6 +65,7 @@ CrowbarOS organizes its Rust crates into two Cargo workspaces:
   other compositor crate sets `#![forbid(unsafe_code)]`.
 - Outside `compositor/`, `unsafe` is quarantined in low-level syscall and FFI
   modules (such as `crowbar-ipc::{peer, secret, frames::connect_sys}`,
+  `crowbar-fs::inotify`,
   `crowbar-person::account`, `crowbar-helpers::{crypt, sys}`,
   `crowbar-launcher::sys`, `crowbar-agent::sys`, and `crowbar-lever::sys`).
 
@@ -83,7 +84,8 @@ CrowbarOS organizes its Rust crates into two Cargo workspaces:
   `allow-expect-in-tests` are enabled for tests; `std::process::exit` (return
   `std::process::ExitCode` from `main`), `std::process::abort`,
   `fontdb::Database::load_system_fonts` ([ADR 0055](adr/0055-fulcrum-shapes-ask-text-with-cosmic-text-and-root-owned-system-fonts.md)),
-  `std::collections::LinkedList`, and `std::sync::Once` are disallowed.
+  `std::collections::LinkedList`, and `std::sync::Once` are disallowed, and
+  so are the `libc::inotify_*` calls outside `crowbar_fs::inotify`.
 - **Formatting**: a single [`rustfmt.toml`](../rustfmt.toml) at the repository
   root governs both workspaces (note: if `compositor/` is ever split out via
   `git subtree split` per [ADR 0031](adr/0031-the-compositor-is-built-in-this-repository-again.md),
@@ -98,4 +100,12 @@ CrowbarOS organizes its Rust crates into two Cargo workspaces:
   the layering policy: each `wrappers` list in `deny.toml` for `gpui-pre`,
   `crowbar-ui`, `crowbar-actions`, and `fulcrum-wire` must name exactly the
   root workspace crates that depend on that crate, and the test fails when
-  the two disagree.
+  the two disagree. It also holds `crowbar-helpers`, which contains the root
+  helper, and the two libraries it links (`crowbar-person`, `crowbar-ipc`) to
+  a fixed list of dependencies, and Lever's own suite fails when one harness
+  adapter names another's module.
+- **One owner for each shared contract**: the launcher's requests, sockets,
+  and limits are `crowbar_ipc::launcher`; the catalog `crowbar describe`
+  prints is `crowbar_ipc::describe`; the settings bridge is the fixtures in
+  `compositor/tests/fixtures/settings-bridge/`, which Fulcrum, the shell,
+  Studio Settings, and `crowbar-actions` are each tested against.

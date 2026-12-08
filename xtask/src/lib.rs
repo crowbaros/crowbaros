@@ -70,6 +70,18 @@ const EXCLUDED_DIRS: &[&str] = &[".git", "target", ".lab", "gpui-source"];
 
 const RUSTFMT_CONFIG_NAMES: &[&str] = &["rustfmt.toml", ".rustfmt.toml"];
 
+/// Every crate `crowbar-helpers`, which holds the root helper, is built
+/// from, and all each may depend on outside tests. A dependency added here
+/// is linked into the process that acts as root.
+const ROOT_HELPER_DEPENDENCIES: &[(&str, &[&str])] = &[
+    (
+        "crowbar-helpers",
+        &["crowbar-ipc", "crowbar-person", "libc", "serde", "serde_json"],
+    ),
+    ("crowbar-person", &["libc"]),
+    ("crowbar-ipc", &["libc", "serde", "serde_json"]),
+];
+
 /// Crates whose `deny.toml` `wrappers` must list exactly their dependents in the root workspace.
 const DENY_WRAPPED_CRATES: &[&str] = &["gpui-pre", "crowbar-ui", "crowbar-actions", "fulcrum-wire"];
 
@@ -195,6 +207,20 @@ pub fn validate_graph(graph: &CrateGraph) -> Result<(), Vec<String>> {
                 errors.push(format!(
                     "forbidden {kind} dependency `{}` ({src_layer:?}) -> `{}`",
                     node.name, dep.name
+                ));
+            }
+        }
+    }
+
+    for &(name, allowed) in ROOT_HELPER_DEPENDENCIES {
+        let Some(node) = graph.crates.get(name) else {
+            continue;
+        };
+        for dep in &node.deps {
+            if dep.kind != DepKind::Dev && !allowed.contains(&dep.name.as_str()) {
+                errors.push(format!(
+                    "`{name}` is linked into the root helper and may depend only on {allowed:?}, not `{}`",
+                    dep.name
                 ));
             }
         }
@@ -768,6 +794,22 @@ mod tests {
         assert_edge_rejected("crowbar-compositor", "crowbar-probe", DepKind::Normal);
         assert_edge_rejected("crowbar-calc", "libc", DepKind::Normal);
         assert_edge_rejected("crowbar-notify", "xtask", DepKind::Normal);
+    }
+
+    #[test]
+    fn the_root_helper_links_nothing_outside_its_list() {
+        assert_edge_rejected("crowbar-helpers", "image", DepKind::Normal);
+        assert_edge_rejected("crowbar-helpers", "ureq", DepKind::Build);
+        assert_edge_rejected("crowbar-person", "serde", DepKind::Normal);
+        assert_edge_rejected("crowbar-ipc", "crowbar-fs", DepKind::Normal);
+        assert_edge_rejected("crowbar-ipc", "rustix", DepKind::Normal);
+
+        let mut graph = valid_baseline_graph();
+        graph.crates.get_mut("crowbar-helpers").unwrap().deps.push(DepEdge {
+            name: "tempfile".to_owned(),
+            kind: DepKind::Dev,
+        });
+        validate_graph(&graph).unwrap();
     }
 
     #[test]
