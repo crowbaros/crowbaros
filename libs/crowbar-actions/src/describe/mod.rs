@@ -2,6 +2,8 @@
 //! Machine-readable action catalog served by `crowbar describe`.
 
 mod apps_windows;
+#[cfg(test)]
+mod argument_tests;
 mod settings;
 mod system;
 #[cfg(test)]
