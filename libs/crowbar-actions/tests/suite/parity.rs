@@ -109,13 +109,6 @@ impl Exception {
 /// Every bypass that stays for now.
 const EXCEPTIONS: &[Exception] = &[
     Exception {
-        surface: "Lever Settings",
-        rule: "Software — Vendor apps",
-        file: "apps/lever-settings/src/gallery.rs",
-        token: "/usr/share/crowbaros/recipes",
-        bypasses: "Its gallery's fixture spells a shipped recipe's path as `vendor-apps show` reports it, and reads no recipe.",
-    },
-    Exception {
         surface: "Viewer",
         rule: "Studio Settings — Appearance",
         file: "apps/viewer/src/wallpaper.rs",

@@ -415,7 +415,7 @@ pub fn normalize_instance(mut inst: HarnessInstanceConfig) -> HarnessInstanceCon
         || (inst.kind == HarnessKind::ClaudeCode && inst.id != CLAUDE_CODE_INSTANCE_ID))
         && inst.config_dir.is_none()
     {
-        inst.config_dir = Some(format!("~/.config/crowbaros/harnesses/{}", inst.id));
+        inst.config_dir = Some(format!("~/{}/harnesses/{}", crowbar_fs::PERSON_CONFIG_DIR, inst.id));
     }
     if inst.accent.trim().is_empty() {
         inst.accent = default_accent(inst.kind).to_string();

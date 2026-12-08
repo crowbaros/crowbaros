@@ -70,10 +70,6 @@ const UNSAFE_FILES: &[(&str, &str)] = &[
         "the one inotify wrapper reads the kernel's event records from a byte buffer",
     ),
     (
-        "libs/crowbar-fs/src/read.rs",
-        "a file beneath a folder is opened and examined without following a link, by descriptor",
-    ),
-    (
         "libs/crowbar-ipc/src/frames/stream.rs",
         "a connection is made without blocking and waited for with `poll`",
     ),
@@ -128,29 +124,7 @@ const PHRASE_OWNERS: &[(&str, &str)] = &[
 /// [`SETTINGS_FILE_OWNERS`] or words of [`PHRASE_OWNERS`], each as its file
 /// and the string as the source has it. No other string may, and an entry
 /// its file no longer holds must leave the list, so it can only shrink.
-const STILL_SPELLED: &[(&str, &str)] = &[
-    (
-        "apps/lever-settings/src/gallery.rs",
-        "/home/crowbar/.config/crowbaros/{}",
-    ),
-    (
-        "apps/lever-settings/src/gallery.rs",
-        "/usr/share/crowbaros/recipes/{recipe}.toml",
-    ),
-    (
-        "apps/lever-settings/src/gallery.rs",
-        "~/.config/crowbaros/harnesses/opencode-work",
-    ),
-    ("lever/src/settings.rs", "~/.config/crowbaros/harnesses/{}"),
-    (
-        "libs/crowbar-actions/src/describe/vendor_apps.rs",
-        "List every vendor-app recipe CrowbarOS ships ({}) or the person created (~/.config/crowbaros/recipes) — such as antigravity-cli, claude-code, codex, google-chrome, and t3-code — along with whether each is installed and its reported version. Runs as the person with no root and no ask. Check this before installing a vendor app; if no recipe exists yet, create one with vendor-apps save.",
-    ),
-    (
-        "libs/crowbar-actions/src/describe/vendor_apps.rs",
-        "Validate and save a vendor-app recipe in ~/.config/crowbaros/recipes/<name>.toml so vendor-apps install, update, remove, and Packages can manage the app. Pass either a structured 'recipe' object (matching the schema below) or raw 'toml' text, never both. Set check_release=true to verify the upstream release, asset for this machine, and its checksum (a SHA-256, or the SHA-512 a release manifest gives) against the vendor's origin before saving. A person's recipe takes precedence over a shipped recipe of the same name. Runs as the person with no root and no ask.",
-    ),
-];
+const STILL_SPELLED: &[(&str, &str)] = &[];
 
 /// Runtime paths and environment names that two crates of the root
 /// workspace still spell, outside tests. Every other string that starts

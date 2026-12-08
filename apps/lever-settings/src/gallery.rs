@@ -183,7 +183,10 @@ pub(crate) fn sample_vendor_app(recipe: &str) -> VendorAppDetails {
         needs_root: false,
         source: "shipped".into(),
         replaces_shipped: false,
-        recipe_path: Some(format!("/usr/share/crowbaros/recipes/{recipe}.toml")),
+        recipe_path: Some(format!(
+            "{}/{recipe}.toml",
+            crowbar_actions::vendor_apps::recipe::SHIPPED_RECIPES_DIR
+        )),
         toml: None,
         origin: Some("https://downloads.claude.ai/claude-code-releases".into()),
         installed: false,
@@ -271,7 +274,7 @@ fn sample_snapshot() -> InstancesSnapshot {
                     accent: "#5EC287".into(),
                     enabled: true,
                     program: "/usr/local/bin/opencode".into(),
-                    config_dir: Some("~/.config/crowbaros/harnesses/opencode-work".into()),
+                    config_dir: Some(format!("~/{}/harnesses/opencode-work", crowbar_fs::PERSON_CONFIG_DIR)),
                     args: vec!["acp".into()],
                     env: work_env,
                     sensitive_env: vec![],
@@ -302,7 +305,8 @@ fn sample_snapshot() -> InstancesSnapshot {
         },
         titles: TitleModel::default(),
         settings_path: Some(format!(
-            "/home/crowbar/.config/crowbaros/{}",
+            "/home/crowbar/{}/{}",
+            crowbar_fs::PERSON_CONFIG_DIR,
             crowbar_protocol::lever::SETTINGS_FILE_NAME
         )),
         settings_error: None,
