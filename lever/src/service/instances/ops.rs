@@ -1,7 +1,7 @@
 //! Peer wire handlers for instance CRUD, secrets, new-thread defaults, and last pick.
 
 use super::super::Service;
-use super::super::wire::{RequestOutcome, error_outcome, store_failed, to_wire};
+use super::super::wire::{RequestOutcome, error_outcome, ok_json, store_failed, to_wire};
 use super::sanitize_snapshot_for_surface;
 use crate::keyring::{KeyringError, KeyringStatus};
 use crate::log::{Event, Log};
@@ -10,7 +10,7 @@ use crate::settings;
 use crowbar_protocol::lever::{
     HarnessInstanceConfig, HarnessKind, InstanceState, LastPick, NewThreadStart, Reply as WireReply, SecretValue,
 };
-use serde_json::{Value, json};
+use serde_json::Value;
 use std::collections::BTreeMap;
 
 fn keyring_error_outcome(err: KeyringError) -> RequestOutcome {
@@ -300,7 +300,7 @@ impl Service {
         let effects = self.apply_settings_diff(&prev, false, log);
         self.pending_peer_replies.extend(effects.replies);
         RequestOutcome {
-            reply: Some(json!({ "reply": "ok" })),
+            reply: Some(ok_json()),
             subscribe: None,
             broadcasts: effects.broadcasts,
         }

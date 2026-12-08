@@ -1,10 +1,10 @@
 //! Later-wait specs, schedule grid math, RFC 3339 timestamps, and event state.
 
 use super::super::waits::EventMatcher;
-use super::super::wire::Broadcast;
+use super::super::wire::{Broadcast, to_wire};
 use crate::store::WaitRecord;
 use crate::sys::{self, PidFd};
-use crowbar_protocol::lever::WaitWire;
+use crowbar_protocol::lever::{Event as WireEvent, WaitWire};
 use serde_json::{Value, json};
 use std::collections::{HashMap, HashSet};
 use std::os::fd::RawFd;
@@ -159,17 +159,13 @@ pub(super) fn wait_wire(record: &WaitRecord) -> WaitWire {
 }
 
 pub(super) fn wait_event(record: &WaitRecord, state: &str, why: Option<&str>) -> Broadcast {
-    let mut message = json!({
-        "event": "wait",
-        "state": state,
-        "wait": wait_wire(record),
-    });
-    if let Some(why) = why {
-        message["why"] = json!(why);
-    }
     Broadcast {
         thread_id: WAITS_SUBSCRIPTION.to_string(),
-        message,
+        message: to_wire(&WireEvent::Wait {
+            state: state.to_string(),
+            wait: wait_wire(record),
+            why: why.map(str::to_string),
+        }),
     }
 }
 

@@ -1,9 +1,8 @@
 //! Background worker pool and cancellation tracking for non-root `crowbar` OS actions.
 
-use super::wire::PeerReply;
+use super::wire::{PeerReply, mcp_result_json};
 use super::{HarnessKey, ManagedHarness};
 use crate::actions::ActionCatalog;
-use serde_json::json;
 use std::collections::{BTreeMap, HashMap};
 use std::os::fd::RawFd;
 use std::path::PathBuf;
@@ -169,11 +168,7 @@ impl PendingActions {
                 self.active.remove(&peer_id);
                 replies.push(PeerReply {
                     peer_id,
-                    message: json!({
-                        "reply": "mcp-result",
-                        "ok": ok,
-                        "text": text,
-                    }),
+                    message: mcp_result_json(ok, text, None),
                     subscribe: None,
                 });
             }
@@ -204,11 +199,7 @@ impl PendingActions {
                 entry.cancel.store(true, std::sync::atomic::Ordering::Relaxed);
                 replies.push(PeerReply {
                     peer_id,
-                    message: json!({
-                        "reply": "mcp-result",
-                        "ok": false,
-                        "text": why,
-                    }),
+                    message: mcp_result_json(false, why.to_string(), None),
                     subscribe: None,
                 });
             }

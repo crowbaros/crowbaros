@@ -18,7 +18,7 @@
 //! many of each thread's files', before a wait takes them.
 
 use super::Service;
-use super::wire::{RequestOutcome, error_outcome, unix_now};
+use super::wire::{RequestOutcome, error_outcome, ok_json, unix_now};
 use crate::log::{Event, Log};
 use crate::project_files::{FileChange, ProjectFiles};
 use crate::service_report::{self, Change, ReportWatcher, ServiceState};
@@ -394,7 +394,7 @@ impl Service {
             );
         }
         RequestOutcome {
-            reply: Some(json!({ "reply": "ok" })),
+            reply: Some(ok_json()),
             subscribe: None,
             broadcasts: Vec::new(),
         }

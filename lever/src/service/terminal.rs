@@ -10,16 +10,17 @@
 //! text) in SQLite.
 
 use super::Service;
-use super::shares::{PendingInputOp, WaitingShare, format_input_refusal, mcp_result_json, normalize_window_id};
+use super::shares::{PendingInputOp, WaitingShare, format_input_refusal, normalize_window_id};
 use super::wire::{
-    Broadcast, PeerReply, RequestOutcome, error_outcome, error_outcome_for_request, share_request_event_json, unix_now,
+    Broadcast, PeerReply, RequestOutcome, error_outcome, error_outcome_for_request, mcp_result_json, ok_json,
+    share_request_event_json, to_wire, unix_now,
 };
 use crate::fulcrum::{self, DesktopWindow, FulcrumError};
 use crate::mcp;
 use crate::sys;
 use crate::terminal_pipe::{SCOPE_SCROLLBACK, SCOPE_VISIBLE};
-use crowbar_protocol::lever::{ShareAudit, ShareRequestWire};
-use serde_json::{Value, json};
+use crowbar_protocol::lever::{ShareAudit, ShareRequestWire, TerminalTextTaken};
+use serde_json::Value;
 use std::collections::VecDeque;
 use std::time::{Duration, Instant};
 
@@ -450,7 +451,7 @@ impl Service {
                 record.answer = Some(answer.to_string());
                 self.turns.heard_from(thread_id);
                 return RequestOutcome {
-                    reply: Some(json!({ "reply": "ok" })),
+                    reply: Some(ok_json()),
                     subscribe: None,
                     broadcasts: vec![Broadcast {
                         thread_id: thread_id.to_string(),
@@ -497,7 +498,7 @@ impl Service {
                     record.answer = Some(answer.to_string());
                     self.turns.heard_from(thread_id);
                     return RequestOutcome {
-                        reply: Some(json!({ "reply": "ok" })),
+                        reply: Some(ok_json()),
                         subscribe: None,
                         broadcasts: vec![Broadcast {
                             thread_id: thread_id.to_string(),
@@ -532,7 +533,7 @@ impl Service {
                     record.answer = Some(answer.to_string());
                     self.turns.heard_from(thread_id);
                     return RequestOutcome {
-                        reply: Some(json!({ "reply": "ok" })),
+                        reply: Some(ok_json()),
                         subscribe: None,
                         broadcasts: vec![Broadcast {
                             thread_id: thread_id.to_string(),
@@ -570,7 +571,7 @@ impl Service {
                 record.answer = Some(answer.to_string());
                 self.turns.heard_from(thread_id);
                 RequestOutcome {
-                    reply: Some(json!({ "reply": "ok" })),
+                    reply: Some(ok_json()),
                     subscribe: None,
                     broadcasts: vec![Broadcast {
                         thread_id: thread_id.to_string(),
@@ -599,7 +600,7 @@ impl Service {
                 record.answer = Some(answer.to_string());
                 self.turns.heard_from(thread_id);
                 RequestOutcome {
-                    reply: Some(json!({ "reply": "ok" })),
+                    reply: Some(ok_json()),
                     subscribe: None,
                     broadcasts: vec![Broadcast {
                         thread_id: thread_id.to_string(),
@@ -650,7 +651,7 @@ impl Service {
         if !matches_active {
             // Ignore unsolicited or mismatched-scope pipe output (e.g., manual chord press) without storing.
             return RequestOutcome {
-                reply: Some(json!({ "reply": "ok", "accepted": false })),
+                reply: Some(to_wire(&TerminalTextTaken { accepted: false })),
                 subscribe: None,
                 broadcasts: Vec::new(),
             };
@@ -658,7 +659,7 @@ impl Service {
 
         let Some(active) = self.terminal_reads.active.take() else {
             return RequestOutcome {
-                reply: Some(json!({ "reply": "ok", "accepted": false })),
+                reply: Some(to_wire(&TerminalTextTaken { accepted: false })),
                 subscribe: None,
                 broadcasts: Vec::new(),
             };
@@ -666,7 +667,7 @@ impl Service {
         if active.abandoned {
             let broadcasts = self.advance_terminal_read_queue();
             return RequestOutcome {
-                reply: Some(json!({ "reply": "ok", "accepted": false })),
+                reply: Some(to_wire(&TerminalTextTaken { accepted: false })),
                 subscribe: None,
                 broadcasts,
             };
@@ -702,7 +703,7 @@ impl Service {
         });
         let broadcasts = self.advance_terminal_read_queue();
         RequestOutcome {
-            reply: Some(json!({ "reply": "ok", "accepted": true })),
+            reply: Some(to_wire(&TerminalTextTaken { accepted: true })),
             subscribe: None,
             broadcasts,
         }

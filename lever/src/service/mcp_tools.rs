@@ -3,7 +3,10 @@
 
 use super::shares::PendingInputOp;
 use super::turns::TurnDispatch;
-use super::wire::{Broadcast, RequestOutcome, default_cwd, error_outcome, store_failed, unix_now};
+use super::wire::{
+    Broadcast, RequestOutcome, ThreadChange, default_cwd, error_outcome, mcp_result_json, store_failed, thread_updated,
+    to_wire, unix_now,
+};
 use super::{HarnessKey, Service};
 use crate::fulcrum;
 use crate::log::Log;
@@ -11,6 +14,7 @@ use crate::mcp::{self, McpServerSpec};
 use crate::project;
 use crate::store::ThreadMeta;
 use crate::sys;
+use crowbar_protocol::lever::{DirEntry, DirListing, Reply as WireReply};
 use serde_json::{Value, json};
 use std::collections::{BTreeMap, HashMap};
 use std::path::{Path, PathBuf};
@@ -149,9 +153,8 @@ impl Service {
         }
         self.refresh_actions();
         RequestOutcome {
-            reply: Some(json!({
-                "reply": "mcp-tools",
-                "tools": self.actions.mcp_tool_definitions(),
+            reply: Some(to_wire(&WireReply::McpTools {
+                tools: self.actions.mcp_tool_definitions(),
             })),
             subscribe: None,
             broadcasts: Vec::new(),
@@ -180,19 +183,24 @@ impl Service {
                     Some(p) => p.to_str().map(str::to_string),
                     None => None,
                 };
-                let entries: Vec<Value> = listing
+                let path = path_str.to_string();
+                let entries: Vec<DirEntry> = listing
                     .entries
                     .into_iter()
-                    .filter_map(|(name, p)| p.to_str().map(|ps| json!({ "name": name, "path": ps })))
+                    .filter_map(|(name, p)| {
+                        p.to_str().map(|ps| DirEntry {
+                            name,
+                            path: ps.to_string(),
+                        })
+                    })
                     .collect();
                 RequestOutcome {
-                    reply: Some(json!({
-                        "reply": "dirs",
-                        "path": path_str,
-                        "home": home_str,
-                        "parent": parent,
-                        "entries": entries,
-                    })),
+                    reply: Some(to_wire(&WireReply::Dirs(DirListing {
+                        path,
+                        home: home_str,
+                        parent,
+                        entries,
+                    }))),
                     subscribe: None,
                     broadcasts: Vec::new(),
                 }
@@ -271,11 +279,10 @@ impl Service {
 
         match self.apply_make_project(thread_id, &meta, &target, false, log) {
             Ok((cwd, created, broadcasts)) => RequestOutcome {
-                reply: Some(json!({
-                    "reply": "project-made",
-                    "thread": thread_id,
-                    "cwd": cwd,
-                    "created": created,
+                reply: Some(to_wire(&WireReply::ProjectMade {
+                    thread: thread_id.to_string(),
+                    cwd,
+                    created,
                 })),
                 subscribe: None,
                 broadcasts,
@@ -288,7 +295,7 @@ impl Service {
     /// private tool Unix socket.
     pub(super) fn handle_mcp_call(&mut self, peer_id: u64, value: &Value, log: &mut Log) -> RequestOutcome {
         let mcp_error = |text: &str| RequestOutcome {
-            reply: Some(json!({ "reply": "mcp-result", "ok": false, "text": text })),
+            reply: Some(mcp_result_json(false, text.to_string(), None)),
             subscribe: None,
             broadcasts: Vec::new(),
         };
@@ -411,11 +418,7 @@ impl Service {
                             "{status} Subsequent turns will run in {cwd} automatically with the thread's conversation history preserved. If you run any command in this current turn, use {cwd} as the working directory."
                         );
                         RequestOutcome {
-                            reply: Some(json!({
-                                "reply": "mcp-result",
-                                "ok": true,
-                                "text": text,
-                            })),
+                            reply: Some(mcp_result_json(true, text, None)),
                             subscribe: None,
                             broadcasts,
                         }
@@ -459,11 +462,11 @@ impl Service {
                     }
                 }
                 RequestOutcome {
-                    reply: Some(json!({
-                        "reply": "mcp-result",
-                        "ok": true,
-                        "text": fulcrum::format_desktop_context_json(&snapshot, Some(&thread_id)),
-                    })),
+                    reply: Some(mcp_result_json(
+                        true,
+                        fulcrum::format_desktop_context_json(&snapshot, Some(&thread_id)),
+                        None,
+                    )),
                     subscribe: None,
                     broadcasts: Vec::new(),
                 }
@@ -873,14 +876,13 @@ impl Service {
             self.mcp.forget_thread(thread_id);
         }
 
-        let broadcasts = vec![Broadcast {
-            thread_id: thread_id.to_string(),
-            message: json!({
-                "event": "thread-updated",
-                "thread": thread_id,
-                "cwd": target_str,
-            }),
-        }];
+        let broadcasts = vec![thread_updated(
+            thread_id,
+            ThreadChange {
+                cwd: Some(target_str.clone()),
+                ..ThreadChange::default()
+            },
+        )];
         Ok((target_str, created, broadcasts))
     }
 

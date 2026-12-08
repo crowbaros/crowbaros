@@ -2,11 +2,11 @@ use super::super::Service;
 use super::super::ops::SendOrigin;
 use super::super::shares::{
     AttachedShareImage, PendingInputOp, WaitingShare, act_failed_text, format_input_refusal, format_mcp_capture,
-    format_mcp_unchanged, mcp_result_json, share_kind_noun, share_locked_message, share_unavailable_message,
+    format_mcp_unchanged, share_kind_noun, share_locked_message, share_unavailable_message,
 };
 use super::super::wire::{
-    Broadcast, Effects, PeerReply, RequestOutcome, error_json, error_json_for_request, error_outcome,
-    share_request_event_json, unix_now,
+    Broadcast, Effects, PeerReply, RequestOutcome, error_json, error_json_for_request, error_outcome, mcp_result_json,
+    ok_json, share_request_event_json, unix_now,
 };
 use super::coordinator::{AnswerShareCtx, PendingCaptureKind};
 use super::{CaptureSite, PostInputOutcome, ShareCaptureTarget, ZoomRegion};
@@ -16,7 +16,7 @@ use crate::log::Log;
 use crate::sys;
 use crate::wayland::{CaptureOutcome, CaptureTarget};
 use crowbar_protocol::lever::{ShareAudit, ShareRequestWire};
-use serde_json::{Value, json};
+use serde_json::Value;
 use std::time::Instant;
 
 impl Service {
@@ -300,7 +300,7 @@ impl Service {
                     effects.replies.push(PeerReply {
                         peer_id: ctx.shell_peer_id,
                         message: if had_waiting {
-                            json!({ "reply": "ok" })
+                            ok_json()
                         } else {
                             error_json_for_request("cancelled", reason, &ctx.request_id)
                         },
@@ -350,7 +350,7 @@ impl Service {
                     effects.replies.push(PeerReply {
                         peer_id: ctx.shell_peer_id,
                         message: if had_waiting {
-                            json!({ "reply": "ok" })
+                            ok_json()
                         } else {
                             error_json_for_request("cancelled", reason, &ctx.request_id)
                         },
@@ -435,7 +435,7 @@ impl Service {
                         });
                         effects.replies.push(PeerReply {
                             peer_id: ctx.shell_peer_id,
-                            message: json!({ "reply": "ok" }),
+                            message: ok_json(),
                             subscribe: None,
                         });
                     }
@@ -460,7 +460,7 @@ impl Service {
                     let message = match self.answer_card_after_failed_act(&ctx.request_id, &ctx.answer, text) {
                         Some(answered) => {
                             effects.broadcasts.push(answered);
-                            json!({ "reply": "ok" })
+                            ok_json()
                         }
                         None => {
                             error_json_for_request("no-request", "That share request no longer waits.", &ctx.request_id)
@@ -626,7 +626,7 @@ impl Service {
                         });
                         effects.replies.push(PeerReply {
                             peer_id: ctx.shell_peer_id,
-                            message: json!({ "reply": "ok" }),
+                            message: ok_json(),
                             subscribe: None,
                         });
                     }
@@ -664,7 +664,7 @@ impl Service {
                     }
                     effects.replies.push(PeerReply {
                         peer_id: ctx.shell_peer_id,
-                        message: json!({ "reply": "ok" }),
+                        message: ok_json(),
                         subscribe: None,
                     });
                 }

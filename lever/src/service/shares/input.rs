@@ -2,7 +2,8 @@ use super::super::Service;
 use super::super::captures::{CaptureSite, PostInputOutcome, VisualCaptureRequest, ZoomRegion};
 use super::super::coords::map_capture_point;
 use super::super::wire::{
-    Broadcast, RequestOutcome, act_event_json, share_request_event_json, subagent_act_event_json, to_wire, unix_now,
+    Broadcast, RequestOutcome, act_event_json, mcp_result_json, share_request_event_json, subagent_act_event_json,
+    unix_now,
 };
 use super::{InputOpCall, WaitingShare, share_kind_noun, share_locked_message, share_unavailable_message};
 use crate::fulcrum::{self, CapturePayload, ClipboardPayload, FulcrumError, InputDonePayload, SelectionPayload};
@@ -10,8 +11,7 @@ use crate::mcp;
 use crate::store::{ActPatch, SubagentActPatch};
 use crate::sys;
 use crate::wayland::UnchangedCapture;
-use crowbar_protocol::lever::{McpImageBlock, Reply as WireReply, ShareAudit, ShareRequestWire};
-use serde_json::Value;
+use crowbar_protocol::lever::{McpImageBlock, ShareAudit, ShareRequestWire};
 use std::time::{Duration, Instant};
 
 /// A parsed input or zoom tool call stored while waiting on an inline Share card.
@@ -107,10 +107,6 @@ impl PendingInputOp {
             Self::Zoom { .. } | Self::ReadTerminal { .. } => false,
         }
     }
-}
-
-pub(in super::super) fn mcp_result_json(ok: bool, text: String, image: Option<McpImageBlock>) -> Value {
-    to_wire(&WireReply::McpResult { ok, text, image })
 }
 
 fn format_mcp_clipboard(payload: ClipboardPayload, now: i64) -> (String, Option<McpImageBlock>, ShareAudit) {

@@ -184,6 +184,10 @@ pub(super) fn subagent_text_event_json(
     })
 }
 
+pub(super) fn mcp_result_json(ok: bool, text: String, image: Option<wire::McpImageBlock>) -> Value {
+    to_wire(&wire::Reply::McpResult { ok, text, image })
+}
+
 pub(super) fn error_json(code: &str, message: &str) -> Value {
     to_wire(&wire::Reply::Error {
         code: code.to_string(),

@@ -1,9 +1,9 @@
 use super::super::Service;
 use super::super::captures::{AnswerShareCtx, CaptureSite, PostInputOutcome};
-use super::super::shares::{InputOpCall, PendingInputOp, describe_input_done, format_input_refusal, mcp_result_json};
+use super::super::shares::{InputOpCall, PendingInputOp, describe_input_done, format_input_refusal};
 use super::super::wire::{
-    Broadcast, PeerReply, RequestOutcome, act_event_json, error_outcome_for_request, share_request_event_json,
-    subagent_act_event_json, unix_now,
+    Broadcast, PeerReply, RequestOutcome, act_event_json, error_outcome_for_request, mcp_result_json, ok_json,
+    share_request_event_json, subagent_act_event_json, unix_now,
 };
 use super::coordinator::{ActiveDrawWait, ActiveWait};
 use super::spec::{
@@ -15,7 +15,7 @@ use crate::fulcrum::{FulcrumError, InputDonePayload};
 use crate::mcp;
 use crate::store::{ActPatch, SubagentActPatch};
 use crate::sys;
-use serde_json::{Value, json};
+use serde_json::Value;
 use std::time::Duration;
 
 struct WaitActUpdate<'a> {
@@ -316,7 +316,7 @@ impl Service {
             });
         }
         RequestOutcome {
-            reply: Some(json!({ "reply": "ok" })),
+            reply: Some(ok_json()),
             subscribe: None,
             broadcasts,
         }

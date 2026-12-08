@@ -32,13 +32,14 @@ use schedule::{
 
 use super::Service;
 use super::machine_events::{format_machine_event_json, project_path};
-use super::shares::mcp_result_json;
 use super::waits::{EventMatcher, format_process_event_json, format_window_event_json};
-use super::wire::{Broadcast, RequestOutcome, error_outcome, store_failed, unix_now};
+use super::wire::{
+    Broadcast, RequestOutcome, error_outcome, mcp_result_json, ok_json, store_failed, to_wire, unix_now,
+};
 use crate::log::Log;
 use crate::store::WaitRecord;
 use crate::sys::{self, PidFd, ProcessExitStatus};
-use crowbar_protocol::lever::WaitWire;
+use crowbar_protocol::lever::{Reply as WireReply, WaitWire};
 use serde_json::{Value, json};
 use std::collections::{HashMap, HashSet};
 use std::time::{Duration, Instant};
@@ -866,7 +867,7 @@ impl Service {
             Ok(waits) => {
                 let list: Vec<WaitWire> = waits.iter().map(wait_wire).collect();
                 RequestOutcome {
-                    reply: Some(json!({ "reply": "waits", "waits": list })),
+                    reply: Some(to_wire(&WireReply::Waits { waits: list })),
                     subscribe: watch.then(|| WAITS_SUBSCRIPTION.to_string()),
                     broadcasts: Vec::new(),
                 }
@@ -884,7 +885,7 @@ impl Service {
         match self.store.wait(id) {
             Ok(Some(record)) => match self.end_later_wait(record, "ended", log) {
                 Ok(broadcasts) => RequestOutcome {
-                    reply: Some(json!({ "reply": "ok" })),
+                    reply: Some(ok_json()),
                     subscribe: None,
                     broadcasts,
                 },

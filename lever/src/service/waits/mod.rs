@@ -31,13 +31,11 @@ pub(super) use spec::{EventMatcher, SequencedProcessEvent, format_process_event_
 use super::Service;
 use super::captures::CaptureSite;
 use super::machine_events::format_machine_event_json;
-use super::shares::mcp_result_json;
-use super::wire::{Broadcast, Effects, PeerReply, RequestOutcome, error_json_for_request};
+use super::wire::{Broadcast, Effects, PeerReply, RequestOutcome, error_json_for_request, mcp_result_json, ok_json};
 use crate::fulcrum::{self, FulcrumError};
 use crate::sys::{self, PidFd, ProcEvents, ProcessExitStatus, ReapedOrphan};
 use crate::wayland::ThreadContextWatcher;
 use coordinator::{ActiveWait, WatchedPid, is_mcp_bridge_process};
-use serde_json::json;
 use spec::{
     DRAW_WAIT_BRIEF_POLL, EventWaitSpec, MAX_ACTIVE_WAITS_PER_THREAD, MAX_PIDFDS_PER_WAIT, PROCESS_RESCAN_INTERVAL,
     THREAD_CONTEXT_CONNECT_TIMEOUT, format_event_act_detail, format_timeout_json,
@@ -855,7 +853,7 @@ impl Service {
                         self.pending_peer_replies.push(PeerReply {
                             peer_id: ctx.shell_peer_id,
                             message: if had_waiting {
-                                json!({ "reply": "ok" })
+                                ok_json()
                             } else {
                                 error_json_for_request("cancelled", reason, &ctx.request_id)
                             },

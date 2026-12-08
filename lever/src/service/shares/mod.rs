@@ -11,7 +11,6 @@ pub(super) use attach::{
 };
 pub(super) use input::{
     PendingInputOp, describe_input_done, format_input_refusal, format_mcp_capture, format_mcp_unchanged,
-    mcp_result_json,
 };
 
 pub(super) use crate::fulcrum::normalize_window_id;
@@ -20,12 +19,13 @@ use super::Service;
 use super::captures::{AnswerShareCtx, CaptureSite, PostInputOutcome, VisualCaptureRequest, ZoomRegion};
 use super::share_audit::{ShareActState, ShareAuditMatch};
 use super::wire::{
-    Broadcast, PeerReply, RequestOutcome, error_outcome, error_outcome_for_request, share_request_event_json,
+    Broadcast, PeerReply, RequestOutcome, error_outcome, error_outcome_for_request, mcp_result_json, ok_json,
+    share_request_event_json,
 };
 use crate::fulcrum::{self, FulcrumError};
 use crate::mcp;
 use crowbar_protocol::lever::ShareRequestWire;
-use serde_json::{Value, json};
+use serde_json::Value;
 use std::time::{Duration, Instant};
 
 pub(super) struct ShareActTarget<'a> {
@@ -216,7 +216,7 @@ impl Service {
                 message: share_request_event_json(thread_id, turn, &record),
             });
             return RequestOutcome {
-                reply: Some(json!({ "reply": "ok" })),
+                reply: Some(ok_json()),
                 subscribe: None,
                 broadcasts,
             };
@@ -303,7 +303,7 @@ impl Service {
                         message: share_request_event_json(thread_id, turn, &record),
                     });
                     RequestOutcome {
-                        reply: Some(json!({ "reply": "ok" })),
+                        reply: Some(ok_json()),
                         subscribe: None,
                         broadcasts,
                     }
@@ -338,7 +338,7 @@ impl Service {
                         message: share_request_event_json(thread_id, turn, &record),
                     });
                     RequestOutcome {
-                        reply: Some(json!({ "reply": "ok" })),
+                        reply: Some(ok_json()),
                         subscribe: None,
                         broadcasts,
                     }
@@ -406,7 +406,7 @@ impl Service {
                 record.answer = Some(answer.to_string());
                 self.turns.heard_from(thread_id);
                 RequestOutcome {
-                    reply: Some(json!({ "reply": "ok" })),
+                    reply: Some(ok_json()),
                     subscribe: None,
                     broadcasts: vec![Broadcast {
                         thread_id: thread_id.to_string(),
@@ -423,7 +423,7 @@ impl Service {
             Err(err) => {
                 let text = act_failed_text(&kind, tool == mcp::TOOL_READ_TREE, err);
                 RequestOutcome {
-                    reply: Some(json!({ "reply": "ok" })),
+                    reply: Some(ok_json()),
                     subscribe: None,
                     broadcasts: self
                         .answer_card_after_failed_act(request_id, answer, text)

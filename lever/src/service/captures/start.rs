@@ -3,17 +3,18 @@ use super::super::coords::map_capture_rect;
 use super::super::ops::SendOrigin;
 use super::super::shares::{
     AttachedSharePayload, act_failed_text, describe_input_done, format_input_refusal, format_mcp_capture,
-    format_mcp_unchanged, mcp_result_json, normalize_window_id, share_locked_message, share_unavailable_message,
+    format_mcp_unchanged, normalize_window_id, share_locked_message, share_unavailable_message,
 };
 use super::super::wire::{
-    Broadcast, PeerReply, RequestOutcome, error_outcome, error_outcome_for_request, share_request_event_json, unix_now,
+    Broadcast, PeerReply, RequestOutcome, error_outcome, error_outcome_for_request, mcp_result_json, ok_json,
+    share_request_event_json, unix_now,
 };
 use super::coordinator::{AnswerShareCtx, PendingCapture, PendingCaptureKind};
 use super::{CaptureSite, PostInputOutcome, VisualCaptureRequest, ZoomRegion};
 use crate::fulcrum::{self, DesktopContext, FulcrumError};
 use crate::wayland::{CaptureOutcome, CaptureSpec, CaptureTarget, DamageMode, LogicalCrop};
 use crowbar_protocol::lever::SendShare;
-use serde_json::{Value, json};
+use serde_json::Value;
 use std::path::PathBuf;
 
 impl Service {
@@ -225,7 +226,7 @@ impl Service {
             let msg = act_failed_text(kind, false, err);
             if let Some(answered) = self.answer_card_after_failed_act(&ctx.request_id, &ctx.answer, msg) {
                 return RequestOutcome {
-                    reply: Some(json!({ "reply": "ok" })),
+                    reply: Some(ok_json()),
                     subscribe: None,
                     broadcasts: vec![answered],
                 };
@@ -281,7 +282,7 @@ impl Service {
                         record.answer = Some(ctx.answer);
                         self.turns.heard_from(thread_id);
                         return RequestOutcome {
-                            reply: Some(json!({ "reply": "ok" })),
+                            reply: Some(ok_json()),
                             subscribe: None,
                             broadcasts: vec![Broadcast {
                                 thread_id: thread_id.to_string(),
@@ -346,7 +347,7 @@ impl Service {
                     record.answer = Some(ctx.answer);
                     self.turns.heard_from(thread_id);
                     return RequestOutcome {
-                        reply: Some(json!({ "reply": "ok" })),
+                        reply: Some(ok_json()),
                         subscribe: None,
                         broadcasts: vec![Broadcast {
                             thread_id: thread_id.to_string(),
@@ -430,7 +431,7 @@ impl Service {
                 record.answer = Some(ctx.answer);
                 self.turns.heard_from(thread_id);
                 return RequestOutcome {
-                    reply: Some(json!({ "reply": "ok" })),
+                    reply: Some(ok_json()),
                     subscribe: None,
                     broadcasts: vec![Broadcast {
                         thread_id: thread_id.to_string(),
@@ -564,7 +565,7 @@ impl Service {
                     message: share_request_event_json(thread_id, turn, &record),
                 });
                 return RequestOutcome {
-                    reply: Some(json!({ "reply": "ok" })),
+                    reply: Some(ok_json()),
                     subscribe: None,
                     broadcasts,
                 };
