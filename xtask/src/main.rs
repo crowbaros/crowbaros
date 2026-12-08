@@ -5,7 +5,7 @@ use std::process::ExitCode;
 
 use xtask::Ratchet;
 
-const USAGE: &str = "usage: xtask [check | knots [--prune]]";
+const USAGE: &str = "usage: xtask [check | knots [--prune] | fields [--prune]]";
 
 fn main() -> ExitCode {
     let args: Vec<String> = std::env::args().skip(1).collect();
@@ -18,6 +18,8 @@ fn main() -> ExitCode {
         [] | ["check"] => check(&root),
         ["knots"] => ratchet(&root, Ratchet::StructKnots, false),
         ["knots", "--prune"] => ratchet(&root, Ratchet::StructKnots, true),
+        ["fields"] => ratchet(&root, Ratchet::ServiceFields, false),
+        ["fields", "--prune"] => ratchet(&root, Ratchet::ServiceFields, true),
         _ => {
             eprintln!("{USAGE}");
             ExitCode::FAILURE

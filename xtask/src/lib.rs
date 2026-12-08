@@ -5,6 +5,7 @@ mod hygiene;
 mod layers;
 mod manifests;
 mod modules;
+mod service_fields;
 mod source;
 mod struct_knots;
 mod structs;
@@ -67,6 +68,8 @@ pub enum Ratchet {
     /// The modules on a cycle of calls between the `impl` blocks of a struct
     /// they share.
     StructKnots,
+    /// The modules that reach into each field of Lever's `Service`.
+    ServiceFields,
 }
 
 /// The file that holds `ratchet`, from the repository root, and the source
