@@ -150,7 +150,7 @@ class Changes(unittest.TestCase):
                 self.assertIn('crowbar-actions', needs['rust_packages'].split())
                 self.assertIn('crowbaros-shell', needs['interface_packages'].split())
 
-    def test_a_single_gpui_app_runs_interface_without_rust_or_compositor(self):
+    def test_a_single_gpui_app_runs_interface_and_the_parity_test_without_the_compositor(self):
         for path, pkg in (
             ('apps/calc/src/main.rs', 'crowbaros-calc'),
             ('apps/editor/src/main.rs', 'crowbaros-editor'),
@@ -167,21 +167,18 @@ class Changes(unittest.TestCase):
                 self.assertEqual(needs['lab_scripts'], 'false')
                 self.assertEqual(needs['compositor'], 'false')
                 self.assertEqual(needs['boot'], 'true')
-                self.assertEqual(needs['rust_packages'], '')
+                self.assertEqual(needs['rust_packages'].split(), ['crowbar-actions'])
                 self.assertEqual(needs['interface_packages'].split(), [pkg])
 
     def test_parity_scanned_apps_also_run_crowbar_actions(self):
         parity_rs = (REPO_ROOT / 'libs/crowbar-actions/tests/suite/parity.rs').read_text()
-        block = parity_rs.split('const ALL_DESKTOP_SURFACES', 1)[1].split('];', 1)[0]
-        scanned_dirs = [
-            line.strip().strip('",').removesuffix('/src')
-            for line in block.splitlines()
-            if '"apps/' in line
-        ]
+        self.assertIn('.filter(|member| member.starts_with("apps/"))', parity_rs)
         mod = load_classify()
-        dir_to_pkg, _, _, _ = mod.load_workspace_graph(REPO_ROOT)
-        expected_pkgs = sorted(dir_to_pkg[d] for d in scanned_dirs)
-        self.assertEqual(sorted(mod.PARITY_SCANNED_APPS), expected_pkgs)
+        self.assertIn('const LAUNCHER_SOURCE: &str = "base/launcher/src";', parity_rs)
+        self.assertEqual(mod.PARITY_SCANNED_PREFIXES, (b'apps/', b'base/launcher/'))
+        dir_to_pkg, _, _ = mod.load_workspace_graph(REPO_ROOT)
+        scanned_dirs = sorted(d for d in dir_to_pkg if d.startswith('apps/'))
+        self.assertGreater(len(scanned_dirs), 4)
         for app_dir in scanned_dirs:
             with self.subTest(app_dir=app_dir):
                 before = self.git('rev-parse', 'HEAD')
@@ -189,11 +186,18 @@ class Changes(unittest.TestCase):
                 needs = self.needs(base=before, head=head)
                 self.assertEqual(needs['rust_packages'].split(), ['crowbar-actions'])
                 self.assertEqual(needs['interface_packages'].split(), [dir_to_pkg[app_dir]])
+        before = self.git('rev-parse', 'HEAD')
+        head = self.commit({'base/launcher/src/person_state.rs': '\n'})
+        needs = self.needs(base=before, head=head)
+        self.assertEqual(needs['rust_packages'].split(), ['crowbar-actions', 'crowbar-launcher'])
+        before = self.git('rev-parse', 'HEAD')
+        head = self.commit({'base/launcher/README.md': 'text\n'})
+        self.assertNotIn('crowbar-actions', self.needs(base=before, head=head)['rust_packages'].split())
 
     def test_the_settings_bridge_contract_runs_every_crate_that_reads_it(self):
         mod = load_classify()
         contract = mod.SETTINGS_BRIDGE_CONTRACT.decode()
-        dir_to_pkg, _, _, _ = mod.load_workspace_graph(REPO_ROOT)
+        dir_to_pkg, _, _ = mod.load_workspace_graph(REPO_ROOT)
         members = sorted(dir_to_pkg, key=len, reverse=True)
         readers = set()
         for member in members:
@@ -325,7 +329,7 @@ class Changes(unittest.TestCase):
 
     def test_workflow_lists_match_actual_workspace_members(self):
         mod = load_classify()
-        dir_to_pkg, _, gpui_pkgs, _ = mod.load_workspace_graph(REPO_ROOT)
+        dir_to_pkg, _, gpui_pkgs = mod.load_workspace_graph(REPO_ROOT)
         all_pkgs = set(dir_to_pkg.values())
         expected_rust = sorted(all_pkgs - gpui_pkgs)
         expected_iface = sorted(gpui_pkgs)

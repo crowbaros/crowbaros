@@ -60,13 +60,8 @@ BOOT_ROOT_EXACT = {
 SAFE_LOG_RE = re.compile(rb"[^A-Za-z0-9._/-]")
 
 
-# Surfaces scanned by libs/crowbar-actions/tests/suite/parity.rs must trigger crowbar-actions without its unrelated dependents.
-PARITY_SCANNED_APPS = (
-    "crowbaros-monitor",
-    "crowbaros-shell",
-    "crowbaros-software",
-    "crowbaros-studio-settings",
-)
+# libs/crowbar-actions/tests/suite/parity.rs scans the sources of every apps/* member and of Base's launcher, so a change to one must trigger crowbar-actions without its unrelated dependents.
+PARITY_SCANNED_PREFIXES = (b"apps/", b"base/launcher/")
 
 SETTINGS_BRIDGE_CONTRACT = b"compositor/tests/fixtures/settings-bridge/"
 SETTINGS_BRIDGE_CONTRACT_READERS = (
@@ -154,8 +149,7 @@ def load_workspace_graph(repo_root):
             if dependent not in gpui_pkgs:
                 queue.append(dependent)
 
-    boot_pkgs = set(pkg_to_dir)
-    return dir_to_pkg, rev_deps, gpui_pkgs, boot_pkgs
+    return dir_to_pkg, rev_deps, gpui_pkgs
 
 
 def transitive_dependents(seeds, rev_deps):
@@ -201,7 +195,7 @@ def changed_files(repo_root, env):
 
 
 def classify(repo_root, env):
-    dir_to_pkg, rev_deps, gpui_pkgs, _ = load_workspace_graph(repo_root)
+    dir_to_pkg, rev_deps, gpui_pkgs = load_workspace_graph(repo_root)
     all_pkgs = set(dir_to_pkg.values())
     non_gpui_all = sorted(all_pkgs - gpui_pkgs)
     gpui_all = sorted(gpui_pkgs)
@@ -296,7 +290,7 @@ def classify(repo_root, env):
         for prefix, pkg in member_prefixes:
             if f.startswith(prefix):
                 seed_pkgs.add(pkg)
-                if pkg in PARITY_SCANNED_APPS and not any(
+                if prefix.startswith(PARITY_SCANNED_PREFIXES) and f.startswith(prefix + b"src/") and not any(
                     f.startswith(p) for p in GPUI_PATCH_PREFIXES
                 ):
                     parity_touched = True
