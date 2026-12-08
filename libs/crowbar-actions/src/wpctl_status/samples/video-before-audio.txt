@@ -1,0 +1,14 @@
+PipeWire 'pipewire-0' [1.6.10, user@host, cookie:1]
+Video
+ ├─ Devices:
+ │      60. Integrated Camera                   [v4l2]
+ │  
+ └─ Sources:
+    *   63. Integrated Camera (V4L2)           
+
+Audio
+ ├─ Sinks:
+ │  *   57. Built-in Audio Analog Stereo        [vol: 0.40]
+ │  
+ └─ Sources:
+    *   58. Built-in Audio Analog Stereo        [vol: 1.00]

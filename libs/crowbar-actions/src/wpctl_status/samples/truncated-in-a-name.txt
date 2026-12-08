@@ -1,0 +1,5 @@
+PipeWire 'pipewire-0' [1.6.10, user@host, cookie:1]
+Audio
+ ├─ Sinks:
+ │      57. Built-in Audio Analog Stereo        [vol: 0.40]
+ │  *   61. USB Headset Ana

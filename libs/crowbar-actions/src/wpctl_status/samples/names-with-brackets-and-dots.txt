@@ -1,0 +1,10 @@
+PipeWire 'pipewire-0' [1.6.10, user@host, cookie:1]
+Audio
+ ├─ Sinks:
+ │      57. Monitor 2.1 [HDMI] (ver. 3)         [vol: 0.40]
+ │  *   61. USB Audio 2.0 [Rev. B] Analog Stereo [vol: 0.70]
+ │  
+ ├─ Sources:
+ │  *   58. Mic [vol: boosted] Front            [vol: 1.00]
+ │  
+ └─ Streams:

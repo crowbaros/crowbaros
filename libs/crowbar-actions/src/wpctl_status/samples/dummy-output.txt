@@ -1,0 +1,19 @@
+PipeWire 'pipewire-0' [1.6.10, crowbar@crowbaros, cookie:3338809089]
+ └─ Clients:
+        31. pipewire                            [1.6.10, crowbar@crowbaros, pid:723]
+        33. WirePlumber                         [1.6.10, crowbar@crowbaros, pid:720]
+
+Audio
+ ├─ Devices:
+ │  
+ ├─ Sinks:
+ │  *   32. Dummy Output                        [vol: 1.00]
+ │  
+ ├─ Sources:
+ │  
+ ├─ Filters:
+ │  
+ └─ Streams:
+
+Video
+ ├─ Devices:

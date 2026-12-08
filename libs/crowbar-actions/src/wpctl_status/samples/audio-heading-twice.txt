@@ -1,0 +1,8 @@
+PipeWire 'pipewire-0' [1.6.10, user@host, cookie:1]
+Audio
+ ├─ Sinks:
+Audio
+ │  *   57. Built-in Audio Analog Stereo        [vol: 0.40]
+ │  
+ └─ Sources:
+    *   58. Built-in Audio Analog Stereo        [vol: 1.00]

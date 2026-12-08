@@ -437,6 +437,196 @@ Audio
         assert!(matches!(err, SoundError::Unavailable(_)));
     }
 
+    macro_rules! wpctl_status_sample {
+        ($name:literal) => {
+            (
+                $name,
+                include_str!(concat!(
+                    env!("CARGO_MANIFEST_DIR"),
+                    "/../../libs/crowbar-actions/src/wpctl_status/samples/",
+                    $name,
+                    ".txt"
+                )),
+            )
+        };
+    }
+
+    fn endpoint(id: u32, name: &str, volume: f32, muted: bool, is_default: bool) -> AudioEndpoint {
+        AudioEndpoint {
+            id,
+            name: name.into(),
+            volume,
+            muted,
+            is_default,
+        }
+    }
+
+    fn snapshot(sinks: Vec<AudioEndpoint>, sources: Vec<AudioEndpoint>) -> Result<SoundSnapshot, SoundError> {
+        Ok(SoundSnapshot { sinks, sources })
+    }
+
+    #[test]
+    fn the_sinks_and_sources_are_read_the_same_from_every_sample_of_wpctl_status() {
+        let built_in = "Built-in Audio Analog Stereo";
+        let headset = "USB Headset Analog Stereo";
+        let cases = [
+            (
+                wpctl_status_sample!("dummy-output"),
+                snapshot(vec![endpoint(32, "Dummy Output", 1.0, false, true)], vec![]),
+                Some(32),
+            ),
+            (
+                wpctl_status_sample!("two-sinks-two-sources"),
+                snapshot(
+                    vec![
+                        endpoint(
+                            74,
+                            "HD Audio HDMI / DisplayPort 1 Output [DELL U4025QW] (Stereo)",
+                            0.40,
+                            false,
+                            false,
+                        ),
+                        endpoint(82, "HD Audio Speaker", 0.55, true, true),
+                    ],
+                    vec![
+                        endpoint(59, "HD Audio Microphones", 1.0, false, false),
+                        endpoint(113, "C922 Pro Stream Webcam Analog Stereo", 0.42, false, true),
+                    ],
+                ),
+                Some(82),
+            ),
+            (
+                wpctl_status_sample!("sinks-only"),
+                snapshot(vec![endpoint(32, "Dummy Output", 1.0, false, true)], vec![]),
+                Some(32),
+            ),
+            (
+                wpctl_status_sample!("full-status"),
+                snapshot(
+                    vec![
+                        endpoint(57, built_in, 0.40, false, false),
+                        endpoint(61, headset, 0.75, false, true),
+                    ],
+                    vec![
+                        endpoint(58, built_in, 1.0, false, true),
+                        endpoint(62, "USB Headset Mono", 0.50, true, false),
+                    ],
+                ),
+                Some(61),
+            ),
+            (
+                wpctl_status_sample!("no-default"),
+                snapshot(
+                    vec![
+                        endpoint(57, built_in, 0.40, false, false),
+                        endpoint(61, headset, 0.75, false, false),
+                    ],
+                    vec![endpoint(58, built_in, 1.0, false, false)],
+                ),
+                Some(57),
+            ),
+            (
+                wpctl_status_sample!("muted-rows"),
+                snapshot(
+                    vec![endpoint(57, built_in, 0.0, true, true)],
+                    vec![endpoint(58, built_in, 0.85, true, true)],
+                ),
+                Some(57),
+            ),
+            (
+                wpctl_status_sample!("row-without-volume"),
+                snapshot(vec![endpoint(61, headset, 0.75, false, false)], vec![]),
+                Some(61),
+            ),
+            (
+                wpctl_status_sample!("names-with-brackets-and-dots"),
+                snapshot(
+                    vec![
+                        endpoint(57, "Monitor 2.1 [HDMI] (ver. 3)", 0.40, false, false),
+                        endpoint(61, "USB Audio 2.0 [Rev. B] Analog Stereo", 0.70, false, true),
+                    ],
+                    vec![endpoint(58, "Mic [vol: boosted] Front", 1.0, false, true)],
+                ),
+                Some(61),
+            ),
+            (wpctl_status_sample!("empty-sections"), snapshot(vec![], vec![]), None),
+            (
+                wpctl_status_sample!("sources-before-sinks"),
+                snapshot(
+                    vec![endpoint(57, built_in, 0.40, false, true)],
+                    vec![endpoint(58, built_in, 1.0, false, true)],
+                ),
+                Some(57),
+            ),
+            (
+                wpctl_status_sample!("trailing-whitespace"),
+                snapshot(
+                    vec![
+                        endpoint(57, built_in, 0.40, false, true),
+                        endpoint(61, headset, 0.75, true, false),
+                    ],
+                    vec![endpoint(58, built_in, 1.0, false, true)],
+                ),
+                Some(57),
+            ),
+            (
+                wpctl_status_sample!("truncated-in-a-name"),
+                snapshot(vec![endpoint(57, built_in, 0.40, false, false)], vec![]),
+                Some(57),
+            ),
+            (
+                wpctl_status_sample!("truncated-in-a-volume"),
+                snapshot(vec![endpoint(57, built_in, 0.40, false, false)], vec![]),
+                Some(57),
+            ),
+            (
+                wpctl_status_sample!("id-not-a-number"),
+                snapshot(vec![endpoint(57, built_in, 0.40, false, false)], vec![]),
+                Some(57),
+            ),
+            (
+                wpctl_status_sample!("volumes-out-of-range"),
+                snapshot(vec![endpoint(57, built_in, 1.5, false, false)], vec![]),
+                Some(57),
+            ),
+            (
+                wpctl_status_sample!("video-before-audio"),
+                snapshot(
+                    vec![endpoint(57, built_in, 0.40, false, true)],
+                    vec![endpoint(58, built_in, 1.0, false, true)],
+                ),
+                Some(57),
+            ),
+            (
+                wpctl_status_sample!("sinks-under-video"),
+                snapshot(vec![], vec![]),
+                None,
+            ),
+            (
+                wpctl_status_sample!("audio-heading-twice"),
+                snapshot(vec![], vec![endpoint(58, built_in, 1.0, false, true)]),
+                None,
+            ),
+            (wpctl_status_sample!("no-audio-heading"), snapshot(vec![], vec![]), None),
+            (
+                ("empty", ""),
+                Err(SoundError::Unavailable("PipeWire audio service is not running.".into())),
+                None,
+            ),
+        ];
+        for ((sample, text), expected, default_sink) in cases {
+            let parsed = parse_wpctl_status(text);
+            assert_eq!(parsed, expected, "{sample}");
+            assert_eq!(
+                parsed
+                    .ok()
+                    .and_then(|snapshot| snapshot.default_sink().map(|sink| sink.id)),
+                default_sink,
+                "{sample}"
+            );
+        }
+    }
+
     #[test]
     fn clamps_and_formats_volumes_safely() {
         assert_eq!(format_wpctl_volume(-0.2), "0.00");

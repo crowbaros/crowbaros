@@ -1,0 +1,3 @@
+PipeWire 'pipewire-0' [1.6.10, user@host, cookie:1]
+ └─ Clients:
+        33. WirePlumber                         [1.6.10, user@host, pid:720]

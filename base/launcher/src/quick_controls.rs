@@ -476,4 +476,68 @@ mod tests {
         assert_eq!(updated["percent"], 75);
         assert_eq!(std::fs::read_to_string(bl.join("brightness")).unwrap().trim(), "150");
     }
+
+    macro_rules! wpctl_status_sample {
+        ($name:literal) => {
+            (
+                $name,
+                include_str!(concat!(
+                    env!("CARGO_MANIFEST_DIR"),
+                    "/../../libs/crowbar-actions/src/wpctl_status/samples/",
+                    $name,
+                    ".txt"
+                )),
+            )
+        };
+    }
+
+    #[test]
+    fn the_default_sinks_name_is_read_the_same_from_every_sample_of_wpctl_status() {
+        let cases: [((&str, &str), Option<&str>); 20] = [
+            (wpctl_status_sample!("dummy-output"), Some("Dummy Output")),
+            (wpctl_status_sample!("two-sinks-two-sources"), Some("HD Audio Speaker")),
+            (wpctl_status_sample!("sinks-only"), Some("Dummy Output")),
+            (wpctl_status_sample!("full-status"), Some("USB Headset Analog Stereo")),
+            (wpctl_status_sample!("no-default"), None),
+            (wpctl_status_sample!("muted-rows"), Some("Built-in Audio Analog Stereo")),
+            (wpctl_status_sample!("row-without-volume"), None),
+            (
+                wpctl_status_sample!("names-with-brackets-and-dots"),
+                Some("USB Audio 2.0 [Rev. B] Analog Stereo"),
+            ),
+            (wpctl_status_sample!("empty-sections"), None),
+            (
+                wpctl_status_sample!("sources-before-sinks"),
+                Some("Built-in Audio Analog Stereo"),
+            ),
+            (
+                wpctl_status_sample!("trailing-whitespace"),
+                Some("Built-in Audio Analog Stereo"),
+            ),
+            (wpctl_status_sample!("truncated-in-a-name"), None),
+            (
+                wpctl_status_sample!("truncated-in-a-volume"),
+                Some("USB Headset Analog Stereo"),
+            ),
+            (
+                wpctl_status_sample!("id-not-a-number"),
+                Some("USB Headset Analog Stereo"),
+            ),
+            (
+                wpctl_status_sample!("volumes-out-of-range"),
+                Some("USB Headset Analog Stereo"),
+            ),
+            (wpctl_status_sample!("video-before-audio"), None),
+            (wpctl_status_sample!("sinks-under-video"), None),
+            (
+                wpctl_status_sample!("audio-heading-twice"),
+                Some("Built-in Audio Analog Stereo"),
+            ),
+            (wpctl_status_sample!("no-audio-heading"), None),
+            (("empty", ""), None),
+        ];
+        for ((sample, text), expected) in cases {
+            assert_eq!(parse_default_sink_name(text).as_deref(), expected, "{sample}");
+        }
+    }
 }

@@ -1,0 +1,12 @@
+PipeWire 'pipewire-0' [1.6.10, user@host, cookie:1]
+Audio
+ ├─ Sinks:
+ │  
+ └─ Sources:
+
+Video
+ ├─ Sinks:
+ │  *   70. Screen Capture                      [vol: 1.00]
+ │  
+ └─ Sources:
+    *   63. Integrated Camera (V4L2)            [vol: 1.00]
