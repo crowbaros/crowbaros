@@ -27,6 +27,10 @@ use crate::{
 /// The `zwlr_layer_shell_v1` version Fulcrum offers.
 pub(crate) const LAYER_SHELL_VERSION: u32 = 4;
 
+/// The namespace of the shell's layer surface that is its screenshot
+/// capture.
+pub(crate) const CAPTURE_NAMESPACE: &str = "crowbaros-capture";
+
 use zwlr_layer_surface_v1::anchor as edge;
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -112,7 +116,7 @@ impl State {
                 _ => unreachable!("the dispatch checked the argument's interface"),
             },
             // Default `None` output to the summon/first output; close immediately if none exist.
-            None if namespace == "crowbaros-capture" => self
+            None if namespace == CAPTURE_NAMESPACE => self
                 .screenshot_output
                 .take()
                 .filter(|number| self.outputs.iter().any(|output| output.number == *number))
@@ -571,7 +575,31 @@ fn reserve(usable: Rect, placement: &Placement) -> Rect {
 
 #[cfg(test)]
 mod tests {
+    use std::collections::BTreeMap;
+
     use super::*;
+    use crate::{
+        agent::{AGENT_NAMESPACE, MARK_NAMESPACE},
+        json::{Value, parse_object},
+        lock::LOCK_NAMESPACE,
+    };
+
+    #[test]
+    fn the_layers_fulcrum_knows_by_name_are_the_four_written_once() {
+        let written = parse_object(include_str!(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/tests/fixtures/shell-layers/namespaces.json"
+        )))
+        .unwrap();
+        let known = [
+            ("agent", AGENT_NAMESPACE),
+            ("mark", MARK_NAMESPACE),
+            ("lock", LOCK_NAMESPACE),
+            ("capture", CAPTURE_NAMESPACE),
+        ]
+        .map(|(surface, namespace)| (surface.to_string(), Value::String(namespace.to_string())));
+        assert_eq!(written, BTreeMap::from(known));
+    }
 
     fn placement(size: (u32, u32), anchor: u32, zone: i32) -> Placement {
         Placement {
