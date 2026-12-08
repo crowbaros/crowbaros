@@ -1,0 +1,95 @@
+# Workspace architecture
+
+CrowbarOS organizes its Rust crates into two Cargo workspaces and one excluded
+native probe crate:
+
+1. **Root workspace** ([`Cargo.toml`](../Cargo.toml)): shared libraries (`libs/`),
+   Base services (`base/`), Lever and its client (`lever/`), desktop apps
+   (`apps/`), and workspace tooling (`xtask/`).
+2. **Compositor workspace** ([`compositor/Cargo.toml`](../compositor/Cargo.toml)):
+   Fulcrum (`crowbar-compositor`), its protocol code generator (`fulcrum-codegen`),
+   its low-level crates (`fulcrum-sys`, `fulcrum-wire`), and its test probe
+   (`crowbar-probe`). Excluded from the root workspace with its own `Cargo.lock`
+   and CI workflow per [ADR 0028](adr/0028-the-compositor-is-written-from-the-ground-up.md)
+   and [ADR 0031](adr/0031-the-compositor-is-built-in-this-repository-again.md).
+3. **Excluded GPUI probe** ([`apps/gpui-probe/Cargo.toml`](../apps/gpui-probe/Cargo.toml)):
+   builds against published unpatched `gpui-pre` crates without the root
+   workspace's `[patch.crates-io]`.
+
+## Layer map
+
+### Root workspace layers
+
+```text
+  Layer 4 (leaf binaries — no crate may depend on these)
+    apps/*                 base/*                  lever/, lever/client
+      │                      │                       │
+      ├──► crowbar-ui        │                       ├──► fulcrum-wire (lever only)
+      │       │              │                       │
+      ▼       ▼              ▼                       ▼
+  Layer 2 (domain — headless, no UI crates)
+    libs/crowbar-theme     libs/crowbar-actions (also ──► fulcrum-wire)
+      │                      │
+      ▼                      ▼
+  Layer 1 (foundation — zero workspace deps, no UI crates)
+    libs/crowbar-calc      libs/crowbar-fs        libs/crowbar-ipc
+```
+
+| Layer | Crates | Allowed dependencies | Forbidden dependencies |
+| --- | --- | --- | --- |
+| **Foundation** | `crowbar-calc`, `crowbar-fs`, `crowbar-ipc` | External crates only (`crowbar-calc` has zero dependencies) | Any workspace crate, `fulcrum-*`, GPUI/UI crates |
+| **Domain** | `crowbar-theme`, `crowbar-actions` | Foundation crates; `crowbar-actions` may also use `crowbar-theme` and `fulcrum-wire` ([ADR 0057](adr/0057-arranging-the-persons-windows-needs-no-share-and-never-moves-the-keyboard-while-they-type.md)) | `crowbar-ui`, GPUI/UI crates, `apps/*`, `base/*`, `lever/*`, `crowbar-compositor`, `fulcrum-sys` |
+| **UI toolkit** | `crowbar-ui` | `crowbar-theme`, Foundation crates, `gpui-pre` / `gpui-component` | `crowbar-actions`, `apps/*`, `base/*`, `lever/*`, `compositor/*` |
+| **Apps** | `apps/*` (10 workspace crates) | `libs/*`, GPUI crates | Other `apps/*`, `base/*`, `lever/*`, `compositor/*` |
+| **Base** | `crowbar-helpers`, `crowbar-notify`, `crowbar-portal` | Foundation and Domain crates (`crowbar-helpers` uses `crowbar-actions` for power and desktop entries per [ADR 0049](adr/0049-every-act-has-a-name-and-the-person-and-the-agent-call-the-same-one.md) and [ADR 0054](adr/0054-the-root-helper-acts-on-fulcrums-word-and-fulcrum-draws-every-ask.md)) | `crowbar-ui`, GPUI/UI crates, `apps/*`, other `base/*`, `lever/*`, `compositor/*` |
+| **Lever** | `crowbar-lever`, `crowbar-agent` | Foundation crates; `crowbar-lever` also uses `fulcrum-wire` ([ADR 0047](adr/0047-fulcrum-holds-each-windows-tree-and-the-agents-ops-and-frames-share-one-wayland-wire.md)) | `crowbar-actions` ([ADR 0049](adr/0049-every-act-has-a-name-and-the-person-and-the-agent-call-the-same-one.md): discovers actions dynamically via `crowbar describe`), `crowbar-theme`, `crowbar-ui`, GPUI/UI crates, `apps/*`, `base/*`, `crowbar-agent -> crowbar-lever`, `crowbar-compositor`, `fulcrum-sys` |
+| **Tooling** | `xtask` | Standard library and workspace metadata parsers | No crate may depend on `xtask`, and Base never builds it |
+
+### Compositor workspace layers
+
+| Layer | Crates | Allowed dependencies | Forbidden dependencies |
+| --- | --- | --- | --- |
+| **C0 — Codegen** | `fulcrum-codegen` | Standard library only | All external and workspace crates |
+| **C1 — Low-level** | `fulcrum-sys`, `fulcrum-wire` | `fulcrum-sys`: `rustix`, `libc`; `fulcrum-wire`: `rustix` | Mutual deps between `sys` and `wire`, UI/GPUI crates, root-workspace crates, Smithay-org crates ([ADR 0028](adr/0028-the-compositor-is-written-from-the-ground-up.md)) |
+| **C2 — Compositor & Probe** | `crowbar-compositor`, `crowbar-probe` | C1 crates (`fulcrum-sys`, `fulcrum-wire`); `crowbar-compositor` uses `cosmic-text` without `fontconfig` ([ADR 0055](adr/0055-fulcrum-shapes-ask-text-with-cosmic-text-and-root-owned-system-fonts.md)) and `crowbar-probe` in `dev-dependencies` | Smithay-org crates, PNG/image crates ([ADR 0047](adr/0047-fulcrum-holds-each-windows-tree-and-the-agents-ops-and-frames-share-one-wayland-wire.md)), `fontconfig`/`freetype`, UI/GPUI crates, root-workspace crates |
+
+### Cross-workspace boundary
+
+`fulcrum-wire` is the only crate in `compositor/` imported by the root workspace
+(`crowbar-actions` and `crowbar-lever`), so `fulcrum-wire` remains dependency-minimal
+(`rustix` only) and `unsafe`-free.
+
+### `unsafe` isolation
+
+- Inside `compositor/`, `unsafe` code is permitted **only** in `fulcrum-sys`
+  ([ADR 0028](adr/0028-the-compositor-is-written-from-the-ground-up.md)). Every
+  other compositor crate sets `#![forbid(unsafe_code)]`.
+- Outside `compositor/`, `unsafe` is quarantined in low-level syscall and FFI
+  modules (such as `crowbar-ipc::{peer, secret, frames::connect_sys}`,
+  `crowbar-helpers::{crypt, sys}`, `crowbar-agent::sys`, and `crowbar-lever::sys`).
+
+## Deterministic guardrails
+
+- **Workspace lints** (`[workspace.lints]` in `Cargo.toml` and
+  `compositor/Cargo.toml`, opted into via `[lints] workspace = true` by every
+  member, and mirrored in `apps/gpui-probe/Cargo.toml`): deny `unreachable_pub`,
+  `unsafe_op_in_unsafe_fn`, `unused_must_use`, `unused_lifetimes`,
+  `clippy::all`, `clippy::unwrap_used`, `clippy::expect_used`,
+  `clippy::allow_attributes`, `clippy::allow_attributes_without_reason`, and a
+  targeted subset of Clippy `pedantic` lints. Exceptions require a scoped
+  `#[expect(..., reason = "...")]`.
+- **Disallowed patterns (`clippy.toml`)**: `allow-unwrap-in-tests` and
+  `allow-expect-in-tests` are enabled for tests; `std::process::exit` (return
+  `std::process::ExitCode` from `main`), `std::process::abort`,
+  `fontdb::Database::load_system_fonts` ([ADR 0055](adr/0055-fulcrum-shapes-ask-text-with-cosmic-text-and-root-owned-system-fonts.md)),
+  `std::collections::LinkedList`, and `std::sync::Once` are disallowed.
+- **Formatting**: a single [`rustfmt.toml`](../rustfmt.toml) at the repository
+  root governs both workspaces (note: if `compositor/` is ever split out via
+  `git subtree split` per [ADR 0031](adr/0031-the-compositor-is-built-in-this-repository-again.md),
+  restore a local `rustfmt.toml` at that point).
+- **Dependency bans, licenses, and advisories**: [`deny.toml`](../deny.toml) and
+  [`compositor/deny.toml`](../compositor/deny.toml) enforce `cargo deny check`.
+- **Unused dependencies**: `cargo machete` runs on both workspaces.
+- **Layering & hygiene tests**: `cargo test --locked -p xtask` validates every
+  layer boundary, acyclicity, `[lints] workspace = true` opt-in, single
+  `rustfmt.toml`, and `gpui-pre` feature hygiene directly against `cargo metadata`.
