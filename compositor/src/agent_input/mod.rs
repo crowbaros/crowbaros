@@ -150,7 +150,7 @@ pub(crate) struct AgentThread {
     /// `give_keyboard`, a wlr toplevel handle's `activate`, or a virtual
     /// pointer's press. The thread's virtual keyboards type there.
     pub(crate) keyboard_window: Option<SurfaceId>,
-    pub(crate) active_drag: Option<crate::drag::AgentDrag>,
+    pub(crate) active_drag: Option<crate::model::drag::AgentDrag>,
     pub(crate) keyboard: Option<Keyboard>,
     pub(crate) clipboard: Option<SourceId>,
     pub(crate) primary: Option<PrimarySourceId>,

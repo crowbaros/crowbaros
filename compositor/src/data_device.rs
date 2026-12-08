@@ -7,7 +7,7 @@
 //! and when the selection changes. A drag can drop on any client. The
 //! person's act moves the data.
 
-use std::{borrow::Cow, collections::HashMap};
+use std::borrow::Cow;
 
 use fulcrum_wire::{
     NewId, ObjectId,
@@ -19,8 +19,12 @@ use fulcrum_wire::protocol::wayland::wl_data_offer;
 use crate::{
     State,
     client::{ObjectKind, ProtocolError},
-    drag::{Drag, DragOffer, DragStart},
-    model::ids::{ClientId, OfferId, SourceId},
+    drag::DragStart,
+    model::{
+        data_device::{DataSource, Offer},
+        drag::DragOffer,
+        ids::{ClientId, OfferId, SourceId},
+    },
 };
 
 /// Offers one client may hold at once. Past them it is offered nothing more
@@ -37,37 +41,6 @@ pub const CLIENT_MIME_BYTES: usize = 64 * 1024;
 pub(crate) const EVERY_ACTION: u32 = wl_data_device_manager::dnd_action::COPY
     | wl_data_device_manager::dnd_action::MOVE
     | wl_data_device_manager::dnd_action::ASK;
-
-#[derive(Debug)]
-pub(crate) struct DataSource {
-    pub client: ClientId,
-    pub object: u32,
-    pub version: u32,
-    pub mime_types: Vec<String>,
-    pub actions: Option<u32>,
-    /// It was given to a selection or a drag, and may not be given again.
-    pub used: bool,
-}
-
-/// An offer belongs to a single destination.
-#[derive(Debug)]
-pub(crate) struct Offer {
-    pub client: ClientId,
-    pub version: u32,
-    pub source: SourceId,
-    pub drag: Option<DragOffer>,
-}
-
-#[derive(Debug, Default)]
-pub(crate) struct DataDevices {
-    pub sources: HashMap<SourceId, DataSource>,
-    next_source: u64,
-    /// The selection: the source a client set last.
-    pub selection: Option<SourceId>,
-    pub offers: HashMap<OfferId, Offer>,
-    next_offer: u64,
-    pub drag: Option<Drag>,
-}
 
 impl State {
     pub(crate) fn data_device_manager_request(

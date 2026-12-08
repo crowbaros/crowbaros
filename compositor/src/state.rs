@@ -116,7 +116,7 @@ pub struct State {
     pub(crate) agent_workspaces: crate::model::agent_workspaces::AgentWorkspaces,
     pub(crate) controls: crate::control::Controls,
     pub(crate) theme_colors: [u32; 3],
-    pub(crate) explicit_sync: crate::explicit_sync::ExplicitSync,
+    pub(crate) explicit_sync: crate::model::explicit_sync::ExplicitSync,
     /// Each monitor's mode, place, and scale, as the person chose them.
     pub(crate) layout: crate::layout::Layout,
     pub(crate) primary: crate::model::primary_selection::PrimarySelections,
@@ -145,7 +145,7 @@ pub struct State {
     pub(crate) wlr_toplevels: crate::model::wlr_toplevels::WlrToplevels,
     /// Each watched window's tree of controls, its readers, and Lever's bridge (#530).
     pub(crate) trees: crate::trees::Trees,
-    pub(crate) data: crate::data_device::DataDevices,
+    pub(crate) data: crate::model::data_device::DataDevices,
     pub(crate) dmabufs: crate::model::dmabuf::Dmabufs,
     pub(crate) asks: crate::ask::Asks,
     /// Lazy GLES renderer used for offscreen/dma-buf captures when the active
@@ -212,7 +212,7 @@ impl State {
                 crate::scene::FRAME_UNFOCUSED,
                 crate::windows::BACKGROUND,
             ],
-            explicit_sync: crate::explicit_sync::ExplicitSync::default(),
+            explicit_sync: crate::model::explicit_sync::ExplicitSync::default(),
             layout: crate::layout::Layout::default(),
             primary: crate::model::primary_selection::PrimarySelections::default(),
             lock: crate::model::lock::Lock::default(),
@@ -233,7 +233,7 @@ impl State {
             virtual_input: Default::default(),
             wlr_toplevels: Default::default(),
             trees: Default::default(),
-            data: crate::data_device::DataDevices::default(),
+            data: crate::model::data_device::DataDevices::default(),
             dmabufs: crate::model::dmabuf::Dmabufs::default(),
             asks: crate::ask::Asks::default(),
             capture_renderer: None,

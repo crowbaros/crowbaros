@@ -18,7 +18,6 @@
 
 use std::{
     borrow::Cow,
-    collections::HashMap,
     os::fd::{AsFd, OwnedFd},
     rc::Rc,
 };
@@ -34,6 +33,7 @@ use crate::{
     event_loop::Token,
     log,
     model::{
+        explicit_sync::Held,
         globals::GlobalKind,
         ids::{ClientId, SurfaceId, TimelineId},
         shm::Source,
@@ -44,23 +44,6 @@ use crate::{
 
 /// The `wp_linux_drm_syncobj_manager_v1` version Fulcrum offers.
 pub(crate) const EXPLICIT_SYNC_VERSION: u32 = 1;
-
-/// A commit held until its acquire point is signalled.
-pub(crate) struct Held {
-    pub state: Pending,
-    /// Readable once the acquire point is signalled.
-    pub event: OwnedFd,
-}
-
-#[derive(Default)]
-pub(crate) struct ExplicitSync {
-    /// The DRM device the timelines are imported on. Each timeline shares
-    /// this descriptor, so importing one takes no descriptor.
-    device: Option<Rc<OwnedFd>>,
-    pub timelines: HashMap<TimelineId, Rc<Timeline>>,
-    next: TimelineId,
-    pub held: HashMap<SurfaceId, Held>,
-}
 
 impl State {
     /// Offers explicit sync on a DRM device, if the device has timeline
