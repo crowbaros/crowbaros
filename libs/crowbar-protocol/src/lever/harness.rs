@@ -43,6 +43,14 @@ pub fn steer_offset(whole: &str, from: usize, at: usize) -> usize {
     }
 }
 
+/// The program an OpenCode instance starts unless the person names another:
+/// where Base installs the OpenCode it ships.
+pub const DEFAULT_OPENCODE_PROGRAM: &str = "/usr/local/bin/opencode";
+
+/// The program a Claude Code instance starts unless the person names
+/// another: where the `claude-code` recipe links it, under the person's home.
+pub const DEFAULT_CLAUDE_CODE_PROGRAM: &str = "~/.local/bin/claude";
+
 /// Built-in and custom harness kinds Lever recognizes (ADR 0062).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case")]
@@ -67,6 +75,17 @@ impl HarnessKind {
             Self::OpenCode => "OpenCode",
             Self::ClaudeCode => "Claude Code",
             Self::Acp => "Agent Client Protocol",
+        }
+    }
+
+    /// The program an instance of this kind starts unless the person names
+    /// another. An Agent Client Protocol command is the person's own, so
+    /// that kind has none.
+    pub fn default_program(self) -> Option<&'static str> {
+        match self {
+            Self::OpenCode => Some(DEFAULT_OPENCODE_PROGRAM),
+            Self::ClaudeCode => Some(DEFAULT_CLAUDE_CODE_PROGRAM),
+            Self::Acp => None,
         }
     }
 }

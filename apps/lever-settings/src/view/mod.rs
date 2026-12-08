@@ -11,6 +11,7 @@ pub(crate) mod widgets;
 
 use crate::backend::{BackendError, LeverBackend, LiveEvent};
 use crate::state::{LeverSettingsState, PageId, PendingConfirm};
+use crowbar_protocol::lever::DEFAULT_OPENCODE_PROGRAM;
 use crowbar_ui::{
     FONT_UI, FocusPool, SIDEBAR_WIDTH, TEXT_BODY, TEXT_SUPPORTING, TextInput, TextInputEvent, UiPalette,
     watch_user_palette,
@@ -99,7 +100,7 @@ impl LeverSettingsView {
 
         let name_input = make_input("Harness name", 80, false, palette, cx);
         let accent_input = make_input("#49D7E8", 16, true, palette, cx);
-        let program_input = make_input("/usr/local/bin/opencode", 512, true, palette, cx);
+        let program_input = make_input(DEFAULT_OPENCODE_PROGRAM, 512, true, palette, cx);
         let config_dir_input = make_input("Default folder", 512, true, palette, cx);
         let args_input = make_input("e.g. acp", 512, true, palette, cx);
         let new_env_key_input = make_input("VARIABLE_NAME", 128, true, palette, cx);
@@ -112,7 +113,7 @@ impl LeverSettingsView {
         let wiz_name_input = make_input("e.g. Claude Work", 80, false, palette, cx);
         let wiz_id_input = make_input("e.g. claude-work", 64, true, palette, cx);
         let wiz_accent_input = make_input("#49D7E8", 16, true, palette, cx);
-        let wiz_program_input = make_input("/usr/local/bin/opencode", 512, true, palette, cx);
+        let wiz_program_input = make_input(DEFAULT_OPENCODE_PROGRAM, 512, true, palette, cx);
         let wiz_config_dir_input = make_input("~/.config/crowbaros/harnesses/work", 512, true, palette, cx);
         let wiz_args_input = make_input("e.g. acp", 512, true, palette, cx);
         let wiz_new_env_key_input = make_input("VARIABLE_NAME", 128, true, palette, cx);

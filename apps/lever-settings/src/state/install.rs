@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: MIT
 use super::*;
+use crowbar_protocol::lever::DEFAULT_CLAUDE_CODE_PROGRAM;
 
 /// A harness install going on: the `vendor-apps install` action for its
 /// recipe, and the latest line of its output.
@@ -13,15 +14,13 @@ pub(crate) struct InstallRun {
     pub(crate) partial: String,
 }
 
-const CLAUDE_CODE_PROGRAM: &str = "~/.local/bin/claude";
-
 /// The vendor-app recipe that installs an instance's program, where
 /// CrowbarOS ships one and it puts the program where the instance looks.
 /// OpenCode comes with Base, and an Agent Client Protocol command is the
 /// person's own.
 pub(crate) fn install_recipe_for(config: &HarnessInstanceConfig) -> Option<&'static str> {
     match config.kind {
-        HarnessKind::ClaudeCode if is_program(&config.program, CLAUDE_CODE_PROGRAM) => Some("claude-code"),
+        HarnessKind::ClaudeCode if is_program(&config.program, DEFAULT_CLAUDE_CODE_PROGRAM) => Some("claude-code"),
         HarnessKind::ClaudeCode | HarnessKind::OpenCode | HarnessKind::Acp => None,
     }
 }

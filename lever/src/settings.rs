@@ -11,8 +11,8 @@ use crate::harness::{self, HarnessConfig, HarnessDialect};
 use crate::watcher::{StoreWatcher, WatchSpec};
 use crowbar_fs::{ReadError, crowbar_config_path, read_regular_bounded, write_private_atomic, xdg_config_dir};
 use crowbar_protocol::lever::{
-    HarnessInstanceConfig, HarnessKind, InstanceModelsConfig, NewThreadStart, STARTING_MODES, SecretValue, TitleModel,
-    expand_tilde,
+    DEFAULT_CLAUDE_CODE_PROGRAM, DEFAULT_OPENCODE_PROGRAM, HarnessInstanceConfig, HarnessKind, InstanceModelsConfig,
+    NewThreadStart, STARTING_MODES, SecretValue, TitleModel, expand_tilde,
 };
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, HashSet};
@@ -23,10 +23,6 @@ use std::path::{Path, PathBuf};
 pub const OPENCODE_INSTANCE_ID: &str = "opencode";
 /// Fixed instance ID for the built-in Claude Code harness (ADR 0062).
 pub const CLAUDE_CODE_INSTANCE_ID: &str = "claude-code";
-/// Base's bundled OpenCode binary path.
-pub const BASE_OPENCODE_PROGRAM: &str = "/usr/local/bin/opencode";
-/// Default Claude Code binary path installed by its recipe (`claude-code.toml`).
-pub const DEFAULT_CLAUDE_CODE_PROGRAM: &str = "~/.local/bin/claude";
 /// Default accent colour for OpenCode (CrowbarOS Ice).
 pub const DEFAULT_OPENCODE_ACCENT: &str = "#49D7E8";
 /// Default accent colour for Claude Code.
@@ -58,7 +54,7 @@ pub fn builtin_opencode() -> HarnessInstanceConfig {
         name: "OpenCode".to_string(),
         accent: DEFAULT_OPENCODE_ACCENT.to_string(),
         enabled: true,
-        program: BASE_OPENCODE_PROGRAM.to_string(),
+        program: DEFAULT_OPENCODE_PROGRAM.to_string(),
         config_dir: None,
         args: vec!["acp".to_string()],
         env: BTreeMap::new(),
@@ -711,7 +707,7 @@ mod tests {
         assert_eq!(mgr.settings().instances.len(), 2);
         let oc = mgr.settings().instance(OPENCODE_INSTANCE_ID).unwrap();
         assert!(oc.enabled);
-        assert_eq!(oc.program, BASE_OPENCODE_PROGRAM);
+        assert_eq!(oc.program, DEFAULT_OPENCODE_PROGRAM);
         assert_eq!(oc.args, vec!["acp"]);
         assert!(!oc.free_hosted_models);
         let cc = mgr.settings().instance(CLAUDE_CODE_INSTANCE_ID).unwrap();

@@ -700,6 +700,15 @@ fn a_harness_instances_environment_follows_its_kind_its_folder_and_its_own_varia
 }
 
 #[test]
+fn each_harness_kind_names_the_program_it_starts_by_default() {
+    assert_eq!(HarnessKind::OpenCode.default_program(), Some("/usr/local/bin/opencode"));
+    assert_eq!(HarnessKind::ClaudeCode.default_program(), Some("~/.local/bin/claude"));
+    assert_eq!(HarnessKind::Acp.default_program(), None);
+    assert_eq!(DEFAULT_OPENCODE_PROGRAM, "/usr/local/bin/opencode");
+    assert_eq!(DEFAULT_CLAUDE_CODE_PROGRAM, "~/.local/bin/claude");
+}
+
+#[test]
 fn a_tilde_expands_against_home_and_only_at_the_start_of_a_path() {
     let home = Some(OsStr::new("/home/alice"));
     assert_eq!(expand_tilde_from("~", home), PathBuf::from("/home/alice"));

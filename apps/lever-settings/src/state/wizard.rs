@@ -52,20 +52,11 @@ impl AddHarnessWizard {
     }
 
     fn apply_kind_defaults(&mut self, kind: HarnessKind) {
-        match kind {
-            HarnessKind::OpenCode => {
-                self.program = "/usr/local/bin/opencode".into();
-                self.args = vec!["acp".into()];
-            }
-            HarnessKind::ClaudeCode => {
-                self.program = "~/.local/bin/claude".into();
-                self.args = Vec::new();
-            }
-            HarnessKind::Acp => {
-                self.program = String::new();
-                self.args = Vec::new();
-            }
-        }
+        self.program = kind.default_program().unwrap_or_default().into();
+        self.args = match kind {
+            HarnessKind::OpenCode => vec!["acp".into()],
+            HarnessKind::ClaudeCode | HarnessKind::Acp => Vec::new(),
+        };
         self.refresh_default_config_dir();
     }
 
