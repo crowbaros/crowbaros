@@ -1,7 +1,8 @@
 // SPDX-License-Identifier: MIT
 //! Strongly typed wire contract for Lever's surface, person, and tool sockets,
 //! plus shared desktop context structs, drawer placement, the names of the
-//! tools Lever serves the Agent, and pure formatting helpers.
+//! tools Lever serves the Agent, the one spelling of a window's ID, and pure
+//! formatting helpers.
 
 mod desktop;
 mod harness;
@@ -9,6 +10,7 @@ mod messages;
 mod serde_helpers;
 mod thread;
 mod tools;
+mod window_id;
 mod words;
 
 #[cfg(test)]
@@ -19,4 +21,5 @@ pub use harness::*;
 pub use messages::*;
 pub use thread::*;
 pub use tools::*;
+pub use window_id::*;
 pub use words::*;

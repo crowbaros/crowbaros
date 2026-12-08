@@ -3,6 +3,7 @@ use super::controls::control_id;
 use super::picker::{SettingsLine, settings_line};
 use super::turn::field_fill;
 use super::*;
+use crowbar_protocol::lever::normalize_window_id;
 
 /// Picks the initial highlighted row when opening the Window/Display Share
 /// popover:
@@ -50,16 +51,6 @@ pub(crate) fn visual_share_scroll_child_index(active_window_count: usize, row: u
         // After active windows, one child is the "Displays" heading, then displays.
         2 + row
     }
-}
-
-pub(super) fn normalize_window_id(id: &str) -> String {
-    let trimmed = id.trim();
-    if let Some(hex) = trimmed.strip_prefix("0x").or_else(|| trimmed.strip_prefix("0X"))
-        && let Ok(num) = u64::from_str_radix(hex, 16)
-    {
-        return format!("0x{num:x}");
-    }
-    trimmed.to_string()
 }
 
 /// Resolves a trusted target label for an inline visual Share card from the

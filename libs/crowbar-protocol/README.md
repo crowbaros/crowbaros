@@ -78,6 +78,9 @@ links none of what is here (`xtask` checks it,
   readers of a harness's spelling: `bare_tool_name`, which takes either
   prefix off, and `names_tool`, which says whether a spelling is one tool
   with the server's name before it.
+  `normalize_window_id` gives a window's ID the one spelling Lever and the
+  shell compare, so a Share's `target` matches the window it names however
+  either end wrote the number.
 - **`notifications`**: The versioned link from the person's notification
   service (`base/notify`) to the shell: `ToShell`, `ToService`, `CloseReason`,
   `Urgency`, how long a card stays (`timeout_for`, `clamp_timeout`), and

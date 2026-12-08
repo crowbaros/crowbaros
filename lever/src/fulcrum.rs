@@ -3,6 +3,7 @@
 
 pub(crate) use crowbar_protocol::lever::{
     DesktopContext, DesktopContextDelta, DesktopDisplay, DesktopWindow, MovedWindow, RetitledWindow, WindowRect,
+    normalize_window_id,
 };
 use crowbar_protocol::lever::{
     TOOL_CAPTURE, TOOL_CAPTURE_DISPLAY, TOOL_CAPTURE_WINDOW, TOOL_CLICK, TOOL_DOUBLE_CLICK, TOOL_DRAG, TOOL_KEY,
@@ -827,17 +828,6 @@ pub(crate) fn decode_base64(input: &str) -> Option<Vec<u8>> {
         }
     }
     Some(out)
-}
-
-/// Normalizes a Wayland window hex ID (case-insensitively strips leading zeros).
-pub(crate) fn normalize_window_id(id: &str) -> String {
-    let trimmed = id.trim();
-    if let Some(hex) = trimmed.strip_prefix("0x").or_else(|| trimmed.strip_prefix("0X"))
-        && let Ok(val) = u64::from_str_radix(hex, 16)
-    {
-        return format!("0x{val:x}");
-    }
-    trimmed.to_string()
 }
 
 /// Encodes `input` as standard RFC 4648 base64.
