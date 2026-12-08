@@ -1,0 +1,6 @@
+{
+  "agent": "crowbaros-agent",
+  "mark": "crowbaros-mark",
+  "lock": "crowbaros-lock",
+  "capture": "crowbaros-capture"
+}
