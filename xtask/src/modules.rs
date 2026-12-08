@@ -448,7 +448,7 @@ fn reexported_names(tokens: &[Token], module: &[String], is_child: &dyn Fn(&str)
 }
 
 /// Every name a `use` tree brings into scope, each with the full path it stands for.
-fn use_tree_imports(tokens: &[Token], prefix: &[String], imports: &mut Vec<(Vec<String>, String)>) {
+pub(crate) fn use_tree_imports(tokens: &[Token], prefix: &[String], imports: &mut Vec<(Vec<String>, String)>) {
     let mut start = 0;
     let mut depth = 0_usize;
     for index in 0..=tokens.len() {

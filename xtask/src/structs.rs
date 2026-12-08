@@ -1,26 +1,20 @@
 // SPDX-License-Identifier: MIT
-//! Directories built around one struct that many modules extend with `impl`
-//! blocks: the calls between those blocks, which no path shows, and how many
-//! modules reach into each of the struct's fields.
+//! Types that the modules of one directory extend with `impl` blocks: the
+//! calls between those blocks, which no path shows, and how many modules
+//! reach into each field of a struct built that way.
 
 use std::{
     collections::{BTreeMap, BTreeSet},
-    path::Path,
+    path::{Path, PathBuf},
 };
 
 use crate::{
     Ratchet,
-    modules::{ModuleGraph, cycle_text, module_cycles},
+    modules::{ModuleGraph, cycle_text, module_cycles, use_tree_imports},
     service_fields::SERVICE_FIELD_USERS,
-    source::{Token, group_end, read_code, read_rust_sources, spells},
+    source::{Token, group_end, module_folder, read_code, read_rust_sources, spells},
     struct_knots::SHARED_STRUCT_KNOTS,
 };
-
-/// Each directory whose modules share one struct, with the struct's name. A
-/// method one module defines in an `impl` block of the struct and another
-/// calls as `self.method(…)` is a dependency between the two that the check
-/// of module cycles cannot see, so it is found here.
-const SHARED_STRUCTS: &[(&str, &str)] = &[("compositor/src", "State"), ("lever/src/service", "Service")];
 
 /// The directory and the struct whose fields [`SERVICE_FIELD_USERS`] counts
 /// the users of.
@@ -31,22 +25,22 @@ const FIELDS_FILE: &str = "xtask/src/service_fields.rs";
 
 type Rows = BTreeSet<(String, String)>;
 
-pub(crate) fn check_shared_structs(repo_root: &Path, errors: &mut Vec<String>) {
-    for &(dir, type_name) in SHARED_STRUCTS {
-        match load(repo_root, dir) {
-            Ok(files) => {
-                let graph = struct_call_graph(&impl_blocks(dir, type_name, &files));
-                errors.extend(struct_knot_errors(dir, type_name, &graph, SHARED_STRUCT_KNOTS));
-            }
-            Err(err) => errors.push(err),
+/// Source files, each as its path from the repository root and its text.
+type Sources = Vec<(String, String)>;
+
+/// A directory, a type, and a module directly inside the directory.
+type KnotRows = BTreeSet<(String, String, String)>;
+
+pub(crate) fn check_shared_structs(repo_root: &Path, member_manifests: &[PathBuf], errors: &mut Vec<String>) {
+    match crate_sources(repo_root, member_manifests) {
+        Ok(crates) => {
+            let shared: Vec<SharedType> = crates
+                .iter()
+                .flat_map(|(src_dir, files)| shared_types(src_dir, files))
+                .collect();
+            errors.extend(struct_knot_errors(&shared, SHARED_STRUCT_KNOTS));
         }
-    }
-    for (dir, module) in SHARED_STRUCT_KNOTS {
-        if !SHARED_STRUCTS.iter().any(|(shared, _)| shared == dir) {
-            errors.push(format!(
-                "{KNOTS_FILE}: remove `(\"{dir}\", \"{module}\"),`: `{dir}` is not a directory SHARED_STRUCTS names"
-            ));
-        }
+        Err(err) => errors.push(err),
     }
 
     let (dir, type_name) = FIELD_REACH;
@@ -59,42 +53,59 @@ pub(crate) fn check_shared_structs(repo_root: &Path, errors: &mut Vec<String>) {
     }
 }
 
+/// One line for each type the modules of a directory share: where it is, how
+/// many modules hold `impl` blocks of it, and how many of those are on a
+/// cycle of calls.
+pub(crate) fn shared_type_lines(repo_root: &Path, member_manifests: &[PathBuf]) -> Result<Vec<String>, String> {
+    let mut lines = Vec::new();
+    for (src_dir, files) in crate_sources(repo_root, member_manifests)? {
+        for found in shared_types(&src_dir, &files) {
+            let on_a_cycle: BTreeSet<String> = module_cycles(&struct_call_graph(&found.modules))
+                .into_iter()
+                .flatten()
+                .collect();
+            lines.push(format!(
+                "{} {}: {} modules, {} on a cycle",
+                found.dir,
+                found.type_name,
+                found.modules.len(),
+                on_a_cycle.len()
+            ));
+        }
+    }
+    lines.sort();
+    Ok(lines)
+}
+
 /// The path of the file that holds `ratchet` and the source it would have:
 /// with every row the code gives now, or, pruned, with the rows it has that
 /// the code still gives.
 pub(crate) fn ratchet_source(
     repo_root: &Path,
+    member_manifests: &[PathBuf],
     ratchet: Ratchet,
     pruned: bool,
 ) -> Result<(&'static str, String), String> {
-    let kept = |current: Rows, listed: &[(&str, &str)]| -> Rows {
-        if pruned {
-            current
-                .into_iter()
-                .filter(|(first, second)| listed.contains(&(first.as_str(), second.as_str())))
-                .collect()
-        } else {
-            current
-        }
-    };
     match ratchet {
         Ratchet::StructKnots => {
-            let mut rows = Rows::new();
-            for &(dir, type_name) in SHARED_STRUCTS {
-                let graph = struct_call_graph(&impl_blocks(dir, type_name, &load(repo_root, dir)?));
-                rows.extend(
-                    module_cycles(&graph)
-                        .into_iter()
-                        .flatten()
-                        .map(|module| (dir.to_owned(), module)),
-                );
+            let mut rows = KnotRows::new();
+            for (src_dir, files) in crate_sources(repo_root, member_manifests)? {
+                rows.extend(knot_rows(&shared_types(&src_dir, &files)));
             }
-            Ok((KNOTS_FILE, knots_source(&kept(rows, SHARED_STRUCT_KNOTS))))
+            if pruned {
+                rows.retain(|(dir, type_name, module)| {
+                    SHARED_STRUCT_KNOTS.contains(&(dir.as_str(), type_name.as_str(), module.as_str()))
+                });
+            }
+            Ok((KNOTS_FILE, knots_source(&rows)))
         }
         Ratchet::ServiceFields => {
             let (dir, type_name) = FIELD_REACH;
-            let rows = field_users(dir, type_name, &load(repo_root, dir)?);
-            Ok((FIELDS_FILE, fields_source(&kept(rows, SERVICE_FIELD_USERS))))
+            let mut rows = field_users(dir, type_name, &load(repo_root, dir)?);
+            if pruned {
+                rows.retain(|(field, module)| SERVICE_FIELD_USERS.contains(&(field.as_str(), module.as_str())));
+            }
+            Ok((FIELDS_FILE, fields_source(&rows)))
         }
     }
 }
@@ -111,23 +122,31 @@ fn rows_source(rows: &Rows) -> String {
     source
 }
 
-fn knots_source(rows: &Rows) -> String {
-    format!(
-        "{}{}",
-        concat!(
-            "// SPDX-License-Identifier: MIT\n",
-            "//! The modules on a cycle of calls between the `impl` blocks of a struct\n",
-            "//! they share. `cargo run -p xtask -- knots` prints this file from the code.\n",
-            "\n",
-            "/// A directory `SHARED_STRUCTS` names and a module directly inside it whose\n",
-            "/// `impl` blocks of the shared struct are on a cycle of `self.method(…)`\n",
-            "/// calls with another module's. A module not here may not join such a\n",
-            "/// cycle, and one that has left every cycle must leave, which\n",
-            "/// `cargo run -p xtask -- knots --prune` does.\n",
-            "pub(crate) const SHARED_STRUCT_KNOTS: &[(&str, &str)] = ",
-        ),
-        rows_source(rows)
+fn knots_source(rows: &KnotRows) -> String {
+    let mut source = concat!(
+        "// SPDX-License-Identifier: MIT\n",
+        "//! The modules on a cycle of calls between the `impl` blocks of a type they\n",
+        "//! share. `cargo run -p xtask -- knots` prints this file from the code.\n",
+        "\n",
+        "/// A module directory of a workspace crate, a type with `impl` blocks in two\n",
+        "/// or more of the modules directly inside it, and one of those modules\n",
+        "/// whose `impl` blocks of the type are on a cycle of `self.method(…)` calls\n",
+        "/// with another module's. A module not here may not join such a cycle, and\n",
+        "/// one that has left every cycle must leave, which\n",
+        "/// `cargo run -p xtask -- knots --prune` does.\n",
+        "pub(crate) const SHARED_STRUCT_KNOTS: &[(&str, &str, &str)] = ",
     )
+    .to_owned();
+    if rows.is_empty() {
+        source.push_str("&[];\n");
+        return source;
+    }
+    source.push_str("&[\n");
+    for (dir, type_name, module) in rows {
+        source.push_str(&format!("    (\"{dir}\", \"{type_name}\", \"{module}\"),\n"));
+    }
+    source.push_str("];\n");
+    source
 }
 
 fn fields_source(rows: &Rows) -> String {
@@ -149,12 +168,41 @@ fn fields_source(rows: &Rows) -> String {
     )
 }
 
-fn load(repo_root: &Path, dir: &str) -> Result<Vec<(String, String)>, String> {
+fn slashed(path: &Path) -> String {
+    path.to_string_lossy().replace('\\', "/")
+}
+
+/// The `src` directory of each workspace crate with the sources under it,
+/// every path from the repository root.
+fn crate_sources(repo_root: &Path, member_manifests: &[PathBuf]) -> Result<Vec<(String, Sources)>, String> {
+    let mut crates = Vec::new();
+    for manifest_path in member_manifests {
+        let Some(src) = manifest_path
+            .parent()
+            .map(|dir| dir.join("src"))
+            .filter(|src| src.is_dir())
+        else {
+            continue;
+        };
+        let mut files = Vec::new();
+        read_rust_sources(repo_root, &src, &mut files)?;
+        crates.push((
+            slashed(src.strip_prefix(repo_root).unwrap_or(&src)),
+            files
+                .into_iter()
+                .map(|(path, source)| (slashed(&path), source))
+                .collect(),
+        ));
+    }
+    Ok(crates)
+}
+
+fn load(repo_root: &Path, dir: &str) -> Result<Sources, String> {
     let mut files = Vec::new();
     read_rust_sources(repo_root, &repo_root.join(dir), &mut files)?;
     Ok(files
         .into_iter()
-        .map(|(path, source)| (path.to_string_lossy().replace('\\', "/"), source))
+        .map(|(path, source)| (slashed(&path), source))
         .collect())
 }
 
@@ -170,7 +218,21 @@ fn module_inside<'a>(dir: &str, path: &'a str) -> Option<&'a str> {
     }
 }
 
-/// What the `impl` blocks of one struct hold in one module, outside tests.
+/// `dir` and every directory between it and the file at `path`.
+fn directories_above<'a>(dir: &'a str, path: &'a str) -> Vec<&'a str> {
+    let Some(inside) = path.strip_prefix(dir).and_then(|inside| inside.strip_prefix('/')) else {
+        return Vec::new();
+    };
+    std::iter::once(dir)
+        .chain(
+            inside
+                .match_indices('/')
+                .map(|(index, _)| &path[..dir.len() + 1 + index]),
+        )
+        .collect()
+}
+
+/// What the `impl` blocks of one type hold in one module, outside tests.
 #[derive(Debug, Default)]
 struct ImplBlocks {
     defines: BTreeSet<String>,
@@ -178,13 +240,54 @@ struct ImplBlocks {
     names: BTreeSet<String>,
 }
 
-/// The bodies of the `impl` blocks of `type_name` among `tokens`: its own,
-/// and those of a trait for it.
-fn impl_bodies<'a>(tokens: &'a [Token], type_name: &str) -> Vec<&'a [Token]> {
+/// Whether the `impl` at `index` opens an item, and is not a type written
+/// `impl Trait`.
+fn opens_an_item(tokens: &[Token], index: usize) -> bool {
+    match index.checked_sub(1).and_then(|before| tokens.get(before)) {
+        None | Some(Token::Punct('{' | '}' | ';' | ']')) => true,
+        Some(Token::Ident(word)) => word == "unsafe" || word == "default",
+        Some(_) => false,
+    }
+}
+
+/// The name of the type an `impl` block is of, from the tokens between
+/// `impl` and the block: the type after `for` where the block is of a
+/// trait, without its path and its generics. A block of a tuple, a slice,
+/// or one of its own generic parameters is of no type with a name.
+fn implemented_type(header: &[Token]) -> Option<&str> {
+    let mut depth = 0_usize;
+    let mut parameters = BTreeSet::new();
+    let mut in_parameters = header.first() == Some(&Token::Punct('<'));
+    let mut named = None;
+    for (index, token) in header.iter().enumerate() {
+        match token {
+            Token::Punct('<' | '(' | '[') => depth += 1,
+            Token::Punct('>') if index > 0 && header[index - 1] == Token::Punct('-') => {}
+            Token::Punct('>' | ')' | ']') => {
+                depth = depth.saturating_sub(1);
+                in_parameters &= depth > 0;
+            }
+            Token::Ident(word)
+                if in_parameters && depth == 1 && matches!(header[index - 1], Token::Punct('<' | ',')) =>
+            {
+                parameters.insert(word.as_str());
+            }
+            Token::Ident(word) if depth == 0 && word == "where" => break,
+            Token::Ident(word) if depth == 0 && word == "for" => named = None,
+            Token::Ident(word) if depth == 0 => named = Some(word.as_str()),
+            _ => {}
+        }
+    }
+    named.filter(|name| !parameters.contains(name))
+}
+
+/// Each `impl` block among `tokens`, its own or a trait's, as the name of
+/// the type it is of and its body.
+fn impl_bodies(tokens: &[Token]) -> Vec<(&str, &[Token])> {
     let mut bodies = Vec::new();
     let mut i = 0;
     while i < tokens.len() {
-        if !spells(&tokens[i..], &["impl"]) {
+        if !spells(&tokens[i..], &["impl"]) || !opens_an_item(tokens, i) {
             i += 1;
             continue;
         }
@@ -195,10 +298,11 @@ fn impl_bodies<'a>(tokens: &'a [Token], type_name: &str) -> Vec<&'a [Token]> {
         else {
             break;
         };
-        let is_for_type = matches!(&tokens[open - 1], Token::Ident(name) if name == type_name);
-        if tokens[open] == Token::Punct('{') && open > i + 1 && is_for_type {
+        if tokens[open] == Token::Punct('{')
+            && let Some(type_name) = implemented_type(&tokens[i + 1..open])
+        {
             let end = group_end(tokens, open);
-            bodies.push(&tokens[open + 1..end.saturating_sub(1).max(open + 1)]);
+            bodies.push((type_name, &tokens[open + 1..end.saturating_sub(1).max(open + 1)]));
             i = end;
         } else {
             i = open + 1;
@@ -207,41 +311,192 @@ fn impl_bodies<'a>(tokens: &'a [Token], type_name: &str) -> Vec<&'a [Token]> {
     bodies
 }
 
-/// For each module directly inside `dir`, what its `impl` blocks of
-/// `type_name` define, call on `self`, and name on `self`.
-fn impl_blocks(dir: &str, type_name: &str, files: &[(String, String)]) -> BTreeMap<String, ImplBlocks> {
-    let mut blocks: BTreeMap<String, ImplBlocks> = BTreeMap::new();
-    for file in read_code(files) {
-        let Some(module) = module_inside(dir, file.path).filter(|_| !file.test_only) else {
-            continue;
-        };
-        for body in impl_bodies(&file.code, type_name) {
-            let found = blocks.entry(module.to_owned()).or_default();
-            let mut depth = 0_usize;
-            for (index, token) in body.iter().enumerate() {
-                match token {
-                    Token::Punct('{') => depth += 1,
-                    Token::Punct('}') => depth = depth.saturating_sub(1),
-                    Token::Ident(word) if word == "fn" && depth == 0 => {
-                        if let Some(Token::Ident(name)) = body.get(index + 1) {
-                            found.defines.insert(name.clone());
-                        }
-                    }
-                    Token::Ident(word) if word == "self" => {
-                        if let [Token::Punct('.'), Token::Ident(name), after, ..] = &body[index + 1..] {
-                            if *after == Token::Punct('(') {
-                                found.calls.insert(name.clone());
-                            } else {
-                                found.names.insert(name.clone());
-                            }
-                        }
-                    }
-                    _ => {}
+/// What one `impl` block defines, calls on `self`, and names on `self`.
+fn read_impl_body(body: &[Token], found: &mut ImplBlocks) {
+    let mut depth = 0_usize;
+    for (index, token) in body.iter().enumerate() {
+        match token {
+            Token::Punct('{') => depth += 1,
+            Token::Punct('}') => depth = depth.saturating_sub(1),
+            Token::Ident(word) if word == "fn" && depth == 0 => {
+                if let Some(Token::Ident(name)) = body.get(index + 1) {
+                    found.defines.insert(name.clone());
                 }
+            }
+            Token::Ident(word) if word == "self" => {
+                if let [Token::Punct('.'), Token::Ident(name), after, ..] = &body[index + 1..] {
+                    if *after == Token::Punct('(') {
+                        found.calls.insert(name.clone());
+                    } else {
+                        found.names.insert(name.clone());
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+}
+
+/// The names of the structs, enums, and unions the tokens declare.
+fn declared_types(tokens: &[Token]) -> BTreeSet<&str> {
+    tokens
+        .windows(3)
+        .filter_map(|window| match window {
+            [Token::Ident(keyword), Token::Ident(name), after]
+                if matches!(keyword.as_str(), "struct" | "enum")
+                    || (keyword == "union" && matches!(after, Token::Punct('{' | '<'))) =>
+            {
+                Some(name.as_str())
+            }
+            _ => None,
+        })
+        .collect()
+}
+
+/// The path of the module a file is the file of, from its crate's `src`.
+fn module_path(src_dir: &str, path: &str) -> Vec<String> {
+    let inside = path
+        .strip_prefix(src_dir)
+        .map_or(path, |inside| inside.trim_start_matches('/'));
+    module_folder(Path::new(inside))
+        .components()
+        .filter_map(|part| part.as_os_str().to_str().map(str::to_owned))
+        .collect()
+}
+
+/// A file that declares a type, as the path of its module and its own path.
+type Declaration<'a> = (Vec<String>, &'a str);
+
+/// The file that declares the type a file names as `type_name` and declares
+/// none of that name itself, among the files of its crate that declare one:
+/// the one its `use` of the name leads to, or, where it has none, the only
+/// one there is. `here` is the path of the file's module, and `code` its
+/// tokens.
+fn declaring_file<'a>(
+    here: &[String],
+    code: &[Token],
+    type_name: &str,
+    declarations: &[Declaration<'a>],
+) -> Option<&'a str> {
+    let mut imports = Vec::new();
+    for (index, _) in code
+        .iter()
+        .enumerate()
+        .filter(|&(index, _)| spells(&code[index..], &["use"]))
+    {
+        let end = code[index..]
+            .iter()
+            .position(|token| *token == Token::Punct(';'))
+            .map_or(code.len(), |offset| index + offset);
+        use_tree_imports(&code[index + 1..end], &[], &mut imports);
+    }
+    let Some((path, _)) = imports.iter().find(|(_, name)| name == type_name) else {
+        return match declarations {
+            [(_, only)] => Some(only),
+            _ => None,
+        };
+    };
+    let (named, module) = path.split_last()?;
+    if named != type_name {
+        return None;
+    }
+    let supers = module.iter().take_while(|part| *part == "super").count();
+    let module: Vec<String> = match module.first().map(String::as_str) {
+        Some("crate") => module[1..].to_vec(),
+        Some("self") => [here, &module[1..]].concat(),
+        Some("super") => [here.get(..here.len().checked_sub(supers)?)?, &module[supers..]].concat(),
+        _ => [here, module].concat(),
+    };
+    if let Some((_, exact)) = declarations.iter().find(|(declared_in, _)| *declared_in == module) {
+        return Some(exact);
+    }
+    let below: Vec<&Declaration<'a>> = declarations
+        .iter()
+        .filter(|(declared_in, _)| declared_in.starts_with(&module))
+        .collect();
+    match below.as_slice() {
+        [(_, only)] => Some(only),
+        _ => None,
+    }
+}
+
+/// A directory, the name of a type, and the file that declares the type.
+type TypeInDirectory = (String, String, String);
+
+/// For `src_dir` and each directory under it, and for each type the crate
+/// declares, what the type's `impl` blocks hold in each module directly
+/// inside the directory. Two types of one name are told apart by the file
+/// that declares each: a block in a file that declares the name is of that
+/// file's type, and any other is of the type [`declaring_file`] finds. A
+/// block of a type from another crate, or of one no file can be found for,
+/// is left out.
+fn impls_by_directory(
+    src_dir: &str,
+    files: &[(String, String)],
+) -> BTreeMap<TypeInDirectory, BTreeMap<String, ImplBlocks>> {
+    let files = read_code(files);
+    let mut declarations: BTreeMap<&str, Vec<Declaration<'_>>> = BTreeMap::new();
+    for file in files.iter().filter(|file| !file.test_only) {
+        for type_name in declared_types(&file.code) {
+            declarations
+                .entry(type_name)
+                .or_default()
+                .push((module_path(src_dir, file.path), file.path.as_str()));
+        }
+    }
+    let mut found: BTreeMap<TypeInDirectory, BTreeMap<String, ImplBlocks>> = BTreeMap::new();
+    for file in files.iter().filter(|file| !file.test_only) {
+        let here = module_path(src_dir, file.path);
+        for (type_name, body) in impl_bodies(&file.code) {
+            let Some(declared) = declarations.get(type_name) else {
+                continue;
+            };
+            let own = declared.iter().find(|(_, path)| *path == file.path.as_str());
+            let Some(declared_in) = own
+                .map(|&(_, path)| path)
+                .or_else(|| declaring_file(&here, &file.code, type_name, declared))
+            else {
+                continue;
+            };
+            for dir in directories_above(src_dir, file.path) {
+                let Some(module) = module_inside(dir, file.path) else {
+                    continue;
+                };
+                let blocks = found
+                    .entry((dir.to_owned(), type_name.to_owned(), declared_in.to_owned()))
+                    .or_default()
+                    .entry(module.to_owned())
+                    .or_default();
+                read_impl_body(body, blocks);
             }
         }
     }
-    blocks
+    found
+}
+
+/// A type with `impl` blocks, its own or a trait's, in two or more of the
+/// modules directly inside one directory. A method one module defines in
+/// such a block and another calls as `self.method(…)` is a dependency
+/// between the two that the check of module cycles cannot see, so it is
+/// found here.
+struct SharedType {
+    dir: String,
+    type_name: String,
+    modules: BTreeMap<String, ImplBlocks>,
+}
+
+/// Every type the modules of one crate share, at each directory of its
+/// sources.
+fn shared_types(src_dir: &str, files: &[(String, String)]) -> Vec<SharedType> {
+    impls_by_directory(src_dir, files)
+        .into_iter()
+        .filter(|(_, modules)| modules.len() > 1)
+        .map(|((dir, type_name, _), modules)| SharedType {
+            dir,
+            type_name,
+            modules,
+        })
+        .collect()
 }
 
 /// An edge from a module to another whose method it calls as
@@ -268,40 +523,74 @@ fn struct_call_graph(blocks: &BTreeMap<String, ImplBlocks>) -> ModuleGraph {
     graph
 }
 
-fn struct_knot_errors(dir: &str, type_name: &str, graph: &ModuleGraph, knots: &[(&str, &str)]) -> Vec<String> {
-    let listed: BTreeSet<&str> = knots
-        .iter()
-        .filter(|(listed_dir, _)| *listed_dir == dir)
-        .map(|&(_, module)| module)
-        .collect();
-    let cycles = module_cycles(graph);
-    let cyclic: BTreeSet<&str> = cycles.iter().flatten().map(String::as_str).collect();
+/// The row of each module on a cycle of calls through a shared type.
+fn knot_rows(shared: &[SharedType]) -> KnotRows {
+    let mut rows = KnotRows::new();
+    for found in shared {
+        for module in module_cycles(&struct_call_graph(&found.modules)).into_iter().flatten() {
+            rows.insert((found.dir.clone(), found.type_name.clone(), module));
+        }
+    }
+    rows
+}
+
+fn struct_knot_errors(shared: &[SharedType], knots: &[(&str, &str, &str)]) -> Vec<String> {
     let mut errors = Vec::new();
-    for module in cyclic.difference(&listed) {
-        let mut through: Vec<&Vec<String>> = cycles
-            .iter()
-            .filter(|cycle| cycle.iter().any(|on_cycle| on_cycle == module))
-            .collect();
-        through.sort_by_key(|cycle| cycle.len());
-        let Some(shortest) = through.first() else {
-            continue;
-        };
-        let more = match through.len() - 1 {
-            0 => String::new(),
-            1 => ", and 1 more cycle".to_owned(),
-            more => format!(", and {more} more cycles"),
-        };
+    let mut cyclic = KnotRows::new();
+    for found in shared {
+        let (dir, type_name) = (found.dir.as_str(), found.type_name.as_str());
+        let cycles = module_cycles(&struct_call_graph(&found.modules));
+        let on_a_cycle: BTreeSet<&String> = cycles.iter().flatten().collect();
+        for module in on_a_cycle {
+            cyclic.insert((found.dir.clone(), found.type_name.clone(), module.clone()));
+            if knots.contains(&(dir, type_name, module.as_str())) {
+                continue;
+            }
+            let mut through: Vec<&Vec<String>> = cycles
+                .iter()
+                .filter(|cycle| cycle.iter().any(|on_cycle| on_cycle == module))
+                .collect();
+            through.sort_by_key(|cycle| cycle.len());
+            let Some(shortest) = through.first() else {
+                continue;
+            };
+            let more = match through.len() - 1 {
+                0 => String::new(),
+                1 => ", and 1 more cycle".to_owned(),
+                more => format!(", and {more} more cycles"),
+            };
+            errors.push(format!(
+                "{dir}: `{module}` may not join a cycle of calls between `impl {type_name}` blocks: {}{more}",
+                cycle_text(shortest)
+            ));
+        }
+    }
+    let gone: Vec<_> = knots
+        .iter()
+        .filter(|&&(dir, type_name, module)| {
+            !cyclic.contains(&(dir.to_owned(), type_name.to_owned(), module.to_owned()))
+        })
+        .collect();
+    for (dir, type_name, module) in &gone {
         errors.push(format!(
-            "{dir}: `{module}` may not join a cycle of calls between `impl {type_name}` blocks: {}{more}",
-            cycle_text(shortest)
+            "{KNOTS_FILE}: remove `(\"{dir}\", \"{type_name}\", \"{module}\"),`: the `impl {type_name}` blocks of `{dir}/{module}` are on no cycle of calls now"
         ));
     }
-    for module in listed.difference(&cyclic) {
+    if !gone.is_empty() {
         errors.push(format!(
-            "{KNOTS_FILE}: remove `(\"{dir}\", \"{module}\"),`: the `impl {type_name}` blocks of `{dir}/{module}` are on no cycle of calls now"
+            "{KNOTS_FILE}: `cargo run -p xtask -- knots --prune` removes the {} it no longer needs",
+            rows_text(gone.len())
         ));
     }
     errors
+}
+
+fn rows_text(count: usize) -> String {
+    if count == 1 {
+        "row".to_owned()
+    } else {
+        format!("{count} rows")
+    }
 }
 
 /// Each field of `type_name`, as the struct in `dir` declares them, with
@@ -314,9 +603,14 @@ fn field_users(dir: &str, type_name: &str, files: &[(String, String)]) -> Rows {
         .flat_map(|file| struct_fields(&file.code, type_name))
         .collect();
     let mut users = Rows::new();
-    for (module, found) in impl_blocks(dir, type_name, files) {
-        for field in fields.intersection(&found.names) {
-            users.insert((field.clone(), module.clone()));
+    for ((in_dir, named, _), blocks) in impls_by_directory(dir, files) {
+        if in_dir != dir || named != type_name {
+            continue;
+        }
+        for (module, found) in blocks {
+            for field in fields.intersection(&found.names) {
+                users.insert((field.clone(), module.clone()));
+            }
         }
     }
     users
@@ -363,11 +657,7 @@ fn field_reach_errors(dir: &str, type_name: &str, users: &Rows, listed: &[(&str,
     if !gone.is_empty() {
         errors.push(format!(
             "{FIELDS_FILE}: `cargo run -p xtask -- fields --prune` removes the {} it no longer needs",
-            if gone.len() == 1 {
-                "row".to_owned()
-            } else {
-                format!("{} rows", gone.len())
-            }
+            rows_text(gone.len())
         ));
     }
     errors
@@ -385,9 +675,21 @@ mod tests {
     }
 
     fn knots(files: &[(&str, &str)], listed: &[&str]) -> Vec<String> {
-        let listed: Vec<(&str, &str)> = listed.iter().map(|&module| ("lever/src/service", module)).collect();
-        let graph = struct_call_graph(&impl_blocks("lever/src/service", "Service", &sources(files)));
-        struct_knot_errors("lever/src/service", "Service", &graph, &listed)
+        let listed: Vec<(&str, &str, &str)> = listed
+            .iter()
+            .map(|&module| ("lever/src/service", "Service", module))
+            .collect();
+        struct_knot_errors(&shared_types("lever/src", &sources(files)), &listed)
+    }
+
+    fn shared(files: &[(&str, &str)]) -> Vec<String> {
+        shared_types("lever/src", &sources(files))
+            .iter()
+            .map(|found| {
+                let modules: Vec<&str> = found.modules.keys().map(String::as_str).collect();
+                format!("{} {}: {}", found.dir, found.type_name, modules.join(" "))
+            })
+            .collect()
     }
 
     const DECLARED: (&str, &str) = (
@@ -442,7 +744,166 @@ mod tests {
         assert_eq!(
             knots(&files, &["queue", "titles", "turns"]),
             [
-                "xtask/src/struct_knots.rs: remove `(\"lever/src/service\", \"titles\"),`: the `impl Service` blocks of `lever/src/service/titles` are on no cycle of calls now"
+                "xtask/src/struct_knots.rs: remove `(\"lever/src/service\", \"Service\", \"titles\"),`: the `impl Service` blocks of `lever/src/service/titles` are on no cycle of calls now",
+                "xtask/src/struct_knots.rs: `cargo run -p xtask -- knots --prune` removes the row it no longer needs",
+            ]
+        );
+    }
+
+    #[test]
+    fn a_type_with_impl_blocks_in_two_modules_of_a_directory_is_found() {
+        let files = [
+            (
+                "lever/src/store/mod.rs",
+                "mod threads;\nmod turns;\nmod rows;\npub struct Store;\nimpl Store {\n    fn open(&self) {}\n}\n",
+            ),
+            (
+                "lever/src/store/threads.rs",
+                concat!(
+                    "impl Store {\n    fn thread(&self) { self.turn(); }\n}\n",
+                    "struct Row;\nimpl Row {\n    fn read(&self) {}\n}\nimpl fmt::Display for Row {\n    fn fmt(&self) {}\n}\n",
+                ),
+            ),
+            (
+                "lever/src/store/turns.rs",
+                "impl<'a> super::Store {\n    fn turn(&self) { self.thread(); }\n}\nfn rows() -> impl Iterator<Item = Row> { empty() }\n",
+            ),
+            (
+                "lever/src/store/rows.rs",
+                "fn each(row: impl Fn(Row)) -> Row { row }\n#[cfg(test)]\nimpl Row {\n    fn seeded() {}\n}\n",
+            ),
+            ("lever/src/lib.rs", "mod store;\nmod queue;\n"),
+            (
+                "lever/src/queue.rs",
+                "struct Queue;\nimpl Queue {\n    fn next(&self) {}\n}\n",
+            ),
+        ];
+        assert_eq!(shared(&files), ["lever/src/store Store: threads turns"]);
+        assert_eq!(
+            struct_knot_errors(&shared_types("lever/src", &sources(&files)), &[]),
+            [
+                "lever/src/store: `threads` may not join a cycle of calls between `impl Store` blocks: threads -> turns -> threads",
+                "lever/src/store: `turns` may not join a cycle of calls between `impl Store` blocks: threads -> turns -> threads",
+            ]
+        );
+    }
+
+    #[test]
+    fn a_type_is_shared_at_each_directory_whose_modules_extend_it() {
+        let files = [
+            ("lever/src/lib.rs", "mod service;\nmod store;\npub struct Service;\n"),
+            (
+                "lever/src/store.rs",
+                "impl crate::Service {\n    fn save(&self) {}\n}\n",
+            ),
+            ("lever/src/service/mod.rs", "mod queue;\nmod shares;\n"),
+            (
+                "lever/src/service/queue.rs",
+                "impl Service {\n    fn next(&self) {}\n}\n",
+            ),
+            ("lever/src/service/shares/mod.rs", "mod attach;\nmod audit;\n"),
+            (
+                "lever/src/service/shares/attach.rs",
+                "impl<T: Sink> Attach<T> for Service where T: Send {\n    fn attach(&self) {}\n}\n",
+            ),
+            (
+                "lever/src/service/shares/audit.rs",
+                "impl Audit for &mut crate::Service {\n    fn audit(&self) {}\n}\nimpl<T> Audit for T {\n    fn audit(&self) {}\n}\n",
+            ),
+        ];
+        assert_eq!(
+            shared(&files),
+            [
+                "lever/src Service: service store",
+                "lever/src/service Service: queue shares",
+                "lever/src/service/shares Service: attach audit",
+            ]
+        );
+    }
+
+    #[test]
+    fn two_types_of_one_name_are_told_apart_by_the_file_that_declares_each() {
+        let files = [
+            ("lever/src/lib.rs", "mod channel;\nmod service;\nmod probe;\n"),
+            (
+                "lever/src/channel.rs",
+                "pub struct Effects;\nimpl Effects {\n    fn send(&self) { self.extend(); }\n}\n",
+            ),
+            (
+                "lever/src/service/mod.rs",
+                "mod socket;\nmod wire;\nmod queue;\nmod later;\n",
+            ),
+            (
+                "lever/src/service/socket.rs",
+                "pub struct Effects;\nimpl From<wire::Effects> for Effects {\n    fn from(effects: wire::Effects) -> Self { effects.send() }\n}\n",
+            ),
+            (
+                "lever/src/service/wire.rs",
+                "pub(super) use crate::channel::{Broadcast, Effects};\nimpl Effects {\n    fn extend(&self) { self.send(); }\n}\n",
+            ),
+            (
+                "lever/src/service/queue.rs",
+                "use super::socket::Effects;\nimpl Effects {\n    fn flush(&self) {}\n}\n",
+            ),
+            (
+                "lever/src/service/later.rs",
+                "use super::*;\nimpl Effects {\n    fn later(&self) {}\n}\nimpl From<u8> for String {\n    fn from(byte: u8) -> Self { byte.to_string() }\n}\n",
+            ),
+            (
+                "lever/src/probe.rs",
+                "use serde_json::Effects;\nimpl Sink for Effects {\n    fn sink(&self) {}\n}\nimpl Sink for String {\n    fn sink(&self) {}\n}\n",
+            ),
+        ];
+        assert_eq!(
+            shared(&files),
+            [
+                "lever/src Effects: channel service",
+                "lever/src/service Effects: queue socket"
+            ]
+        );
+        assert_eq!(
+            struct_knot_errors(&shared_types("lever/src", &sources(&files)), &[]),
+            [
+                "lever/src: `channel` may not join a cycle of calls between `impl Effects` blocks: channel -> service -> channel",
+                "lever/src: `service` may not join a cycle of calls between `impl Effects` blocks: channel -> service -> channel",
+            ]
+        );
+    }
+
+    #[test]
+    fn two_types_in_one_directory_are_tracked_apart() {
+        let files = [
+            (
+                "lever/src/lib.rs",
+                "mod a;\nmod b;\nmod c;\npub struct Store;\npub enum Queue {}\n",
+            ),
+            (
+                "lever/src/a.rs",
+                concat!(
+                    "impl Store {\n    fn open(&self) { self.read(); }\n}\n",
+                    "impl Queue {\n    fn push(&self) { self.drain(); }\n}\n",
+                ),
+            ),
+            (
+                "lever/src/b.rs",
+                concat!(
+                    "impl Store {\n    fn read(&self) {}\n    fn close(&self) { self.push(); }\n}\n",
+                    "impl Queue {\n    fn pop(&self) { self.open(); }\n}\n",
+                ),
+            ),
+            (
+                "lever/src/c.rs",
+                "impl Queue {\n    fn drain(&self) { self.push(); }\n}\n",
+            ),
+        ];
+        assert_eq!(shared(&files), ["lever/src Queue: a b c", "lever/src Store: a b"]);
+        let found = shared_types("lever/src", &sources(&files));
+        assert_eq!(
+            struct_knot_errors(&found, &[("lever/src", "Queue", "a"), ("lever/src", "Store", "a")]),
+            [
+                "lever/src: `c` may not join a cycle of calls between `impl Queue` blocks: a -> c -> a",
+                "xtask/src/struct_knots.rs: remove `(\"lever/src\", \"Store\", \"a\"),`: the `impl Store` blocks of `lever/src/a` are on no cycle of calls now",
+                "xtask/src/struct_knots.rs: `cargo run -p xtask -- knots --prune` removes the row it no longer needs",
             ]
         );
     }
@@ -525,7 +986,7 @@ mod tests {
             ),
             (
                 "lever/src/service/shares/audit.rs",
-                "impl Service {\n    fn audit(&mut self) { self.attach(); }\n}\n",
+                "impl Service {\n    fn audit(&mut self) {}\n}\n",
             ),
             (
                 "lever/src/service/queue.rs",
@@ -662,9 +1123,24 @@ mod tests {
             "{source}"
         );
         assert!(
-            knots_source(&Rows::new()).ends_with("pub(crate) const SHARED_STRUCT_KNOTS: &[(&str, &str)] = &[];\n"),
+            knots_source(&KnotRows::new())
+                .ends_with("pub(crate) const SHARED_STRUCT_KNOTS: &[(&str, &str, &str)] = &[];\n"),
             "{}",
-            knots_source(&Rows::new())
+            knots_source(&KnotRows::new())
+        );
+        let knots: KnotRows = [
+            ("lever/src/store", "Store", "turns"),
+            ("lever/src/service", "Service", "queue"),
+        ]
+        .iter()
+        .map(|&(dir, type_name, module)| (dir.to_owned(), type_name.to_owned(), module.to_owned()))
+        .collect();
+        assert!(
+            knots_source(&knots).ends_with(
+                "= &[\n    (\"lever/src/service\", \"Service\", \"queue\"),\n    (\"lever/src/store\", \"Store\", \"turns\"),\n];\n"
+            ),
+            "{}",
+            knots_source(&knots)
         );
     }
 }

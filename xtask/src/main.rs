@@ -5,7 +5,7 @@ use std::process::ExitCode;
 
 use xtask::Ratchet;
 
-const USAGE: &str = "usage: xtask [check | knots [--prune] | fields [--prune]]";
+const USAGE: &str = "usage: xtask [check | shared | knots [--prune] | fields [--prune]]";
 
 fn main() -> ExitCode {
     let args: Vec<String> = std::env::args().skip(1).collect();
@@ -16,6 +16,7 @@ fn main() -> ExitCode {
     };
     match args.as_slice() {
         [] | ["check"] => check(&root),
+        ["shared"] => shared(&root),
         ["knots"] => ratchet(&root, Ratchet::StructKnots, false),
         ["knots", "--prune"] => ratchet(&root, Ratchet::StructKnots, true),
         ["fields"] => ratchet(&root, Ratchet::ServiceFields, false),
@@ -37,6 +38,21 @@ fn check(root: &std::path::Path) -> ExitCode {
             for err in errors {
                 eprintln!("error: {err}");
             }
+            ExitCode::FAILURE
+        }
+    }
+}
+
+fn shared(root: &std::path::Path) -> ExitCode {
+    match xtask::shared_types(root) {
+        Ok(lines) => {
+            for line in lines {
+                println!("{line}");
+            }
+            ExitCode::SUCCESS
+        }
+        Err(err) => {
+            eprintln!("error: {err}");
             ExitCode::FAILURE
         }
     }

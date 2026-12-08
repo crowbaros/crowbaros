@@ -65,7 +65,7 @@ pub struct CrateGraph {
 /// A table made from the code, which a check then lets only shrink.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Ratchet {
-    /// The modules on a cycle of calls between the `impl` blocks of a struct
+    /// The modules on a cycle of calls between the `impl` blocks of a type
     /// they share.
     StructKnots,
     /// The modules that reach into each field of Lever's `Service`.
@@ -76,7 +76,21 @@ pub enum Ratchet {
 /// it would have: with every row the code gives now, or, when `pruned`, with
 /// the rows it has that the code still gives.
 pub fn ratchet_source(repo_root: &Path, ratchet: Ratchet, pruned: bool) -> Result<(&'static str, String), String> {
-    structs::ratchet_source(repo_root, ratchet, pruned)
+    structs::ratchet_source(repo_root, &member_manifests(repo_root)?, ratchet, pruned)
+}
+
+/// One line for each type that the modules directly inside one directory of
+/// a workspace crate share: the directory, the type, how many of the modules
+/// hold `impl` blocks of it, and how many of those are on a cycle of calls
+/// between the blocks.
+pub fn shared_types(repo_root: &Path) -> Result<Vec<String>, String> {
+    structs::shared_type_lines(repo_root, &member_manifests(repo_root)?)
+}
+
+fn member_manifests(repo_root: &Path) -> Result<Vec<PathBuf>, String> {
+    let mut member_manifests = Vec::new();
+    layers::load_combined_graph(repo_root, &mut member_manifests, &mut BTreeSet::new())?;
+    Ok(member_manifests)
 }
 
 /// Resolves the repository root from the `xtask` manifest directory.
@@ -126,7 +140,7 @@ pub fn check_repo(repo_root: &Path) -> Result<(), Vec<String>> {
     modules::check_module_cycles(repo_root, &member_manifests, &mut errors);
     hygiene::check_unsafe_code(repo_root, &member_manifests, &mut errors);
     hygiene::check_names_with_one_owner(repo_root, &member_manifests, &mut errors);
-    structs::check_shared_structs(repo_root, &mut errors);
+    structs::check_shared_structs(repo_root, &member_manifests, &mut errors);
 
     if errors.is_empty() { Ok(()) } else { Err(errors) }
 }
