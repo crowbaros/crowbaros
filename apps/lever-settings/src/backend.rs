@@ -6,12 +6,12 @@
 
 use crate::drawer_place::{DrawerPlace, default_drawer_path, file_fingerprint, read_drawer_place_at};
 use crowbar_actions::vendor_apps::VendorAppDetails;
-use crowbar_ipc::frames::{FramedStream, LARGE_MAX_FRAME, VERSION_1};
+use crowbar_ipc::frames::{FrameError, FramedStream, LARGE_MAX_FRAME, VERSION_1};
 use crowbar_ipc::line::line_exchange_with_timeouts;
 use crowbar_protocol::launcher::{self, AGENT_SIGN_IN_DESKTOP, Done, PersonRequest};
 use crowbar_protocol::lever::{
     ClientRequest, EffortInfo, Event, HarnessInstanceConfig, HarnessInstanceStatus, InstancesSnapshot, NewThreadStart,
-    Offer, Reply, SecretValue, ServerMessage, StatusInfo, TitleModel,
+    Offer, Reply, SecretValue, ServerMessage, StatusInfo, TitleModel, read_reply,
 };
 use std::collections::BTreeMap;
 use std::fmt;
@@ -141,21 +141,7 @@ impl LiveLeverBackend {
         stream
             .write_frame_before(req, deadline)
             .map_err(|e| BackendError::Disconnected(format!("Could not send request to Lever: {e}")))?;
-        loop {
-            let msg: ServerMessage = stream
-                .read_frame_before(deadline)
-                .map_err(|e| BackendError::Disconnected(format!("Lost connection to Lever: {e}")))?;
-            match msg {
-                ServerMessage::Reply(Reply::Error { code, message, .. }) => {
-                    return Err(BackendError::Refused {
-                        code: code.into(),
-                        message,
-                    });
-                }
-                ServerMessage::Reply(reply) => return Ok(reply),
-                ServerMessage::Event(_) => {}
-            }
-        }
+        reply_before(&mut stream, deadline, |e| format!("Lost connection to Lever: {e}"))
     }
 
     /// Spawns a background watcher thread that subscribes to Lever's `watch`
@@ -269,12 +255,12 @@ impl LiveLeverBackend {
                                 }
                             }
                             Ok(_) => {}
-                            Err(crowbar_ipc::frames::FrameError::TimedOut) => {
+                            Err(FrameError::TimedOut) => {
                                 if stream.is_peer_closed() {
                                     break;
                                 }
                             }
-                            Err(crowbar_ipc::frames::FrameError::Io(ref err))
+                            Err(FrameError::Io(ref err))
                                 if err.kind() == std::io::ErrorKind::WouldBlock
                                     || err.kind() == std::io::ErrorKind::TimedOut =>
                             {
@@ -330,20 +316,29 @@ fn action_refusal(err: crowbar_actions::ActionError) -> BackendError {
 }
 
 fn read_next_reply(stream: &mut FramedStream, deadline: Instant) -> Result<Reply, BackendError> {
-    loop {
-        let msg: ServerMessage = stream
-            .read_frame_before(deadline)
-            .map_err(|e| BackendError::Disconnected(e.to_string()))?;
-        match msg {
-            ServerMessage::Reply(Reply::Error { code, message, .. }) => {
-                return Err(BackendError::Refused {
-                    code: code.into(),
-                    message,
-                });
-            }
-            ServerMessage::Reply(reply) => return Ok(reply),
-            ServerMessage::Event(_) => {}
-        }
+    reply_before(stream, deadline, |e| e.to_string())
+}
+
+fn reply_before(
+    stream: &mut FramedStream,
+    deadline: Instant,
+    lost: impl Fn(FrameError) -> String,
+) -> Result<Reply, BackendError> {
+    let reply = read_reply(
+        stream,
+        |stream| {
+            stream
+                .read_frame_before(deadline)
+                .map_err(|e| BackendError::Disconnected(lost(e)))
+        },
+        |_, _| Ok(()),
+    )?;
+    match reply {
+        Reply::Error { code, message, .. } => Err(BackendError::Refused {
+            code: code.into(),
+            message,
+        }),
+        reply => Ok(reply),
     }
 }
 

@@ -1294,3 +1294,55 @@ fn every_queued_state_keeps_its_word_and_an_unknown_one_is_carried_through() {
     }
     assert!(serde_json::from_value::<QueuedWire>(json!({ "queued": "q-1", "text": "and then" })).is_err());
 }
+
+#[test]
+fn a_reply_is_read_past_the_events_before_it_which_the_caller_is_handed_in_their_order() {
+    let done = |turn| Event::Done {
+        thread: "t-1".into(),
+        turn,
+    };
+    let messages = || {
+        vec![
+            ServerMessage::Event(done(1)),
+            ServerMessage::Event(Event::Unknown),
+            ServerMessage::Event(done(2)),
+            ServerMessage::Reply(Reply::Unknown),
+            ServerMessage::Event(done(3)),
+            ServerMessage::Reply(Reply::Ok),
+        ]
+        .into_iter()
+    };
+    let next = |left: &mut (std::vec::IntoIter<ServerMessage>, Vec<Event>)| left.0.next().ok_or("closed");
+
+    let mut source = (messages(), Vec::new());
+    let reply = read_reply(&mut source, next, |kept, event| {
+        kept.1.push(event);
+        Ok(())
+    });
+    assert_eq!(reply, Ok(Reply::Unknown));
+    assert_eq!(source.1, [done(1), Event::Unknown, done(2)]);
+    let reply = read_reply(&mut source, next, |kept, event| {
+        kept.1.push(event);
+        Ok(())
+    });
+    assert_eq!(reply, Ok(Reply::Ok));
+    assert_eq!(source.1, [done(1), Event::Unknown, done(2), done(3)]);
+    assert_eq!(read_reply(&mut source, next, |_, _| Ok(())), Err("closed"));
+
+    let mut source = (messages(), Vec::new());
+    let reply = read_reply(&mut source, next, |kept, event| {
+        if event == Event::Unknown {
+            return Err("an event");
+        }
+        kept.1.push(event);
+        Ok(())
+    });
+    assert_eq!(reply, Err("an event"));
+    assert_eq!(source.1, [done(1)]);
+    assert_eq!(source.0.next(), Some(ServerMessage::Event(done(2))));
+
+    assert_eq!(ServerMessage::Reply(Reply::Ok).as_event(), None);
+    assert_eq!(ServerMessage::Event(done(1)).as_event(), Some(&done(1)));
+    assert_eq!(ServerMessage::Reply(Reply::Ok).into_event(), Err(Reply::Ok));
+    assert_eq!(ServerMessage::Event(done(1)).into_event(), Ok(done(1)));
+}

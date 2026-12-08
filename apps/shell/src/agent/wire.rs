@@ -120,223 +120,233 @@ pub(super) fn resumed_from_wire(resumed: ResumedWire) -> ResumedThread {
 /// The one translation of Lever's messages: what each reply or event is to
 /// the Agent's state, or `None` for one the shell has no use for.
 pub(super) fn agent_event(msg: ServerMessage) -> Option<AgentEvent> {
-    match msg {
-        ServerMessage::Reply(reply) => match reply {
-            WireReply::Status(status) => Some(AgentEvent::Status(status_from_wire(status))),
-            WireReply::Models(offer) => Some(AgentEvent::Offer(offer)),
-            WireReply::FreeModels {
-                enabled, models_chosen, ..
-            } => Some(AgentEvent::FreeModels { enabled, models_chosen }),
-            WireReply::Efforts {
-                instance,
-                model,
-                efforts,
-            } => Some(AgentEvent::Efforts {
-                instance,
-                model,
-                efforts: efforts
-                    .into_iter()
-                    .map(|e| {
-                        let name = e.label().to_string();
-                        EffortInfo { id: e.id, name }
-                    })
-                    .collect(),
-            }),
-            WireReply::Commands {
-                thread,
-                instance,
-                commands,
-                known,
-            } => Some(AgentEvent::Commands {
-                thread,
-                instance,
-                commands,
-                known,
-            }),
-            WireReply::ModelSet { thread, model } => Some(AgentEvent::ModelSet { thread, model }),
-            WireReply::EffortSet { thread, effort } => Some(AgentEvent::EffortSet { thread, effort }),
-            WireReply::ModeSet { thread, mode } => Some(AgentEvent::ModeSet { thread, mode }),
-            WireReply::DefaultMode { mode } => Some(AgentEvent::DefaultMode(mode)),
-            WireReply::Instances(snapshot) => Some(AgentEvent::Instances(snapshot)),
-            WireReply::Activity { working, waiting } => Some(AgentEvent::Activity { working, waiting }),
-            WireReply::List { threads } => Some(AgentEvent::Threads {
-                threads,
-                finished: false,
-            }),
-            WireReply::Resumed(resumed) => Some(AgentEvent::Resumed(resumed_from_wire(resumed))),
-            WireReply::Sent { thread, turn } => Some(AgentEvent::Sent { thread, turn }),
-            WireReply::Steered { thread, turn } => Some(AgentEvent::SteerTaken { thread, turn }),
-            WireReply::Queued { thread, turn, .. } => Some(AgentEvent::QueueTaken { thread, turn }),
-            WireReply::Archived { thread, .. } => Some(AgentEvent::Lifecycle {
-                thread,
-                deleted: false,
-                warning: None,
-            }),
-            WireReply::Deleted { thread, warning } => Some(AgentEvent::Lifecycle {
-                thread,
-                deleted: true,
-                warning,
-            }),
-            WireReply::ProjectMade { thread, cwd, created } => Some(AgentEvent::ProjectMade { thread, cwd, created }),
-            WireReply::Dirs(listing) => Some(AgentEvent::Dirs(listing)),
-            WireReply::Ok => None,
-            // Refused `archive`/`delete` names its target thread, which may belong to a row rather than the open thread.
-            WireReply::Error {
-                code,
-                message,
-                thread: Some(thread),
-                ..
-            } => Some(AgentEvent::EndRefused { thread, code, message }),
-            // Ignore `no-wait`: a wait ending just before the click is already removed by its `wait` event.
-            WireReply::Error {
-                code: ErrorCode::NoWait,
-                ..
-            } => None,
-            WireReply::Error {
-                code, message, request, ..
-            } => Some(AgentEvent::Error { code, message, request }),
-            WireReply::Waits { waits } => Some(AgentEvent::Waits(waits)),
-            WireReply::Transcript { thread, markdown } => Some(AgentEvent::Transcript { thread, markdown }),
-            WireReply::ThreadRefused { thread, message, .. } => Some(AgentEvent::RowRefused { thread, message }),
-            WireReply::TitleModel { .. }
-            | WireReply::McpTools { .. }
-            | WireReply::McpResult { .. }
-            | WireReply::Instance { .. }
-            | WireReply::NewThread { .. }
-            | WireReply::LastPick { .. }
-            | WireReply::Unknown => None,
-        },
-        ServerMessage::Event(event) => match event {
-            WireEvent::Activity { working, waiting } => Some(AgentEvent::Activity { working, waiting }),
-            WireEvent::Models(offer) => Some(AgentEvent::Offer(offer)),
-            WireEvent::FreeModels {
-                enabled, models_chosen, ..
-            } => Some(AgentEvent::FreeModels { enabled, models_chosen }),
-            WireEvent::Instances(snapshot) => Some(AgentEvent::Instances(snapshot)),
-            WireEvent::Threads { threads, finished } => Some(AgentEvent::Threads { threads, finished }),
-            WireEvent::TitleFailed { thread, message } => Some(AgentEvent::RowRefused { thread, message }),
-            WireEvent::Deleted { thread } => Some(AgentEvent::Lifecycle {
-                thread,
-                deleted: true,
-                warning: None,
-            }),
-            WireEvent::Archived { thread, archived } => archived.then_some(AgentEvent::Lifecycle {
-                thread,
-                deleted: false,
-                warning: None,
-            }),
-            WireEvent::Commands {
-                thread,
-                instance,
-                commands,
-            } => Some(AgentEvent::Commands {
-                thread,
-                instance,
-                commands,
-                known: true,
-            }),
-            WireEvent::ThreadUpdated {
-                thread,
-                title,
-                cwd,
-                mode,
-                model,
-                effort,
-                ..
-            } => Some(AgentEvent::ThreadUpdated {
-                thread,
-                title,
-                cwd,
-                mode,
-                model,
-                effort,
-            }),
-            WireEvent::Message {
-                thread,
-                turn,
-                text,
-                context,
-                origin,
-            } => Some(AgentEvent::Message {
-                thread,
-                turn,
-                text,
-                context,
-                from_harness: origin == Some(TurnOrigin::Harness),
-                from_wait: origin == Some(TurnOrigin::Wait),
-            }),
-            WireEvent::TurnContext { thread, turn, context } => Some(AgentEvent::TurnContext { thread, turn, context }),
-            WireEvent::TurnShares { thread, turn, shares } => Some(AgentEvent::TurnShares { thread, turn, shares }),
-            WireEvent::Text { thread, turn, text } => Some(AgentEvent::Text { thread, turn, text }),
-            WireEvent::Steered { thread, turn, steer } => Some(AgentEvent::Steered {
-                thread,
-                turn,
-                steer: steer_from_wire(steer, 0),
-            }),
-            WireEvent::Queued { thread, turn, queued } => Some(AgentEvent::Queued {
-                thread,
-                turn,
-                queued: queued_from_wire(queued),
-            }),
-            WireEvent::Act { thread, turn, act } => Some(AgentEvent::Act {
-                thread,
-                turn,
-                act: act_from_wire(act),
-            }),
-            WireEvent::Note { thread, turn, note } => Some(AgentEvent::Note {
-                thread,
-                turn,
-                note: note_from_wire(note),
-            }),
-            WireEvent::Request { thread, turn, request } => Some(AgentEvent::Request {
-                thread,
-                turn,
-                request: request_from_wire(request),
-            }),
-            WireEvent::ShareRequest { thread, turn, request } => Some(AgentEvent::ShareRequest {
-                thread,
-                turn,
-                request: share_request_from_wire(request),
-            }),
-            WireEvent::Subagent { thread, turn, subagent } => Some(AgentEvent::Subagent {
-                thread,
-                turn,
-                subagent: subagent_from_event_wire(subagent),
-            }),
-            WireEvent::SubagentText {
-                thread,
-                turn,
-                subagent,
-                role,
-                text,
-            } => Some(AgentEvent::SubagentText {
-                thread,
-                turn,
-                subagent,
-                role,
-                text,
-            }),
-            WireEvent::SubagentAct {
-                thread,
-                turn,
-                subagent,
-                act,
-            } => Some(AgentEvent::SubagentAct {
-                thread,
-                turn,
-                subagent,
-                act: act_from_wire(act),
-            }),
-            WireEvent::Done { thread, turn } => Some(AgentEvent::Done { thread, turn }),
-            WireEvent::Stopped { thread, turn } => Some(AgentEvent::Stopped { thread, turn }),
-            WireEvent::Failed { thread, turn, message } => Some(AgentEvent::Failed { thread, turn, message }),
-            WireEvent::Interrupted { thread, turn } => Some(AgentEvent::Interrupted { thread, turn }),
-            WireEvent::Wait { state, wait, .. } => Some(AgentEvent::WaitChanged {
-                ended: state == "ended",
-                wait,
-            }),
-            WireEvent::Unknown => None,
-        },
+    match msg.into_event() {
+        Ok(event) => agent_event_of_event(event),
+        Err(reply) => agent_event_of_reply(reply),
+    }
+}
+
+/// What a reply of Lever's is to the Agent's state.
+pub(super) fn agent_event_of_reply(reply: WireReply) -> Option<AgentEvent> {
+    match reply {
+        WireReply::Status(status) => Some(AgentEvent::Status(status_from_wire(status))),
+        WireReply::Models(offer) => Some(AgentEvent::Offer(offer)),
+        WireReply::FreeModels {
+            enabled, models_chosen, ..
+        } => Some(AgentEvent::FreeModels { enabled, models_chosen }),
+        WireReply::Efforts {
+            instance,
+            model,
+            efforts,
+        } => Some(AgentEvent::Efforts {
+            instance,
+            model,
+            efforts: efforts
+                .into_iter()
+                .map(|e| {
+                    let name = e.label().to_string();
+                    EffortInfo { id: e.id, name }
+                })
+                .collect(),
+        }),
+        WireReply::Commands {
+            thread,
+            instance,
+            commands,
+            known,
+        } => Some(AgentEvent::Commands {
+            thread,
+            instance,
+            commands,
+            known,
+        }),
+        WireReply::ModelSet { thread, model } => Some(AgentEvent::ModelSet { thread, model }),
+        WireReply::EffortSet { thread, effort } => Some(AgentEvent::EffortSet { thread, effort }),
+        WireReply::ModeSet { thread, mode } => Some(AgentEvent::ModeSet { thread, mode }),
+        WireReply::DefaultMode { mode } => Some(AgentEvent::DefaultMode(mode)),
+        WireReply::Instances(snapshot) => Some(AgentEvent::Instances(snapshot)),
+        WireReply::Activity { working, waiting } => Some(AgentEvent::Activity { working, waiting }),
+        WireReply::List { threads } => Some(AgentEvent::Threads {
+            threads,
+            finished: false,
+        }),
+        WireReply::Resumed(resumed) => Some(AgentEvent::Resumed(resumed_from_wire(resumed))),
+        WireReply::Sent { thread, turn } => Some(AgentEvent::Sent { thread, turn }),
+        WireReply::Steered { thread, turn } => Some(AgentEvent::SteerTaken { thread, turn }),
+        WireReply::Queued { thread, turn, .. } => Some(AgentEvent::QueueTaken { thread, turn }),
+        WireReply::Archived { thread, .. } => Some(AgentEvent::Lifecycle {
+            thread,
+            deleted: false,
+            warning: None,
+        }),
+        WireReply::Deleted { thread, warning } => Some(AgentEvent::Lifecycle {
+            thread,
+            deleted: true,
+            warning,
+        }),
+        WireReply::ProjectMade { thread, cwd, created } => Some(AgentEvent::ProjectMade { thread, cwd, created }),
+        WireReply::Dirs(listing) => Some(AgentEvent::Dirs(listing)),
+        WireReply::Ok => None,
+        // Refused `archive`/`delete` names its target thread, which may belong to a row rather than the open thread.
+        WireReply::Error {
+            code,
+            message,
+            thread: Some(thread),
+            ..
+        } => Some(AgentEvent::EndRefused { thread, code, message }),
+        // Ignore `no-wait`: a wait ending just before the click is already removed by its `wait` event.
+        WireReply::Error {
+            code: ErrorCode::NoWait,
+            ..
+        } => None,
+        WireReply::Error {
+            code, message, request, ..
+        } => Some(AgentEvent::Error { code, message, request }),
+        WireReply::Waits { waits } => Some(AgentEvent::Waits(waits)),
+        WireReply::Transcript { thread, markdown } => Some(AgentEvent::Transcript { thread, markdown }),
+        WireReply::ThreadRefused { thread, message, .. } => Some(AgentEvent::RowRefused { thread, message }),
+        WireReply::TitleModel { .. }
+        | WireReply::McpTools { .. }
+        | WireReply::McpResult { .. }
+        | WireReply::Instance { .. }
+        | WireReply::NewThread { .. }
+        | WireReply::LastPick { .. }
+        | WireReply::Unknown => None,
+    }
+}
+
+/// What an event of Lever's is to the Agent's state.
+pub(super) fn agent_event_of_event(event: WireEvent) -> Option<AgentEvent> {
+    match event {
+        WireEvent::Activity { working, waiting } => Some(AgentEvent::Activity { working, waiting }),
+        WireEvent::Models(offer) => Some(AgentEvent::Offer(offer)),
+        WireEvent::FreeModels {
+            enabled, models_chosen, ..
+        } => Some(AgentEvent::FreeModels { enabled, models_chosen }),
+        WireEvent::Instances(snapshot) => Some(AgentEvent::Instances(snapshot)),
+        WireEvent::Threads { threads, finished } => Some(AgentEvent::Threads { threads, finished }),
+        WireEvent::TitleFailed { thread, message } => Some(AgentEvent::RowRefused { thread, message }),
+        WireEvent::Deleted { thread } => Some(AgentEvent::Lifecycle {
+            thread,
+            deleted: true,
+            warning: None,
+        }),
+        WireEvent::Archived { thread, archived } => archived.then_some(AgentEvent::Lifecycle {
+            thread,
+            deleted: false,
+            warning: None,
+        }),
+        WireEvent::Commands {
+            thread,
+            instance,
+            commands,
+        } => Some(AgentEvent::Commands {
+            thread,
+            instance,
+            commands,
+            known: true,
+        }),
+        WireEvent::ThreadUpdated {
+            thread,
+            title,
+            cwd,
+            mode,
+            model,
+            effort,
+            ..
+        } => Some(AgentEvent::ThreadUpdated {
+            thread,
+            title,
+            cwd,
+            mode,
+            model,
+            effort,
+        }),
+        WireEvent::Message {
+            thread,
+            turn,
+            text,
+            context,
+            origin,
+        } => Some(AgentEvent::Message {
+            thread,
+            turn,
+            text,
+            context,
+            from_harness: origin == Some(TurnOrigin::Harness),
+            from_wait: origin == Some(TurnOrigin::Wait),
+        }),
+        WireEvent::TurnContext { thread, turn, context } => Some(AgentEvent::TurnContext { thread, turn, context }),
+        WireEvent::TurnShares { thread, turn, shares } => Some(AgentEvent::TurnShares { thread, turn, shares }),
+        WireEvent::Text { thread, turn, text } => Some(AgentEvent::Text { thread, turn, text }),
+        WireEvent::Steered { thread, turn, steer } => Some(AgentEvent::Steered {
+            thread,
+            turn,
+            steer: steer_from_wire(steer, 0),
+        }),
+        WireEvent::Queued { thread, turn, queued } => Some(AgentEvent::Queued {
+            thread,
+            turn,
+            queued: queued_from_wire(queued),
+        }),
+        WireEvent::Act { thread, turn, act } => Some(AgentEvent::Act {
+            thread,
+            turn,
+            act: act_from_wire(act),
+        }),
+        WireEvent::Note { thread, turn, note } => Some(AgentEvent::Note {
+            thread,
+            turn,
+            note: note_from_wire(note),
+        }),
+        WireEvent::Request { thread, turn, request } => Some(AgentEvent::Request {
+            thread,
+            turn,
+            request: request_from_wire(request),
+        }),
+        WireEvent::ShareRequest { thread, turn, request } => Some(AgentEvent::ShareRequest {
+            thread,
+            turn,
+            request: share_request_from_wire(request),
+        }),
+        WireEvent::Subagent { thread, turn, subagent } => Some(AgentEvent::Subagent {
+            thread,
+            turn,
+            subagent: subagent_from_event_wire(subagent),
+        }),
+        WireEvent::SubagentText {
+            thread,
+            turn,
+            subagent,
+            role,
+            text,
+        } => Some(AgentEvent::SubagentText {
+            thread,
+            turn,
+            subagent,
+            role,
+            text,
+        }),
+        WireEvent::SubagentAct {
+            thread,
+            turn,
+            subagent,
+            act,
+        } => Some(AgentEvent::SubagentAct {
+            thread,
+            turn,
+            subagent,
+            act: act_from_wire(act),
+        }),
+        WireEvent::Done { thread, turn } => Some(AgentEvent::Done { thread, turn }),
+        WireEvent::Stopped { thread, turn } => Some(AgentEvent::Stopped { thread, turn }),
+        WireEvent::Failed { thread, turn, message } => Some(AgentEvent::Failed { thread, turn, message }),
+        WireEvent::Interrupted { thread, turn } => Some(AgentEvent::Interrupted { thread, turn }),
+        WireEvent::Wait { state, wait, .. } => Some(AgentEvent::WaitChanged {
+            ended: state == "ended",
+            wait,
+        }),
+        WireEvent::Unknown => None,
     }
 }
 

@@ -6,7 +6,9 @@
 
 use crate::sys;
 use crowbar_ipc::frames::{FrameDecoder, LARGE_MAX_FRAME, VERSION_1, encode_frame, states_version};
-use crowbar_protocol::lever::{ClientRequest, Event, Reply, RequestState, ServerMessage, default_person_socket_path};
+use crowbar_protocol::lever::{
+    ClientRequest, Event, Reply, RequestState, ServerMessage, default_person_socket_path, read_reply,
+};
 use serde_json::json;
 use std::borrow::Cow;
 use std::collections::VecDeque;
@@ -198,20 +200,20 @@ impl Connection {
     pub(crate) fn request(&mut self, request: &ClientRequest) -> Result<Reply> {
         self.write_request(request)?;
         loop {
-            match self.message()? {
-                ServerMessage::Event(Event::Unknown) => {}
-                ServerMessage::Event(event) => {
-                    if !self.withdrawn_by_stop(&event) {
-                        self.events.push_back(ServerMessage::Event(event));
-                    }
-                }
-                ServerMessage::Reply(_) if self.owed > 0 => {
-                    self.owed -= 1;
-                    self.replied();
-                }
-                ServerMessage::Reply(reply) => return Ok(reply),
+            let reply = read_reply(self, Connection::message, Connection::keep)?;
+            if self.owed == 0 {
+                return Ok(reply);
             }
+            self.owed -= 1;
+            self.replied();
         }
+    }
+
+    fn keep(&mut self, event: Event) -> Result<()> {
+        if event != Event::Unknown && !self.withdrawn_by_stop(&event) {
+            self.events.push_back(ServerMessage::Event(event));
+        }
+        Ok(())
     }
 
     /// Sends Stop for one turn of a thread. Until Lever replies to it, a
@@ -276,14 +278,14 @@ impl Connection {
                 return Ok(Happening::Server(Box::new(event)));
             }
             if let Some(message) = self.take_decoded()? {
-                match &message {
-                    ServerMessage::Reply(_) => {
+                match message.as_event() {
+                    None => {
                         self.owed = self.owed.saturating_sub(1);
                         self.replied();
                     }
-                    ServerMessage::Event(Event::Unknown) => continue,
-                    ServerMessage::Event(event) if self.withdrawn_by_stop(event) => continue,
-                    ServerMessage::Event(_) => {}
+                    Some(Event::Unknown) => continue,
+                    Some(event) if self.withdrawn_by_stop(event) => continue,
+                    Some(_) => {}
                 }
                 return Ok(Happening::Server(Box::new(message)));
             }

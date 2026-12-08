@@ -508,9 +508,9 @@ fn watch(
                 continue;
             }
         };
-        let event = match msg {
+        let event = match msg.into_event() {
             // Re-queue the prompt if Lever refused our answer while the request is still open (except "no-request").
-            ServerMessage::Reply(reply) => {
+            Err(reply) => {
                 if let Some(code) = refused(&reply)
                     && *code != ErrorCode::NoRequest
                     && asking.is_none()
@@ -521,7 +521,7 @@ fn watch(
                 }
                 continue;
             }
-            ServerMessage::Event(event) => event,
+            Ok(event) => event,
         };
         if event_thread(&event) != Some(thread) {
             continue;
@@ -868,9 +868,9 @@ pub(crate) fn repl(
                     }
                     return Ok(left(last));
                 }
-                Happening::Server(msg) => match *msg {
-                    ServerMessage::Reply(_) => {}
-                    ServerMessage::Event(event) => {
+                Happening::Server(msg) => match msg.into_event() {
+                    Err(_) => {}
+                    Ok(event) => {
                         let mut answer = Answer::new();
                         if subagents.handle_shared_event(&mut answer, &event)? {
                             continue;

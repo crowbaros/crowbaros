@@ -674,4 +674,45 @@ impl ServerMessage {
     pub fn is_unknown(&self) -> bool {
         matches!(self, Self::Reply(Reply::Unknown) | Self::Event(Event::Unknown))
     }
+
+    /// The event this message is, or `None` for a reply.
+    pub fn as_event(&self) -> Option<&Event> {
+        match self {
+            Self::Reply(_) => None,
+            Self::Event(event) => Some(event),
+        }
+    }
+
+    /// The event this message is, or the reply it is instead.
+    #[expect(
+        clippy::result_large_err,
+        reason = "a message is one or the other, whole, and its reader takes each apart at once"
+    )]
+    pub fn into_event(self) -> Result<Event, Reply> {
+        match self {
+            Self::Reply(reply) => Err(reply),
+            Self::Event(event) => Ok(event),
+        }
+    }
+}
+
+/// Waits for the reply to a request made of Lever, and gives it.
+///
+/// Lever sends its replies and its events on one stream, so events may come
+/// before the reply. `next_message` reads the next message from `source`, as
+/// the client reads and decodes one. Each event that comes first is handed to
+/// `on_event`, which keeps it, drops it, or ends the wait with its error. An
+/// error of `next_message` ends the wait too. `source` is what the two share:
+/// a stream, or the whole of a client's connection.
+pub fn read_reply<S: ?Sized, E>(
+    source: &mut S,
+    mut next_message: impl FnMut(&mut S) -> Result<ServerMessage, E>,
+    mut on_event: impl FnMut(&mut S, Event) -> Result<(), E>,
+) -> Result<Reply, E> {
+    loop {
+        match next_message(source)? {
+            ServerMessage::Reply(reply) => return Ok(reply),
+            ServerMessage::Event(event) => on_event(source, event)?,
+        }
+    }
 }

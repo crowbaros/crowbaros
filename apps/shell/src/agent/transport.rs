@@ -2,9 +2,8 @@
 //! Lever Unix-socket transport adapter: handshake, bootstrap, reconnect backoff,
 //! command writer, and runtime-directory persistence for active thread & picks.
 
-use anyhow::Result;
 use crowbar_ipc::frames::{FrameError, FramedStream, encode_frame};
-use crowbar_protocol::lever::{ClientRequest, LEVER_SOCKET_ENV, Reply, ServerMessage};
+use crowbar_protocol::lever::{ClientRequest, LEVER_SOCKET_ENV, Reply, read_reply};
 use std::{
     io::{self, ErrorKind, Write},
     os::unix::net::UnixStream,
@@ -15,8 +14,8 @@ use std::{
 
 use super::types::{AgentCommand, AgentEvent, DISCONNECTED, ErrorCode, ResumedThread, StatusInfo, calm_turn_error};
 use super::wire::{
-    MAX_FRAME, SURFACE_VERSION, agent_event, decode_server_message, frame_error_to_anyhow, read_agent_event,
-    resumed_from_wire, status_from_wire,
+    MAX_FRAME, SURFACE_VERSION, agent_event_of_event, agent_event_of_reply, decode_server_message,
+    frame_error_to_anyhow, read_agent_event, resumed_from_wire, status_from_wire,
 };
 use crate::channel::Sender;
 
@@ -585,7 +584,7 @@ fn resume_thread_before(
     stream: &mut FramedStream,
     thread_id: &str,
     deadline: Instant,
-) -> std::result::Result<ResumeOutcome, ResumeError> {
+) -> Result<ResumeOutcome, ResumeError> {
     if let Err(e) = stream.write_frame_before(
         &ClientRequest::Resume {
             thread: thread_id.to_string(),
@@ -597,40 +596,62 @@ fn resume_thread_before(
             other => ResumeError::Fatal(frame_error_to_anyhow(other)),
         });
     }
-    let bytes = match stream.read_frame_bytes_before(deadline) {
-        Ok(b) => b,
-        Err(FrameError::TooLong { len, .. }) => return Err(ResumeError::TooLong(len)),
-        Err(FrameError::TimedOut) => return Err(ResumeError::TimedOut),
-        Err(other) => return Err(ResumeError::Fatal(frame_error_to_anyhow(other))),
-    };
-    match decode_server_message(&bytes).map_err(ResumeError::Fatal)? {
-        Some(ServerMessage::Reply(Reply::Resumed(r))) => Ok(ResumeOutcome::Resumed(resumed_from_wire(r))),
-        Some(ServerMessage::Reply(Reply::Error {
+    match read_bootstrap_reply(stream, deadline) {
+        Ok(Reply::Resumed(r)) => Ok(ResumeOutcome::Resumed(resumed_from_wire(r))),
+        Ok(Reply::Error {
             code: ErrorCode::NoThread,
             thread: None,
             ..
-        })) => Ok(ResumeOutcome::NotFound),
-        Some(ServerMessage::Reply(Reply::Error {
+        }) => Ok(ResumeOutcome::NotFound),
+        Ok(Reply::Error {
             code,
             message,
             thread: None,
             ..
-        })) => {
+        }) => {
             log::warn!("Lever could not resume thread {thread_id} ({code}): {message}");
             Ok(ResumeOutcome::RecoverableError(bootstrap_error_copy(&code, &message)))
         }
-        other => Err(ResumeError::Fatal(anyhow::anyhow!(
-            "Unexpected resume reply from Lever: {:?}",
-            other.and_then(agent_event)
-        ))),
+        Err(NoReply::Frame(FrameError::TooLong { len, .. })) => Err(ResumeError::TooLong(len)),
+        Err(NoReply::Frame(FrameError::TimedOut)) => Err(ResumeError::TimedOut),
+        other => Err(ResumeError::Fatal(not_the_reply("resume", other))),
     }
 }
 
-fn read_bootstrap_message(stream: &mut FramedStream, deadline: Instant) -> Result<Option<ServerMessage>> {
-    let bytes = stream
-        .read_frame_bytes_before(deadline)
-        .map_err(frame_error_to_anyhow)?;
-    decode_server_message(&bytes)
+/// Why the reply to a request made at bootstrap was not read: the frame did
+/// not come, was not JSON, or was a message that is no reply, given as the
+/// event it would have been to the Agent's state.
+enum NoReply {
+    Frame(FrameError),
+    Invalid(anyhow::Error),
+    Other(Option<Box<AgentEvent>>),
+}
+
+/// Reads the reply to a request made at bootstrap. Nothing else may come
+/// before it: an event, or a message the shell does not know, ends the wait.
+fn read_bootstrap_reply(stream: &mut FramedStream, deadline: Instant) -> Result<Reply, NoReply> {
+    read_reply(
+        stream,
+        |stream| {
+            let bytes = stream.read_frame_bytes_before(deadline).map_err(NoReply::Frame)?;
+            decode_server_message(&bytes)
+                .map_err(NoReply::Invalid)?
+                .ok_or(NoReply::Other(None))
+        },
+        |_, event| Err(NoReply::Other(agent_event_of_event(event).map(Box::new))),
+    )
+}
+
+/// The error for a bootstrap request, named by `asked`, that got `read` and
+/// not the reply it waits for.
+fn not_the_reply(asked: &str, read: Result<Reply, NoReply>) -> anyhow::Error {
+    let other = match read {
+        Ok(reply) => agent_event_of_reply(reply).map(Box::new),
+        Err(NoReply::Frame(err)) => return frame_error_to_anyhow(err),
+        Err(NoReply::Invalid(err)) => return err,
+        Err(NoReply::Other(other)) => other,
+    };
+    anyhow::anyhow!("Unexpected {asked} reply from Lever: {other:?}")
 }
 
 fn connect_and_bootstrap(
@@ -639,7 +660,7 @@ fn connect_and_bootstrap(
     allow_list_fallback: bool,
     skip_resume: Option<(&str, SkipResumeReason)>,
     init_deadline: Duration,
-) -> std::result::Result<BootstrapResult, BootstrapError> {
+) -> Result<BootstrapResult, BootstrapError> {
     let deadline = Instant::now() + init_deadline;
     let raw = UnixStream::connect(path).map_err(|e| BootstrapError::Fatal(e.into()))?;
     let mut stream = FramedStream::from_stream(raw, MAX_FRAME);
@@ -651,15 +672,9 @@ fn connect_and_bootstrap(
     stream
         .write_frame_before(&ClientRequest::Status, deadline)
         .map_err(|e| BootstrapError::Fatal(frame_error_to_anyhow(e)))?;
-    let status_msg = read_bootstrap_message(&mut stream, deadline).map_err(BootstrapError::Fatal)?;
-    let status = match status_msg {
-        Some(ServerMessage::Reply(Reply::Status(status))) => status_from_wire(status),
-        other => {
-            return Err(BootstrapError::Fatal(anyhow::anyhow!(
-                "Unexpected initial status reply from Lever: {:?}",
-                other.and_then(agent_event)
-            )));
-        }
+    let status = match read_bootstrap_reply(&mut stream, deadline) {
+        Ok(Reply::Status(status)) => status_from_wire(status),
+        other => return Err(BootstrapError::Fatal(not_the_reply("initial status", other))),
     };
 
     let mut resumed = None;
@@ -705,9 +720,8 @@ fn connect_and_bootstrap(
                 deadline,
             )
             .map_err(|e| BootstrapError::Fatal(frame_error_to_anyhow(e)))?;
-        let list_msg = read_bootstrap_message(&mut stream, deadline).map_err(BootstrapError::Fatal)?;
-        match list_msg {
-            Some(ServerMessage::Reply(Reply::List { threads })) => {
+        match read_bootstrap_reply(&mut stream, deadline) {
+            Ok(Reply::List { threads }) => {
                 if let Some(chosen) = threads
                     .iter()
                     .find(|t| t.waiting)
@@ -741,20 +755,15 @@ fn connect_and_bootstrap(
                     }
                 }
             }
-            Some(ServerMessage::Reply(Reply::Error {
+            Ok(Reply::Error {
                 code,
                 message,
                 thread: None,
                 ..
-            })) => {
+            }) => {
                 resume_error = Some(bootstrap_error_copy(&code, &message));
             }
-            other => {
-                return Err(BootstrapError::Fatal(anyhow::anyhow!(
-                    "Unexpected list reply from Lever: {:?}",
-                    other.and_then(agent_event)
-                )));
-            }
+            other => return Err(BootstrapError::Fatal(not_the_reply("list", other))),
         }
     }
 
