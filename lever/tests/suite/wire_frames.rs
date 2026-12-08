@@ -1,11 +1,19 @@
 //! What Lever sends and takes on its sockets is built from the wire
-//! contract's types, read from Lever's own source: the service and the
-//! terminal's helper make no reply, event, or request from a `json!` literal.
+//! contract's types, read from Lever's own source: the service, the socket
+//! loop, a peer's connection, and the terminal's helper make no reply, event,
+//! or request from a `json!` literal, and the socket loop and a peer's
+//! connection read no frame by its `reply` or `event` key.
 
 use std::fs;
 use std::path::{Path, PathBuf};
 
 const FRAME_KEYS: [&str; 3] = ["reply", "event", "op"];
+
+/// The keys that say what a frame Lever sends is.
+const SENT_FRAME_KEYS: [&str; 2] = ["reply", "event"];
+
+/// The files that carry a frame from the service to a peer's socket.
+const CARRIERS: [&str; 2] = ["main.rs", "channel.rs"];
 
 /// The `json!` literals that carry one of a frame's keys and are no frame:
 /// each is what a wait returns to the Agent as the text of a tool's result,
@@ -127,6 +135,71 @@ fn has_frame_key(literal: &str) -> Option<&'static str> {
     })
 }
 
+/// Each line of `source` that reads a value by one of the keys of a frame
+/// Lever sends, as an index (`["event"]`) or a lookup (`.get("reply")`).
+fn reads_by_frame_key(source: &str) -> Vec<(&'static str, &str)> {
+    let mut found = Vec::new();
+    for key in SENT_FRAME_KEYS {
+        let quoted = format!("\"{key}\"");
+        for (at, _) in source.match_indices(&quoted) {
+            let before = source[..at].trim_end();
+            let after = source[at + quoted.len()..].trim_start();
+            let indexed = before.ends_with('[') && after.starts_with(']');
+            let looked_up = before.ends_with(".get(") && after.starts_with(')');
+            if indexed || looked_up {
+                let line_start = source[..at].rfind('\n').map_or(0, |newline| newline + 1);
+                let line_end = source[at..].find('\n').map_or(source.len(), |newline| at + newline);
+                found.push((key, source[line_start..line_end].trim()));
+            }
+        }
+    }
+    found
+}
+
+#[test]
+fn the_socket_loop_and_a_peers_connection_read_no_frame_by_its_key() {
+    assert_eq!(
+        reads_by_frame_key("if b.message[\"event\"].as_str() == Some(\"done\") {"),
+        vec![("event", "if b.message[\"event\"].as_str() == Some(\"done\") {")],
+        "an index by a frame's key is a read"
+    );
+    assert_eq!(
+        reads_by_frame_key("    let kind = reply\n        .get( \"reply\" )\n        .and_then(Value::as_str);"),
+        vec![("reply", ".get( \"reply\" )")],
+        "a lookup by a frame's key is a read"
+    );
+    assert_eq!(
+        reads_by_frame_key("snapshot[ \"reply\" ] = old;\nlet e = m[\"event\"\n];"),
+        vec![
+            ("reply", "snapshot[ \"reply\" ] = old;"),
+            ("event", "let e = m[\"event\"")
+        ],
+        "a key may stand apart from its brackets"
+    );
+    assert_eq!(
+        reads_by_frame_key(
+            "let v = json!({ \"event\": name });\nlet w = m[\"events\"];\nlet x = [\"event\", \"reply\"];"
+        ),
+        vec![],
+        "a key in a literal, a longer key, and a list of names are no read"
+    );
+
+    let src = Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
+    let mut reads = Vec::new();
+    for name in CARRIERS {
+        let source = without_tests(&fs::read_to_string(src.join(name)).expect("read a source file"));
+        assert!(!source.is_empty(), "src/{name} has no source outside its tests");
+        for (key, line) in reads_by_frame_key(&source) {
+            reads.push(format!("src/{name}: `{line}` reads a frame by its \"{key}\" key"));
+        }
+    }
+    assert!(
+        reads.is_empty(),
+        "a frame is read by a key of its JSON, not as the wire contract's type:\n{}",
+        reads.join("\n")
+    );
+}
+
 #[test]
 fn lever_builds_no_reply_event_or_request_from_a_json_literal() {
     assert_eq!(
@@ -159,6 +232,7 @@ fn lever_builds_no_reply_event_or_request_from_a_json_literal() {
     let mut files = rust_files(&src.join("service"));
     assert!(!files.is_empty(), "no Rust source under src/service");
     files.push(src.join("terminal_pipe.rs"));
+    files.extend(CARRIERS.map(|name| src.join(name)));
 
     let mut frames = Vec::new();
     let mut not_frames: Vec<(String, String, usize)> = Vec::new();
