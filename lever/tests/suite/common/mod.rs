@@ -1,8 +1,4 @@
 //! Shared subprocess and harness helpers for Lever integration tests.
-#![expect(
-    dead_code,
-    reason = "integration test helpers are compiled per test target that includes common"
-)]
 
 pub(crate) mod fake_fulcrum;
 pub(crate) mod fake_harness;
@@ -347,18 +343,6 @@ pub(crate) fn write_frame(stream: &mut UnixStream, msg: &Value) -> io::Result<()
     stream.write_all(&encode_frame(msg))
 }
 
-/// Reads a raw JSON frame without asserting Lever server-message conformance
-/// (used by mock peer servers such as the fake Fulcrum listener).
-pub(crate) fn read_raw_frame(stream: &mut UnixStream) -> io::Result<Value> {
-    let mut header = [0u8; 4];
-    stream.read_exact(&mut header)?;
-    let len = u32::from_be_bytes(header) as usize;
-    assert!(len <= MAX_FRAME, "unexpectedly large frame: {len}");
-    let mut body = vec![0u8; len];
-    stream.read_exact(&mut body)?;
-    Ok(serde_json::from_slice(&body).unwrap())
-}
-
 pub(crate) fn read_frame(stream: &mut UnixStream) -> io::Result<Value> {
     read_frame_up_to(stream, MAX_FRAME)
 }
@@ -604,13 +588,6 @@ pub(crate) fn end_thread_harness(peer: &mut UnixStream, thread: &str) {
     let (_, turn) = send(peer, Some(thread), "restart the harness");
     let events = turn_events(peer, thread, turn);
     assert_eq!(events.last().unwrap()["event"], "interrupted", "{events:?}");
-}
-
-/// Has a new thread's harness end at once.
-pub(crate) fn end_the_harness(peer: &mut UnixStream) {
-    let (thread, turn) = send(peer, None, "restart the harness");
-    let events = turn_events(peer, &thread, turn);
-    assert_eq!(events.last().unwrap()["event"], "interrupted");
 }
 
 /// Has the database refuse a kind of write until the trigger is dropped.

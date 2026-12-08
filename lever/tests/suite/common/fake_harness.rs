@@ -99,7 +99,6 @@ pub(crate) enum RecordedCall {
 #[derive(Default)]
 struct Inner {
     capabilities: HarnessCapabilities,
-    spawn_error: Option<String>,
     decline_steer: bool,
     initialized: bool,
     probing_models: bool,
@@ -233,14 +232,6 @@ impl FakeHarnessHandle {
         FakeHarnessFactory { handle: self.clone() }
     }
 
-    pub(crate) fn set_capabilities(&self, capabilities: HarnessCapabilities) {
-        self.inner.lock().unwrap().capabilities = capabilities;
-    }
-
-    pub(crate) fn set_spawn_error(&self, err: Option<String>) {
-        self.inner.lock().unwrap().spawn_error = err;
-    }
-
     pub(crate) fn wayland_displays(&self) -> Vec<(Option<String>, Option<std::path::PathBuf>)> {
         self.inner.lock().unwrap().wayland_displays.clone()
     }
@@ -249,6 +240,7 @@ impl FakeHarnessHandle {
         self.inner.lock().unwrap().decline_steer = decline;
     }
 
+    #[expect(dead_code, reason = "no test sets a session's Model through the handle")]
     pub(crate) fn set_session_model(&self, session_id: &str, model: &str) {
         self.inner
             .lock()
@@ -336,9 +328,6 @@ impl HarnessFactory for FakeHarnessFactory {
         options: HarnessLaunchOptions,
     ) -> Result<Box<dyn Harness>, HarnessSpawnError> {
         let mut g = self.handle.inner.lock().unwrap();
-        if let Some(err) = g.spawn_error.clone() {
-            return Err(HarnessSpawnError::Harness(err));
-        }
         g.spawns += 1;
         g.wayland_displays
             .push((options.thread_id.clone(), options.wayland_display.clone()));
