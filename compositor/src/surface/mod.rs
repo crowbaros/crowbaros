@@ -23,6 +23,7 @@ use crate::{
 };
 
 mod commit;
+mod destroy;
 mod subsurface;
 
 pub use crate::model::surface::MAX_SUBSURFACE_DEPTH;
