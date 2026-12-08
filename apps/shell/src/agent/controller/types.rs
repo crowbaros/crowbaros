@@ -2,9 +2,8 @@
 use std::collections::HashSet;
 
 use super::super::state::AgentState;
-use super::super::types::{
-    AgentCommand, DirEntry, ListSnapshot, Mark, Request, RequestQuestion, ShareRequest, human_app_name,
-};
+use super::super::types::{AgentCommand, ListSnapshot, Mark, Request, RequestQuestion, ShareRequest, human_app_name};
+use super::project::ProjectFormState;
 use crate::agent::slash::{Menu, Run};
 use crate::compositor::{ActiveCaptureStream, ActiveWindowUse, ShareAllowance, Snapshot};
 pub(crate) use crate::compositor::{ShareKind, ShareScope};
@@ -487,57 +486,6 @@ pub(crate) enum AgentEffect {
     NotifyDrawer,
     NotifyMarkOverlay,
     RefreshWindows,
-}
-
-/// State of the inline "Make this a project" form inside the drawer.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub(crate) struct ProjectFormState {
-    pub(crate) making: bool,
-    pub(crate) name: String,
-    pub(crate) folder: String,
-    /// Parent place (`~/Projects`, `~/Code`, `~`, etc.) while the folder field
-    /// tracks `<place>/<name>`; `None` once the person edits Folder directly or
-    /// chooses an exact folder.
-    pub(crate) place: Option<String>,
-    pub(crate) browse_open: bool,
-    pub(crate) browse_loading: bool,
-    pub(crate) browse_dir: Option<String>,
-    pub(crate) browse_parent: Option<String>,
-    pub(crate) browse_home: Option<String>,
-    pub(crate) browse_entries: Vec<DirEntry>,
-    pub(crate) error: Option<String>,
-}
-
-impl Default for ProjectFormState {
-    fn default() -> Self {
-        Self {
-            making: false,
-            name: String::new(),
-            folder: String::new(),
-            place: Some("~/Projects".into()),
-            browse_open: false,
-            browse_loading: false,
-            browse_dir: None,
-            browse_parent: None,
-            browse_home: None,
-            browse_entries: Vec::new(),
-            error: None,
-        }
-    }
-}
-
-impl ProjectFormState {
-    pub(crate) fn close(&mut self) -> bool {
-        let was_open = self.making || self.browse_open || self.browse_loading;
-        self.making = false;
-        self.browse_open = false;
-        self.browse_loading = false;
-        self.browse_dir = None;
-        self.browse_parent = None;
-        self.browse_entries.clear();
-        self.error = None;
-        was_open
-    }
 }
 
 /// Narrow read-only projection of [`AgentController`] for one `AgentSurface`

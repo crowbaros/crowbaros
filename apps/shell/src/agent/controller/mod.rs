@@ -15,6 +15,7 @@ mod composer;
 mod desktop;
 mod fetches;
 mod fulcrum;
+mod project;
 mod questions;
 mod send;
 mod shares;
@@ -30,6 +31,9 @@ use desktop::Desktop;
 use fetches::CatalogFetches;
 #[cfg(test)]
 pub(crate) use fetches::should_reset_offer_on_menu_close;
+pub(crate) use project::{
+    ProjectFormState, browse_start_path, display_folder_path, join_project_place, validate_project_form,
+};
 use shares::Shares;
 use slash_menu::SlashMenu;
 #[cfg(test)]
@@ -41,7 +45,7 @@ use unfolded::Unfolded;
 use std::collections::BTreeMap;
 
 use super::state::AgentState;
-use super::types::{AgentCommand, AgentEvent, DirListing};
+use super::types::{AgentCommand, AgentEvent};
 use crate::agent::slash::{self, Menu, MenuKind};
 use crate::compositor::Snapshot;
 
@@ -342,7 +346,7 @@ impl AgentController {
             if is_lifecycle && self.state.list_view {
                 effects.push(AgentEffect::Focus(FocusTarget::Surface));
             }
-            if (is_disconnected || (is_error && error_request.is_none())) && self.on_agent_error() {
+            if (is_disconnected || (is_error && error_request.is_none())) && self.project.on_agent_error() {
                 notify_drawer = true;
             }
             if is_project_made && self.project.making {
@@ -355,7 +359,7 @@ impl AgentController {
         // Refresh view when `browse_home` is learned even if the folder popup is closed (`~` formatting).
         if let Some(listing) = dirs_listing {
             let learned = self.project.browse_home.as_deref() != Some(listing.home.as_str());
-            if self.on_dirs_listed(listing) || learned {
+            if self.project.on_dirs_listed(listing) || learned {
                 effects.push(AgentEffect::SyncAgentView);
                 notify_drawer = true;
             }
@@ -747,7 +751,7 @@ impl AgentController {
                     .grant_failed(&self.state, &thread, &request, kind, &target, &mut effects);
                 self.state.share_grant_failed(request.as_deref(), message);
                 if request.is_none() {
-                    self.on_agent_error();
+                    self.project.on_agent_error();
                 }
                 if self.drawer_up {
                     effects.push(AgentEffect::SyncAgentView);
@@ -849,32 +853,6 @@ impl AgentController {
         }
     }
 
-    fn on_dirs_listed(&mut self, listing: DirListing) -> bool {
-        self.project.browse_loading = false;
-        self.project.browse_home = Some(listing.home);
-        if self.project.making && self.project.browse_open {
-            self.project.browse_dir = Some(listing.path);
-            self.project.browse_parent = listing.parent;
-            self.project.browse_entries = listing.entries;
-            self.project.error = None;
-            true
-        } else {
-            false
-        }
-    }
-
-    fn on_agent_error(&mut self) -> bool {
-        if self.project.browse_loading {
-            self.project.browse_loading = false;
-            if self.project.browse_dir.is_none() {
-                self.project.browse_open = false;
-            }
-            true
-        } else {
-            false
-        }
-    }
-
     fn reconcile_ui(&mut self, effects: &mut Vec<AgentEffect>) {
         let needs_choice = self.state.needs_first_run_card();
         if self.was_choosing && !needs_choice {
@@ -944,71 +922,4 @@ impl AgentController {
         }
         changed
     }
-}
-
-/// Joins a base place (`~/Projects`, `~/Code`, `/home/crowbar`, etc.) with a project name when given.
-pub(crate) fn join_project_place(place: &str, name: &str) -> String {
-    let base = place.trim_start().trim_end_matches('/');
-    let base = if base.trim().is_empty() { "/" } else { base };
-    let trimmed = name.trim();
-    if trimmed.is_empty() {
-        base.to_string()
-    } else if base == "/" {
-        format!("/{trimmed}")
-    } else {
-        format!("{base}/{trimmed}")
-    }
-}
-
-/// Normalizes a folder input for `list-dirs` browsing while preserving trailing spaces.
-pub(crate) fn browse_start_path(folder: &str) -> Option<String> {
-    (!folder.trim().is_empty()).then(|| folder.trim_start().to_string())
-}
-
-/// Validated `(name, place, path)` arguments for Lever's `make-project` command.
-pub(crate) type ProjectFormResult = Result<(Option<String>, Option<String>, Option<String>), String>;
-
-/// Validates the inline "Make this a project" form and returns `(name, place, path)` for Lever.
-pub(crate) fn validate_project_form(name: &str, folder: &str, place: Option<&str>) -> ProjectFormResult {
-    let name = name.trim();
-    if let Some(place) = place {
-        if name.is_empty() {
-            return Err("Enter a project name.".into());
-        }
-        if name == "."
-            || name == ".."
-            || name.contains('/')
-            || name.contains('\\')
-            || name.chars().any(char::is_control)
-        {
-            return Err("Project name must be a single folder name.".into());
-        }
-        let place_arg = (place != "~/Projects").then(|| place.to_string());
-        return Ok((Some(name.to_string()), place_arg, None));
-    }
-    let folder = folder.trim_start();
-    if folder.trim().is_empty() {
-        return Err("Enter or choose a folder.".into());
-    }
-    if folder.chars().any(char::is_control) {
-        return Err("Folder path contains an invalid character.".into());
-    }
-    if !folder.starts_with('/') && folder.trim() != "~" && !folder.starts_with("~/") {
-        return Err("Enter an absolute folder path or start with ~/.".into());
-    }
-    Ok((None, None, Some(folder.to_string())))
-}
-
-/// Formats an absolute path using `~` only when Lever has supplied the person's
-/// actual home directory.
-pub(crate) fn display_folder_path(path: &str, known_home: Option<&str>) -> String {
-    if let Some(home) = known_home.map(|h| h.trim_end_matches('/')).filter(|h| !h.is_empty()) {
-        if path == home {
-            return "~".into();
-        }
-        if let Some(rest) = path.strip_prefix(home).and_then(|r| r.strip_prefix('/')) {
-            return format!("~/{rest}");
-        }
-    }
-    path.to_string()
 }

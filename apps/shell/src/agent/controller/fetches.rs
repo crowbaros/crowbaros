@@ -1,7 +1,8 @@
 // SPDX-License-Identifier: MIT
 use std::collections::HashSet;
 
-use super::types::{AgentEffect, ProjectFormState};
+use super::project::ProjectFormState;
+use super::types::AgentEffect;
 use crate::agent::slash::{Menu, MenuKind, Wants};
 use crate::agent::state::AgentState;
 use crate::agent::types::AgentCommand;
