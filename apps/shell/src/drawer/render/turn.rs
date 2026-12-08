@@ -9,14 +9,6 @@ pub(crate) fn yolo_amber(p: Palette) -> u32 {
     crowbar_theme::ensure_contrast(p.warning(), p.canvas, 3.0)
 }
 
-pub(super) fn bubble_fill(p: Palette) -> u32 {
-    if p.is_dark() {
-        p.surface
-    } else {
-        style::mix(p.surface, p.line, 0.28)
-    }
-}
-
 pub(super) fn field_fill(p: Palette) -> u32 {
     if p.is_dark() {
         style::mix(p.canvas, p.surface, 0.6)
