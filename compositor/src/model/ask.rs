@@ -1,10 +1,21 @@
 use std::{
     collections::{HashMap, VecDeque},
-    os::unix::net::{UnixListener, UnixStream},
+    io::{self, Write},
+    os::{
+        fd::AsFd,
+        unix::net::{UnixListener, UnixStream},
+    },
     time::Instant,
 };
 
-use crate::{event_loop::TimerId, frames::Unread, geometry::Rect, image::Image, text::TrustedFonts};
+use crate::{
+    event_loop::{EventLoop, TimerId, Token},
+    frames::{self, Unread},
+    geometry::Rect,
+    image::Image,
+    log,
+    text::TrustedFonts,
+};
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) enum AskCaller {
@@ -134,25 +145,28 @@ pub(crate) struct ActiveAsk {
     pub(crate) serial: u64,
 }
 
+/// Maximum queued outbound bytes per root helper connection.
+pub const MAX_ASK_PENDING: usize = 2 * 1024 * 1024;
+
 #[derive(Default)]
 pub(crate) struct Asks {
-    pub(crate) listener: Option<RootHelperListener>,
-    pub(crate) connections: HashMap<u64, RootHelperConnection>,
-    pub(crate) next_conn: u64,
+    listener: Option<RootHelperListener>,
+    connections: HashMap<u64, RootHelperConnection>,
+    next_conn: u64,
     next_serial: u64,
-    pub(crate) active: Option<ActiveAsk>,
+    active: Option<ActiveAsk>,
     /// The person's asks waiting behind the one shown.
-    pub(crate) queue: VecDeque<PendingAsk>,
+    queue: VecDeque<PendingAsk>,
     /// Threads' asks waiting for the Agent's surface to show, or behind the
     /// one shown.
-    pub(crate) thread_queue: VecDeque<PendingAsk>,
+    thread_queue: VecDeque<PendingAsk>,
     /// True while no display shows the ask though the desktop is unlocked:
     /// another virtual terminal is showing. The wait stops and starts afresh.
-    pub(crate) covered: bool,
+    covered: bool,
     /// Lazily loaded root-owned system fonts (`TrustedFonts`).
-    pub(crate) fonts: Option<TrustedFonts>,
+    fonts: Option<TrustedFonts>,
     /// The threads that hold a root allowance, in Fulcrum's memory alone.
-    pub(crate) root_allowances: std::collections::BTreeSet<String>,
+    root_allowances: std::collections::BTreeSet<String>,
 }
 
 impl Asks {
@@ -160,8 +174,303 @@ impl Asks {
         self.fonts.get_or_insert_with(TrustedFonts::load_system)
     }
 
+    /// The ask that shows, and where the fonts are kept once they are
+    /// loaded, to lay the one out and draw it with the other.
+    pub(crate) fn active_and_font_store(&mut self) -> (Option<&mut ActiveAsk>, &mut Option<TrustedFonts>) {
+        (self.active.as_mut(), &mut self.fonts)
+    }
+
+    /// Drops every font, as on a machine with no root-owned system font.
+    pub(crate) fn forget_fonts(&mut self) {
+        self.fonts = Some(TrustedFonts::none());
+    }
+
     pub(crate) fn next_serial(&mut self) -> u64 {
         self.next_serial = self.next_serial.wrapping_add(1).max(1);
         self.next_serial
+    }
+
+    /// The ask that shows.
+    pub(crate) fn active(&self) -> Option<&ActiveAsk> {
+        self.active.as_ref()
+    }
+
+    pub(crate) fn active_mut(&mut self) -> Option<&mut ActiveAsk> {
+        self.active.as_mut()
+    }
+
+    /// Shows `ask` in place of the one that shows.
+    pub(crate) fn show(&mut self, ask: ActiveAsk) {
+        self.active = Some(ask);
+    }
+
+    /// Shows no ask, and hands back the one that showed.
+    pub(crate) fn take_active(&mut self) -> Option<ActiveAsk> {
+        self.active.take()
+    }
+
+    /// Whether the ask that shows is a thread's.
+    pub(crate) fn shows_thread_ask(&self) -> bool {
+        self.active.as_ref().is_some_and(|a| a.caller.is_thread())
+    }
+
+    /// Whether the ask that shows is the one `conn_id` named `id`.
+    pub(crate) fn shows(&self, conn_id: u64, id: &str) -> bool {
+        self.active.as_ref().is_some_and(|a| a.conn_id == conn_id && a.id == id)
+    }
+
+    /// The wait of the ask that shows starts afresh: its timers are let go,
+    /// and it is not ready.
+    pub(crate) fn reset_dwell(&mut self, event_loop: &mut EventLoop) {
+        let Some(active) = self.active.as_mut() else {
+            return;
+        };
+        if let Some(timer) = active.dwell_timer.take() {
+            event_loop.cancel_timer(timer);
+        }
+        if let Some(timer) = active.progress_timer.take() {
+            event_loop.cancel_timer(timer);
+        }
+        active.shown_from = None;
+        active.dwell_started = None;
+        active.ready = false;
+        // A press on Yes belongs to the wait it was made in.
+        if active.pressed == Some(AskButton::Yes) {
+            active.pressed = None;
+        }
+        active.dwell_generation = active.dwell_generation.wrapping_add(1);
+    }
+
+    /// Whether no display shows the ask though the desktop is unlocked.
+    pub(crate) fn covered(&self) -> bool {
+        self.covered
+    }
+
+    pub(crate) fn set_covered(&mut self, covered: bool) {
+        self.covered = covered;
+    }
+
+    /// How many of the person's asks wait.
+    pub(crate) fn person_asks_waiting(&self) -> usize {
+        self.queue.len()
+    }
+
+    /// How many threads' asks wait.
+    pub(crate) fn thread_asks_waiting(&self) -> usize {
+        self.thread_queue.len()
+    }
+
+    /// An ask of the person's waits, last in line.
+    pub(crate) fn person_ask_waits(&mut self, ask: PendingAsk) {
+        self.queue.push_back(ask);
+    }
+
+    /// A thread's ask waits, last in line.
+    pub(crate) fn thread_ask_waits(&mut self, ask: PendingAsk) {
+        self.thread_queue.push_back(ask);
+    }
+
+    /// A thread's ask waits again, first in line.
+    pub(crate) fn thread_ask_waits_first(&mut self, ask: PendingAsk) {
+        self.thread_queue.push_front(ask);
+    }
+
+    /// The person's ask that waited longest, which waits no more.
+    pub(crate) fn next_person_ask(&mut self) -> Option<PendingAsk> {
+        self.queue.pop_front()
+    }
+
+    /// The thread's ask that waited longest, which waits no more.
+    pub(crate) fn next_thread_ask(&mut self) -> Option<PendingAsk> {
+        self.thread_queue.pop_front()
+    }
+
+    /// Every thread's ask that waits, which wait no more.
+    pub(crate) fn take_thread_asks(&mut self) -> Vec<PendingAsk> {
+        self.thread_queue.drain(..).collect()
+    }
+
+    /// Every root helper's ask that waits from a caller `passes` names,
+    /// which wait no more.
+    pub(crate) fn take_waiting_asks(&mut self, passes: impl Fn(&AskCaller) -> bool) -> Vec<PendingAsk> {
+        let mut answered = Vec::new();
+        for queue in [&mut self.queue, &mut self.thread_queue] {
+            let mut kept = VecDeque::with_capacity(queue.len());
+            for ask in queue.drain(..) {
+                if ask.own.is_none() && passes(&ask.caller) {
+                    answered.push(ask);
+                } else {
+                    kept.push_back(ask);
+                }
+            }
+            *queue = kept;
+        }
+        answered
+    }
+
+    /// The asks of Fulcrum's own that wait and that `matches` names wait no
+    /// more.
+    pub(crate) fn withdraw_waiting_own(&mut self, matches: impl Fn(&OwnAsk) -> bool) {
+        self.queue.retain(|q| !q.own.as_ref().is_some_and(&matches));
+    }
+
+    /// Whether the ask of Fulcrum's own that shows is one `matches` names.
+    pub(crate) fn shows_own(&self, matches: impl Fn(&OwnAsk) -> bool) -> bool {
+        self.active.as_ref().and_then(|a| a.own.as_ref()).is_some_and(&matches)
+    }
+
+    /// Whether an ask of Fulcrum's own that `matches` names waits or shows.
+    pub(crate) fn own_ask_open(&self, matches: impl Fn(&OwnAsk) -> bool) -> bool {
+        self.active.as_ref().and_then(|a| a.own.as_ref()).is_some_and(&matches)
+            || self.queue.iter().filter_map(|q| q.own.as_ref()).any(&matches)
+    }
+
+    /// Whether the ask `conn_id` named `id` waits or shows.
+    pub(crate) fn has_ask(&self, conn_id: u64, id: &str) -> bool {
+        self.active.as_ref().is_some_and(|a| a.conn_id == conn_id && a.id == id)
+            || self
+                .queue
+                .iter()
+                .chain(self.thread_queue.iter())
+                .any(|q| q.conn_id == conn_id && q.id == id)
+    }
+
+    /// The waiting ask `conn_id` named `id`.
+    pub(crate) fn waiting_mut(&mut self, conn_id: u64, id: &str) -> Option<&mut PendingAsk> {
+        self.queue
+            .iter_mut()
+            .chain(self.thread_queue.iter_mut())
+            .find(|q| q.conn_id == conn_id && q.id == id)
+    }
+
+    /// The waiting ask `conn_id` named `id` waits no more. False if none
+    /// did.
+    pub(crate) fn forget_waiting(&mut self, conn_id: u64, id: &str) -> bool {
+        let before = self.queue.len() + self.thread_queue.len();
+        self.queue.retain(|q| !(q.conn_id == conn_id && q.id == id));
+        self.thread_queue.retain(|q| !(q.conn_id == conn_id && q.id == id));
+        self.queue.len() + self.thread_queue.len() != before
+    }
+
+    /// The thread IDs whose asks wait or show, in order, each once.
+    pub(crate) fn waiting_threads(&self) -> Vec<String> {
+        let mut threads: Vec<String> = Vec::new();
+        let active = self.active.as_ref().map(|a| &a.caller);
+        for caller in active.into_iter().chain(self.thread_queue.iter().map(|q| &q.caller)) {
+            if let AskCaller::Thread(thread) = caller
+                && !threads.contains(thread)
+            {
+                threads.push(thread.clone());
+            }
+        }
+        threads
+    }
+
+    /// Whether `thread` holds a root allowance.
+    pub(crate) fn holds_root_allowance(&self, thread: &str) -> bool {
+        self.root_allowances.contains(thread)
+    }
+
+    /// The threads that hold a root allowance.
+    pub(crate) fn root_allowances(&self) -> Vec<String> {
+        self.root_allowances.iter().cloned().collect()
+    }
+
+    pub(crate) fn any_root_allowance(&self) -> bool {
+        !self.root_allowances.is_empty()
+    }
+
+    pub(crate) fn give_root_allowance(&mut self, thread: String) {
+        self.root_allowances.insert(thread);
+    }
+
+    /// Ends `thread`'s root allowance. False if it held none.
+    pub(crate) fn end_root_allowance(&mut self, thread: &str) -> bool {
+        self.root_allowances.remove(thread)
+    }
+
+    pub(crate) fn end_every_root_allowance(&mut self) {
+        self.root_allowances.clear();
+    }
+
+    /// Takes the root helper's listener.
+    pub(crate) fn listen(&mut self, listener: RootHelperListener) {
+        self.listener = Some(listener);
+    }
+
+    pub(crate) fn listener(&self) -> Option<&RootHelperListener> {
+        self.listener.as_ref()
+    }
+
+    /// How many root helper connections there are.
+    pub(crate) fn connections_held(&self) -> usize {
+        self.connections.len()
+    }
+
+    /// The number of the next root helper connection.
+    pub(crate) fn next_connection_id(&mut self) -> u64 {
+        self.next_conn += 1;
+        self.next_conn
+    }
+
+    pub(crate) fn add_connection(&mut self, id: u64, connection: RootHelperConnection) {
+        self.connections.insert(id, connection);
+    }
+
+    pub(crate) fn connection_mut(&mut self, id: u64) -> Option<&mut RootHelperConnection> {
+        self.connections.get_mut(&id)
+    }
+
+    /// Queues a message for a root helper connection, as one frame.
+    pub(crate) fn queue_reply(&mut self, id: u64, message: &str) {
+        if let Some(connection) = self.connections.get_mut(&id) {
+            let frame = frames::frame(message);
+            connection.output.extend_from_slice(&frame);
+        }
+    }
+
+    /// Writes what waits for a root helper connection. False if it must be
+    /// closed.
+    pub(crate) fn flush(&mut self, event_loop: &mut EventLoop, id: u64) -> bool {
+        let Some(connection) = self.connections.get_mut(&id) else {
+            return true;
+        };
+        while !connection.output.is_empty() {
+            match connection.stream.write(&connection.output) {
+                Ok(0) => return false,
+                Ok(written) => {
+                    connection.output.drain(..written);
+                }
+                Err(error) if error.kind() == io::ErrorKind::WouldBlock => break,
+                Err(error) if error.kind() == io::ErrorKind::Interrupted => {}
+                Err(_) => return false,
+            }
+        }
+        if connection.output.len() > MAX_ASK_PENDING {
+            log::warning!("closed root helper connection id={id} that reads no replies");
+            return false;
+        }
+        let waiting = !connection.output.is_empty();
+        if waiting != connection.writing {
+            connection.writing = waiting;
+            let _ = event_loop.set_writable(connection.stream.as_fd(), Token::RootHelper(id), waiting);
+        }
+        true
+    }
+
+    /// Lets go of a root helper connection, and of every ask of its that
+    /// waits.
+    pub(crate) fn close_connection(&mut self, event_loop: &mut EventLoop, id: u64) {
+        if let Some(connection) = self.connections.remove(&id) {
+            event_loop.remove(connection.stream.as_fd());
+            log::info!("root helper disconnected id={id}");
+        }
+        self.queue.retain(|q| q.conn_id != id);
+        self.thread_queue.retain(|q| q.conn_id != id);
+    }
+
+    /// Whether the ask that shows is from the root helper connection `id`.
+    pub(crate) fn shows_ask_from(&self, id: u64) -> bool {
+        self.active.as_ref().is_some_and(|a| a.conn_id == id)
     }
 }

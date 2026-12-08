@@ -11,7 +11,7 @@ impl State {
             return Some("yolo-mode");
         }
         match caller {
-            AskCaller::Thread(thread) if self.asks.root_allowances.contains(thread) => Some("root-allowance"),
+            AskCaller::Thread(thread) if self.asks.holds_root_allowance(thread) => Some("root-allowance"),
             _ => None,
         }
     }
@@ -22,18 +22,13 @@ impl State {
     pub fn root_state(&self) -> RootState {
         RootState {
             yolo: self.shares.yolo_mode,
-            allowances: self.asks.root_allowances.iter().cloned().collect(),
+            allowances: self.asks.root_allowances(),
         }
     }
 
     /// Whether an ask of Fulcrum's own for `own` waits or shows.
     fn own_ask_open(&self, matches: impl Fn(&OwnAsk) -> bool) -> bool {
-        self.asks
-            .active
-            .as_ref()
-            .and_then(|a| a.own.as_ref())
-            .is_some_and(&matches)
-            || self.asks.queue.iter().filter_map(|q| q.own.as_ref()).any(&matches)
+        self.asks.own_ask_open(matches)
     }
 
     /// Raises an ask of Fulcrum's own, drawn at once as the person's own ask
@@ -45,13 +40,13 @@ impl State {
         if !self.asks.fonts().has_fonts() {
             return Err("no root-owned system font could be loaded, so Fulcrum can draw no ask".into());
         }
-        if self.asks.queue.len() >= MAX_QUEUED_ASKS {
+        if self.asks.person_asks_waiting() >= MAX_QUEUED_ASKS {
             return Err("too many asks are waiting".into());
         }
-        if self.asks.active.as_ref().is_some_and(|a| a.caller.is_thread()) {
+        if self.asks.shows_thread_ask() {
             self.demote_active_thread_ask();
         }
-        self.asks.queue.push_back(PendingAsk {
+        self.asks.person_ask_waits(PendingAsk {
             conn_id: OWN_ASK_CONN,
             id: id.to_string(),
             act,
@@ -82,7 +77,7 @@ impl State {
         let Some(session) = self.active_agent_session_id() else {
             return Err("cannot give a root allowance while no Agent is connected".into());
         };
-        if self.asks.root_allowances.contains(thread)
+        if self.asks.holds_root_allowance(thread)
             || self.own_ask_open(|own| matches!(own, OwnAsk::RootAllowance { thread: t, .. } if t == thread))
         {
             return Ok(());
@@ -113,7 +108,7 @@ impl State {
                     return;
                 }
                 log::info!("a root allowance for {thread} is on");
-                self.asks.root_allowances.insert(thread.clone());
+                self.asks.give_root_allowance(thread.clone());
                 self.answer_waiting_asks(|caller| *caller == AskCaller::Thread(thread.clone()), "root-allowance");
             }
         }
@@ -122,19 +117,7 @@ impl State {
     /// Answers `yes` to every root helper's ask that waits, from a caller
     /// `passes` names, as though it had come now.
     fn answer_waiting_asks(&mut self, passes: impl Fn(&AskCaller) -> bool, reason: &str) {
-        let mut answered = Vec::new();
-        for queue in [&mut self.asks.queue, &mut self.asks.thread_queue] {
-            let mut kept = VecDeque::with_capacity(queue.len());
-            for ask in queue.drain(..) {
-                if ask.own.is_none() && passes(&ask.caller) {
-                    answered.push(ask);
-                } else {
-                    kept.push_back(ask);
-                }
-            }
-            *queue = kept;
-        }
-        for ask in answered {
+        for ask in self.asks.take_waiting_asks(passes) {
             log::info!("a waiting act as root passes with no ask id={} by={reason}", ask.id);
             let reply = decision_reply(&ask.id, "yes", Some(reason), &ask.act);
             self.send_root_helper(ask.conn_id, &reply);
@@ -155,7 +138,7 @@ impl State {
     /// Ends `thread`'s root allowance, with one act and no yes. Its open ask
     /// for one is withdrawn too, when `withdraw_ask`.
     pub(crate) fn end_root_allowance(&mut self, thread: &str, withdraw_ask: bool) {
-        if self.asks.root_allowances.remove(thread) {
+        if self.asks.end_root_allowance(thread) {
             log::info!("a root allowance for {thread} is off");
         }
         if withdraw_ask {
@@ -166,22 +149,16 @@ impl State {
     /// Lever went: every root allowance ends, and every ask for one is
     /// withdrawn.
     pub(crate) fn root_allowances_lever_gone(&mut self) {
-        if !self.asks.root_allowances.is_empty() {
+        if self.asks.any_root_allowance() {
             log::info!("every root allowance is off: Lever went");
         }
-        self.asks.root_allowances.clear();
+        self.asks.end_every_root_allowance();
         self.withdraw_own_asks(|own| matches!(own, OwnAsk::RootAllowance { .. }));
     }
 
     fn withdraw_own_asks(&mut self, matches: impl Fn(&OwnAsk) -> bool) {
-        self.asks.queue.retain(|q| !q.own.as_ref().is_some_and(&matches));
-        if self
-            .asks
-            .active
-            .as_ref()
-            .and_then(|a| a.own.as_ref())
-            .is_some_and(&matches)
-        {
+        self.asks.withdraw_waiting_own(&matches);
+        if self.asks.shows_own(&matches) {
             self.dismiss_active_ask();
         }
     }

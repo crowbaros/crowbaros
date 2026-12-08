@@ -107,10 +107,10 @@ impl State {
     /// Returns the ask scene elements (backdrop scrim + card) for `output_number`,
     /// if the active ask is shown on that output and unlocked/uncovered.
     pub(crate) fn ask_scene_elements(&self, output_number: u64) -> Option<(Rect, Rect, u64)> {
-        if self.locked() || self.asks.covered {
+        if self.locked() || self.asks.covered() {
             return None;
         }
-        let active = self.asks.active.as_ref()?;
+        let active = self.asks.active()?;
         if active.output_number != Some(output_number) {
             return None;
         }
@@ -119,14 +119,15 @@ impl State {
 
     /// Returns the current rendered physical-pixel card image for CPU/GLES drawing.
     pub(crate) fn ask_rendered_image(&self) -> Option<(u64, &Image)> {
-        let active = self.asks.active.as_ref()?;
+        let active = self.asks.active()?;
         let image = active.cached_image.as_ref()?;
         Some((active.serial, image))
     }
 
     pub(super) fn rebuild_active_ask_layout_and_render(&mut self) {
         let output_info = self.active_ask_output_info();
-        let Some(active) = self.asks.active.as_mut() else {
+        let (active, font_store) = self.asks.active_and_font_store();
+        let Some(active) = active else {
             return;
         };
         let Some(info) = output_info else {
@@ -156,7 +157,7 @@ impl State {
         let header_h = 68;
         // Measure wrapped hint height so narrow cards expand the footer instead of overlapping buttons.
         let hint_h = {
-            let fonts = self.asks.fonts.get_or_insert_with(TrustedFonts::load_system);
+            let fonts = font_store.get_or_insert_with(TrustedFonts::load_system);
             let width = ((card_w - pad_x * 2) as f32 * scale).max(1.0);
             [HINT_SCROLL, HINT_WAIT, HINT_READY]
                 .iter()
@@ -184,7 +185,7 @@ impl State {
         let max_act_box_h = (max_card_h - header_h - footer_h).max(72);
 
         let sanitized = sanitize_for_ask(&active.act);
-        let fonts = self.asks.fonts.get_or_insert_with(TrustedFonts::load_system);
+        let fonts = font_store.get_or_insert_with(TrustedFonts::load_system);
         let mono_size = (13.0 * scale).max(10.0);
         let mono_line = (19.0 * scale).max(14.0);
 
@@ -349,7 +350,7 @@ impl State {
             ),
         };
 
-        let Some(active) = self.asks.active.as_mut() else {
+        let Some(active) = self.asks.active_mut() else {
             return;
         };
         active.max_scroll = max_scroll;
@@ -377,9 +378,10 @@ impl State {
 
     pub(super) fn render_active_ask_card(&mut self, now: Instant) {
         let is_locked = self.locked();
-        let is_covered = self.asks.covered;
+        let is_covered = self.asks.covered();
         let serial = self.asks.next_serial();
-        let Some(active) = self.asks.active.as_mut() else {
+        let (active, font_store) = self.asks.active_and_font_store();
+        let Some(active) = active else {
             return;
         };
         if active.output_number.is_none() || active.card_rect_local.is_empty() {
@@ -429,7 +431,7 @@ impl State {
         let scrollbar_w = px(12);
         let header_h = px(68);
 
-        let fonts = self.asks.fonts.get_or_insert_with(TrustedFonts::load_system);
+        let fonts = font_store.get_or_insert_with(TrustedFonts::load_system);
 
         if let Some(chrome) = active.chrome.as_ref() {
             fonts.draw(
@@ -606,7 +608,7 @@ impl State {
     /// Snapshot of the active ask card for integration tests.
     #[doc(hidden)]
     pub fn ask_test_state(&self) -> Option<AskTestState> {
-        let active = self.asks.active.as_ref()?;
+        let active = self.asks.active()?;
         Some(AskTestState {
             id: active.id.clone(),
             thread: match &active.caller {
@@ -650,13 +652,13 @@ impl State {
     /// displays, and again when they are back. The wait stops while it is
     /// covered and starts afresh when it is shown again.
     pub fn ask_set_covered(&mut self, covered: bool) {
-        if self.asks.covered == covered {
+        if self.asks.covered() == covered {
             return;
         }
-        self.asks.covered = covered;
+        self.asks.set_covered(covered);
         if covered {
             self.reset_active_ask_dwell();
-            if let Some(active) = self.asks.active.as_mut() {
+            if let Some(active) = self.asks.active_mut() {
                 active.hovered = None;
                 active.pressed = None;
                 active.dragging_scrollbar = false;
@@ -671,7 +673,7 @@ impl State {
     /// Drops every font, as on a machine with no root-owned system font.
     #[doc(hidden)]
     pub fn ask_forget_fonts_for_tests(&mut self) {
-        self.asks.fonts = Some(TrustedFonts::none());
+        self.asks.forget_fonts();
     }
 
     /// Returns the root-owned font file paths loaded for ask rendering.

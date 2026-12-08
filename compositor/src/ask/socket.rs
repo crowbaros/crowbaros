@@ -1,7 +1,7 @@
 use std::{
     collections::BTreeMap,
     fs,
-    io::{self, Read, Write},
+    io::{self, Read},
     os::{
         fd::AsFd,
         unix::{fs::PermissionsExt, net::UnixListener},
@@ -30,13 +30,13 @@ impl State {
         }
         self.event_loop
             .add(listener.as_fd(), Token::RootHelperListener, false)?;
-        self.asks.listener = Some(RootHelperListener { listener, uid });
+        self.asks.listen(RootHelperListener { listener, uid });
         Ok(())
     }
 
     pub(crate) fn accept_root_helper(&mut self) {
         loop {
-            let Some(listener) = &self.asks.listener else {
+            let Some(listener) = self.asks.listener() else {
                 return;
             };
             let expected_uid = listener.uid;
@@ -59,15 +59,14 @@ impl State {
                     continue;
                 }
             }
-            if self.asks.connections.len() >= MAX_ROOT_CONNECTIONS {
+            if self.asks.connections_held() >= MAX_ROOT_CONNECTIONS {
                 log::warning!("refused a root helper connection: already at {MAX_ROOT_CONNECTIONS}");
                 continue;
             }
             if stream.set_nonblocking(true).is_err() {
                 continue;
             }
-            self.asks.next_conn += 1;
-            let id = self.asks.next_conn;
+            let id = self.asks.next_connection_id();
             if self
                 .event_loop
                 .add(stream.as_fd(), Token::RootHelper(id), false)
@@ -76,7 +75,7 @@ impl State {
                 continue;
             }
             log::info!("root helper connected id={id}");
-            self.asks.connections.insert(
+            self.asks.add_connection(
                 id,
                 RootHelperConnection {
                     versioned: false,
@@ -91,7 +90,7 @@ impl State {
 
     pub(crate) fn root_helper_ready(&mut self, id: u64, readiness: Readiness) {
         let mut close = readiness.hung_up && !readiness.readable;
-        if let Some(connection) = self.asks.connections.get_mut(&id) {
+        if let Some(connection) = self.asks.connection_mut(id) {
             let mut buffer = [0u8; 4096];
             loop {
                 if connection.input.len() >= MAX_ASK_FRAME * 2 {
@@ -126,7 +125,7 @@ impl State {
     fn drain_root_helper_input(&mut self, id: u64) -> bool {
         loop {
             let message = {
-                let Some(connection) = self.asks.connections.get_mut(&id) else {
+                let Some(connection) = self.asks.connection_mut(id) else {
                     return false;
                 };
                 match connection.input.take(MAX_ASK_FRAME) {
@@ -140,7 +139,7 @@ impl State {
                     }
                 }
             };
-            let Some(connection) = self.asks.connections.get_mut(&id) else {
+            let Some(connection) = self.asks.connection_mut(id) else {
                 return false;
             };
             if !connection.versioned {
@@ -224,9 +223,9 @@ impl State {
                 }
                 // Separate queue bound keeps thread asks from starving the person's own asks.
                 let full = if caller.is_thread() {
-                    self.asks.thread_queue.len() >= MAX_QUEUED_THREAD_ASKS
+                    self.asks.thread_asks_waiting() >= MAX_QUEUED_THREAD_ASKS
                 } else {
-                    self.asks.queue.len() >= MAX_QUEUED_ASKS
+                    self.asks.person_asks_waiting() >= MAX_QUEUED_ASKS
                 };
                 if full {
                     return Some(error_reply("too many asks are waiting"));
@@ -240,13 +239,13 @@ impl State {
                 };
                 if pending.caller.is_thread() {
                     log::info!("a thread's ask waits id={}", pending.id);
-                    self.asks.thread_queue.push_back(pending);
+                    self.asks.thread_ask_waits(pending);
                 } else {
                     // Preempt any active thread ask so the person's own ask renders immediately.
-                    if self.asks.active.as_ref().is_some_and(|a| a.caller.is_thread()) {
+                    if self.asks.shows_thread_ask() {
                         self.demote_active_thread_ask();
                     }
-                    self.asks.queue.push_back(pending);
+                    self.asks.person_ask_waits(pending);
                 }
                 self.ask_pick_next();
                 None
@@ -263,14 +262,9 @@ impl State {
                     Some(Value::String(s)) if !s.is_empty() && s.len() <= MAX_ACT_BYTES => s.clone(),
                     _ => return Some(error_reply("update requires a non-empty canonical act")),
                 };
-                if self
-                    .asks
-                    .active
-                    .as_ref()
-                    .is_some_and(|a| a.conn_id == conn_id && a.id == id)
-                {
+                if self.asks.shows(conn_id, id) {
                     self.reset_active_ask_dwell();
-                    if let Some(active) = self.asks.active.as_mut() {
+                    if let Some(active) = self.asks.active_mut() {
                         active.act = act;
                         active.scroll_y = 0;
                         active.pressed = None;
@@ -281,13 +275,7 @@ impl State {
                     self.queue_redraw_all();
                     return Some(ok_reply());
                 }
-                if let Some(queued) = self
-                    .asks
-                    .queue
-                    .iter_mut()
-                    .chain(self.asks.thread_queue.iter_mut())
-                    .find(|q| q.conn_id == conn_id && q.id == id)
-                {
+                if let Some(queued) = self.asks.waiting_mut(conn_id, id) {
                     queued.act = act;
                     return Some(ok_reply());
                 }
@@ -312,78 +300,28 @@ impl State {
     }
 
     fn has_ask(&self, conn_id: u64, id: &str) -> bool {
-        self.asks
-            .active
-            .as_ref()
-            .is_some_and(|a| a.conn_id == conn_id && a.id == id)
-            || self
-                .asks
-                .queue
-                .iter()
-                .chain(self.asks.thread_queue.iter())
-                .any(|q| q.conn_id == conn_id && q.id == id)
+        self.asks.has_ask(conn_id, id)
     }
 
     fn cancel_ask(&mut self, conn_id: u64, id: &str) -> bool {
-        if self
-            .asks
-            .active
-            .as_ref()
-            .is_some_and(|a| a.conn_id == conn_id && a.id == id)
-        {
+        if self.asks.shows(conn_id, id) {
             self.dismiss_active_ask();
             return true;
         }
-        let before = self.asks.queue.len() + self.asks.thread_queue.len();
-        self.asks.queue.retain(|q| !(q.conn_id == conn_id && q.id == id));
-        self.asks.thread_queue.retain(|q| !(q.conn_id == conn_id && q.id == id));
-        self.asks.queue.len() + self.asks.thread_queue.len() != before
+        self.asks.forget_waiting(conn_id, id)
     }
 
     pub(super) fn send_root_helper(&mut self, id: u64, message: &str) {
-        if let Some(connection) = self.asks.connections.get_mut(&id) {
-            let frame = frames::frame(message);
-            connection.output.extend_from_slice(&frame);
-        }
+        self.asks.queue_reply(id, message);
     }
 
     pub(super) fn flush_root_helper(&mut self, id: u64) -> bool {
-        let Some(connection) = self.asks.connections.get_mut(&id) else {
-            return true;
-        };
-        while !connection.output.is_empty() {
-            match connection.stream.write(&connection.output) {
-                Ok(0) => return false,
-                Ok(written) => {
-                    connection.output.drain(..written);
-                }
-                Err(error) if error.kind() == io::ErrorKind::WouldBlock => break,
-                Err(error) if error.kind() == io::ErrorKind::Interrupted => {}
-                Err(_) => return false,
-            }
-        }
-        if connection.output.len() > MAX_ASK_PENDING {
-            log::warning!("closed root helper connection id={id} that reads no replies");
-            return false;
-        }
-        let waiting = !connection.output.is_empty();
-        if waiting != connection.writing {
-            connection.writing = waiting;
-            let _ = self
-                .event_loop
-                .set_writable(connection.stream.as_fd(), Token::RootHelper(id), waiting);
-        }
-        true
+        self.asks.flush(&mut self.event_loop, id)
     }
 
     pub(super) fn close_root_helper(&mut self, id: u64) {
-        if let Some(connection) = self.asks.connections.remove(&id) {
-            self.event_loop.remove(connection.stream.as_fd());
-            log::info!("root helper disconnected id={id}");
-        }
-        self.asks.queue.retain(|q| q.conn_id != id);
-        self.asks.thread_queue.retain(|q| q.conn_id != id);
-        if self.asks.active.as_ref().is_some_and(|a| a.conn_id == id) {
+        self.asks.close_connection(&mut self.event_loop, id);
+        if self.asks.shows_ask_from(id) {
             self.dismiss_active_ask();
         }
     }

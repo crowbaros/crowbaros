@@ -24,9 +24,9 @@
 //! thread's waits again behind it, its half second afresh. A Stop refuses
 //! every thread's waiting ask.
 
-use std::{collections::VecDeque, time::Duration};
+use std::time::Duration;
 
-pub use crate::model::ask::RootState;
+pub use crate::model::ask::{MAX_ASK_PENDING, RootState};
 use crate::{
     geometry::Rect,
     json::quote,
@@ -49,8 +49,6 @@ pub const ASK_DWELL: Duration = Duration::from_millis(500);
 const ASK_PROGRESS_TICK: Duration = Duration::from_millis(50);
 /// Longest request frame accepted from the root helper (256 KiB).
 pub const MAX_ASK_FRAME: usize = 256 * 1024;
-/// Maximum queued outbound bytes per root helper connection.
-pub const MAX_ASK_PENDING: usize = 2 * 1024 * 1024;
 /// Maximum concurrent root helper connections.
 pub const MAX_ROOT_CONNECTIONS: usize = 16;
 /// Maximum of the person's own asks waiting behind the one shown, across
@@ -269,20 +267,20 @@ mod tests {
             caller: AskCaller::Person,
             own: Some(OwnAsk::YoloMode),
         });
-        let yes = state.asks.active.as_ref().unwrap().yes_rect_desktop;
+        let yes = state.asks.active().unwrap().yes_rect_desktop;
         state.pointer = (f64::from(yes.x + yes.width / 2), f64::from(yes.y + yes.height / 2));
         assert!(!state.ask_is_ready(Instant::now()));
 
         state.ask_pointer_button(BTN_LEFT, true);
-        assert_eq!(state.asks.active.as_ref().unwrap().pressed, None);
+        assert_eq!(state.asks.active().unwrap().pressed, None);
 
-        let active = state.asks.active.as_mut().unwrap();
+        let active = state.asks.active_mut().unwrap();
         active.shown_from = None;
         active.dwell_started = Some(Instant::now() - ASK_DWELL - Duration::from_millis(10));
         assert!(state.ask_is_ready(Instant::now()));
 
         state.ask_pointer_button(BTN_LEFT, false);
-        assert!(state.asks.active.is_some());
+        assert!(state.asks.active().is_some());
         assert!(!state.shares.yolo_mode);
     }
 }

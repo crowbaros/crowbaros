@@ -6,7 +6,7 @@ use crate::{State, event_loop::TimerKey};
 impl State {
     pub(super) fn activate_ask(&mut self, pending: PendingAsk) {
         let serial = self.asks.next_serial();
-        self.asks.active = Some(ActiveAsk {
+        self.asks.show(ActiveAsk {
             conn_id: pending.conn_id,
             id: pending.id,
             act: pending.act,
@@ -41,7 +41,7 @@ impl State {
             cached_image: None,
             serial,
         });
-        let thread = self.asks.active.as_ref().is_some_and(|a| a.caller.is_thread());
+        let thread = self.asks.active().is_some_and(|a| a.caller.is_thread());
         self.rebuild_active_ask_layout_and_render();
         if !self.locked() {
             if thread {
@@ -61,9 +61,9 @@ impl State {
 
     pub(super) fn dismiss_active_ask(&mut self) {
         self.reset_active_ask_dwell();
-        self.asks.active = None;
+        self.asks.take_active();
         self.ask_pick_next();
-        if self.asks.active.is_none() {
+        if self.asks.active().is_none() {
             self.refresh_keyboard_focus();
             self.refresh_pointer_focus();
             self.queue_redraw_all();
@@ -73,16 +73,16 @@ impl State {
     /// Shows the next ask when none shows: the person's first, then a
     /// thread's, if the Agent's surface shows to draw it over.
     pub(super) fn ask_pick_next(&mut self) {
-        if self.asks.active.is_some() {
+        if self.asks.active().is_some() {
             return;
         }
-        if let Some(next) = self.asks.queue.pop_front() {
+        if let Some(next) = self.asks.next_person_ask() {
             self.activate_ask(next);
             return;
         }
-        if !self.asks.thread_queue.is_empty()
+        if self.asks.thread_asks_waiting() != 0
             && self.thread_ask_output_info().is_some()
-            && let Some(next) = self.asks.thread_queue.pop_front()
+            && let Some(next) = self.asks.next_thread_ask()
         {
             self.activate_ask(next);
         }
@@ -91,14 +91,14 @@ impl State {
     /// The thread's ask that shows goes back to wait, first in line, without
     /// an answer: the Agent's surface went away, or the person's own ask came.
     pub(super) fn demote_active_thread_ask(&mut self) {
-        if !self.asks.active.as_ref().is_some_and(|a| a.caller.is_thread()) {
+        if !self.asks.active().is_some_and(|a| a.caller.is_thread()) {
             return;
         }
         self.reset_active_ask_dwell();
-        let Some(active) = self.asks.active.take() else {
+        let Some(active) = self.asks.take_active() else {
             return;
         };
-        self.asks.thread_queue.push_front(PendingAsk {
+        self.asks.thread_ask_waits_first(PendingAsk {
             conn_id: active.conn_id,
             id: active.id,
             act: active.act,
@@ -115,7 +115,7 @@ impl State {
     /// one that shows back to wait when the surface goes, and lays it out
     /// again, with its half second afresh, when the surface moves or resizes.
     pub(crate) fn ask_track_agent_surface(&mut self) {
-        match self.asks.active.as_ref() {
+        match self.asks.active() {
             Some(active) if active.caller.is_thread() => {
                 let Some(info) = self.active_ask_output_info() else {
                     self.demote_active_thread_ask();
@@ -142,32 +142,19 @@ impl State {
     /// The thread IDs whose asks wait or show, in order, each once: what the
     /// shell shows in the mark.
     pub(crate) fn ask_waiting_threads(&self) -> Vec<String> {
-        let mut threads: Vec<String> = Vec::new();
-        let active = self.asks.active.as_ref().map(|a| &a.caller);
-        for caller in active
-            .into_iter()
-            .chain(self.asks.thread_queue.iter().map(|q| &q.caller))
-        {
-            if let AskCaller::Thread(thread) = caller
-                && !threads.contains(thread)
-            {
-                threads.push(thread.clone());
-            }
-        }
-        threads
+        self.asks.waiting_threads()
     }
 
     /// A Stop: every thread's ask, shown or waiting, is answered `no`.
     pub(crate) fn refuse_thread_asks(&mut self, reason: &str) {
-        let waiting: Vec<PendingAsk> = self.asks.thread_queue.drain(..).collect();
-        for ask in waiting {
+        for ask in self.asks.take_thread_asks() {
             let reply = decision_reply(&ask.id, "no", Some(reason), &ask.act);
             self.send_root_helper(ask.conn_id, &reply);
             if !self.flush_root_helper(ask.conn_id) {
                 self.close_root_helper(ask.conn_id);
             }
         }
-        if let Some(active) = self.asks.active.as_ref().filter(|a| a.caller.is_thread()) {
+        if let Some(active) = self.asks.active().filter(|a| a.caller.is_thread()) {
             let conn_id = active.conn_id;
             let reply = decision_reply(&active.id, "no", Some(reason), &active.act);
             self.send_root_helper(conn_id, &reply);
@@ -180,30 +167,14 @@ impl State {
     }
 
     pub(super) fn reset_active_ask_dwell(&mut self) {
-        let Some(active) = self.asks.active.as_mut() else {
-            return;
-        };
-        if let Some(timer) = active.dwell_timer.take() {
-            self.event_loop.cancel_timer(timer);
-        }
-        if let Some(timer) = active.progress_timer.take() {
-            self.event_loop.cancel_timer(timer);
-        }
-        active.shown_from = None;
-        active.dwell_started = None;
-        active.ready = false;
-        // A press on Yes belongs to the wait it was made in.
-        if active.pressed == Some(AskButton::Yes) {
-            active.pressed = None;
-        }
-        active.dwell_generation = active.dwell_generation.wrapping_add(1);
+        self.asks.reset_dwell(&mut self.event_loop);
     }
 
     /// Starts or updates the half-second wait when the active ask is visible,
     /// unchanged, uncovered, and scrolled to its end.
     pub(super) fn reconcile_ask_dwell(&mut self) {
-        let visible = !self.locked() && !self.asks.covered;
-        let Some(active) = self.asks.active.as_mut() else {
+        let visible = !self.locked() && !self.asks.covered();
+        let Some(active) = self.asks.active_mut() else {
             return;
         };
         let can_dwell = visible && active.output_number.is_some() && active.scroll_y >= active.max_scroll;
@@ -222,7 +193,7 @@ impl State {
             .iter()
             .find(|candidate| Some(candidate.number) == output)
             .map(|output| output.draws + 1);
-        if let Some(active) = self.asks.active.as_mut() {
+        if let Some(active) = self.asks.active_mut() {
             active.shown_from = next_draw;
             active.ready = false;
         }
@@ -233,7 +204,7 @@ impl State {
     /// The display `number` has shown a frame. If it is the first to hold the
     /// ask as it is now, the half-second wait starts here.
     pub(crate) fn ask_frame_presented(&mut self, number: u64) {
-        if self.locked() || self.asks.covered {
+        if self.locked() || self.asks.covered() {
             return;
         }
         let presented = self
@@ -241,7 +212,7 @@ impl State {
             .iter()
             .find(|output| output.number == number)
             .map_or(0, |output| output.presented);
-        let Some(active) = self.asks.active.as_mut() else {
+        let Some(active) = self.asks.active_mut() else {
             return;
         };
         if active.output_number != Some(number)
@@ -268,16 +239,12 @@ impl State {
 
     pub(crate) fn ask_dwell_timer(&mut self, generation: u64) {
         let now = Instant::now();
-        let matches = self
-            .asks
-            .active
-            .as_ref()
-            .is_some_and(|a| a.dwell_generation == generation);
+        let matches = self.asks.active().is_some_and(|a| a.dwell_generation == generation);
         if !matches {
             return;
         }
         if self.ask_is_ready(now) {
-            if let Some(active) = self.asks.active.as_mut() {
+            if let Some(active) = self.asks.active_mut() {
                 active.dwell_timer = None;
                 if let Some(progress) = active.progress_timer.take() {
                     self.event_loop.cancel_timer(progress);
@@ -286,7 +253,7 @@ impl State {
             }
             self.render_active_ask_card(now);
             self.queue_redraw_all();
-        } else if let Some(active) = self.asks.active.as_mut()
+        } else if let Some(active) = self.asks.active_mut()
             && let Some(start) = active.dwell_started
         {
             let remaining = ASK_DWELL.saturating_sub(now.saturating_duration_since(start));
@@ -300,14 +267,15 @@ impl State {
 
     pub(crate) fn ask_progress_timer(&mut self, generation: u64) {
         let now = Instant::now();
-        let Some(active) = self.asks.active.as_mut() else {
+        let covered = self.asks.covered();
+        let Some(active) = self.asks.active_mut() else {
             return;
         };
         if active.dwell_generation != generation {
             return;
         }
         active.progress_timer = None;
-        if active.ready || active.dwell_started.is_none() || self.lock.locked() || self.asks.covered {
+        if active.ready || active.dwell_started.is_none() || self.lock.locked() || covered {
             return;
         }
         if let Some(start) = active.dwell_started {
@@ -320,7 +288,7 @@ impl State {
                 let timer = self
                     .event_loop
                     .set_timer(now + ASK_PROGRESS_TICK, TimerKey::AskProgress(generation));
-                if let Some(active) = self.asks.active.as_mut() {
+                if let Some(active) = self.asks.active_mut() {
                     active.progress_timer = Some(timer);
                 }
             }
@@ -335,8 +303,8 @@ impl State {
         if self.locked() {
             return false;
         }
-        match self.asks.active.as_ref() {
-            Some(active) if active.caller.is_thread() => !self.asks.covered && active.output_number.is_some(),
+        match self.asks.active() {
+            Some(active) if active.caller.is_thread() => !self.asks.covered() && active.output_number.is_some(),
             Some(_) => true,
             None => false,
         }
@@ -348,7 +316,7 @@ impl State {
         if !self.ask_live() {
             return false;
         }
-        match self.asks.active.as_ref() {
+        match self.asks.active() {
             Some(active) if active.caller.is_thread() => {
                 // Let exclusive keyboard layers like the launcher keep focus over a thread ask.
                 if self.exclusive_layer_keyboard_focus().is_some() {
@@ -368,7 +336,7 @@ impl State {
         if !self.ask_live() {
             return false;
         }
-        match self.asks.active.as_ref() {
+        match self.asks.active() {
             Some(active) if active.caller.is_thread() => {
                 let region = Rect::new(
                     active.output_origin.0 + active.region_local.x,
@@ -404,15 +372,15 @@ impl State {
 
     /// Whether the ask that shows is a thread's.
     pub(crate) fn ask_is_threads(&self) -> bool {
-        self.asks.active.as_ref().is_some_and(|a| a.caller.is_thread())
+        self.asks.active().is_some_and(|a| a.caller.is_thread())
     }
 
     /// Whether the active ask has met every condition for a real yes at `now`.
     pub(crate) fn ask_is_ready(&self, now: Instant) -> bool {
-        if self.locked() || self.asks.covered {
+        if self.locked() || self.asks.covered() {
             return false;
         }
-        let Some(active) = self.asks.active.as_ref() else {
+        let Some(active) = self.asks.active() else {
             return false;
         };
         active.output_number.is_some()
@@ -424,9 +392,9 @@ impl State {
 
     /// Called when the desktop locks: hides the ask and resets its dwell wait.
     pub(crate) fn ask_on_lock(&mut self) {
-        if self.asks.active.is_some() {
+        if self.asks.active().is_some() {
             self.reset_active_ask_dwell();
-            if let Some(active) = self.asks.active.as_mut() {
+            if let Some(active) = self.asks.active_mut() {
                 active.hovered = None;
                 active.pressed = None;
                 active.dragging_scrollbar = false;
@@ -437,7 +405,7 @@ impl State {
     /// Called when the desktop unlocks: re-shows any active ask with a fresh
     /// half-second wait.
     pub(crate) fn ask_on_unlock(&mut self) {
-        if self.asks.active.is_some() {
+        if self.asks.active().is_some() {
             // Claim input focus on unlock for asks that arrived while locked.
             if self.ask_is_threads() {
                 self.refresh_keyboard_focus();
@@ -452,7 +420,7 @@ impl State {
 
     /// Called when outputs are added, removed, moved, resized, or rescaled.
     pub(crate) fn ask_on_outputs_changed(&mut self) {
-        let Some(active) = self.asks.active.as_ref() else {
+        let Some(active) = self.asks.active() else {
             return;
         };
         let target = self.active_ask_output_info();

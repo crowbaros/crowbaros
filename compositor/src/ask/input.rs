@@ -11,7 +11,7 @@ impl State {
         if !self.ask_is_ready(now) {
             return false;
         }
-        let Some(active) = self.asks.active.as_ref() else {
+        let Some(active) = self.asks.active() else {
             return false;
         };
         if let Some(own) = active.own.clone() {
@@ -35,7 +35,7 @@ impl State {
         if !self.ask_live() {
             return false;
         }
-        let Some(active) = self.asks.active.as_ref() else {
+        let Some(active) = self.asks.active() else {
             return false;
         };
         let conn_id = active.conn_id;
@@ -54,7 +54,7 @@ impl State {
         if !self.ask_live() || delta == 0 {
             return;
         }
-        let Some(active) = self.asks.active.as_mut() else {
+        let Some(active) = self.asks.active_mut() else {
             return;
         };
         if active.max_scroll <= 0 {
@@ -75,7 +75,7 @@ impl State {
         if !self.ask_live() {
             return;
         }
-        let Some(active) = self.asks.active.as_mut() else {
+        let Some(active) = self.asks.active_mut() else {
             return;
         };
         let next = target.clamp(0, active.max_scroll);
@@ -93,8 +93,7 @@ impl State {
     pub(crate) fn ask_handle_scroll_key(&mut self, key: u32) -> bool {
         let page = self
             .asks
-            .active
-            .as_ref()
+            .active()
             .map_or(160, |a| (a.act_box_desktop.height - 24).max(SCROLL_STEP_LOGICAL));
         match key {
             108 => self.ask_scroll_by(SCROLL_STEP_LOGICAL),  // KEY_DOWN
@@ -103,7 +102,7 @@ impl State {
             104 => self.ask_scroll_by(-page),                // KEY_PAGEUP
             102 => self.ask_scroll_to(0),                    // KEY_HOME
             107 => {
-                let max = self.asks.active.as_ref().map_or(0, |a| a.max_scroll);
+                let max = self.asks.active().map_or(0, |a| a.max_scroll);
                 self.ask_scroll_to(max);
             } // KEY_END
             _ => return false,
@@ -117,7 +116,7 @@ impl State {
             return;
         }
         let (px, py) = (self.pointer.0.floor() as i32, self.pointer.1.floor() as i32);
-        let scrollbar_target = self.asks.active.as_ref().and_then(|active| {
+        let scrollbar_target = self.asks.active().and_then(|active| {
             if !active.dragging_scrollbar {
                 return None;
             }
@@ -133,7 +132,7 @@ impl State {
             return;
         }
         let hovered = self.ask_button_at(px, py);
-        let changed = self.asks.active.as_mut().is_some_and(|active| {
+        let changed = self.asks.active_mut().is_some_and(|active| {
             if active.hovered != hovered {
                 active.hovered = hovered;
                 true
@@ -154,14 +153,14 @@ impl State {
         }
         let (px, py) = (self.pointer.0.floor() as i32, self.pointer.1.floor() as i32);
         if pressed {
-            if let Some(track) = self.asks.active.as_ref().and_then(|a| a.scrollbar_rect_desktop)
+            if let Some(track) = self.asks.active().and_then(|a| a.scrollbar_rect_desktop)
                 && rect_contains(track, px, py)
             {
-                if let Some(active) = self.asks.active.as_mut() {
+                if let Some(active) = self.asks.active_mut() {
                     active.dragging_scrollbar = true;
                     active.pressed = None;
                 }
-                let max = self.asks.active.as_ref().map_or(0, |a| a.max_scroll);
+                let max = self.asks.active().map_or(0, |a| a.max_scroll);
                 if track.height > 0 && max > 0 {
                     let rel = (py - track.y).clamp(0, track.height);
                     let target = (i64::from(rel) * i64::from(max) / i64::from(track.height)) as i32;
@@ -172,14 +171,14 @@ impl State {
             let hit = self.ask_button_at(px, py);
             let ready = self.ask_is_ready(Instant::now());
             // No and Allow (which raises its own ask) do not require dwell.
-            if let Some(active) = self.asks.active.as_mut() {
+            if let Some(active) = self.asks.active_mut() {
                 active.pressed = hit.filter(|button| *button != AskButton::Yes || ready);
                 active.hovered = hit;
             }
             self.render_active_ask_card(Instant::now());
             self.queue_redraw_all();
         } else {
-            let was_dragging = self.asks.active.as_mut().is_some_and(|active| {
+            let was_dragging = self.asks.active_mut().is_some_and(|active| {
                 let d = active.dragging_scrollbar;
                 active.dragging_scrollbar = false;
                 d
@@ -190,8 +189,7 @@ impl State {
             let hit = self.ask_button_at(px, py);
             let clicked = self
                 .asks
-                .active
-                .as_mut()
+                .active_mut()
                 .and_then(|active| active.pressed.take())
                 .filter(|pressed_btn| Some(*pressed_btn) == hit);
             match clicked {
@@ -205,7 +203,7 @@ impl State {
                     }
                 }
                 Some(AskButton::Allow) => {
-                    let thread = match self.asks.active.as_ref().map(|a| &a.caller) {
+                    let thread = match self.asks.active().map(|a| &a.caller) {
                         Some(AskCaller::Thread(thread)) => Some(thread.clone()),
                         _ => None,
                     };
@@ -245,7 +243,7 @@ impl State {
     }
 
     fn ask_button_at(&self, x: i32, y: i32) -> Option<AskButton> {
-        let active = self.asks.active.as_ref()?;
+        let active = self.asks.active()?;
         if rect_contains(active.yes_rect_desktop, x, y) {
             Some(AskButton::Yes)
         } else if rect_contains(active.no_rect_desktop, x, y) {
