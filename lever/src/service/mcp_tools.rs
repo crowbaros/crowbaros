@@ -3,10 +3,8 @@
 
 use super::decode::McpCall;
 use super::shares::PendingInputOp;
-use super::turns::TurnDispatch;
 use super::wire::{
     Broadcast, RequestOutcome, ThreadChange, default_cwd, error_outcome, mcp_result, store_failed, thread_updated,
-    unix_now,
 };
 use super::{HarnessKey, Service};
 use crate::fulcrum;
@@ -254,7 +252,7 @@ impl Service {
         }
         if meta.working_turn.is_some()
             || self.thread_busy(thread_id)
-            || self.turns.has_live_session_work(thread_id)
+            || self.recorded().session_at_work(thread_id)
             || self.discovery.has_pending_send(thread_id)
         {
             return error_outcome(
@@ -308,9 +306,7 @@ impl Service {
             };
             let is_subagent = harness.is_subagent_session(sid);
             let tid = if is_subagent {
-                self.turns
-                    .working_subagent_of_session(&owner_tid, sid)
-                    .map(|s| s.thread_id.clone())
+                self.recorded().thread_of_subagent_session(&owner_tid, sid)
             } else {
                 harness
                     .thread_for_session(sid)
@@ -334,34 +330,23 @@ impl Service {
             }
         };
 
-        if self.turns.deleting(&thread_id) {
+        if self.recorded().being_deleted(&thread_id) {
             return mcp_error("The calling thread is being deleted.");
         }
 
-        let require_active_main_turn = |stopped_msg: &str| -> Result<(), String> {
-            let Some(active) = self.turns.working_turn(&thread_id) else {
-                return Err("Could not identify an active turn for this tool call.".to_string());
-            };
-            if active.stop_asked.is_some() {
-                return Err(stopped_msg.to_string());
-            }
-            if !matches!(
-                active.dispatch,
-                TurnDispatch::PromptInFlight { .. } | TurnDispatch::HarnessStarted { .. }
-            ) {
-                return Err("Could not identify an active turn for this tool call.".to_string());
-            }
-            Ok(())
-        };
+        let caller_session = caller_session_id.as_deref();
 
         match tool {
             mcp::TOOL_MAKE_PROJECT => {
                 if is_subagent {
                     return mcp_error("Only the main thread can be made into a project, not a subagent.");
                 }
-                if let Err(msg) =
-                    require_active_main_turn("This turn was stopped; cannot make the thread into a project.")
-                {
+                if let Err(msg) = self.recorded().tool_caller(
+                    &thread_id,
+                    false,
+                    None,
+                    "This turn was stopped; cannot make the thread into a project.",
+                ) {
                     return mcp_error(&msg);
                 }
                 let Some(args_obj) = arguments.as_object() else {
@@ -411,14 +396,10 @@ impl Service {
                 }
             }
             mcp::TOOL_DESKTOP_CONTEXT => {
-                if is_subagent {
-                    let live_sub = caller_session_id
-                        .as_deref()
-                        .is_some_and(|sid| self.turns.unstopped_subagent_of_session(sid).is_some());
-                    if !live_sub {
-                        return mcp_error("Could not identify an active subagent for this tool call.");
-                    }
-                } else if let Err(msg) = require_active_main_turn("This turn was stopped.") {
+                if let Err(msg) =
+                    self.recorded()
+                        .tool_caller(&thread_id, is_subagent, caller_session, "This turn was stopped.")
+                {
                     return mcp_error(&msg);
                 }
                 match arguments {
@@ -431,16 +412,9 @@ impl Service {
                     return mcp_error("Desktop context is not available right now.");
                 };
                 let can_remember =
-                    !is_subagent && (meta_session.is_some() || !self.turns.has_working_subagent(&thread_id));
-                if can_remember && let Some(sid) = caller_session_id.as_deref() {
-                    if self.turns.has_pending_context_steer(&thread_id, sid) {
-                        // Keep session baseline invalidated while a context-bearing steer is still in flight.
-                        self.turns.mark_overlapping_steers_ambiguous(&thread_id, sid);
-                    } else {
-                        let seq = self.turns.next_desktop_context_seq();
-                        self.turns
-                            .remember_desktop_context(&thread_id, sid, seq, snapshot.clone());
-                    }
+                    !is_subagent && (meta_session.is_some() || !self.recorded().has_working_subagent(&thread_id));
+                if can_remember && let Some(sid) = caller_session {
+                    self.desktop_context_pulled(&thread_id, sid, &snapshot);
                 }
                 RequestOutcome {
                     reply: Some(mcp_result(
@@ -458,20 +432,14 @@ impl Service {
             | mcp::TOOL_CAPTURE_DISPLAY
             | mcp::TOOL_CAPTURE
             | mcp::TOOL_READ_TREE => {
-                let turn = if is_subagent {
-                    let Some(sub_turn) = caller_session_id
-                        .as_deref()
-                        .and_then(|sid| self.turns.unstopped_subagent_of_session(sid).map(|s| s.turn))
-                    else {
-                        return mcp_error("Could not identify an active subagent for this tool call.");
+                let turn =
+                    match self
+                        .recorded()
+                        .tool_caller(&thread_id, is_subagent, caller_session, "This turn was stopped.")
+                    {
+                        Ok((turn, _)) => turn,
+                        Err(msg) => return mcp_error(&msg),
                     };
-                    sub_turn
-                } else {
-                    if let Err(msg) = require_active_main_turn("This turn was stopped.") {
-                        return mcp_error(&msg);
-                    }
-                    self.turns.working_turn_number(&thread_id).unwrap_or(1)
-                };
                 let (target, fresh) = match tool {
                     mcp::TOOL_READ_CLIPBOARD | mcp::TOOL_READ_SELECTION => match arguments {
                         Value::Null => (None, false),
@@ -564,22 +532,14 @@ impl Service {
             | mcp::TOOL_TYPE
             | mcp::TOOL_KEY
             | mcp::TOOL_ZOOM => {
-                let (turn, subagent_id) = if is_subagent {
-                    let Some((sub_turn, sub_id)) = caller_session_id.as_deref().and_then(|sid| {
-                        self.turns
-                            .unstopped_subagent_of_session(sid)
-                            .map(|s| (s.turn, s.subagent_id.clone()))
-                    }) else {
-                        return mcp_error("Could not identify an active subagent for this tool call.");
+                let (turn, subagent_id) =
+                    match self
+                        .recorded()
+                        .tool_caller(&thread_id, is_subagent, caller_session, "This turn was stopped.")
+                    {
+                        Ok(caller) => caller,
+                        Err(msg) => return mcp_error(&msg),
                     };
-                    (sub_turn, Some(sub_id))
-                } else {
-                    if let Err(msg) = require_active_main_turn("This turn was stopped.") {
-                        return mcp_error(&msg);
-                    }
-                    let turn = self.turns.working_turn_number(&thread_id).unwrap_or(1);
-                    (turn, None)
-                };
                 let op = match parse_input_tool_args(tool, arguments) {
                     Ok(op) => op,
                     Err(msg) => {
@@ -596,41 +556,25 @@ impl Service {
                 self.handle_mcp_input_tool(peer_id, &thread_id, turn, subagent_id, tool, op)
             }
             mcp::TOOL_WAIT => {
-                let (turn, subagent_id) = if is_subagent {
-                    let Some((sub_turn, sub_id)) = caller_session_id.as_deref().and_then(|sid| {
-                        self.turns
-                            .unstopped_subagent_of_session(sid)
-                            .map(|s| (s.turn, s.subagent_id.clone()))
-                    }) else {
-                        return mcp_error("Could not identify an active subagent for this tool call.");
+                let (turn, subagent_id) =
+                    match self
+                        .recorded()
+                        .tool_caller(&thread_id, is_subagent, caller_session, "This turn was stopped.")
+                    {
+                        Ok(caller) => caller,
+                        Err(msg) => return mcp_error(&msg),
                     };
-                    (sub_turn, Some(sub_id))
-                } else {
-                    if let Err(msg) = require_active_main_turn("This turn was stopped.") {
-                        return mcp_error(&msg);
-                    }
-                    let turn = self.turns.working_turn_number(&thread_id).unwrap_or(1);
-                    (turn, None)
-                };
                 self.handle_mcp_wait_tool(peer_id, &thread_id, turn, subagent_id, arguments)
             }
             mcp::TOOL_READ_TERMINAL => {
-                let (turn, subagent_id) = if is_subagent {
-                    let Some((sub_turn, sub_id)) = caller_session_id.as_deref().and_then(|sid| {
-                        self.turns
-                            .unstopped_subagent_of_session(sid)
-                            .map(|s| (s.turn, s.subagent_id.clone()))
-                    }) else {
-                        return mcp_error("Could not identify an active subagent for this tool call.");
+                let (turn, subagent_id) =
+                    match self
+                        .recorded()
+                        .tool_caller(&thread_id, is_subagent, caller_session, "This turn was stopped.")
+                    {
+                        Ok(caller) => caller,
+                        Err(msg) => return mcp_error(&msg),
                     };
-                    (sub_turn, Some(sub_id))
-                } else {
-                    if let Err(msg) = require_active_main_turn("This turn was stopped.") {
-                        return mcp_error(&msg);
-                    }
-                    let turn = self.turns.working_turn_number(&thread_id).unwrap_or(1);
-                    (turn, None)
-                };
                 let (id, scope) = match super::terminal::parse_read_terminal_args(arguments) {
                     Ok(parsed) => parsed,
                     Err(msg) => return mcp_error(&msg),
@@ -639,16 +583,12 @@ impl Service {
             }
             mcp::TOOL_SET_WAIT | mcp::TOOL_LIST_WAITS | mcp::TOOL_END_WAIT => {
                 // A wait belongs to the thread, whichever of its sessions sets it.
-                if is_subagent {
-                    let live_sub = caller_session_id
-                        .as_deref()
-                        .is_some_and(|sid| self.turns.unstopped_subagent_of_session(sid).is_some());
-                    if !live_sub {
-                        return mcp_error("Could not identify an active subagent for this tool call.");
-                    }
-                } else if let Err(msg) =
-                    require_active_main_turn("The person stopped this thread. No wait is set until their next message.")
-                {
+                if let Err(msg) = self.recorded().tool_caller(
+                    &thread_id,
+                    is_subagent,
+                    caller_session,
+                    "The person stopped this thread. No wait is set until their next message.",
+                ) {
                     return mcp_error(&msg);
                 }
                 match tool {
@@ -658,20 +598,14 @@ impl Service {
                 }
             }
             mcp::TOOL_RUN_AS_ROOT | mcp::TOOL_RUN_AS_ROOT_IN_ORDER => {
-                let turn = if is_subagent {
-                    let Some(sub_turn) = caller_session_id
-                        .as_deref()
-                        .and_then(|sid| self.turns.unstopped_subagent_of_session(sid).map(|s| s.turn))
-                    else {
-                        return mcp_error("Could not identify an active subagent for this tool call.");
+                let turn =
+                    match self
+                        .recorded()
+                        .tool_caller(&thread_id, is_subagent, caller_session, "This turn was stopped.")
+                    {
+                        Ok((turn, _)) => turn,
+                        Err(msg) => return mcp_error(&msg),
                     };
-                    sub_turn
-                } else {
-                    if let Err(msg) = require_active_main_turn("This turn was stopped.") {
-                        return mcp_error(&msg);
-                    }
-                    self.turns.working_turn_number(&thread_id).unwrap_or(1)
-                };
                 let acts = if tool == mcp::TOOL_RUN_AS_ROOT {
                     super::root_asks::parse_command(arguments).map(|act| vec![act])
                 } else {
@@ -683,18 +617,14 @@ impl Service {
                 }
             }
             other => {
-                super::refresh_actions_catalog(&mut self.actions, &mut self.harnesses);
+                self.refresh_actions();
                 let Some(action) = self.actions.get(other).cloned() else {
                     return mcp_error(&format!("Unknown tool: {other}"));
                 };
-                if is_subagent {
-                    let live_sub = caller_session_id
-                        .as_deref()
-                        .is_some_and(|sid| self.turns.unstopped_subagent_of_session(sid).is_some());
-                    if !live_sub {
-                        return mcp_error("Could not identify an active subagent for this tool call.");
-                    }
-                } else if let Err(msg) = require_active_main_turn("This turn was stopped.") {
+                if let Err(msg) =
+                    self.recorded()
+                        .tool_caller(&thread_id, is_subagent, caller_session, "This turn was stopped.")
+                {
                     return mcp_error(&msg);
                 }
                 // Root-mutating actions gate on an interactive root ask over the Agent's surface (ADR 0054, #566).
@@ -704,16 +634,10 @@ impl Service {
                         Value::Object(_) => arguments.clone(),
                         _ => return mcp_error(&format!("{} arguments must be a JSON object.", action.tool_name)),
                     };
-                    let turn = caller_session_id
-                        .as_deref()
+                    let turn = caller_session
                         .filter(|_| is_subagent)
-                        .and_then(|sid| {
-                            self.turns
-                                .working_subagents()
-                                .find(|s| s.harness_session_id == sid)
-                                .map(|s| s.turn)
-                        })
-                        .or_else(|| self.turns.working_turn_number(&thread_id))
+                        .and_then(|sid| self.recorded().subagent_turn_in_session(sid))
+                        .or_else(|| self.recorded().working_turn_number(&thread_id))
                         .unwrap_or(1);
                     let act = crowbar_ipc::root_helper::RootAct::Action {
                         thing: action.thing.clone(),
@@ -732,7 +656,7 @@ impl Service {
                 // Run every action with the thread's own Wayland socket so Fulcrum attributes it to this thread.
                 let wayland_display = self.thread_wayland_socket(&thread_id, log);
                 self.sync_fulcrum_wayland_generation();
-                let turn = self.turns.working_turn_number(&thread_id);
+                let turn = self.recorded().working_turn_number(&thread_id);
                 self.pending_actions.spawn(super::ActionInvocationRequest {
                     peer_id,
                     thread_id,
@@ -780,8 +704,8 @@ impl Service {
                 .map(str::to_string)
         });
 
-        self.store
-            .move_thread_to_project(thread_id, &target_str, has_prior, old_session.as_deref(), unix_now())
+        self.record()
+            .moved_to_project(thread_id, &target_str, has_prior, old_session.as_deref())
             .map_err(|err| {
                 store_failed(log, &err);
                 (ErrorCode::StorageError, err)
@@ -790,23 +714,7 @@ impl Service {
         // Drop old-project file watch scopes so file waits follow the new project folder.
         self.forget_thread_file_scopes(thread_id);
 
-        // Prevent the active turn on the old session from clearing SQLite's new needs_handoff flag.
-        if let Some(active) = self.turns.working_turn_mut(thread_id) {
-            active.handoff_pending = false;
-        }
-
-        let retired_turn = self.turns.working_turn_number(thread_id).or(meta.latest_turn);
-        if from_active_turn && self.turns.has_live_session_work(thread_id) {
-            self.turns.mark_session_reset(thread_id.to_string(), retired_turn);
-        } else {
-            self.turns.take_session_reset(thread_id);
-            if let Some(harness) = self.thread_harness_mut(thread_id) {
-                harness.detach_session(thread_id, retired_turn);
-            }
-            self.turns.forget_desktop_context(thread_id);
-            self.drop_thread_capture_sessions(thread_id);
-            self.mcp.forget_thread(thread_id);
-        }
+        self.retire_session_for_move(thread_id, meta.latest_turn, from_active_turn);
 
         let broadcasts = vec![thread_updated(
             thread_id,
@@ -816,20 +724,6 @@ impl Service {
             },
         )];
         Ok((target_str, created, broadcasts))
-    }
-
-    /// Clears `needs_handoff` in SQLite once the harness acknowledges or
-    /// answers a turn that carried `<thread-history>`.
-    pub(super) fn mark_handoff_delivered(&mut self, thread_id: &str, log: &mut Log) {
-        if let Some(active) = self.turns.working_turn_mut(thread_id)
-            && active.handoff_pending
-            && matches!(active.dispatch, TurnDispatch::PromptInFlight { .. })
-        {
-            active.handoff_pending = false;
-            if let Err(err) = self.store.clear_needs_handoff(thread_id) {
-                store_failed(log, &err);
-            }
-        }
     }
 }
 

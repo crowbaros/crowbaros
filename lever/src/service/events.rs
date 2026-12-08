@@ -82,7 +82,7 @@ impl Service {
                 questions,
             } => {
                 if harness_subagent_id.is_none() && !self.turns.deleting(&thread_id) {
-                    self.mark_handoff_delivered(&thread_id, log);
+                    self.record().handoff_delivered(&thread_id, log);
                 }
                 self.record_request(
                     super::requests::RecordedRequest {
@@ -1013,7 +1013,7 @@ impl Service {
         let Some(turn) = self.turn_for_session_update(thread_id, true, &mut broadcasts, log) else {
             return Effects::default();
         };
-        self.mark_handoff_delivered(thread_id, log);
+        self.record().handoff_delivered(thread_id, log);
         let safe_text = self
             .turns
             .text_redactor((thread_id.to_string(), String::new()))
@@ -1061,7 +1061,7 @@ impl Service {
         let Some(turn) = self.turn_for_session_update(thread_id, is_new, &mut broadcasts, log) else {
             return Effects::default();
         };
-        self.mark_handoff_delivered(thread_id, log);
+        self.record().handoff_delivered(thread_id, log);
         let call_key = (thread_id.to_string(), harness_call_id.to_string());
         if title.is_some_and(crate::fulcrum::is_input_tool_title) {
             self.turns.suppress_input_act(call_key);
@@ -1140,7 +1140,7 @@ impl Service {
             return Effects::default();
         }
         if matches!(outcome, TurnOutcome::Done) {
-            self.mark_handoff_delivered(thread_id, log);
+            self.record().handoff_delivered(thread_id, log);
         }
         let unsaved = self
             .turns

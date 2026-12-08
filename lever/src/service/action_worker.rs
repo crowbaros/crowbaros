@@ -7,9 +7,8 @@ use std::collections::{BTreeMap, HashMap};
 use std::os::fd::RawFd;
 use std::path::PathBuf;
 
-/// Shared field-level helper so callers that hold disjoint borrows on `Service`
-/// (such as `handle_mcp_call`) refresh `actions` and mark running harnesses
-/// stale identically to [`Service::refresh_actions`].
+/// Reads the OS action catalog again, and marks every running harness stale
+/// when it changed. Says whether it changed.
 pub(super) fn refresh_actions_catalog(
     actions: &mut ActionCatalog,
     harnesses: &mut BTreeMap<HarnessKey, ManagedHarness>,

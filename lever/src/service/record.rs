@@ -134,6 +134,66 @@ impl<'a> Recorded<'a> {
             }
     }
 
+    /// The turn a tool call is made in, with Lever's ID for the subagent
+    /// that makes it when one does. A subagent's call needs the subagent to
+    /// work with no Stop asked of it, and the thread's own needs its turn to
+    /// work, begun or with its prompt out, with no Stop asked of it. The
+    /// error is what the tool is told, `stopped` when the person stopped
+    /// the turn.
+    pub(super) fn tool_caller(
+        &self,
+        thread_id: &str,
+        is_subagent: bool,
+        session: Option<&str>,
+        stopped: &str,
+    ) -> Result<(u64, Option<String>), String> {
+        if is_subagent {
+            return session
+                .and_then(|sid| self.turns.unstopped_subagent_of_session(sid))
+                .map(|sub| (sub.turn, Some(sub.subagent_id.clone())))
+                .ok_or_else(|| "Could not identify an active subagent for this tool call.".to_string());
+        }
+        let Some(active) = self.turns.working_turn(thread_id) else {
+            return Err("Could not identify an active turn for this tool call.".to_string());
+        };
+        if active.stop_asked.is_some() {
+            return Err(stopped.to_string());
+        }
+        if !matches!(
+            active.dispatch,
+            TurnDispatch::PromptInFlight { .. } | TurnDispatch::HarnessStarted { .. }
+        ) {
+            return Err("Could not identify an active turn for this tool call.".to_string());
+        }
+        Ok((self.turns.working_turn_number(thread_id).unwrap_or(1), None))
+    }
+
+    /// The thread a working subagent of `owner` in a harness session is of.
+    pub(super) fn thread_of_subagent_session(&self, owner: &str, session: &str) -> Option<String> {
+        self.turns
+            .working_subagent_of_session(owner, session)
+            .map(|sub| sub.thread_id.clone())
+    }
+
+    /// The turn of a working subagent that runs in a harness session.
+    pub(super) fn subagent_turn_in_session(&self, session: &str) -> Option<u64> {
+        self.turns
+            .working_subagents()
+            .find(|sub| sub.harness_session_id == session)
+            .map(|sub| sub.turn)
+    }
+
+    /// Whether a subagent of a thread works.
+    pub(super) fn has_working_subagent(&self, thread_id: &str) -> bool {
+        self.turns.has_working_subagent(thread_id)
+    }
+
+    /// Whether something of a thread still works on its harness session, so
+    /// that the session cannot be let go or changed for another now.
+    pub(super) fn session_at_work(&self, thread_id: &str) -> bool {
+        self.turns.has_live_session_work(thread_id)
+    }
+
     /// A request that waits for the person, by Lever's ID for it.
     pub(super) fn waiting_request(&self, request_id: &str) -> Option<&'a Waiting> {
         self.turns.waiting_request(request_id)
@@ -410,6 +470,38 @@ impl<'a> Recorder<'a> {
         let (turn, mut record) = self.store.upsert_subagent(patch, now)?;
         let ended_unsaved = self.journal.overlay_subagent(&mut record);
         Ok((turn, record, ended_unsaved))
+    }
+
+    /// Moves a thread's record to a project's folder. The turn that works
+    /// on the session it had goes on without the history the next one is
+    /// handed, and no longer says that history was delivered.
+    pub(super) fn moved_to_project(
+        &mut self,
+        thread_id: &str,
+        cwd: &str,
+        needs_handoff: bool,
+        old_session: Option<&str>,
+    ) -> Result<(), String> {
+        self.store
+            .move_thread_to_project(thread_id, cwd, needs_handoff, old_session, unix_now())?;
+        if let Some(active) = self.turns.working_turn_mut(thread_id) {
+            active.handoff_pending = false;
+        }
+        Ok(())
+    }
+
+    /// Notes that the harness took the history a thread's turn handed it,
+    /// once it acknowledges or answers that turn's prompt.
+    pub(super) fn handoff_delivered(&mut self, thread_id: &str, log: &mut Log) {
+        if let Some(active) = self.turns.working_turn_mut(thread_id)
+            && active.handoff_pending
+            && matches!(active.dispatch, TurnDispatch::PromptInFlight { .. })
+        {
+            active.handoff_pending = false;
+            if let Err(err) = self.store.clear_needs_handoff(thread_id) {
+                store_failed(log, &err);
+            }
+        }
     }
 
     /// Writes an act the harness reports of a turn, and gives its ID with

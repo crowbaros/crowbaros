@@ -1961,6 +1961,42 @@ impl Service {
         true
     }
 
+    /// Lets go of the session a thread had before it moved to another
+    /// folder: now, or, when the move came from a turn of its own that
+    /// still works on it, once that work is done.
+    pub(super) fn retire_session_for_move(
+        &mut self,
+        thread_id: &str,
+        latest_turn: Option<u64>,
+        from_active_turn: bool,
+    ) {
+        let retired_turn = self.turns.working_turn_number(thread_id).or(latest_turn);
+        if from_active_turn && self.turns.has_live_session_work(thread_id) {
+            self.turns.mark_session_reset(thread_id.to_string(), retired_turn);
+        } else {
+            self.turns.take_session_reset(thread_id);
+            if let Some(harness) = self.thread_harness_mut(thread_id) {
+                harness.detach_session(thread_id, retired_turn);
+            }
+            self.turns.forget_desktop_context(thread_id);
+            self.drop_thread_capture_sessions(thread_id);
+            self.mcp.forget_thread(thread_id);
+        }
+    }
+
+    /// The Agent read the desktop context with its tool in a session: that
+    /// is what the session last had of it, unless a steered message that
+    /// carries one is still on its way, when the next turn starts afresh.
+    pub(super) fn desktop_context_pulled(&mut self, thread_id: &str, session_id: &str, snapshot: &DesktopContext) {
+        if self.turns.has_pending_context_steer(thread_id, session_id) {
+            self.turns.mark_overlapping_steers_ambiguous(thread_id, session_id);
+        } else {
+            let seq = self.turns.next_desktop_context_seq();
+            self.turns
+                .remember_desktop_context(thread_id, session_id, seq, snapshot.clone());
+        }
+    }
+
     /// Computes the ambient desktop context to push on a turn or steer from the
     /// Agent's surface: a lean baseline on the first turn of a harness session
     /// (or after a session reset, project handoff, harness restart, or Lever
