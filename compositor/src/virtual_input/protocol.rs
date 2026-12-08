@@ -23,13 +23,13 @@ impl State {
     /// How many virtual events Fulcrum has dropped.
     #[doc(hidden)]
     pub fn virtual_events_dropped(&self) -> u64 {
-        self.virtual_input.dropped
+        self.virtual_input.dropped()
     }
 
     /// How many virtual events wait in every thread's queue.
     #[doc(hidden)]
     pub fn virtual_events_waiting(&self) -> usize {
-        self.virtual_input.queues.values().map(|q| q.events.len()).sum()
+        self.virtual_input.queued_events()
     }
 
     fn thread_socket_of(&self, client_id: ClientId) -> Option<u64> {
@@ -60,7 +60,7 @@ impl State {
             version,
             ObjectKind::VirtualKeyboard(device),
         )?;
-        self.virtual_input.keyboards.insert(
+        self.virtual_input.add_keyboard(
             device,
             VirtualKeyboard {
                 thread_socket,
@@ -105,7 +105,7 @@ impl State {
                 match keymap {
                     Ok((file, size)) => {
                         let id = self.virtual_input.next();
-                        if let Some(keyboard) = self.virtual_input.keyboards.get_mut(&device) {
+                        if let Some(keyboard) = self.virtual_input.keyboard_mut(device) {
                             keyboard.keymap = Some(Arc::new(SealedKeymap { id, file, size }));
                             keyboard.modifiers = Modifiers::default();
                         }
@@ -120,7 +120,7 @@ impl State {
                 }
             }
             zwp_virtual_keyboard_v1::Request::Key { time: _, key, state } => {
-                let Some(keyboard) = self.virtual_input.keyboards.get_mut(&device) else {
+                let Some(keyboard) = self.virtual_input.keyboard_mut(device) else {
                     return Ok(());
                 };
                 let Some(keymap) = keyboard.keymap.clone() else {
@@ -130,17 +130,17 @@ impl State {
                     wl_keyboard::key_state::PRESSED => true,
                     wl_keyboard::key_state::RELEASED => false,
                     _ => {
-                        self.virtual_input.dropped += 1;
+                        self.virtual_input.note_dropped(1);
                         return Ok(());
                     }
                 };
                 if key > KEY_MAX {
-                    self.virtual_input.dropped += 1;
+                    self.virtual_input.note_dropped(1);
                     return Ok(());
                 }
                 if !pressed {
                     if !keyboard.pressed.contains(&key) {
-                        self.virtual_input.dropped += 1;
+                        self.virtual_input.note_dropped(1);
                         return Ok(());
                     }
                     keyboard.pressed.retain(|held| *held != key);
@@ -157,7 +157,7 @@ impl State {
                 // Record pressed keys only once queued so dropped presses do not permit later releases.
                 if pressed
                     && queued
-                    && let Some(keyboard) = self.virtual_input.keyboards.get_mut(&device)
+                    && let Some(keyboard) = self.virtual_input.keyboard_mut(device)
                     && !keyboard.pressed.contains(&key)
                 {
                     keyboard.pressed.push(key);
@@ -169,7 +169,7 @@ impl State {
                 mods_locked,
                 group,
             } => {
-                let Some(keyboard) = self.virtual_input.keyboards.get_mut(&device) else {
+                let Some(keyboard) = self.virtual_input.keyboard_mut(device) else {
                     return Ok(());
                 };
                 let Some(keymap) = keyboard.keymap.clone() else {
@@ -243,7 +243,7 @@ impl State {
             version,
             ObjectKind::VirtualPointer(device),
         )?;
-        self.virtual_input.pointers.insert(
+        self.virtual_input.add_pointer(
             device,
             VirtualPointer {
                 thread_socket,
@@ -271,7 +271,7 @@ impl State {
         };
         let valid_axis =
             |axis: u32| axis == wl_pointer::axis::VERTICAL_SCROLL || axis == wl_pointer::axis::HORIZONTAL_SCROLL;
-        if !self.virtual_input.pointers.contains_key(&device) {
+        if !self.virtual_input.pointer(device).is_some() {
             return Ok(());
         }
         match request {
@@ -300,20 +300,20 @@ impl State {
                     wl_pointer::button_state::PRESSED => true,
                     wl_pointer::button_state::RELEASED => false,
                     _ => {
-                        self.virtual_input.dropped += 1;
+                        self.virtual_input.note_dropped(1);
                         return Ok(());
                     }
                 };
                 if !BUTTONS.contains(&button) {
-                    self.virtual_input.dropped += 1;
+                    self.virtual_input.note_dropped(1);
                     return Ok(());
                 }
-                let Some(pointer) = self.virtual_input.pointers.get_mut(&device) else {
+                let Some(pointer) = self.virtual_input.pointer_mut(device) else {
                     return Ok(());
                 };
                 if !pressed {
                     if !pointer.pressed.contains(&button) {
-                        self.virtual_input.dropped += 1;
+                        self.virtual_input.note_dropped(1);
                         return Ok(());
                     }
                     pointer.pressed.retain(|held| *held != button);
@@ -322,7 +322,7 @@ impl State {
                 let queued = self.enqueue_virtual(socket, VirtualEvent::Button { button, pressed });
                 if pressed
                     && queued
-                    && let Some(pointer) = self.virtual_input.pointers.get_mut(&device)
+                    && let Some(pointer) = self.virtual_input.pointer_mut(device)
                     && !pointer.pressed.contains(&button)
                 {
                     pointer.pressed.push(button);
@@ -332,7 +332,7 @@ impl State {
                 if !valid_axis(axis) {
                     return Err(invalid_axis(axis));
                 }
-                if let Some(pointer) = self.virtual_input.pointers.get_mut(&device) {
+                if let Some(pointer) = self.virtual_input.pointer_mut(device) {
                     pointer.axis[axis as usize] += value.to_f64();
                 }
             }
@@ -345,7 +345,7 @@ impl State {
                 if !valid_axis(axis) {
                     return Err(invalid_axis(axis));
                 }
-                if let Some(pointer) = self.virtual_input.pointers.get_mut(&device) {
+                if let Some(pointer) = self.virtual_input.pointer_mut(device) {
                     pointer.discrete[axis as usize] = pointer.discrete[axis as usize].saturating_add(discrete);
                     pointer.has_discrete[axis as usize] = true;
                 }
@@ -364,7 +364,7 @@ impl State {
                     return Err(invalid_axis(axis));
                 }
                 // A gesture's end: what is left of it is not carried into the next.
-                if let Some(pointer) = self.virtual_input.pointers.get_mut(&device) {
+                if let Some(pointer) = self.virtual_input.pointer_mut(device) {
                     pointer.axis[axis as usize] = 0.0;
                 }
             }
@@ -377,7 +377,7 @@ impl State {
     /// Ends one frame of a virtual pointer: what the wheel did since the last
     /// becomes one scroll op.
     fn virtual_pointer_frame(&mut self, device: VirtualDeviceId) {
-        let Some(pointer) = self.virtual_input.pointers.get_mut(&device) else {
+        let Some(pointer) = self.virtual_input.pointer_mut(device) else {
             return;
         };
         let mut steps = [0i32; 2];
@@ -405,18 +405,18 @@ impl State {
     /// the pointer's place is lost, and presses and scrolls wait for a
     /// motion to a place.
     fn virtual_pointer_motion_lost(&mut self, device: VirtualDeviceId) {
-        self.virtual_input.dropped += 1;
-        let Some(socket) = self.virtual_input.pointers.get(&device).map(|p| p.thread_socket) else {
+        self.virtual_input.note_dropped(1);
+        let Some(socket) = self.virtual_input.pointer(device).map(|p| p.thread_socket) else {
             return;
         };
         let Some(thread) = self.thread_id_for_socket(socket).map(str::to_string) else {
             return;
         };
-        let id = match self.virtual_input.queues.iter().find(|(_, q)| q.thread == thread) {
-            Some((id, _)) => *id,
+        let id = match self.virtual_input.queue_of(&thread) {
+            Some(id) => id,
             None => {
                 let id = self.virtual_input.next();
-                self.virtual_input.queues.insert(
+                self.virtual_input.add_queue(
                     id,
                     Queue {
                         thread,
@@ -430,13 +430,13 @@ impl State {
                 id
             }
         };
-        if let Some(queue) = self.virtual_input.queues.get_mut(&id) {
+        if let Some(queue) = self.virtual_input.queue_mut(id) {
             queue.pointer_lost = true;
         }
     }
 
     fn virtual_pointer_moved_to(&mut self, device: VirtualDeviceId, at: PointerAt) {
-        let Some(pointer) = self.virtual_input.pointers.get_mut(&device) else {
+        let Some(pointer) = self.virtual_input.pointer_mut(device) else {
             return;
         };
         pointer.at = Some(at);
@@ -448,7 +448,7 @@ impl State {
     /// or `None` for a pointer made with none. `Some(None)` is an output
     /// that has gone.
     fn virtual_pointer_output(&self, device: VirtualDeviceId) -> Option<Option<crate::geometry::Rect>> {
-        let number = self.virtual_input.pointers.get(&device)?.output?;
+        let number = self.virtual_input.pointer(device)?.output?;
         Some(self.outputs().iter().find(|o| o.number == number).map(Output::rect))
     }
 
@@ -461,7 +461,7 @@ impl State {
     }
 
     fn virtual_pointer_moved_by(&self, device: VirtualDeviceId, dx: f64, dy: f64) -> Option<PointerAt> {
-        let pointer = self.virtual_input.pointers.get(&device)?;
+        let pointer = self.virtual_input.pointer(device)?;
         match self.virtual_pointer_output(device) {
             Some(rect) => {
                 let rect = rect?;
@@ -506,7 +506,7 @@ impl State {
     }
 
     pub(crate) fn forget_virtual_keyboard(&mut self, device: VirtualDeviceId) {
-        let Some(keyboard) = self.virtual_input.keyboards.remove(&device) else {
+        let Some(keyboard) = self.virtual_input.take_keyboard(device) else {
             return;
         };
         if let Some(keymap) = keyboard.keymap {
@@ -524,7 +524,7 @@ impl State {
     }
 
     pub(crate) fn forget_virtual_pointer(&mut self, device: VirtualDeviceId) {
-        let Some(pointer) = self.virtual_input.pointers.remove(&device) else {
+        let Some(pointer) = self.virtual_input.take_pointer(device) else {
             return;
         };
         for button in pointer.pressed {

@@ -1,6 +1,6 @@
 use std::{collections::VecDeque, time::Instant};
 
-use super::{BUTTONS, MAX_QUEUED_VIRTUAL_EVENTS, Ran, VIRTUAL_KEY_PACE, VirtualDeviceId};
+use super::{BUTTONS, MAX_QUEUED_VIRTUAL_EVENTS, Ran, VIRTUAL_KEY_PACE};
 use crate::{
     State,
     agent_input::AgentWindowOp,
@@ -18,7 +18,7 @@ impl State {
     /// whether it was queued.
     pub(super) fn enqueue_virtual(&mut self, thread_socket: u64, event: VirtualEvent) -> bool {
         let Some(thread) = self.thread_id_for_socket(thread_socket).map(str::to_string) else {
-            self.virtual_input.dropped += 1;
+            self.virtual_input.note_dropped(1);
             self.refuse_give_keyboard(&event, "unavailable", "thread socket is closed");
             return false;
         };
@@ -44,11 +44,11 @@ impl State {
     }
 
     fn enqueue_for_thread(&mut self, thread: String, event: VirtualEvent) -> bool {
-        let id = match self.virtual_input.queues.iter().find(|(_, q)| q.thread == thread) {
-            Some((id, _)) => *id,
+        let id = match self.virtual_input.queue_of(&thread) {
+            Some(id) => id,
             None => self.virtual_input.next(),
         };
-        let queue = self.virtual_input.queues.entry(id).or_insert_with(|| Queue {
+        let queue = self.virtual_input.queue_or_insert_with(id, || Queue {
             thread,
             events: VecDeque::new(),
             waiting: false,
@@ -73,14 +73,14 @@ impl State {
                 VirtualEvent::Button { pressed: true, .. } | VirtualEvent::Scroll { .. }
             )
         {
-            self.virtual_input.dropped += 1;
+            self.virtual_input.note_dropped(1);
             return false;
         }
         if queue.events.len() >= MAX_QUEUED_VIRTUAL_EVENTS && !event.is_release() {
             if matches!(event, VirtualEvent::Motion(_)) {
                 queue.pointer_lost = true;
             }
-            self.virtual_input.dropped += 1;
+            self.virtual_input.note_dropped(1);
             self.refuse_give_keyboard(&event, "busy", "too many virtual events are waiting");
             return false;
         }
@@ -100,7 +100,7 @@ impl State {
     /// pace holds the next key.
     fn run_virtual_queue(&mut self, id: u64) {
         loop {
-            let Some(queue) = self.virtual_input.queues.get_mut(&id) else {
+            let Some(queue) = self.virtual_input.queue_mut(id) else {
                 return;
             };
             if queue.waiting {
@@ -109,7 +109,7 @@ impl State {
             let Some(event) = queue.events.pop_front() else {
                 // Keep empty queues while `pointer_lost` is set until an absolute move or socket close.
                 if !queue.pointer_lost {
-                    self.virtual_input.queues.remove(&id);
+                    self.virtual_input.take_queue(id);
                 }
                 return;
             };
@@ -117,7 +117,7 @@ impl State {
             let motion = matches!(event, VirtualEvent::Motion(_));
             match self.run_virtual_event(id, &thread, event) {
                 Ran::InFlight => {
-                    if let Some(queue) = self.virtual_input.queues.get_mut(&id) {
+                    if let Some(queue) = self.virtual_input.queue_mut(id) {
                         queue.waiting = true;
                         queue.gliding = motion;
                     }
@@ -128,7 +128,7 @@ impl State {
                     let timer = self
                         .event_loop
                         .set_timer(Instant::now() + delay, TimerKey::VirtualInput(id));
-                    if let Some(queue) = self.virtual_input.queues.get_mut(&id) {
+                    if let Some(queue) = self.virtual_input.queue_mut(id) {
                         queue.waiting = true;
                         queue.timer = Some(timer);
                     }
@@ -141,9 +141,9 @@ impl State {
     /// A virtual event's op that was in flight has answered.
     pub(crate) fn virtual_op_finished(&mut self, id: u64, done: bool) {
         if !done {
-            self.virtual_input.dropped += 1;
+            self.virtual_input.note_dropped(1);
         }
-        let Some(queue) = self.virtual_input.queues.get_mut(&id) else {
+        let Some(queue) = self.virtual_input.queue_mut(id) else {
             return;
         };
         let refused_glide = queue.gliding && !done;
@@ -154,7 +154,7 @@ impl State {
             let from = self.agent_input.threads.get(&thread).and_then(|st| st.pointer_window);
             self.virtual_pointer_in_no_window(&thread, from);
         }
-        let Some(queue) = self.virtual_input.queues.get_mut(&id) else {
+        let Some(queue) = self.virtual_input.queue_mut(id) else {
             return;
         };
         queue.waiting = false;
@@ -166,7 +166,7 @@ impl State {
     }
 
     pub(crate) fn virtual_input_timer(&mut self, id: u64) {
-        if let Some(queue) = self.virtual_input.queues.get_mut(&id) {
+        if let Some(queue) = self.virtual_input.queue_mut(id) {
             queue.timer = None;
             queue.waiting = false;
         }
@@ -185,7 +185,7 @@ impl State {
                 .any(|p| p.target.thread == thread)
         {
             if matches!(event, VirtualEvent::Motion(_))
-                && let Some(queue) = self.virtual_input.queues.get_mut(&queue)
+                && let Some(queue) = self.virtual_input.queue_mut(queue)
             {
                 // Mark pointer position lost when a motion is dropped so subsequent presses/scrolls wait for an absolute move.
                 queue.pointer_lost = true;
@@ -369,47 +369,24 @@ impl State {
         let others_serve_thread = self.thread_sockets.another_serves(thread_socket, &thread);
         if others_serve_thread {
             // When other sockets serve the thread, release only devices owned by this disconnecting socket.
-            let keyboards: Vec<VirtualDeviceId> = self
-                .virtual_input
-                .keyboards
-                .iter()
-                .filter(|(_, k)| k.thread_socket == thread_socket)
-                .map(|(id, _)| *id)
-                .collect();
+            let keyboards = self.virtual_input.keyboards_of_socket(thread_socket);
             for device in keyboards {
                 self.forget_virtual_keyboard(device);
             }
-            let pointers: Vec<VirtualDeviceId> = self
-                .virtual_input
-                .pointers
-                .iter()
-                .filter(|(_, p)| p.thread_socket == thread_socket)
-                .map(|(id, _)| *id)
-                .collect();
+            let pointers = self.virtual_input.pointers_of_socket(thread_socket);
             for device in pointers {
                 self.forget_virtual_pointer(device);
             }
             return;
         }
-        self.virtual_input
-            .keyboards
-            .retain(|_, k| k.thread_socket != thread_socket);
-        self.virtual_input
-            .pointers
-            .retain(|_, p| p.thread_socket != thread_socket);
-        let queues: Vec<u64> = self
-            .virtual_input
-            .queues
-            .iter()
-            .filter(|(_, q)| q.thread == thread)
-            .map(|(id, _)| *id)
-            .collect();
+        self.virtual_input.forget_devices_of_socket(thread_socket);
+        let queues = self.virtual_input.queues_of(&thread);
         for id in &queues {
-            if let Some(queue) = self.virtual_input.queues.remove(id) {
+            if let Some(queue) = self.virtual_input.take_queue(*id) {
                 if let Some(timer) = queue.timer {
                     self.event_loop.cancel_timer(timer);
                 }
-                self.virtual_input.dropped += queue.events.len() as u64;
+                self.virtual_input.note_dropped(queue.events.len() as u64);
                 for event in &queue.events {
                     self.refuse_give_keyboard(event, "unavailable", "thread socket is closed");
                 }
@@ -423,7 +400,7 @@ impl State {
     /// destroyed, or its client went. It is taken from the queue and does
     /// nothing.
     pub(crate) fn forget_queued_give_keyboard(&mut self, wanted: impl Fn(&AgentOpReplyTarget) -> bool) {
-        for queue in self.virtual_input.queues.values_mut() {
+        for queue in self.virtual_input.queues_mut() {
             queue.events.retain(
                 |event| !matches!(event, VirtualEvent::GiveKeyboard { reply: Some(reply), .. } if wanted(reply)),
             );
@@ -431,7 +408,7 @@ impl State {
     }
 
     fn virtual_dropped(&mut self, code: &str, message: &str) -> Ran {
-        self.virtual_input.dropped += 1;
+        self.virtual_input.note_dropped(1);
         log::debug!("a virtual input event was dropped: {code}: {message}");
         Ran::Done(None)
     }

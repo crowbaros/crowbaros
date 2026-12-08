@@ -109,17 +109,137 @@ pub(crate) struct Queue {
 
 #[derive(Default)]
 pub(crate) struct VirtualInput {
-    pub(crate) keyboards: HashMap<VirtualDeviceId, VirtualKeyboard>,
-    pub(crate) pointers: HashMap<VirtualDeviceId, VirtualPointer>,
-    pub(crate) queues: HashMap<u64, Queue>,
+    keyboards: HashMap<VirtualDeviceId, VirtualKeyboard>,
+    pointers: HashMap<VirtualDeviceId, VirtualPointer>,
+    queues: HashMap<u64, Queue>,
     next_id: u64,
     /// Events dropped, refused or past the queue's bound, for the tests.
-    pub(crate) dropped: u64,
+    dropped: u64,
 }
 
 impl VirtualInput {
     pub(crate) fn next(&mut self) -> u64 {
         self.next_id += 1;
         self.next_id
+    }
+
+    /// How many events were dropped.
+    pub(crate) fn dropped(&self) -> u64 {
+        self.dropped
+    }
+
+    /// `count` more events were dropped.
+    pub(crate) fn note_dropped(&mut self, count: u64) {
+        self.dropped += count;
+    }
+
+    pub(crate) fn add_keyboard(&mut self, device: VirtualDeviceId, keyboard: VirtualKeyboard) {
+        self.keyboards.insert(device, keyboard);
+    }
+
+    pub(crate) fn keyboard_mut(&mut self, device: VirtualDeviceId) -> Option<&mut VirtualKeyboard> {
+        self.keyboards.get_mut(&device)
+    }
+
+    /// A virtual keyboard that is gone.
+    pub(crate) fn take_keyboard(&mut self, device: VirtualDeviceId) -> Option<VirtualKeyboard> {
+        self.keyboards.remove(&device)
+    }
+
+    pub(crate) fn add_pointer(&mut self, device: VirtualDeviceId, pointer: VirtualPointer) {
+        self.pointers.insert(device, pointer);
+    }
+
+    pub(crate) fn pointer(&self, device: VirtualDeviceId) -> Option<&VirtualPointer> {
+        self.pointers.get(&device)
+    }
+
+    pub(crate) fn pointer_mut(&mut self, device: VirtualDeviceId) -> Option<&mut VirtualPointer> {
+        self.pointers.get_mut(&device)
+    }
+
+    /// A virtual pointer that is gone.
+    pub(crate) fn take_pointer(&mut self, device: VirtualDeviceId) -> Option<VirtualPointer> {
+        self.pointers.remove(&device)
+    }
+
+    /// The number of the queue a thread's events wait in, if it has one.
+    pub(crate) fn queue_of(&self, thread: &str) -> Option<u64> {
+        self.queues.iter().find(|(_, q)| q.thread == thread).map(|(id, _)| *id)
+    }
+
+    pub(crate) fn add_queue(&mut self, id: u64, queue: Queue) {
+        self.queues.insert(id, queue);
+    }
+
+    /// The queue numbered `id`, made by `new` if there is none.
+    pub(crate) fn queue_or_insert_with(&mut self, id: u64, new: impl FnOnce() -> Queue) -> &mut Queue {
+        self.queues.entry(id).or_insert_with(new)
+    }
+
+    pub(crate) fn queue_mut(&mut self, id: u64) -> Option<&mut Queue> {
+        self.queues.get_mut(&id)
+    }
+
+    /// A queue that is gone.
+    pub(crate) fn take_queue(&mut self, id: u64) -> Option<Queue> {
+        self.queues.remove(&id)
+    }
+
+    pub(crate) fn queues_mut(&mut self) -> impl Iterator<Item = &mut Queue> {
+        self.queues.values_mut()
+    }
+
+    /// The virtual keyboards made on one thread socket.
+    pub(crate) fn keyboards_of_socket(&self, thread_socket: u64) -> Vec<VirtualDeviceId> {
+        self.keyboards
+            .iter()
+            .filter(|(_, k)| k.thread_socket == thread_socket)
+            .map(|(id, _)| *id)
+            .collect()
+    }
+
+    /// The virtual pointers made on one thread socket.
+    pub(crate) fn pointers_of_socket(&self, thread_socket: u64) -> Vec<VirtualDeviceId> {
+        self.pointers
+            .iter()
+            .filter(|(_, p)| p.thread_socket == thread_socket)
+            .map(|(id, _)| *id)
+            .collect()
+    }
+
+    /// Lets go of every device made on one thread socket.
+    pub(crate) fn forget_devices_of_socket(&mut self, thread_socket: u64) {
+        self.keyboards.retain(|_, k| k.thread_socket != thread_socket);
+        self.pointers.retain(|_, p| p.thread_socket != thread_socket);
+    }
+
+    /// Every queue a thread's events wait in.
+    pub(crate) fn queues_of(&self, thread: &str) -> Vec<u64> {
+        self.queues
+            .iter()
+            .filter(|(_, q)| q.thread == thread)
+            .map(|(id, _)| *id)
+            .collect()
+    }
+
+    /// The keymap of each virtual keyboard, and of each key that waits in a
+    /// queue, by the keymap's number.
+    pub(crate) fn keymap_ids(&self) -> Vec<u64> {
+        self.keyboards
+            .values()
+            .filter_map(|k| k.keymap.as_ref().map(|keymap| keymap.id))
+            .chain(self.queues.values().flat_map(|q| {
+                q.events.iter().filter_map(|event| match event {
+                    VirtualEvent::Key(key) => Some(key.keymap.id),
+                    _ => None,
+                })
+            }))
+            .collect()
+    }
+
+    /// How many events wait in every queue.
+    pub(crate) fn queued_events(&self) -> usize {
+        self.queues.values().map(|q| q.events.len()).sum()
     }
 }

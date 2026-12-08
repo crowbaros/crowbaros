@@ -79,7 +79,7 @@ pub use crate::model::limits::{
 use crate::{
     State,
     identity::Identity,
-    model::{ids::ClientId, shm::Source, virtual_input::VirtualEvent},
+    model::{ids::ClientId, shm::Source},
 };
 
 /// Raises this process's soft descriptor limit to its hard limit. The
@@ -237,16 +237,9 @@ impl State {
     pub(crate) fn virtual_keymap_descriptors(&self) -> usize {
         let mut ids: Vec<u64> = self
             .virtual_input
-            .keyboards
-            .values()
-            .filter_map(|k| k.keymap.as_ref().map(|keymap| keymap.id))
+            .keymap_ids()
+            .into_iter()
             .chain(self.agent_client_keymap_ids())
-            .chain(self.virtual_input.queues.values().flat_map(|q| {
-                q.events.iter().filter_map(|event| match event {
-                    VirtualEvent::Key(key) => Some(key.keymap.id),
-                    _ => None,
-                })
-            }))
             .collect();
         ids.sort_unstable();
         ids.dedup();
