@@ -4,7 +4,9 @@
 use std::{process::Command, sync::Arc, time::Duration};
 
 use crate::capture::{FrozenOutput, Selection};
-use crate::ui::{ActivePopover, Close, Model, Open, clear_active_popover_if, close_active_popover, layer, with_margin};
+use crate::ui::{
+    ActivePopover, CAPTURE_LAYER, Close, Model, Open, clear_active_popover_if, close_active_popover, layer, with_margin,
+};
 use anyhow::{Context as _, Result, ensure};
 use gpui::{layer_shell::Anchor, layer_shell::*, prelude::*, *};
 use serde::Deserialize;
@@ -120,7 +122,7 @@ fn open(model: &Entity<Model>, frame: Frame, cx: &mut App) -> Result<()> {
     let owner = model.clone();
     let view = cx.open_window(
         layer(
-            "capture",
+            CAPTURE_LAYER,
             Layer::Overlay,
             Anchor::TOP | Anchor::BOTTOM | Anchor::LEFT | Anchor::RIGHT,
             0.,

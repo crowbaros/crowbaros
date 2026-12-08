@@ -6,7 +6,7 @@ use gpui::{layer_shell::Anchor, layer_shell::*, prelude::*, *};
 
 use crate::{
     compositor, notifications, quick_settings,
-    ui::{Model, Unlock, asset, close_active_popover, icon, layer},
+    ui::{LOCK_LAYER, Model, Unlock, asset, close_active_popover, icon, layer},
 };
 
 pub(crate) const LOCK_GROUND: u32 = 0x030b13;
@@ -494,7 +494,7 @@ pub(crate) fn set_lock_screen(model: &Entity<Model>, locked: bool, cx: &mut App)
     let screen = model.clone();
     let result = cx.open_window(
         layer(
-            "lock",
+            LOCK_LAYER,
             Layer::Overlay,
             Anchor::TOP | Anchor::BOTTOM | Anchor::LEFT | Anchor::RIGHT,
             0.,

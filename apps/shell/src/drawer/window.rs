@@ -5,7 +5,7 @@ use super::place;
 use crate::{
     agent::{self, AgentEffect, AgentIntent, fullscreen_mark_overlay_output},
     chrome, compositor,
-    ui::{Model, close_active_popover, layer, with_margin},
+    ui::{AGENT_LAYER, MARK_LAYER, Model, close_active_popover, layer, with_margin},
 };
 
 /// Opens, moves, or removes the floating fullscreen mark overlay to match
@@ -37,7 +37,7 @@ pub(crate) fn sync_mark_overlay(model: &Entity<Model>, cx: &mut App) -> bool {
             match cx.open_window(
                 with_margin(
                     layer(
-                        "mark",
+                        MARK_LAYER,
                         Layer::Overlay,
                         Anchor::TOP | Anchor::RIGHT,
                         super::MARK_OVERLAY_WIDTH,
@@ -186,7 +186,7 @@ pub(super) fn show_agent_surface(model: &Entity<Model>, summon: &compositor::Sum
         let left = (display_width - width).max(0.);
         cx.open_window(
             layer(
-                "agent",
+                AGENT_LAYER,
                 Layer::Overlay,
                 Anchor::TOP | Anchor::BOTTOM | Anchor::RIGHT,
                 width,

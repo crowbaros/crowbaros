@@ -32,7 +32,7 @@ use crate::{
     compositor::{Client, CompositorClient, Snapshot, Summon, Workspace},
     events,
     launcher_client::LauncherClient,
-    ui::{self, Assets, BAR_HEIGHT, Model, ModelInit, layer, with_margin},
+    ui::{self, Assets, BAR_HEIGHT, MARK_LAYER, Model, ModelInit, layer, with_margin},
     unlock::UnlockClient,
 };
 
@@ -299,7 +299,7 @@ pub(crate) fn run(args: Vec<String>) -> anyhow::Result<()> {
             let _ = cx.open_window(
                 with_margin(
                     layer(
-                        "mark",
+                        MARK_LAYER,
                         Layer::Overlay,
                         Anchor::TOP | Anchor::RIGHT,
                         188.,

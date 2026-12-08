@@ -25,6 +25,13 @@ pub(crate) const DOCK_WIDTH: f32 = 260.;
 pub(crate) const DOCK_HEIGHT: f32 = 48.;
 pub(crate) const DOCK_LAYER_HEIGHT: f32 = 76.;
 
+/// The layers Fulcrum treats apart from every other layer, by the name each
+/// is opened with.
+pub(crate) const AGENT_LAYER: &str = "agent";
+pub(crate) const MARK_LAYER: &str = "mark";
+pub(crate) const LOCK_LAYER: &str = "lock";
+pub(crate) const CAPTURE_LAYER: &str = "capture";
+
 pub(crate) struct Assets;
 
 impl AssetSource for Assets {
@@ -247,6 +254,51 @@ mod key_tests {
             });
             assert!(closes, "Escape does not close {context}");
         }
+    }
+}
+
+#[cfg(test)]
+mod layer_tests {
+    use super::{AGENT_LAYER, CAPTURE_LAYER, LOCK_LAYER, MARK_LAYER, layer};
+    use gpui::{
+        WindowKind,
+        layer_shell::{Anchor, KeyboardInteractivity, Layer},
+    };
+    use std::collections::BTreeMap;
+
+    fn namespace(name: &str) -> String {
+        let options = layer(
+            name,
+            Layer::Overlay,
+            Anchor::TOP,
+            0.,
+            0.,
+            None,
+            KeyboardInteractivity::None,
+        );
+        match options.kind {
+            WindowKind::LayerShell(shell) => shell.namespace,
+            _ => panic!("{name} does not open as a layer"),
+        }
+    }
+
+    #[test]
+    fn the_layers_fulcrum_treats_apart_open_with_the_names_it_knows() {
+        let known: BTreeMap<String, String> = serde_json::from_str(include_str!(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../../compositor/tests/fixtures/shell-layers/namespaces.json"
+        )))
+        .unwrap();
+        let opened: BTreeMap<String, String> = [
+            ("agent", AGENT_LAYER),
+            ("mark", MARK_LAYER),
+            ("lock", LOCK_LAYER),
+            ("capture", CAPTURE_LAYER),
+        ]
+        .into_iter()
+        .map(|(key, name)| (key.to_string(), namespace(name)))
+        .collect();
+        assert_eq!(opened, known);
     }
 }
 
