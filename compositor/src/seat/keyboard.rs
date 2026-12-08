@@ -76,7 +76,7 @@ impl State {
         self.seat.keyboard_focus = surface;
         // A window with the keyboard wants no attention.
         if let Some(root) = surface.map(|focus| self.root_of(focus))
-            && let Some(window) = self.windows.iter_mut().find(|window| window.surface == root)
+            && let Some(window) = self.window_mut(root)
         {
             window.attention = false;
         }

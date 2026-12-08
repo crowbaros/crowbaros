@@ -196,7 +196,7 @@ impl State {
             // A parent that maps again goes back under its dialogs' feet.
             self.lift_children(surface);
             if let Some(rect) = self.toplevel_mode_rect(surface, mode)
-                && let Some(window) = self.windows.iter_mut().find(|window| window.surface == surface)
+                && let Some(window) = self.window_mut(surface)
             {
                 window.floating = Some(Rect::new(location.0, location.1, rect.width, rect.height));
                 window.mode = mode;
@@ -224,7 +224,7 @@ impl State {
         self.window_shown(surface);
         // Mark unfocused human windows as needing attention, but not thread windows (shown in their agent workspace).
         let focused = self.seat.keyboard_focus.map(|focus| self.root_of(focus)) == Some(surface);
-        if let Some(window) = self.windows.iter_mut().find(|window| window.surface == surface) {
+        if let Some(window) = self.window_mut(surface) {
             window.attention = !focused && window.thread.is_none();
         }
     }
@@ -745,9 +745,7 @@ impl State {
         if let Some(rect) = self.toplevel_mode_rect(surface, mode) {
             return (rect.width, rect.height);
         }
-        self.windows
-            .iter_mut()
-            .find(|window| window.surface == surface)
+        self.window_mut(surface)
             .and_then(|window| window.requested.or_else(|| window.restore.take()))
             .unwrap_or((0, 0))
     }

@@ -109,9 +109,8 @@ impl State {
         let own = 2;
         let listeners = self.listeners.len() + self.thread_sockets.count();
         let connections: usize = self
-            .clients
-            .values()
-            .map(|client| 1 + client.conn.queued_fds() + client.conn.waiting_fds())
+            .connected_clients()
+            .map(|(_, client)| 1 + client.conn.queued_fds() + client.conn.waiting_fds())
             .sum();
         let dmabufs = self
             .buffers

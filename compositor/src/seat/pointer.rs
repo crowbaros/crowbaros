@@ -185,7 +185,7 @@ impl State {
             self.reset_cursor();
             return;
         }
-        if self.data.drag.is_some() {
+        if self.dragging() {
             self.drag_motion(time);
             return;
         }

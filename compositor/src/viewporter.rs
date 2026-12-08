@@ -36,7 +36,7 @@ impl State {
             return Ok(());
         };
         let surface_id = self.checked_surface(client_id, surface);
-        if self.surfaces[&surface_id].viewport.is_some() {
+        if self.live_surface(surface_id).viewport.is_some() {
             return Err(ProtocolError {
                 object,
                 code: wp_viewporter::error::VIEWPORT_EXISTS,

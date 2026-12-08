@@ -190,7 +190,7 @@ impl State {
             .collect();
         let to = self.workspace();
         for surface in leftovers {
-            if let Some(window) = self.windows.iter_mut().find(|window| window.surface == surface) {
+            if let Some(window) = self.window_mut(surface) {
                 window.workspace = to;
             }
             self.fit_moved_window(surface);

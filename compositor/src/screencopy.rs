@@ -67,7 +67,7 @@ impl State {
             } => (frame, output, overlay_cursor, Some(Rect::new(x, y, width, height))),
             manager::Request::Destroy => return Ok(()),
         };
-        let client = &self.clients[&client_id];
+        let client = self.connected_client(client_id);
         let Some(ObjectKind::Output(number)) = client.objects.get(&output.0).map(|o| &o.kind) else {
             return Err(ProtocolError {
                 object,

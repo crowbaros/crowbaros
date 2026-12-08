@@ -87,7 +87,7 @@ impl State {
             self.seat.withheld_buttons.retain(|held| *held != button);
             return;
         }
-        if self.data.drag.is_some() {
+        if self.dragging() {
             // Look up the surface under the pointer during drags (focus is empty) and count drops as human window presses.
             if source == InputSource::Human
                 && let Some((surface, _)) = self.surface_under(self.pointer_at().0, self.pointer_at().1)

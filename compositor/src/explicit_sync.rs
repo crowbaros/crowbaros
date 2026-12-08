@@ -72,7 +72,7 @@ impl State {
             wp_linux_drm_syncobj_manager_v1::Request::Destroy => {}
             wp_linux_drm_syncobj_manager_v1::Request::GetSurface { id, surface } => {
                 let surface_id = self.checked_surface(client_id, surface);
-                if self.surfaces[&surface_id].syncobj.is_some() {
+                if self.live_surface(surface_id).syncobj.is_some() {
                     return Err(fail(
                         wp_linux_drm_syncobj_manager_v1::error::SURFACE_EXISTS,
                         format!("wl_surface#{} already has a syncobj surface", surface.0),

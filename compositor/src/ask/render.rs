@@ -35,11 +35,11 @@ impl State {
             }
             (layer.output, layer.rect)
         } else {
-            let index = self.windows.iter().position(|w| w.surface == agent)?;
-            let rect = self.window_rect(&self.windows[index]);
+            let index = self.window_stack().iter().position(|w| w.surface == agent)?;
+            let rect = self.window_rect(&self.window_stack()[index]);
             let output = self.output_of_window(agent)?;
             // Defer while any higher window (`windows` is bottom-to-top) overlaps the popped-out Agent window.
-            let covered_by_window = self.windows[index + 1..]
+            let covered_by_window = self.window_stack()[index + 1..]
                 .iter()
                 .any(|w| self.window_is_shown(w.surface) && self.window_rect(w).overlaps(&rect));
             // Defer for OVERLAY layers (e.g. launcher), but ignore TOP bar/dock and the mark overlay.

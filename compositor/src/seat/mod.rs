@@ -222,7 +222,7 @@ impl State {
             None => crate::model::cursor::Cursor::Hidden,
             Some(surface) => {
                 let id = self.checked_surface(client_id, surface);
-                let role = self.surfaces[&id].role;
+                let role = self.live_surface(id).role;
                 if role != Role::None && role != Role::Cursor {
                     return Err(ProtocolError {
                         object,

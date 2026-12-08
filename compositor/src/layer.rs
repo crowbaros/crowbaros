@@ -74,7 +74,7 @@ impl State {
             ));
         }
         let output = match output {
-            Some(output) => match self.clients[&client_id].objects[&output.0].kind {
+            Some(output) => match self.connected_client(client_id).objects[&output.0].kind {
                 ObjectKind::Output(number) => number,
                 _ => unreachable!("the dispatch checked the argument's interface"),
             },
@@ -145,7 +145,7 @@ impl State {
         }
         if let Request::GetPopup { popup } = request {
             let client = self.layer_of(surface).map(|layer| layer.client);
-            let popup_surface = client.and_then(|client| match self.clients[&client].objects[&popup.0].kind {
+            let popup_surface = client.and_then(|client| match self.connected_client(client).objects[&popup.0].kind {
                 ObjectKind::Popup(popup) => Some(popup),
                 _ => None,
             });

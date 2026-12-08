@@ -54,7 +54,7 @@ impl State {
         } else if !(1..=WORKSPACES).contains(&workspace) {
             return;
         }
-        let Some(window) = self.windows.iter_mut().find(|window| window.surface == surface) else {
+        let Some(window) = self.window_mut(surface) else {
             return;
         };
         if window.workspace == workspace {
@@ -90,7 +90,7 @@ impl State {
             return;
         };
         let target = self.toplevel_mode_rect(surface, mode);
-        let Some(window) = self.windows.iter_mut().find(|window| window.surface == surface) else {
+        let Some(window) = self.window_mut(surface) else {
             return;
         };
         match target {

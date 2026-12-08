@@ -23,7 +23,7 @@ use crate::{
         lock::LOCK_NAMESPACE,
         modes::Mode,
         output::Output,
-        shares::ShareTarget,
+        shares::{CaptureOutlineTarget, ShareTarget},
         surface::{MAX_SUBSURFACE_DEPTH, Role, Surface},
         windows::Window,
         xdg::{XdgRole, XdgSurface},
@@ -64,6 +64,37 @@ impl State {
     /// The mapped windows, bottom to top.
     pub(crate) fn window_stack(&self) -> &[Window] {
         &self.windows
+    }
+
+    /// A mapped window, to change what is kept for it.
+    pub(crate) fn window_mut(&mut self, surface: SurfaceId) -> Option<&mut Window> {
+        self.windows.iter_mut().find(|window| window.surface == surface)
+    }
+
+    /// A client known to be connected: the one whose request is being
+    /// carried out, or the one a live object belongs to.
+    pub(crate) fn connected_client(&self, id: ClientId) -> &Client {
+        &self.clients[&id]
+    }
+
+    /// Every connected client.
+    pub(crate) fn connected_clients(&self) -> impl Iterator<Item = (&ClientId, &Client)> {
+        self.clients.iter()
+    }
+
+    /// A surface known to exist: the one a request just named.
+    pub(crate) fn live_surface(&self, id: SurfaceId) -> &Surface {
+        &self.surfaces[&id]
+    }
+
+    /// Whether a drag is under way.
+    pub(crate) fn dragging(&self) -> bool {
+        self.data.drag.is_some()
+    }
+
+    /// What the capture outlines there are highlight.
+    pub(crate) fn capture_outline_targets(&self) -> Vec<CaptureOutlineTarget> {
+        self.shares.outlined_targets()
     }
 
     /// Where the person's pointer is on the desktop.

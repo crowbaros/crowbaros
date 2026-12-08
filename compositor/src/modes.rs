@@ -32,7 +32,7 @@ impl State {
             return;
         }
         let before = self.outputs_showing(surface);
-        let Some(window) = self.windows.iter_mut().find(|window| window.surface == surface) else {
+        let Some(window) = self.window_mut(surface) else {
             return;
         };
         if old == Mode::Floating {
@@ -75,7 +75,7 @@ impl State {
             let Some(rect) = self.mode_rect(output, mode) else {
                 continue;
             };
-            let Some(window) = self.windows.iter_mut().find(|window| window.surface == surface) else {
+            let Some(window) = self.window_mut(surface) else {
                 continue;
             };
             if window.fitted == Some(rect) {

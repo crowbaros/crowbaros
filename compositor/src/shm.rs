@@ -33,7 +33,7 @@ pub const MAX_POOL_SIZE: usize = 1024 * 1024 * 1024;
 impl State {
     /// A client bound `wl_shm`: tells it the formats.
     pub(crate) fn shm_bound(&mut self, client_id: ClientId, object: u32) {
-        if let Some(client) = self.clients.get_mut(&client_id) {
+        if let Some(client) = self.client_mut(client_id) {
             for format in [format::ARGB8888, format::XRGB8888] {
                 client.send(object, wl_shm::Event::Format { format });
             }
@@ -262,7 +262,7 @@ impl State {
         for pixel in &mut image.pixels {
             *pixel = u32::from_le(*pixel) | alpha;
         }
-        if let Some(client) = self.clients.get_mut(&client_id) {
+        if let Some(client) = self.client_mut(client_id) {
             client.send(object, wl_buffer::Event::Release);
         }
         Ok(Content::Copied(image))
@@ -280,10 +280,11 @@ impl State {
             return;
         };
         buffer.held = buffer.held.saturating_sub(1);
-        if buffer.held == 0
-            && let Some(client) = self.clients.get_mut(&buffer.client)
+        let (held, client_id, object) = (buffer.held, buffer.client, buffer.object);
+        if held == 0
+            && let Some(client) = self.client_mut(client_id)
         {
-            client.send(buffer.object, wl_buffer::Event::Release);
+            client.send(object, wl_buffer::Event::Release);
         }
     }
 

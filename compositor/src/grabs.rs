@@ -119,7 +119,7 @@ impl State {
                     to.0 = to.0.clamp(area.x - width + KEEP, area.x + area.width - KEEP);
                     to.1 = to.1.clamp(area.y, area.y + area.height - KEEP);
                 }
-                if let Some(entry) = self.windows.iter_mut().find(|w| w.surface == window) {
+                if let Some(entry) = self.window_mut(window) {
                     entry.location = to;
                 }
                 self.update_outputs_of(window);
@@ -149,7 +149,7 @@ impl State {
                     height += dy;
                 }
                 let size = self.within_limits(window, (width, height));
-                let Some(entry) = self.windows.iter_mut().find(|w| w.surface == window) else {
+                let Some(entry) = self.window_mut(window) else {
                     return;
                 };
                 if entry.requested != Some(size) {
@@ -195,7 +195,7 @@ impl State {
         } else {
             rect.y
         };
-        if let Some(entry) = self.windows.iter_mut().find(|w| w.surface == surface) {
+        if let Some(entry) = self.window_mut(surface) {
             entry.location = (x, y);
         }
     }
@@ -212,7 +212,7 @@ impl State {
         self.grab = None;
         let window = grab.window();
         if let Grab::Resize { .. } = grab
-            && let Some(entry) = self.windows.iter_mut().find(|w| w.surface == window)
+            && let Some(entry) = self.window_mut(window)
         {
             entry.restore = entry.requested.take();
             self.configure(window);

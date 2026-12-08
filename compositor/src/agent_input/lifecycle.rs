@@ -220,9 +220,8 @@ impl State {
         self.agent_input.client_selection_holder.remove(&client_id);
         self.agent_input.client_keymap.remove(&client_id);
         let live_pkeys: std::collections::HashSet<ProcessKey> = self
-            .clients
-            .keys()
-            .copied()
+            .connected_clients()
+            .map(|(id, _)| *id)
             .filter(|&cid| cid != client_id)
             .map(|cid| self.process_key_for_client(cid))
             .collect();

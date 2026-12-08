@@ -346,7 +346,7 @@ impl State {
                 );
                 let (px, py) = (self.pointer_at().0.floor() as i32, self.pointer_at().1.floor() as i32);
                 // Let an in-progress grab, drag, or button press keep the pointer until it ends.
-                let busy = self.grab.is_some() || self.data.drag.is_some() || !self.seat.buttons.is_empty();
+                let busy = self.grab.is_some() || self.dragging() || !self.seat.buttons.is_empty();
                 active.pressed.is_some() || active.dragging_scrollbar || (rect_contains(region, px, py) && !busy)
             }
             Some(_) => true,
