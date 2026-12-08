@@ -17,17 +17,17 @@ use fulcrum_wire::{
 };
 
 use super::{
-    CaptureFrame, CaptureFrameId, CaptureSession, CaptureSessionId, CaptureSource, CaptureSourceId, CaptureSourceKind,
-    CursorSession, CursorSessionId, ForeignToplevelList, MAX_CLIENT_BUFFER_DAMAGE_RECTS, ToplevelHandleId,
-    ToplevelListId,
+    CaptureFrameId, CaptureSessionId, CaptureSourceId, CursorSessionId, MAX_CLIENT_BUFFER_DAMAGE_RECTS,
+    ToplevelHandleId, ToplevelListId,
 };
 use crate::{
     State,
     client::{ObjectKind, ProtocolError},
-    damage::DamageTracker,
     geometry::Rect,
     limits::{CLIENT_CAPTURE_SESSIONS, CLIENT_CAPTURE_SOURCES, CLIENT_TOPLEVEL_LISTS},
     model::{
+        capture::{CaptureFrame, CaptureSession, CaptureSource, CaptureSourceKind, CursorSession, ForeignToplevelList},
+        damage::DamageTracker,
         ids::{ClientId, SurfaceId},
         shares::ShareTarget,
     },

@@ -1,0 +1,21 @@
+use std::{collections::HashMap, rc::Rc};
+
+use fulcrum_sys::gles::{Gles, Texture};
+
+use crate::{model::ids::SurfaceId, xcursor::CursorImage};
+
+pub struct Renderer {
+    pub(crate) gles: Gles,
+    /// Each surface's texture of copied pixels, with the content serial and
+    /// the count of the surface's commits it was uploaded at.
+    pub(crate) textures: HashMap<SurfaceId, (u64, u64, Texture)>,
+    /// Each cursor shape's texture, with the image it was uploaded from.
+    pub(crate) cursors: HashMap<u32, (Rc<CursorImage>, Texture)>,
+    /// Cached GPU texture for the compositor-drawn Agent's pointer, keyed by
+    /// its accent colour.
+    pub(crate) agent_pointer: Option<(u32, Texture)>,
+    /// Cached 1x1 premultiplied scrim texture for trusted ask overlays.
+    pub(crate) ask_scrim: Option<(u32, Texture)>,
+    /// Cached GPU texture for the currently rendered trusted ask card.
+    pub(crate) ask_card: Option<(u64, Texture)>,
+}

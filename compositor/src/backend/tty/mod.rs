@@ -51,13 +51,13 @@ use fulcrum_sys::{
 use crate::{
     State,
     backend::{
-        Backend, Drawn,
         session::{Session, SessionEvent},
         uevent::Uevents,
     },
     cursor::PointerImage,
-    damage::DamageTracker,
     log,
+    model::damage::DamageTracker,
+    state::{Backend, Drawn},
 };
 
 const SOURCE_SESSION: u64 = 1;

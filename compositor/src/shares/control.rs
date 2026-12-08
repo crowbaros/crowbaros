@@ -309,7 +309,7 @@ impl State {
             let mut renderer = self
                 .capture_renderer
                 .take()
-                .unwrap_or_else(|| crate::render::Renderer::new(gles));
+                .unwrap_or_else(|| crate::model::render::Renderer::new(gles));
             let rendered = renderer.draw_to_image(self, scene);
             self.capture_renderer = Some(renderer);
             if let Ok(image) = rendered {
@@ -342,7 +342,7 @@ impl State {
             let mut renderer = self
                 .capture_renderer
                 .take()
-                .unwrap_or_else(|| crate::render::Renderer::new(gles));
+                .unwrap_or_else(|| crate::model::render::Renderer::new(gles));
             renderer.draw(self, scene, target, draw_damage);
             self.capture_renderer = Some(renderer);
             drew = true;

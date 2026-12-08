@@ -8,12 +8,15 @@ use fulcrum_wire::protocol::crowbar_agent_v1::{
     crowbar_agent_tree_bridge_v1, crowbar_agent_tree_update_v1, crowbar_agent_tree_v1,
 };
 
-use super::{MAX_MESSAGE_BYTES, Node, STAGED_OPS, Staged, TreeState, cap, clone_node_event, valid_role};
+use super::{MAX_MESSAGE_BYTES, STAGED_OPS, cap, clone_node_event, valid_role};
 use crate::{
     State,
     client::{ObjectKind, ProtocolError},
     limits::{CLIENT_TREE_UPDATES, TREE_BYTES, TREE_NAME_BYTES, TREE_NODES, TREE_VALUE_BYTES},
-    model::ids::{ClientId, parse_window_id},
+    model::{
+        ids::{ClientId, parse_window_id},
+        trees::{Node, Staged, TreeState},
+    },
 };
 
 impl State {

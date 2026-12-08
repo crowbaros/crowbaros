@@ -6,10 +6,10 @@ use std::{collections::HashMap, io, os::fd::AsFd, time::Duration};
 use fulcrum_wire::protocol::wayland::wl_display;
 
 use crate::{
-    backend::Backend,
     client::{Client, ObjectKind, ProtocolError},
     event_loop::{EventLoop, Readiness, Remote, TimerKey, Token},
-    geometry::Region,
+    geometry::{Rect, Region},
+    image::Image,
     log,
     model::{
         connections::PathListener,
@@ -17,12 +17,63 @@ use crate::{
         ids::{BufferId, ClientId, PoolId, PositionerId, RegionId, SurfaceId},
         layer::LayerSurface,
         output::Output,
+        scene::Scene,
         shm::{Buffer, Pool},
         surface::Surface,
         windows::Window,
         xdg::{Positioner, XdgSurface},
     },
 };
+
+/// What became of one request to draw an output.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Drawn {
+    /// A frame is on its way to the display, and the backend will call
+    /// [`State::frame_shown`] when the display shows it.
+    Flip,
+    /// A frame went to the display, and the backend will not hear when it is
+    /// shown.
+    Sent,
+    /// Nothing on the output had changed, or it could not be drawn. No frame
+    /// went anywhere.
+    Nothing,
+}
+
+pub trait Backend {
+    /// Draws one output if what it shows has changed since the last frame.
+    fn draw(&mut self, state: &State, output: u64) -> Drawn;
+
+    /// A descriptor the backend watches with [`State::watch`] is ready.
+    fn ready(&mut self, _state: &mut State, _source: u64) {}
+
+    /// Shows an output in another of its modes: width, height, and refresh
+    /// in millihertz.
+    fn set_mode(&mut self, _state: &mut State, _output: u64, _mode: (i32, i32, i32)) -> Result<(), String> {
+        Err("this backend shows each output in one mode".into())
+    }
+
+    /// Renders an offscreen capture scene using this backend's GPU renderer
+    /// when available, so dma-buf surfaces capture cleanly. Returns `None` if
+    /// no GPU renderer is active or rendering fails.
+    #[doc(hidden)]
+    fn capture_scene_gpu(&mut self, _state: &State, _scene: &Scene) -> Option<Image> {
+        None
+    }
+
+    /// Draws `scene` straight into a GPU `target` (such as a client's dma-buf)
+    /// inside `damage` with no CPU readback. Returns `true` if drawn by this
+    /// backend's GPU renderer, or `false` if this backend has no GPU renderer.
+    #[doc(hidden)]
+    fn render_scene_to_target(
+        &mut self,
+        _state: &State,
+        _scene: &Scene,
+        _target: &fulcrum_sys::gles::Target,
+        _damage: &[Rect],
+    ) -> bool {
+        false
+    }
+}
 
 /// How many times one client's socket is read in one turn of the loop,
 /// before other work gets its turn.
@@ -120,17 +171,17 @@ pub struct State {
     pub(crate) agent_ops: crate::model::agent_ops::AgentOpsState,
     pub(crate) window_actions: crate::model::window_actions::WindowActionsState,
     pub(crate) thread_sockets: crate::model::thread_sockets::ThreadSockets,
-    pub(crate) captures: crate::capture::Captures,
+    pub(crate) captures: crate::model::capture::Captures,
     pub(crate) virtual_input: crate::model::virtual_input::VirtualInput,
     pub(crate) wlr_toplevels: crate::model::wlr_toplevels::WlrToplevels,
     /// Each watched window's tree of controls, its readers, and Lever's bridge (#530).
-    pub(crate) trees: crate::trees::Trees,
+    pub(crate) trees: crate::model::trees::Trees,
     pub(crate) data: crate::model::data_device::DataDevices,
     pub(crate) dmabufs: crate::model::dmabuf::Dmabufs,
     pub(crate) asks: crate::model::ask::Asks,
     /// Lazy GLES renderer used for offscreen/dma-buf captures when the active
     /// backend (such as `Headless` in GPU tests) does not own one.
-    pub(crate) capture_renderer: Option<crate::render::Renderer>,
+    pub(crate) capture_renderer: Option<crate::model::render::Renderer>,
 }
 
 impl Drop for State {

@@ -9,9 +9,7 @@ use fulcrum_wire::protocol::{
     wayland::wl_display,
 };
 
-use super::{
-    MAX_MESSAGE_BYTES, READER_BACKPRESSURE, Reader, TREE_NAME_BYTES, TreeState, Watch, WindowTree, cap, read_reason,
-};
+use super::{MAX_MESSAGE_BYTES, READER_BACKPRESSURE, TREE_NAME_BYTES, cap, read_reason};
 use crate::{
     State,
     client::{ObjectKind, ProtocolError},
@@ -21,6 +19,7 @@ use crate::{
     model::{
         ids::{ClientId, SurfaceId, parse_window_id, window_id},
         shares::{CaptureOutlineTarget, ShareTarget},
+        trees::{Reader, TreeState, Watch, WindowTree},
     },
 };
 

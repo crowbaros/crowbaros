@@ -10,7 +10,11 @@ use fulcrum_sys::{
 };
 
 use super::Tty;
-use crate::{State, damage::DamageTracker, log, render::Renderer, xcursor::CursorImage};
+use crate::{
+    State, log,
+    model::{damage::DamageTracker, render::Renderer},
+    xcursor::CursorImage,
+};
 
 /// The property IDs a monitor's commits set.
 #[derive(Clone, Copy, Debug, Default)]

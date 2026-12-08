@@ -14,30 +14,19 @@
 //! damage of every frame since: the tracker keeps the last few frames'
 //! damage, and a buffer older than those is drawn whole.
 
-use std::collections::VecDeque;
-
 use crate::{
     State,
     geometry::Rect,
-    model::scene::{Element, Scene},
+    model::{
+        damage::{DamageTracker, Drawn},
+        scene::{Element, Scene},
+    },
 };
 
 /// How many frames' damage is kept.
 const HISTORY: usize = 4;
 /// Damage of more rectangles than this is drawn as one, around them all.
 const MAX_RECTS: usize = 16;
-
-/// An element as drawn: for a surface, with the count of its commits then.
-type Drawn = (Element, u64);
-
-/// What one output's frames changed.
-#[derive(Clone, Default)]
-pub(crate) struct DamageTracker {
-    /// The last scene drawn: its size, background, and elements.
-    last: Option<((i32, i32), u32, Vec<Drawn>)>,
-    /// Each frame's damage, the newest first.
-    history: VecDeque<Vec<Rect>>,
-}
 
 impl DamageTracker {
     /// Whether a scene differs from the last one drawn, so that it must be

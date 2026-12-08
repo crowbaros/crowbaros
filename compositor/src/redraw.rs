@@ -17,9 +17,9 @@ use fulcrum_wire::protocol::wayland::wl_callback;
 
 use crate::{
     State,
-    backend::Drawn,
     event_loop::TimerKey,
     model::{ids::SurfaceId, redraw::Redraw},
+    state::Drawn,
 };
 
 /// Frame-callback pacing rate for active off-screen workspaces, in millihertz.

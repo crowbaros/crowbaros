@@ -11,36 +11,19 @@
 
 use std::{collections::HashMap, io, rc::Rc};
 
-use fulcrum_sys::gles::{Gles, Target, Texture};
+use fulcrum_sys::gles::{Gles, Target};
 
+pub use crate::model::render::Renderer;
 use crate::{
     State,
-    damage::DamageTracker,
     geometry::Rect,
     image::Image,
     model::{
-        ids::SurfaceId,
+        damage::DamageTracker,
         scene::{Element, Scene},
         surface::Content,
     },
-    xcursor::CursorImage,
 };
-
-pub struct Renderer {
-    gles: Gles,
-    /// Each surface's texture of copied pixels, with the content serial and
-    /// the count of the surface's commits it was uploaded at.
-    textures: HashMap<SurfaceId, (u64, u64, Texture)>,
-    /// Each cursor shape's texture, with the image it was uploaded from.
-    cursors: HashMap<u32, (Rc<CursorImage>, Texture)>,
-    /// Cached GPU texture for the compositor-drawn Agent's pointer, keyed by
-    /// its accent colour.
-    agent_pointer: Option<(u32, Texture)>,
-    /// Cached 1x1 premultiplied scrim texture for trusted ask overlays.
-    ask_scrim: Option<(u32, Texture)>,
-    /// Cached GPU texture for the currently rendered trusted ask card.
-    ask_card: Option<(u64, Texture)>,
-}
 
 impl Renderer {
     pub fn new(gles: Gles) -> Renderer {

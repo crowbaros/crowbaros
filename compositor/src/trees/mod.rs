@@ -34,9 +34,8 @@ use std::{
 use fulcrum_wire::protocol::crowbar_agent_v1::{crowbar_agent_tree_update_v1, crowbar_agent_tree_v1};
 
 use crate::{
-    event_loop::TimerId,
     limits::{TREE_NAME_BYTES, TREE_NODES, TREE_ROLE_BYTES},
-    model::ids::{ClientId, SurfaceId},
+    model::trees::{Node, Staged, Trees, Watch, WindowTree},
 };
 
 pub(crate) const TREE_BRIDGE_VERSION: u32 = 1;
@@ -54,22 +53,6 @@ const STAGED_OPS: usize = 2 * TREE_NODES;
 /// or a change: it is refused as busy, and may read again.
 const READER_BACKPRESSURE: usize = 768 * 1024;
 const MAX_MESSAGE_BYTES: usize = 256;
-
-/// One control in a tree.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub(crate) struct Node {
-    pub parent: u32,
-    pub index: u32,
-    pub role: String,
-    pub name: String,
-    pub value: String,
-    pub states: u32,
-    pub actions: u32,
-    pub x: i32,
-    pub y: i32,
-    pub width: i32,
-    pub height: i32,
-}
 
 impl Node {
     fn bytes(&self) -> usize {
@@ -104,39 +87,6 @@ fn valid_role(role: &str) -> bool {
             .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'_')
 }
 
-/// What the bridge was last told of a watched window.
-#[derive(Clone, Debug, PartialEq, Eq)]
-struct Watch {
-    pid: u32,
-    title: String,
-    /// How many of the process's windows have the title, this one included.
-    alike: u32,
-    geometry: (i32, i32, i32, i32),
-    surface: (i32, i32),
-}
-
-#[derive(Debug)]
-enum TreeState {
-    /// Asked for, and not yet given: readers wait, until the timer.
-    Waiting(TimerId),
-    Ready,
-    /// The bridge said it can give no tree for the window, or gave none in
-    /// time.
-    Unavailable(String),
-}
-
-/// A watched window's tree.
-#[derive(Debug)]
-pub(crate) struct WindowTree {
-    nodes: HashMap<u32, Node>,
-    focus: u32,
-    bytes: usize,
-    state: TreeState,
-    told: Watch,
-    /// Set while no thread reads the window: it is dropped when it runs out.
-    idle: Option<TimerId>,
-}
-
 impl WindowTree {
     /// The root, then every node under it, breadth first, in each parent's
     /// order.
@@ -163,31 +113,6 @@ impl WindowTree {
     }
 }
 
-/// One live read on a thread's socket.
-#[derive(Debug)]
-struct Reader {
-    thread: String,
-    surface: SurfaceId,
-    /// Whether the whole tree has been sent; changes follow it.
-    started: bool,
-}
-
-/// One change the bridge is making, not yet committed.
-#[derive(Debug, Default)]
-struct Staged {
-    surface: Option<SurfaceId>,
-    nodes: Vec<(u32, Node)>,
-    removes: Vec<u32>,
-    /// Whether the change is the whole tree.
-    replace: bool,
-    /// Whether it was dropped for a newer change to its window, or because
-    /// its window is no longer watched: it holds nothing, counts against no
-    /// bound, and its commit is refused.
-    dropped: bool,
-    /// Why the change will be refused at commit, once something is wrong.
-    fault: Option<(u32, String)>,
-}
-
 impl Staged {
     /// Lets go of what the change holds; its commit is refused with `why`.
     fn drop_for(&mut self, why: &str) {
@@ -196,18 +121,6 @@ impl Staged {
         self.dropped = true;
         self.fault = Some((crowbar_agent_tree_update_v1::reason::NOT_WATCHED, why.into()));
     }
-}
-
-#[derive(Default)]
-pub(crate) struct Trees {
-    windows: HashMap<SurfaceId, WindowTree>,
-    readers: HashMap<(ClientId, u32), Reader>,
-    staged: HashMap<(ClientId, u32), Staged>,
-    bridge: Option<(ClientId, u32)>,
-    last_fingerprint: Option<u64>,
-    /// How long a read waits for the bridge, and a window no one reads stays
-    /// watched: [`TREE_WAIT`] and [`TREE_IDLE`], unless a test sets them.
-    timeouts: Option<(Duration, Duration)>,
 }
 
 impl Trees {
@@ -295,6 +208,10 @@ fn clone_node_event(event: &crowbar_agent_tree_v1::Event) -> crowbar_agent_tree_
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::model::trees::Node;
+    use crate::model::trees::TreeState;
+    use crate::model::trees::Watch;
+    use crate::model::trees::WindowTree;
 
     #[test]
     fn a_role_is_an_accesskit_role_name() {

@@ -5,10 +5,7 @@ use fulcrum_wire::protocol::{
     wayland::wl_output,
 };
 
-use super::{
-    CaptureSession, CaptureSessionId, CaptureSourceKind, DEFAULT_CAPTURE_PACE, STREAM_IDLE_TIMEOUT, STREAM_PARK_GRACE,
-    monotonic_timestamp,
-};
+use super::{CaptureSessionId, DEFAULT_CAPTURE_PACE, STREAM_IDLE_TIMEOUT, STREAM_PARK_GRACE, monotonic_timestamp};
 use crate::{
     State,
     damage::simplify,
@@ -18,6 +15,7 @@ use crate::{
     json::quote,
     log,
     model::{
+        capture::{CaptureSession, CaptureSourceKind},
         ids::{BufferId, ClientId, window_id},
         shares::{CaptureOutlineTarget, ShareTarget},
         shm::CaptureBufferKind,

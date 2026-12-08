@@ -12,15 +12,13 @@ use fulcrum_wire::{
     },
 };
 
-use super::{
-    CaptureFrameId, CaptureSessionId, CaptureSourceKind, ForeignToplevelHandle, STREAM_IDLE_TIMEOUT, ToplevelHandleId,
-    ToplevelListId, WindowVisMeta,
-};
+use super::{CaptureFrameId, CaptureSessionId, STREAM_IDLE_TIMEOUT, ToplevelHandleId, ToplevelListId, WindowVisMeta};
 use crate::{
     State,
     client::ObjectKind,
     event_loop::TimerKey,
     model::{
+        capture::{CaptureSourceKind, ForeignToplevelHandle},
         ids::{BufferId, ClientId, SurfaceId, window_id},
         shares::ShareTarget,
     },
