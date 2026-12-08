@@ -85,6 +85,27 @@ TEST_READ_PREFIXES = {
     b"base/desktop/themes/": ("crowbar-theme",),
 }
 
+# Documents a crate's tests read: a change to one is a change to what those tests check.
+DOCS_TESTS_READ = {
+    b"lever/README.md": ("crowbar-lever",),
+}
+
+# Rust sources a unit test under base/ reads, to hold the values Base states in several places together.
+BASE_TEST_SOURCES = {
+    b"base/helpers/src/ctrl_alt_del.rs",
+    b"base/helpers/src/shell_connect.rs",
+    b"base/helpers/src/unlock.rs",
+    b"base/launcher/src/accessibility_bus.rs",
+    b"base/notify/src/main.rs",
+    b"base/person/src/account.rs",
+    b"base/person/src/app_environment.rs",
+    b"libs/crowbar-actions/src/fulcrum.rs",
+    b"libs/crowbar-actions/src/windows/door.rs",
+    b"libs/crowbar-ipc/src/root_helper.rs",
+    b"libs/crowbar-protocol/src/launcher.rs",
+    b"libs/crowbar-protocol/src/lever/desktop.rs",
+}
+
 # Base's image carries the stub model for its boot check, though the file lives with the lab's scripts.
 BOOT_CHECK_INPUTS = (b"lab/void/stub_model.py",)
 
@@ -106,7 +127,7 @@ def load_workspace_graph(repo_root):
     """Read root Cargo.toml and member Cargo.tomls to map paths, deps, and GPUI usage."""
     root_manifest = repo_root / "Cargo.toml"
     if not root_manifest.exists():
-        return {}, {}, set(), set()
+        return {}, {}, set()
 
     workspace = tomllib.loads(root_manifest.read_text()).get("workspace", {})
     members = workspace.get("members", [])
@@ -248,9 +269,16 @@ def classify(repo_root, env):
 
     for f in paths:
         if is_doc(f):
+            readers = all_pkgs.intersection(DOCS_TESTS_READ.get(f, ()))
+            if readers:
+                logs.append(f"read by tests: {sanitize(f)}")
+                code = True
+                seed_pkgs.update(readers)
             continue
         logs.append(f"code: {sanitize(f)}")
         code = True
+        if f in BASE_TEST_SOURCES:
+            lab_scripts = True
 
         matched = False
 

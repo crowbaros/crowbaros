@@ -118,7 +118,7 @@ class Changes(unittest.TestCase):
         head = self.commit({
             'docs/VISION.md': 'The vision, amended\n',
             'README.md': 'CrowbarOS, again\n',
-            'lever/README.md': 'Lever docs\n',
+            'lever/client/README.md': 'The terminal client docs\n',
         })
         self.assertEqual(self.needs(base=self.first, head=head), {
             'code': 'false', 'lab_scripts': 'false', 'compositor': 'false',
@@ -242,6 +242,40 @@ class Changes(unittest.TestCase):
                     head = self.commit({f'{directory}/changed/theme.json': '{}\n'})
                     needs = self.needs(base=before, head=head)
                     self.assertIn(reader, needs['rust_packages'].split())
+
+    def test_a_document_a_crates_tests_read_runs_that_crate(self):
+        mod = load_classify()
+        dir_to_pkg, _, _ = mod.load_workspace_graph(REPO_ROOT)
+        pkg_to_dir = {pkg: d for d, pkg in dir_to_pkg.items()}
+        for path, readers in mod.DOCS_TESTS_READ.items():
+            name = Path(path.decode()).name
+            for reader in readers:
+                with self.subTest(path=path, reader=reader):
+                    named = any(
+                        name in source.read_text()
+                        for source in (REPO_ROOT / pkg_to_dir[reader] / 'tests').rglob('*.rs')
+                    )
+                    self.assertTrue(named, f'no test of {reader} reads {name}')
+                    before = self.git('rev-parse', 'HEAD')
+                    head = self.commit({path.decode(): 'changed\n'})
+                    needs = self.needs(base=before, head=head)
+                    self.assertEqual(needs['code'], 'true')
+                    self.assertIn(reader, needs['rust_packages'].split())
+        before = self.git('rev-parse', 'HEAD')
+        head = self.commit({'lever/client/README.md': 'changed\n'})
+        self.assertEqual(self.needs(base=before, head=head)['code'], 'false')
+
+    def test_a_source_bases_unit_tests_read_runs_them(self):
+        mod = load_classify()
+        tests = (REPO_ROOT / 'base/test_void_base.py').read_text()
+        block = tests.split('class StatedInSeveralPlaces', 1)[1].split('\nclass ', 1)[0]
+        read = {path.encode() for path in re.findall(r"'([a-z][A-Za-z0-9_./-]+\.rs)'", block)}
+        self.assertEqual(mod.BASE_TEST_SOURCES, read)
+        for path in sorted(read):
+            with self.subTest(path=path):
+                before = self.git('rev-parse', 'HEAD')
+                head = self.commit({path.decode(): '// changed\n'})
+                self.assertEqual(self.needs(base=before, head=head)['lab_scripts'], 'true')
 
     def test_a_dependency_for_one_target_alone_still_counts(self):
         mod = load_classify()
