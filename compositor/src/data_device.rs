@@ -19,7 +19,7 @@ use fulcrum_wire::protocol::wayland::wl_data_offer;
 use crate::{
     State,
     client::{ObjectKind, ProtocolError},
-    drag::DragStart,
+    drag::{DragStart, EVERY_ACTION},
     model::{
         data_device::{DataSource, Offer},
         drag::DragOffer,
@@ -37,10 +37,6 @@ pub const DATA_DEVICE_MANAGER_VERSION: u32 = 3;
 pub const SOURCE_MIME_TYPES: usize = 64;
 /// Bytes of MIME types one client's sources may hold in all.
 pub const CLIENT_MIME_BYTES: usize = 64 * 1024;
-
-pub(crate) const EVERY_ACTION: u32 = wl_data_device_manager::dnd_action::COPY
-    | wl_data_device_manager::dnd_action::MOVE
-    | wl_data_device_manager::dnd_action::ASK;
 
 impl State {
     pub(crate) fn data_device_manager_request(

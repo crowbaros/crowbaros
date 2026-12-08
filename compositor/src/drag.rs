@@ -4,13 +4,16 @@
 
 use fulcrum_wire::{
     Fixed, ObjectId,
-    protocol::wayland::{wl_data_device, wl_data_device_manager::dnd_action, wl_data_offer, wl_data_source},
+    protocol::wayland::{
+        wl_data_device,
+        wl_data_device_manager::{self, dnd_action},
+        wl_data_offer, wl_data_source,
+    },
 };
 
 use crate::{
     State,
     client::{ObjectKind, ProtocolError},
-    data_device::EVERY_ACTION,
     model::{
         data_device::Offer,
         drag::{AgentDrag, Drag, DragOffer, Phase, Target},
@@ -18,6 +21,10 @@ use crate::{
         surface::Role,
     },
 };
+
+pub(crate) const EVERY_ACTION: u32 = wl_data_device_manager::dnd_action::COPY
+    | wl_data_device_manager::dnd_action::MOVE
+    | wl_data_device_manager::dnd_action::ASK;
 
 pub(crate) struct DragStart {
     pub source: Option<ObjectId>,
