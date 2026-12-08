@@ -1,5 +1,6 @@
 //! Fulcrum global Wayland manager and per-thread desktop-context watcher.
 
+use super::tree_messages::{Output, SCALE_ONE, Watch};
 use super::wire::{DISPLAY_ID, RawWayland, WireError};
 use crate::fulcrum::{DesktopContext, DesktopDisplay, DesktopWindow, WindowRect, sanitize_label};
 use fulcrum_wire::{
@@ -170,20 +171,20 @@ impl ContextCache {
     /// Mirrors Fulcrum's `preferred_scale` / `outputs_for_surface` rules in 120ths (including ADR 0046).
     pub(super) fn window_scale_120(&self, window_id: &str) -> u32 {
         let Some(window) = self.windows.get(window_id) else {
-            return crate::tree::bridge::SCALE_ONE;
+            return SCALE_ONE;
         };
         let named_scale = window
             .display
             .as_deref()
             .and_then(|name| self.displays.get(name))
             .filter(|d| d.scale > 0)
-            .map_or(crate::tree::bridge::SCALE_ONE, |d| d.scale as u32);
+            .map_or(SCALE_ONE, |d| d.scale as u32);
         if window.workspace == 0 {
             if window.display.is_some() {
                 return named_scale;
             }
             if window.thread.is_none() {
-                return crate::tree::bridge::SCALE_ONE;
+                return SCALE_ONE;
             }
         }
         if let Some(rect) = &window.rect {
@@ -248,7 +249,7 @@ struct LiveThreadSocket {
 
 pub(super) fn refresh_tree_watch_scales(
     context: &ContextCache,
-    tree_watches: &mut HashMap<String, crate::tree::bridge::Watch>,
+    tree_watches: &mut HashMap<String, Watch>,
     tree_events: &mut VecDeque<TreeBridgeEvent>,
 ) {
     for (window_id, watch) in tree_watches.iter_mut() {
@@ -271,7 +272,7 @@ struct ManagerConn {
     tree_bridge_id: Option<u32>,
     /// Watched windows, kept so a display scale change on `context` refreshes
     /// the watch's `scale_120` for the bridge.
-    tree_watches: HashMap<String, crate::tree::bridge::Watch>,
+    tree_watches: HashMap<String, Watch>,
     /// What Fulcrum told the tree bridge, not yet taken.
     tree_events: VecDeque<TreeBridgeEvent>,
     /// The tree updates sent and not yet answered: the window, and whether the
@@ -282,7 +283,7 @@ struct ManagerConn {
 /// What Fulcrum tells Lever's tree bridge (#530).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) enum TreeBridgeEvent {
-    Watch(crate::tree::bridge::Watch),
+    Watch(Watch),
     Unwatch(String),
     /// Fulcrum refused a change to this window's tree: the bridge gives the
     /// whole tree again, at once unless what was refused was the whole tree.
@@ -488,7 +489,7 @@ impl FulcrumWaylandManager {
                     surface_height,
                 }) => {
                     let scale_120 = conn.context.window_scale_120(&window_id);
-                    let watch = crate::tree::bridge::Watch {
+                    let watch = Watch {
                         window_id: window_id.clone(),
                         pid,
                         title,
@@ -874,12 +875,7 @@ impl FulcrumWaylandManager {
 
     /// Gives Fulcrum what the bridge has: a window's tree, or a change to it,
     /// or that none can be read.
-    pub(crate) fn send_tree_output(
-        &mut self,
-        output: &crate::tree::bridge::Output,
-        timeout: Duration,
-    ) -> Result<(), String> {
-        use crate::tree::bridge::Output;
+    pub(crate) fn send_tree_output(&mut self, output: &Output, timeout: Duration) -> Result<(), String> {
         let Some(conn) = self.conn.as_mut() else {
             return Err("Lever has no connection to Fulcrum".into());
         };

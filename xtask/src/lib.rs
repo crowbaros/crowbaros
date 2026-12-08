@@ -139,16 +139,6 @@ struct AllowedModuleCycle {
 
 const ALLOWED_MODULE_CYCLES: &[AllowedModuleCycle] = &[
     AllowedModuleCycle {
-        src_dir: "lever/src",
-        cycle: &["agent_ops", "wayland", "tree"],
-        reason: "The Wayland client sends the tree bridge's own messages, and reading a tree is one of the Agent's ops.",
-    },
-    AllowedModuleCycle {
-        src_dir: "lever/src",
-        cycle: &["tree", "wayland"],
-        reason: "The Wayland client sends the tree bridge's own messages.",
-    },
-    AllowedModuleCycle {
         src_dir: "libs/crowbar-actions/src",
         cycle: &["fulcrum", "input"],
         reason: "The settings bridge's port is written in the input settings that the input actions define.",
