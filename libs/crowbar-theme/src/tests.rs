@@ -473,3 +473,68 @@ fn all_builtin_themes_meet_wcag_readability_targets() {
         );
     }
 }
+
+const SAVED_APPEARANCE_READERS: &str = include_str!(concat!(
+    env!("CARGO_MANIFEST_DIR"),
+    "/tests/fixtures/saved-appearance/readers.json"
+));
+
+#[test]
+fn the_theme_store_reads_a_saved_appearance_as_the_readers_table_says() {
+    let rows: Vec<serde_json::Value> = serde_json::from_str(SAVED_APPEARANCE_READERS).unwrap();
+    let mut differences = Vec::new();
+    for row in &rows {
+        let fx = TestFixture::new("saved-appearance-readers");
+        if let Some(text) = row["file"].as_str() {
+            let mut bytes = text.as_bytes().to_vec();
+            let padded_to = row["padded_to"].as_u64().unwrap_or(0) as usize;
+            bytes.resize(bytes.len().max(padded_to), b' ');
+            fs::write(fx.store.appearance_path(), bytes).unwrap();
+        }
+        let active = fx.store.load_active();
+        let plain = fx
+            .store
+            .save_custom_theme("Plain", builtin::nord().colors, Appearance::Dark, &[])
+            .unwrap();
+        fx.store.apply_theme(&plain.id, None, None).unwrap();
+        let kept: serde_json::Value = serde_json::from_slice(&fs::read(fx.store.appearance_path()).unwrap()).unwrap();
+        let read = format!(
+            "active: theme={} background={} studio={}; kept: wallpaper={} reduced_motion={}",
+            active.theme_id,
+            active.background.as_deref().unwrap_or("none"),
+            active.studio,
+            kept["wallpaper"].as_str().unwrap(),
+            kept["reduced_motion"],
+        );
+        let table = row["theme_store"].as_str().unwrap();
+        if read != table {
+            differences.push(format!(
+                "{}\n    table:  {table}\n    reader: {read}",
+                row["input"].as_str().unwrap()
+            ));
+        }
+    }
+    assert!(differences.is_empty(), "\n{}", differences.join("\n"));
+}
+
+#[test]
+fn applying_a_theme_writes_the_saved_appearance_byte_for_byte() {
+    let fx = TestFixture::new("saved-appearance-bytes");
+    fx.store
+        .apply_theme("nullkeel-light", Some("quiet-signal.png"), Some(true))
+        .unwrap();
+    assert_eq!(
+        fs::read_to_string(fx.store.appearance_path()).unwrap(),
+        "{\n  \"schema_version\": 1,\n  \"theme\": \"light\",\n  \"wallpaper\": \"quiet-signal\",\n  \"studio\": true,\n  \"reduced_motion\": true\n}\n"
+    );
+    fs::write(
+        fx.store.appearance_path(),
+        r#"{"schema_version":1,"theme":"light","wallpaper":"nightwatch","studio":true,"reduced_motion":false}"#,
+    )
+    .unwrap();
+    fx.store.apply_theme("warm-paper", None, Some(false)).unwrap();
+    assert_eq!(
+        fs::read_to_string(fx.store.appearance_path()).unwrap(),
+        "{\n  \"schema_version\": 1,\n  \"theme\": \"warm-paper\",\n  \"wallpaper\": \"signal-feather\",\n  \"studio\": false,\n  \"reduced_motion\": false\n}\n"
+    );
+}

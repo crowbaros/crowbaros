@@ -646,3 +646,65 @@ fn appearance_paths_name_the_files_crowbar_theme_names() {
     assert_eq!(fx.paths.appearance_path(), store.appearance_path());
     assert_eq!(fx.paths.appearance_path(), config_dir.join("appearance.json"));
 }
+
+const SAVED_APPEARANCE_READERS: &str = include_str!(concat!(
+    env!("CARGO_MANIFEST_DIR"),
+    "/../crowbar-theme/tests/fixtures/saved-appearance/readers.json"
+));
+
+#[test]
+fn the_write_path_reads_a_saved_appearance_as_the_readers_table_says() {
+    let rows: Vec<serde_json::Value> = serde_json::from_str(SAVED_APPEARANCE_READERS).unwrap();
+    let mut differences = Vec::new();
+    for row in &rows {
+        let fx = Fixture::new("saved-appearance-readers");
+        fs::create_dir_all(fx.paths.config_dir()).unwrap();
+        if let Some(text) = row["file"].as_str() {
+            let mut bytes = text.as_bytes().to_vec();
+            let padded_to = row["padded_to"].as_u64().unwrap_or(0) as usize;
+            bytes.resize(bytes.len().max(padded_to), b' ');
+            fs::write(fx.paths.appearance_path(), bytes).unwrap();
+        }
+        let read = match load_preferences(&fx.paths) {
+            Ok(Some(saved)) => format!(
+                "saved: theme={:?} wallpaper={:?} studio={} reduced_motion={}",
+                saved.theme, saved.wallpaper, saved.studio, saved.reduced_motion
+            ),
+            Ok(None) => {
+                let shown = get(&fx.paths).unwrap();
+                format!(
+                    "nothing saved; shown: theme={:?} wallpaper={:?} studio={} reduced_motion={}",
+                    shown.theme, shown.wallpaper, shown.studio, shown.reduced_motion
+                )
+            }
+            Err(error) => format!("refused, {:?}: {}", error.kind, error.message),
+        };
+        let table = row["write_path"].as_str().unwrap();
+        if read != table {
+            differences.push(format!(
+                "{}\n    table:  {table}\n    reader: {read}",
+                row["input"].as_str().unwrap()
+            ));
+        }
+    }
+    assert!(differences.is_empty(), "\n{}", differences.join("\n"));
+}
+
+#[test]
+fn a_save_writes_the_saved_appearance_byte_for_byte() {
+    let fx = Fixture::new("saved-appearance-bytes");
+    set(
+        &fx.paths,
+        &AppearanceSetArgs {
+            theme: Some(Theme::WarmPaper),
+            wallpaper: Some(Wallpaper::QuietSignal),
+            studio: Some(true),
+            reduced_motion: Some(false),
+        },
+    )
+    .unwrap();
+    assert_eq!(
+        fs::read_to_string(fx.paths.appearance_path()).unwrap(),
+        "{\n  \"schema_version\": 1,\n  \"theme\": \"warm-paper\",\n  \"wallpaper\": \"quiet-signal\",\n  \"studio\": true,\n  \"reduced_motion\": false\n}\n"
+    );
+}

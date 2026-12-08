@@ -1,0 +1,422 @@
+[
+  {
+    "input": "a full valid file",
+    "file": "{\"schema_version\":1,\"theme\":\"light\",\"wallpaper\":\"nightwatch\",\"studio\":true,\"reduced_motion\":false}",
+    "write_path": "saved: theme=Light wallpaper=Nightwatch studio=true reduced_motion=false",
+    "theme_store": "active: theme=nullkeel-light background=nightwatch.png studio=true; kept: wallpaper=nightwatch reduced_motion=false",
+    "shell_through_launcher": "saved: theme=Light wallpaper=Nightwatch studio=true reduced_motion=false",
+    "shell_own_file": "saved: theme=Light wallpaper=Nightwatch studio=true reduced_motion=false"
+  },
+  {
+    "input": "a full valid file of the other choices",
+    "file": "{\"schema_version\":1,\"theme\":\"warm-paper\",\"wallpaper\":\"quiet-signal\",\"studio\":false,\"reduced_motion\":true}",
+    "write_path": "saved: theme=WarmPaper wallpaper=QuietSignal studio=false reduced_motion=true",
+    "theme_store": "active: theme=warm-paper background=quiet-signal.png studio=false; kept: wallpaper=quiet-signal reduced_motion=true",
+    "shell_through_launcher": "saved: theme=WarmPaper wallpaper=QuietSignal studio=false reduced_motion=true",
+    "shell_own_file": "saved: theme=WarmPaper wallpaper=QuietSignal studio=false reduced_motion=true"
+  },
+  {
+    "input": "a full valid file laid out as the write path lays it out",
+    "file": "{\n  \"schema_version\": 1,\n  \"theme\": \"light\",\n  \"wallpaper\": \"nightwatch\",\n  \"studio\": true,\n  \"reduced_motion\": false\n}\n",
+    "write_path": "saved: theme=Light wallpaper=Nightwatch studio=true reduced_motion=false",
+    "theme_store": "active: theme=nullkeel-light background=nightwatch.png studio=true; kept: wallpaper=nightwatch reduced_motion=false",
+    "shell_through_launcher": "saved: theme=Light wallpaper=Nightwatch studio=true reduced_motion=false",
+    "shell_own_file": "saved: theme=Light wallpaper=Nightwatch studio=true reduced_motion=false"
+  },
+  {
+    "input": "no schema_version",
+    "file": "{\"theme\":\"light\",\"wallpaper\":\"nightwatch\",\"studio\":true,\"reduced_motion\":false}",
+    "write_path": "refused, CorruptState: Preferences are invalid; file left unchanged: missing field `schema_version` at line 1 column 79",
+    "theme_store": "active: theme=nullkeel-dark background=signal-feather.png studio=false; kept: wallpaper=signal-feather reduced_motion=true",
+    "shell_through_launcher": "nothing read; at start: theme=Dark wallpaper=SignalFeather studio=false reduced_motion=false",
+    "shell_own_file": "nothing read; at start: theme=Dark wallpaper=SignalFeather studio=false reduced_motion=false"
+  },
+  {
+    "input": "no theme",
+    "file": "{\"schema_version\":1,\"wallpaper\":\"nightwatch\",\"studio\":true,\"reduced_motion\":false}",
+    "write_path": "refused, CorruptState: Preferences are invalid; file left unchanged: missing field `theme` at line 1 column 82",
+    "theme_store": "active: theme=nullkeel-dark background=signal-feather.png studio=false; kept: wallpaper=signal-feather reduced_motion=true",
+    "shell_through_launcher": "nothing read; at start: theme=Dark wallpaper=SignalFeather studio=false reduced_motion=false",
+    "shell_own_file": "nothing read; at start: theme=Dark wallpaper=SignalFeather studio=false reduced_motion=false"
+  },
+  {
+    "input": "no wallpaper",
+    "file": "{\"schema_version\":1,\"theme\":\"light\",\"studio\":true,\"reduced_motion\":false}",
+    "write_path": "saved: theme=Light wallpaper=SignalFeather studio=true reduced_motion=false",
+    "theme_store": "active: theme=nullkeel-light background=signal-feather.png studio=true; kept: wallpaper=signal-feather reduced_motion=false",
+    "shell_through_launcher": "saved: theme=Light wallpaper=SignalFeather studio=true reduced_motion=false",
+    "shell_own_file": "saved: theme=Light wallpaper=SignalFeather studio=true reduced_motion=false"
+  },
+  {
+    "input": "no studio",
+    "file": "{\"schema_version\":1,\"theme\":\"light\",\"wallpaper\":\"nightwatch\",\"reduced_motion\":false}",
+    "write_path": "refused, CorruptState: Preferences are invalid; file left unchanged: missing field `studio` at line 1 column 84",
+    "theme_store": "active: theme=nullkeel-dark background=signal-feather.png studio=false; kept: wallpaper=signal-feather reduced_motion=true",
+    "shell_through_launcher": "nothing read; at start: theme=Dark wallpaper=SignalFeather studio=false reduced_motion=false",
+    "shell_own_file": "nothing read; at start: theme=Dark wallpaper=SignalFeather studio=false reduced_motion=false"
+  },
+  {
+    "input": "no reduced_motion",
+    "file": "{\"schema_version\":1,\"theme\":\"light\",\"wallpaper\":\"nightwatch\",\"studio\":true}",
+    "write_path": "refused, CorruptState: Preferences are invalid; file left unchanged: missing field `reduced_motion` at line 1 column 75",
+    "theme_store": "active: theme=nullkeel-dark background=signal-feather.png studio=false; kept: wallpaper=signal-feather reduced_motion=true",
+    "shell_through_launcher": "nothing read; at start: theme=Dark wallpaper=SignalFeather studio=false reduced_motion=false",
+    "shell_own_file": "nothing read; at start: theme=Dark wallpaper=SignalFeather studio=false reduced_motion=false"
+  },
+  {
+    "input": "an empty object",
+    "file": "{}",
+    "write_path": "refused, CorruptState: Preferences are invalid; file left unchanged: missing field `schema_version` at line 1 column 2",
+    "theme_store": "active: theme=nullkeel-dark background=signal-feather.png studio=false; kept: wallpaper=signal-feather reduced_motion=true",
+    "shell_through_launcher": "nothing read; at start: theme=Dark wallpaper=SignalFeather studio=false reduced_motion=false",
+    "shell_own_file": "nothing read; at start: theme=Dark wallpaper=SignalFeather studio=false reduced_motion=false"
+  },
+  {
+    "input": "a field the schema does not name",
+    "file": "{\"schema_version\":1,\"theme\":\"light\",\"wallpaper\":\"nightwatch\",\"studio\":true,\"reduced_motion\":false,\"accent\":\"#49d7e8\"}",
+    "write_path": "refused, CorruptState: Preferences are invalid; file left unchanged: unknown field `accent`, expected one of `schema_version`, `theme`, `wallpaper`, `studio`, `reduced_motion` at line 1 column 106",
+    "theme_store": "active: theme=nullkeel-dark background=signal-feather.png studio=false; kept: wallpaper=signal-feather reduced_motion=true",
+    "shell_through_launcher": "saved: theme=Light wallpaper=Nightwatch studio=true reduced_motion=false",
+    "shell_own_file": "saved: theme=Light wallpaper=Nightwatch studio=true reduced_motion=false"
+  },
+  {
+    "input": "a field given twice",
+    "file": "{\"schema_version\":1,\"theme\":\"light\",\"wallpaper\":\"nightwatch\",\"studio\":true,\"reduced_motion\":false,\"theme\":\"dark\"}",
+    "write_path": "refused, CorruptState: Preferences are invalid; file left unchanged: duplicate field `theme` at line 1 column 105",
+    "theme_store": "active: theme=nullkeel-dark background=signal-feather.png studio=false; kept: wallpaper=signal-feather reduced_motion=true",
+    "shell_through_launcher": "saved: theme=Dark wallpaper=Nightwatch studio=true reduced_motion=false",
+    "shell_own_file": "nothing read; at start: theme=Dark wallpaper=SignalFeather studio=false reduced_motion=false"
+  },
+  {
+    "input": "schema_version as text",
+    "file": "{\"schema_version\":\"1\",\"theme\":\"light\",\"wallpaper\":\"nightwatch\",\"studio\":true,\"reduced_motion\":false}",
+    "write_path": "refused, CorruptState: Preferences are invalid; file left unchanged: invalid type: string \"1\", expected u32 at line 1 column 21",
+    "theme_store": "active: theme=nullkeel-dark background=signal-feather.png studio=false; kept: wallpaper=signal-feather reduced_motion=true",
+    "shell_through_launcher": "nothing read; at start: theme=Dark wallpaper=SignalFeather studio=false reduced_motion=false",
+    "shell_own_file": "nothing read; at start: theme=Dark wallpaper=SignalFeather studio=false reduced_motion=false"
+  },
+  {
+    "input": "schema_version as a fraction",
+    "file": "{\"schema_version\":1.0,\"theme\":\"light\",\"wallpaper\":\"nightwatch\",\"studio\":true,\"reduced_motion\":false}",
+    "write_path": "refused, CorruptState: Preferences are invalid; file left unchanged: invalid type: floating point `1.0`, expected u32 at line 1 column 21",
+    "theme_store": "active: theme=nullkeel-dark background=signal-feather.png studio=false; kept: wallpaper=signal-feather reduced_motion=true",
+    "shell_through_launcher": "nothing read; at start: theme=Dark wallpaper=SignalFeather studio=false reduced_motion=false",
+    "shell_own_file": "nothing read; at start: theme=Dark wallpaper=SignalFeather studio=false reduced_motion=false"
+  },
+  {
+    "input": "schema_version below zero",
+    "file": "{\"schema_version\":-1,\"theme\":\"light\",\"wallpaper\":\"nightwatch\",\"studio\":true,\"reduced_motion\":false}",
+    "write_path": "refused, CorruptState: Preferences are invalid; file left unchanged: invalid value: integer `-1`, expected u32 at line 1 column 20",
+    "theme_store": "active: theme=nullkeel-dark background=signal-feather.png studio=false; kept: wallpaper=signal-feather reduced_motion=true",
+    "shell_through_launcher": "nothing read; at start: theme=Dark wallpaper=SignalFeather studio=false reduced_motion=false",
+    "shell_own_file": "nothing read; at start: theme=Dark wallpaper=SignalFeather studio=false reduced_motion=false"
+  },
+  {
+    "input": "schema_version null",
+    "file": "{\"schema_version\":null,\"theme\":\"light\",\"wallpaper\":\"nightwatch\",\"studio\":true,\"reduced_motion\":false}",
+    "write_path": "refused, CorruptState: Preferences are invalid; file left unchanged: invalid type: null, expected u32 at line 1 column 22",
+    "theme_store": "active: theme=nullkeel-dark background=signal-feather.png studio=false; kept: wallpaper=signal-feather reduced_motion=true",
+    "shell_through_launcher": "nothing read; at start: theme=Dark wallpaper=SignalFeather studio=false reduced_motion=false",
+    "shell_own_file": "nothing read; at start: theme=Dark wallpaper=SignalFeather studio=false reduced_motion=false"
+  },
+  {
+    "input": "schema_version 0",
+    "file": "{\"schema_version\":0,\"theme\":\"light\",\"wallpaper\":\"nightwatch\",\"studio\":true,\"reduced_motion\":false}",
+    "write_path": "refused, CorruptState: Preferences use schema 0. This version supports schema 1; file left unchanged.",
+    "theme_store": "active: theme=nullkeel-dark background=signal-feather.png studio=false; kept: wallpaper=signal-feather reduced_motion=true",
+    "shell_through_launcher": "nothing read; at start: theme=Dark wallpaper=SignalFeather studio=false reduced_motion=false",
+    "shell_own_file": "nothing read; at start: theme=Dark wallpaper=SignalFeather studio=false reduced_motion=false"
+  },
+  {
+    "input": "schema_version 2",
+    "file": "{\"schema_version\":2,\"theme\":\"light\",\"wallpaper\":\"nightwatch\",\"studio\":true,\"reduced_motion\":false}",
+    "write_path": "refused, CorruptState: Preferences use schema 2. This version supports schema 1; file left unchanged.",
+    "theme_store": "active: theme=nullkeel-dark background=signal-feather.png studio=false; kept: wallpaper=signal-feather reduced_motion=true",
+    "shell_through_launcher": "nothing read; at start: theme=Dark wallpaper=SignalFeather studio=false reduced_motion=false",
+    "shell_own_file": "nothing read; at start: theme=Dark wallpaper=SignalFeather studio=false reduced_motion=false"
+  },
+  {
+    "input": "theme as a number",
+    "file": "{\"schema_version\":1,\"theme\":1,\"wallpaper\":\"nightwatch\",\"studio\":true,\"reduced_motion\":false}",
+    "write_path": "refused, CorruptState: Preferences are invalid; file left unchanged: expected value at line 1 column 29",
+    "theme_store": "active: theme=nullkeel-dark background=signal-feather.png studio=false; kept: wallpaper=signal-feather reduced_motion=true",
+    "shell_through_launcher": "nothing read; at start: theme=Dark wallpaper=SignalFeather studio=false reduced_motion=false",
+    "shell_own_file": "nothing read; at start: theme=Dark wallpaper=SignalFeather studio=false reduced_motion=false"
+  },
+  {
+    "input": "theme null",
+    "file": "{\"schema_version\":1,\"theme\":null,\"wallpaper\":\"nightwatch\",\"studio\":true,\"reduced_motion\":false}",
+    "write_path": "refused, CorruptState: Preferences are invalid; file left unchanged: expected value at line 1 column 29",
+    "theme_store": "active: theme=nullkeel-dark background=signal-feather.png studio=false; kept: wallpaper=signal-feather reduced_motion=true",
+    "shell_through_launcher": "nothing read; at start: theme=Dark wallpaper=SignalFeather studio=false reduced_motion=false",
+    "shell_own_file": "nothing read; at start: theme=Dark wallpaper=SignalFeather studio=false reduced_motion=false"
+  },
+  {
+    "input": "theme as an object of one name",
+    "file": "{\"schema_version\":1,\"theme\":{\"light\":null},\"wallpaper\":\"nightwatch\",\"studio\":true,\"reduced_motion\":false}",
+    "write_path": "saved: theme=Light wallpaper=Nightwatch studio=true reduced_motion=false",
+    "theme_store": "active: theme=nullkeel-light background=nightwatch.png studio=true; kept: wallpaper=nightwatch reduced_motion=false",
+    "shell_through_launcher": "saved: theme=Light wallpaper=Nightwatch studio=true reduced_motion=false",
+    "shell_own_file": "saved: theme=Light wallpaper=Nightwatch studio=true reduced_motion=false"
+  },
+  {
+    "input": "a theme name that is none of the three",
+    "file": "{\"schema_version\":1,\"theme\":\"nord\",\"wallpaper\":\"nightwatch\",\"studio\":true,\"reduced_motion\":false}",
+    "write_path": "refused, CorruptState: Preferences are invalid; file left unchanged: unknown variant `nord`, expected one of `dark`, `light`, `warm-paper` at line 1 column 34",
+    "theme_store": "active: theme=nullkeel-dark background=signal-feather.png studio=false; kept: wallpaper=signal-feather reduced_motion=true",
+    "shell_through_launcher": "nothing read; at start: theme=Dark wallpaper=SignalFeather studio=false reduced_motion=false",
+    "shell_own_file": "nothing read; at start: theme=Dark wallpaper=SignalFeather studio=false reduced_motion=false"
+  },
+  {
+    "input": "a built-in theme's id as the theme",
+    "file": "{\"schema_version\":1,\"theme\":\"nullkeel-light\",\"wallpaper\":\"nightwatch\",\"studio\":true,\"reduced_motion\":false}",
+    "write_path": "refused, CorruptState: Preferences are invalid; file left unchanged: unknown variant `nullkeel-light`, expected one of `dark`, `light`, `warm-paper` at line 1 column 44",
+    "theme_store": "active: theme=nullkeel-dark background=signal-feather.png studio=false; kept: wallpaper=signal-feather reduced_motion=true",
+    "shell_through_launcher": "nothing read; at start: theme=Dark wallpaper=SignalFeather studio=false reduced_motion=false",
+    "shell_own_file": "nothing read; at start: theme=Dark wallpaper=SignalFeather studio=false reduced_motion=false"
+  },
+  {
+    "input": "a theme name in capitals",
+    "file": "{\"schema_version\":1,\"theme\":\"Light\",\"wallpaper\":\"nightwatch\",\"studio\":true,\"reduced_motion\":false}",
+    "write_path": "refused, CorruptState: Preferences are invalid; file left unchanged: unknown variant `Light`, expected one of `dark`, `light`, `warm-paper` at line 1 column 35",
+    "theme_store": "active: theme=nullkeel-dark background=signal-feather.png studio=false; kept: wallpaper=signal-feather reduced_motion=true",
+    "shell_through_launcher": "nothing read; at start: theme=Dark wallpaper=SignalFeather studio=false reduced_motion=false",
+    "shell_own_file": "nothing read; at start: theme=Dark wallpaper=SignalFeather studio=false reduced_motion=false"
+  },
+  {
+    "input": "wallpaper as a number",
+    "file": "{\"schema_version\":1,\"theme\":\"light\",\"wallpaper\":3,\"studio\":true,\"reduced_motion\":false}",
+    "write_path": "refused, CorruptState: Preferences are invalid; file left unchanged: expected value at line 1 column 49",
+    "theme_store": "active: theme=nullkeel-dark background=signal-feather.png studio=false; kept: wallpaper=signal-feather reduced_motion=true",
+    "shell_through_launcher": "nothing read; at start: theme=Dark wallpaper=SignalFeather studio=false reduced_motion=false",
+    "shell_own_file": "nothing read; at start: theme=Dark wallpaper=SignalFeather studio=false reduced_motion=false"
+  },
+  {
+    "input": "wallpaper null",
+    "file": "{\"schema_version\":1,\"theme\":\"light\",\"wallpaper\":null,\"studio\":true,\"reduced_motion\":false}",
+    "write_path": "refused, CorruptState: Preferences are invalid; file left unchanged: expected value at line 1 column 49",
+    "theme_store": "active: theme=nullkeel-dark background=signal-feather.png studio=false; kept: wallpaper=signal-feather reduced_motion=true",
+    "shell_through_launcher": "nothing read; at start: theme=Dark wallpaper=SignalFeather studio=false reduced_motion=false",
+    "shell_own_file": "nothing read; at start: theme=Dark wallpaper=SignalFeather studio=false reduced_motion=false"
+  },
+  {
+    "input": "wallpaper as an object of one name",
+    "file": "{\"schema_version\":1,\"theme\":\"light\",\"wallpaper\":{\"nightwatch\":null},\"studio\":true,\"reduced_motion\":false}",
+    "write_path": "saved: theme=Light wallpaper=Nightwatch studio=true reduced_motion=false",
+    "theme_store": "active: theme=nullkeel-dark background=signal-feather.png studio=false; kept: wallpaper=signal-feather reduced_motion=true",
+    "shell_through_launcher": "saved: theme=Light wallpaper=Nightwatch studio=true reduced_motion=false",
+    "shell_own_file": "saved: theme=Light wallpaper=Nightwatch studio=true reduced_motion=false"
+  },
+  {
+    "input": "wallpaper as empty text",
+    "file": "{\"schema_version\":1,\"theme\":\"light\",\"wallpaper\":\"\",\"studio\":true,\"reduced_motion\":false}",
+    "write_path": "refused, CorruptState: Preferences are invalid; file left unchanged: unknown variant ``, expected one of `signal-feather`, `nightwatch`, `quiet-signal` at line 1 column 50",
+    "theme_store": "active: theme=nullkeel-light background=signal-feather.png studio=true; kept: wallpaper=signal-feather reduced_motion=false",
+    "shell_through_launcher": "nothing read; at start: theme=Dark wallpaper=SignalFeather studio=false reduced_motion=false",
+    "shell_own_file": "nothing read; at start: theme=Dark wallpaper=SignalFeather studio=false reduced_motion=false"
+  },
+  {
+    "input": "a wallpaper name that is none of the three",
+    "file": "{\"schema_version\":1,\"theme\":\"light\",\"wallpaper\":\"aurora\",\"studio\":true,\"reduced_motion\":false}",
+    "write_path": "refused, CorruptState: Preferences are invalid; file left unchanged: unknown variant `aurora`, expected one of `signal-feather`, `nightwatch`, `quiet-signal` at line 1 column 56",
+    "theme_store": "active: theme=nullkeel-light background=signal-feather.png studio=true; kept: wallpaper=signal-feather reduced_motion=false",
+    "shell_through_launcher": "nothing read; at start: theme=Dark wallpaper=SignalFeather studio=false reduced_motion=false",
+    "shell_own_file": "nothing read; at start: theme=Dark wallpaper=SignalFeather studio=false reduced_motion=false"
+  },
+  {
+    "input": "a background's file name as the wallpaper",
+    "file": "{\"schema_version\":1,\"theme\":\"light\",\"wallpaper\":\"nightwatch.png\",\"studio\":true,\"reduced_motion\":false}",
+    "write_path": "refused, CorruptState: Preferences are invalid; file left unchanged: unknown variant `nightwatch.png`, expected one of `signal-feather`, `nightwatch`, `quiet-signal` at line 1 column 64",
+    "theme_store": "active: theme=nullkeel-light background=signal-feather.png studio=true; kept: wallpaper=signal-feather reduced_motion=false",
+    "shell_through_launcher": "nothing read; at start: theme=Dark wallpaper=SignalFeather studio=false reduced_motion=false",
+    "shell_own_file": "nothing read; at start: theme=Dark wallpaper=SignalFeather studio=false reduced_motion=false"
+  },
+  {
+    "input": "studio as text",
+    "file": "{\"schema_version\":1,\"theme\":\"light\",\"wallpaper\":\"nightwatch\",\"studio\":\"true\",\"reduced_motion\":false}",
+    "write_path": "refused, CorruptState: Preferences are invalid; file left unchanged: invalid type: string \"true\", expected a boolean at line 1 column 76",
+    "theme_store": "active: theme=nullkeel-dark background=signal-feather.png studio=false; kept: wallpaper=signal-feather reduced_motion=true",
+    "shell_through_launcher": "nothing read; at start: theme=Dark wallpaper=SignalFeather studio=false reduced_motion=false",
+    "shell_own_file": "nothing read; at start: theme=Dark wallpaper=SignalFeather studio=false reduced_motion=false"
+  },
+  {
+    "input": "studio as a number",
+    "file": "{\"schema_version\":1,\"theme\":\"light\",\"wallpaper\":\"nightwatch\",\"studio\":1,\"reduced_motion\":false}",
+    "write_path": "refused, CorruptState: Preferences are invalid; file left unchanged: invalid type: integer `1`, expected a boolean at line 1 column 71",
+    "theme_store": "active: theme=nullkeel-dark background=signal-feather.png studio=false; kept: wallpaper=signal-feather reduced_motion=true",
+    "shell_through_launcher": "nothing read; at start: theme=Dark wallpaper=SignalFeather studio=false reduced_motion=false",
+    "shell_own_file": "nothing read; at start: theme=Dark wallpaper=SignalFeather studio=false reduced_motion=false"
+  },
+  {
+    "input": "studio null",
+    "file": "{\"schema_version\":1,\"theme\":\"light\",\"wallpaper\":\"nightwatch\",\"studio\":null,\"reduced_motion\":false}",
+    "write_path": "refused, CorruptState: Preferences are invalid; file left unchanged: invalid type: null, expected a boolean at line 1 column 74",
+    "theme_store": "active: theme=nullkeel-dark background=signal-feather.png studio=false; kept: wallpaper=signal-feather reduced_motion=true",
+    "shell_through_launcher": "nothing read; at start: theme=Dark wallpaper=SignalFeather studio=false reduced_motion=false",
+    "shell_own_file": "nothing read; at start: theme=Dark wallpaper=SignalFeather studio=false reduced_motion=false"
+  },
+  {
+    "input": "reduced_motion as text",
+    "file": "{\"schema_version\":1,\"theme\":\"light\",\"wallpaper\":\"nightwatch\",\"studio\":true,\"reduced_motion\":\"false\"}",
+    "write_path": "refused, CorruptState: Preferences are invalid; file left unchanged: invalid type: string \"false\", expected a boolean at line 1 column 99",
+    "theme_store": "active: theme=nullkeel-dark background=signal-feather.png studio=false; kept: wallpaper=signal-feather reduced_motion=true",
+    "shell_through_launcher": "nothing read; at start: theme=Dark wallpaper=SignalFeather studio=false reduced_motion=false",
+    "shell_own_file": "nothing read; at start: theme=Dark wallpaper=SignalFeather studio=false reduced_motion=false"
+  },
+  {
+    "input": "reduced_motion as a number",
+    "file": "{\"schema_version\":1,\"theme\":\"light\",\"wallpaper\":\"nightwatch\",\"studio\":true,\"reduced_motion\":0}",
+    "write_path": "refused, CorruptState: Preferences are invalid; file left unchanged: invalid type: integer `0`, expected a boolean at line 1 column 93",
+    "theme_store": "active: theme=nullkeel-dark background=signal-feather.png studio=false; kept: wallpaper=signal-feather reduced_motion=true",
+    "shell_through_launcher": "nothing read; at start: theme=Dark wallpaper=SignalFeather studio=false reduced_motion=false",
+    "shell_own_file": "nothing read; at start: theme=Dark wallpaper=SignalFeather studio=false reduced_motion=false"
+  },
+  {
+    "input": "reduced_motion null",
+    "file": "{\"schema_version\":1,\"theme\":\"light\",\"wallpaper\":\"nightwatch\",\"studio\":true,\"reduced_motion\":null}",
+    "write_path": "refused, CorruptState: Preferences are invalid; file left unchanged: invalid type: null, expected a boolean at line 1 column 96",
+    "theme_store": "active: theme=nullkeel-dark background=signal-feather.png studio=false; kept: wallpaper=signal-feather reduced_motion=true",
+    "shell_through_launcher": "nothing read; at start: theme=Dark wallpaper=SignalFeather studio=false reduced_motion=false",
+    "shell_own_file": "nothing read; at start: theme=Dark wallpaper=SignalFeather studio=false reduced_motion=false"
+  },
+  {
+    "input": "an array in the write path's field order",
+    "file": "[1,\"light\",\"nightwatch\",true,false]",
+    "write_path": "saved: theme=Light wallpaper=Nightwatch studio=true reduced_motion=false",
+    "theme_store": "active: theme=nullkeel-light background=nightwatch.png studio=true; kept: wallpaper=nightwatch reduced_motion=false",
+    "shell_through_launcher": "nothing read; at start: theme=Dark wallpaper=SignalFeather studio=false reduced_motion=false",
+    "shell_own_file": "nothing read; at start: theme=Dark wallpaper=SignalFeather studio=false reduced_motion=false"
+  },
+  {
+    "input": "an array with the wallpaper last",
+    "file": "[1,\"light\",true,false,\"nightwatch\"]",
+    "write_path": "refused, CorruptState: Preferences are invalid; file left unchanged: expected value at line 1 column 12",
+    "theme_store": "active: theme=nullkeel-dark background=signal-feather.png studio=false; kept: wallpaper=signal-feather reduced_motion=true",
+    "shell_through_launcher": "saved: theme=Light wallpaper=Nightwatch studio=true reduced_motion=false",
+    "shell_own_file": "saved: theme=Light wallpaper=Nightwatch studio=true reduced_motion=false"
+  },
+  {
+    "input": "an array with no wallpaper",
+    "file": "[1,\"light\",true,false]",
+    "write_path": "refused, CorruptState: Preferences are invalid; file left unchanged: expected value at line 1 column 12",
+    "theme_store": "active: theme=nullkeel-dark background=signal-feather.png studio=false; kept: wallpaper=signal-feather reduced_motion=true",
+    "shell_through_launcher": "saved: theme=Light wallpaper=SignalFeather studio=true reduced_motion=false",
+    "shell_own_file": "saved: theme=Light wallpaper=SignalFeather studio=true reduced_motion=false"
+  },
+  {
+    "input": "an empty array",
+    "file": "[]",
+    "write_path": "refused, CorruptState: Preferences are invalid; file left unchanged: invalid length 0, expected struct AppearancePreferences with 5 elements at line 1 column 2",
+    "theme_store": "active: theme=nullkeel-dark background=signal-feather.png studio=false; kept: wallpaper=signal-feather reduced_motion=true",
+    "shell_through_launcher": "nothing read; at start: theme=Dark wallpaper=SignalFeather studio=false reduced_motion=false",
+    "shell_own_file": "nothing read; at start: theme=Dark wallpaper=SignalFeather studio=false reduced_motion=false"
+  },
+  {
+    "input": "JSON null",
+    "file": "null",
+    "write_path": "refused, CorruptState: Preferences are invalid; file left unchanged: invalid type: null, expected struct AppearancePreferences at line 1 column 4",
+    "theme_store": "active: theme=nullkeel-dark background=signal-feather.png studio=false; kept: wallpaper=signal-feather reduced_motion=true",
+    "shell_through_launcher": "nothing read; at start: theme=Dark wallpaper=SignalFeather studio=false reduced_motion=false",
+    "shell_own_file": "nothing read; at start: theme=Dark wallpaper=SignalFeather studio=false reduced_motion=false"
+  },
+  {
+    "input": "a JSON text",
+    "file": "\"light\"",
+    "write_path": "refused, CorruptState: Preferences are invalid; file left unchanged: invalid type: string \"light\", expected struct AppearancePreferences at line 1 column 7",
+    "theme_store": "active: theme=nullkeel-dark background=signal-feather.png studio=false; kept: wallpaper=signal-feather reduced_motion=true",
+    "shell_through_launcher": "nothing read; at start: theme=Dark wallpaper=SignalFeather studio=false reduced_motion=false",
+    "shell_own_file": "nothing read; at start: theme=Dark wallpaper=SignalFeather studio=false reduced_motion=false"
+  },
+  {
+    "input": "an empty file",
+    "file": "",
+    "write_path": "refused, CorruptState: Preferences are invalid; file left unchanged: EOF while parsing a value at line 1 column 0",
+    "theme_store": "active: theme=nullkeel-dark background=signal-feather.png studio=false; kept: wallpaper=signal-feather reduced_motion=true",
+    "shell_through_launcher": "nothing read; at start: theme=Dark wallpaper=SignalFeather studio=false reduced_motion=false",
+    "shell_own_file": "nothing read; at start: theme=Dark wallpaper=SignalFeather studio=false reduced_motion=false"
+  },
+  {
+    "input": "a file of spaces",
+    "file": "  \n",
+    "write_path": "refused, CorruptState: Preferences are invalid; file left unchanged: EOF while parsing a value at line 2 column 0",
+    "theme_store": "active: theme=nullkeel-dark background=signal-feather.png studio=false; kept: wallpaper=signal-feather reduced_motion=true",
+    "shell_through_launcher": "nothing read; at start: theme=Dark wallpaper=SignalFeather studio=false reduced_motion=false",
+    "shell_own_file": "nothing read; at start: theme=Dark wallpaper=SignalFeather studio=false reduced_motion=false"
+  },
+  {
+    "input": "text that is not JSON",
+    "file": "{not json",
+    "write_path": "refused, CorruptState: Preferences are invalid; file left unchanged: key must be a string at line 1 column 2",
+    "theme_store": "active: theme=nullkeel-dark background=signal-feather.png studio=false; kept: wallpaper=signal-feather reduced_motion=true",
+    "shell_through_launcher": "nothing read; at start: theme=Dark wallpaper=SignalFeather studio=false reduced_motion=false",
+    "shell_own_file": "nothing read; at start: theme=Dark wallpaper=SignalFeather studio=false reduced_motion=false"
+  },
+  {
+    "input": "JSON cut short",
+    "file": "{\"schema_version\":1,\"theme\":\"light\"",
+    "write_path": "refused, CorruptState: Preferences are invalid; file left unchanged: EOF while parsing an object at line 1 column 35",
+    "theme_store": "active: theme=nullkeel-dark background=signal-feather.png studio=false; kept: wallpaper=signal-feather reduced_motion=true",
+    "shell_through_launcher": "nothing read; at start: theme=Dark wallpaper=SignalFeather studio=false reduced_motion=false",
+    "shell_own_file": "nothing read; at start: theme=Dark wallpaper=SignalFeather studio=false reduced_motion=false"
+  },
+  {
+    "input": "text after the object",
+    "file": "{\"schema_version\":1,\"theme\":\"light\",\"wallpaper\":\"nightwatch\",\"studio\":true,\"reduced_motion\":false} x",
+    "write_path": "refused, CorruptState: Preferences are invalid; file left unchanged: trailing characters at line 1 column 100",
+    "theme_store": "active: theme=nullkeel-dark background=signal-feather.png studio=false; kept: wallpaper=signal-feather reduced_motion=true",
+    "shell_through_launcher": "nothing read; at start: theme=Dark wallpaper=SignalFeather studio=false reduced_motion=false",
+    "shell_own_file": "nothing read; at start: theme=Dark wallpaper=SignalFeather studio=false reduced_motion=false"
+  },
+  {
+    "input": "a byte order mark before the object",
+    "file": "\ufeff{\"schema_version\":1,\"theme\":\"light\",\"wallpaper\":\"nightwatch\",\"studio\":true,\"reduced_motion\":false}",
+    "write_path": "refused, CorruptState: Preferences are invalid; file left unchanged: expected value at line 1 column 1",
+    "theme_store": "active: theme=nullkeel-dark background=signal-feather.png studio=false; kept: wallpaper=signal-feather reduced_motion=true",
+    "shell_through_launcher": "nothing read; at start: theme=Dark wallpaper=SignalFeather studio=false reduced_motion=false",
+    "shell_own_file": "nothing read; at start: theme=Dark wallpaper=SignalFeather studio=false reduced_motion=false"
+  },
+  {
+    "input": "a valid file padded to 64 KiB",
+    "file": "{\"schema_version\":1,\"theme\":\"light\",\"wallpaper\":\"nightwatch\",\"studio\":true,\"reduced_motion\":false}",
+    "padded_to": 65536,
+    "write_path": "saved: theme=Light wallpaper=Nightwatch studio=true reduced_motion=false",
+    "theme_store": "active: theme=nullkeel-light background=nightwatch.png studio=true; kept: wallpaper=nightwatch reduced_motion=false",
+    "shell_through_launcher": "saved: theme=Light wallpaper=Nightwatch studio=true reduced_motion=false",
+    "shell_own_file": "saved: theme=Light wallpaper=Nightwatch studio=true reduced_motion=false"
+  },
+  {
+    "input": "a valid file padded past 64 KiB",
+    "file": "{\"schema_version\":1,\"theme\":\"light\",\"wallpaper\":\"nightwatch\",\"studio\":true,\"reduced_motion\":false}",
+    "padded_to": 65537,
+    "write_path": "refused, CorruptState: Preferences exceed the 64 KiB limit; file left unchanged.",
+    "theme_store": "active: theme=nullkeel-light background=nightwatch.png studio=true; kept: wallpaper=nightwatch reduced_motion=false",
+    "shell_through_launcher": "nothing read; at start: theme=Dark wallpaper=SignalFeather studio=false reduced_motion=false",
+    "shell_own_file": "nothing read; at start: theme=Dark wallpaper=SignalFeather studio=false reduced_motion=false"
+  },
+  {
+    "input": "a valid file padded to 256 KiB",
+    "file": "{\"schema_version\":1,\"theme\":\"light\",\"wallpaper\":\"nightwatch\",\"studio\":true,\"reduced_motion\":false}",
+    "padded_to": 262144,
+    "write_path": "refused, CorruptState: Preferences exceed the 64 KiB limit; file left unchanged.",
+    "theme_store": "active: theme=nullkeel-light background=nightwatch.png studio=true; kept: wallpaper=nightwatch reduced_motion=false",
+    "shell_through_launcher": "nothing read; at start: theme=Dark wallpaper=SignalFeather studio=false reduced_motion=false",
+    "shell_own_file": "nothing read; at start: theme=Dark wallpaper=SignalFeather studio=false reduced_motion=false"
+  },
+  {
+    "input": "a valid file padded past 256 KiB",
+    "file": "{\"schema_version\":1,\"theme\":\"light\",\"wallpaper\":\"nightwatch\",\"studio\":true,\"reduced_motion\":false}",
+    "padded_to": 262145,
+    "write_path": "refused, CorruptState: Preferences exceed the 64 KiB limit; file left unchanged.",
+    "theme_store": "active: theme=nullkeel-dark background=signal-feather.png studio=false; kept: wallpaper=signal-feather reduced_motion=true",
+    "shell_through_launcher": "nothing read; at start: theme=Dark wallpaper=SignalFeather studio=false reduced_motion=false",
+    "shell_own_file": "nothing read; at start: theme=Dark wallpaper=SignalFeather studio=false reduced_motion=false"
+  },
+  {
+    "input": "no file",
+    "file": null,
+    "write_path": "nothing saved; shown: theme=Dark wallpaper=SignalFeather studio=false reduced_motion=true",
+    "theme_store": "active: theme=nullkeel-dark background=signal-feather.png studio=false; kept: wallpaper=signal-feather reduced_motion=true",
+    "shell_through_launcher": "nothing read; at start: theme=Dark wallpaper=SignalFeather studio=false reduced_motion=false",
+    "shell_own_file": "nothing read; at start: theme=Dark wallpaper=SignalFeather studio=false reduced_motion=false"
+  }
+]

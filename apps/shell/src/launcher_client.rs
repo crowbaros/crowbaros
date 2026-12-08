@@ -1263,4 +1263,117 @@ mod tests {
             assert_eq!(followed, png);
         }
     }
+
+    const SAVED_APPEARANCE_READERS: &str = include_str!(concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../../libs/crowbar-theme/tests/fixtures/saved-appearance/readers.json"
+    ));
+    const READS_ITS_OWN_FILE: &str = "CROWBAROS_SHELL_TEST_READS_ITS_OWN_FILE";
+
+    fn saved_appearance_rows() -> Vec<(Value, Option<Vec<u8>>)> {
+        let rows: Vec<Value> = serde_json::from_str(SAVED_APPEARANCE_READERS).unwrap();
+        rows.into_iter()
+            .map(|row| {
+                let file = row["file"].as_str().map(|text| {
+                    let mut bytes = text.as_bytes().to_vec();
+                    let padded_to = row["padded_to"].as_u64().unwrap_or(0) as usize;
+                    bytes.resize(bytes.len().max(padded_to), b' ');
+                    bytes
+                });
+                (row, file)
+            })
+            .collect()
+    }
+
+    fn what_the_shell_shows(read: Option<Preferences>) -> String {
+        let told = |p: &Preferences| {
+            format!(
+                "theme={:?} wallpaper={:?} studio={} reduced_motion={}",
+                p.theme, p.wallpaper, p.studio, p.reduced_motion
+            )
+        };
+        match &read {
+            Some(saved) => format!("saved: {}", told(saved)),
+            None => format!("nothing read; at start: {}", told(&read.clone().unwrap_or_default())),
+        }
+    }
+
+    fn reply_the_launcher_gives_for(file: Option<&[u8]>) -> Vec<u8> {
+        let Some(bytes) = file else {
+            return line(json!({"ok": true, "preferences": null}));
+        };
+        if bytes.len() > 64 << 10 {
+            return line(json!({"ok": false, "error": "Preferences exceed 64 KiB"}));
+        }
+        match serde_json::from_slice::<Value>(bytes) {
+            Ok(saved) => line(json!({"ok": true, "preferences": saved})),
+            Err(error) => line(json!({"ok": false, "error": error.to_string()})),
+        }
+    }
+
+    fn difference(row: &Value, column: &str, read: String) -> Option<String> {
+        let table = row[column].as_str().unwrap();
+        (read != table).then(|| {
+            format!(
+                "{}\n    table:  {table}\n    reader: {read}",
+                row["input"].as_str().unwrap()
+            )
+        })
+    }
+
+    #[test]
+    fn the_shell_reads_the_launchers_reply_as_the_readers_table_says() {
+        let rows = saved_appearance_rows();
+        let replies = rows
+            .iter()
+            .map(|(_, file)| reply_the_launcher_gives_for(file.as_deref()))
+            .collect();
+        let (client, asked) = answering(replies);
+        let differences: Vec<String> = rows
+            .iter()
+            .filter_map(|(row, _)| difference(row, "shell_through_launcher", what_the_shell_shows(client.appearance())))
+            .collect();
+        asked.join().unwrap();
+        assert!(differences.is_empty(), "\n{}", differences.join("\n"));
+    }
+
+    #[test]
+    fn the_shell_reads_its_own_file_as_the_readers_table_says() {
+        if std::env::var_os(READS_ITS_OWN_FILE).is_none() {
+            let config = PathBuf::from("/tmp").join(format!("crowbaros-shell-own-appearance-{}", std::process::id()));
+            std::fs::create_dir_all(&config).unwrap();
+            let ran = Command::new(std::env::current_exe().unwrap())
+                .args([
+                    "--exact",
+                    "launcher_client::tests::the_shell_reads_its_own_file_as_the_readers_table_says",
+                    "--nocapture",
+                ])
+                .env(READS_ITS_OWN_FILE, "1")
+                .env("XDG_CONFIG_HOME", &config)
+                .output()
+                .unwrap();
+            let _ = std::fs::remove_dir_all(config);
+            let said = format!(
+                "{}{}",
+                String::from_utf8_lossy(&ran.stdout),
+                String::from_utf8_lossy(&ran.stderr)
+            );
+            assert!(ran.status.success() && said.contains("1 passed"), "{said}");
+            return;
+        }
+        let path = crowbar_fs::crowbar_config_path("appearance.json").unwrap();
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        let client = LauncherClient::default();
+        let differences: Vec<String> = saved_appearance_rows()
+            .iter()
+            .filter_map(|(row, file)| {
+                let _ = std::fs::remove_file(&path);
+                if let Some(bytes) = file {
+                    std::fs::write(&path, bytes).unwrap();
+                }
+                difference(row, "shell_own_file", what_the_shell_shows(client.appearance()))
+            })
+            .collect();
+        assert!(differences.is_empty(), "\n{}", differences.join("\n"));
+    }
 }
