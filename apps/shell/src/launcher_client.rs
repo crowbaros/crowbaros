@@ -13,6 +13,7 @@ use crowbar_protocol::launcher::{
     MAX_ENTRIES_REPLY_BYTES, MAX_REPLY_BYTES, MAX_THEMES_REPLY_BYTES, PowerAction, Reply, Request, SOCKET_ENV,
     SavedDockPins, SavedDrawerPlace, SavedPreferences, ScreenshotSaved, WallpaperData, WallpaperInfo, WifiReply,
 };
+use crowbar_theme::store::APPEARANCE_FILE_NAME;
 use serde::de::DeserializeOwned;
 use serde_json::Value;
 use std::{
@@ -29,7 +30,7 @@ use crate::quick_status::{
     AudioQuickState, BluetoothQuickState, BrightnessState, QuickStatus, WifiQuickState, clamp_brightness_percent,
     clamp_volume_percent, parse_audio, parse_bluetooth, parse_brightness, parse_quick_status, parse_wifi,
 };
-use crate::theme::{Preferences, ThemeCatalog};
+use crate::theme::{Preferences, SAVED_APPEARANCE, ThemeCatalog};
 
 /// What became of a launch the shell asked for.
 #[derive(Clone, Debug)]
@@ -192,13 +193,11 @@ impl LauncherClient {
     pub(crate) fn appearance(&self) -> Option<Preferences> {
         if self.is_configured() {
             let reply: SavedPreferences = self.request(&Request::Appearance {}).ok()?;
-            let prefs: Preferences = serde_json::from_value(reply.preferences?).ok()?;
-            return (prefs.schema_version == 1).then_some(prefs);
+            return Preferences::read_lenient_value(reply.preferences?, SAVED_APPEARANCE);
         }
-        let path = crowbar_fs::crowbar_config_path("appearance.json").ok()?;
+        let path = crowbar_fs::crowbar_config_path(APPEARANCE_FILE_NAME).ok()?;
         let bytes = crowbar_fs::read_regular_bounded(&path, 65_536).ok()?;
-        let p: Preferences = serde_json::from_slice(&bytes).ok()?;
-        (p.schema_version == 1).then_some(p)
+        Preferences::read_lenient(&bytes, SAVED_APPEARANCE)
     }
 
     /// The person's launcher entries and the icons launcher entries name,
@@ -1050,7 +1049,7 @@ mod tests {
             Some(Preferences {
                 theme: crate::theme::Theme::Light,
                 studio: true,
-                ..Default::default()
+                ..crate::theme::before_any_is_read()
             })
         );
         for _ in 0..5 {
@@ -1294,7 +1293,10 @@ mod tests {
         };
         match &read {
             Some(saved) => format!("saved: {}", told(saved)),
-            None => format!("nothing read; at start: {}", told(&read.clone().unwrap_or_default())),
+            None => format!(
+                "nothing read; at start: {}",
+                told(&read.clone().unwrap_or_else(crate::theme::before_any_is_read))
+            ),
         }
     }
 

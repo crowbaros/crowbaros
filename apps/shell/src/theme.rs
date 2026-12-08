@@ -1,47 +1,26 @@
 // SPDX-License-Identifier: MIT
 use crowbar_protocol::launcher::Themes;
-use serde::Deserialize;
+pub(crate) use crowbar_theme::preferences::{AppearancePreferences as Preferences, Theme, Wallpaper};
+use crowbar_theme::preferences::{ArrayOrder, Leniency, UnnamedFields, WallpaperText};
 
 /// The themes installed and the one in use, as the launcher service reads them.
 pub(crate) type ThemeCatalog = Themes<crowbar_theme::ActiveTheme, crowbar_theme::Theme>;
 
-#[derive(Clone, Copy, Debug, Default, PartialEq, Deserialize)]
-#[serde(rename_all = "kebab-case")]
-pub(crate) enum Theme {
-    #[default]
-    Dark,
-    Light,
-    WarmPaper,
-}
+/// How the shell reads the saved appearance. Unlike a save, it passes over a
+/// field the schema does not name, and in a file that is an array of the
+/// fields' values it looks for the wallpaper last.
+pub(crate) const SAVED_APPEARANCE: Leniency = Leniency {
+    unnamed_fields: UnnamedFields::PassedOver,
+    wallpaper: WallpaperText::BuiltIn,
+    array: ArrayOrder::WallpaperLast,
+};
 
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Deserialize)]
-#[serde(rename_all = "kebab-case")]
-pub(crate) enum Wallpaper {
-    #[default]
-    SignalFeather,
-    Nightwatch,
-    QuietSignal,
-}
-
-#[derive(Clone, Debug, PartialEq, Deserialize)]
-pub(crate) struct Preferences {
-    pub(crate) schema_version: u32,
-    pub(crate) theme: Theme,
-    pub(crate) studio: bool,
-    pub(crate) reduced_motion: bool,
-    #[serde(default)]
-    pub(crate) wallpaper: Wallpaper,
-}
-
-impl Default for Preferences {
-    fn default() -> Self {
-        Self {
-            schema_version: 1,
-            theme: Theme::Dark,
-            studio: false,
-            reduced_motion: false,
-            wallpaper: Wallpaper::default(),
-        }
+/// What the shell shows until it has read a saved appearance: what a save
+/// starts from, except that reduced motion is off.
+pub(crate) fn before_any_is_read() -> Preferences {
+    Preferences {
+        reduced_motion: false,
+        ..Preferences::default()
     }
 }
 
@@ -89,12 +68,7 @@ impl Palette {
         if p.studio {
             Self::from_colors(&crowbar_theme::ThemeColors::studio_neutral())
         } else {
-            let theme = match p.theme {
-                Theme::Dark => crowbar_theme::builtin::nullkeel_dark(),
-                Theme::Light => crowbar_theme::builtin::nullkeel_light(),
-                Theme::WarmPaper => crowbar_theme::builtin::warm_paper(),
-            };
-            Self::from_colors(&theme.colors)
+            Self::from_colors(&p.theme.builtin().colors)
         }
     }
 
@@ -146,7 +120,7 @@ impl Palette {
 
 impl Default for Palette {
     fn default() -> Self {
-        Self::for_preferences(&Preferences::default())
+        Self::for_preferences(&before_any_is_read())
     }
 }
 

@@ -473,7 +473,7 @@ fn run() -> anyhow::Result<()> {
         composer::bind(cx);
         ui::bind_keys(cx);
 
-        let preferences = launcher_client.appearance().unwrap_or_default();
+        let preferences = launcher_client.appearance().unwrap_or_else(theme::before_any_is_read);
         log::info!(
             "SHELL appearance theme={:?} wallpaper={:?}",
             preferences.theme,

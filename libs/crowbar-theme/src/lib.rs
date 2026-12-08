@@ -10,6 +10,7 @@ pub mod extract;
 pub mod generators;
 #[cfg(feature = "images")]
 pub mod images;
+pub mod preferences;
 pub mod store;
 pub mod wallpaper;
 

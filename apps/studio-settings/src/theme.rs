@@ -1,8 +1,8 @@
 // SPDX-License-Identifier: MIT
 //! Studio Settings UI palette resolution from `crowbar-actions` and `crowbar-theme`.
 
-use crowbar_actions::appearance::{AppearancePreferences as Preferences, Theme};
-use crowbar_theme::{ActiveTheme, builtin};
+use crowbar_actions::appearance::AppearancePreferences as Preferences;
+use crowbar_theme::ActiveTheme;
 pub(crate) use crowbar_ui::UiPalette as Palette;
 
 /// Resolve the [`Palette`] for a Studio Settings [`Preferences`] draft/preview.
@@ -10,12 +10,7 @@ pub(crate) fn palette_for_preferences(p: &Preferences) -> Palette {
     if p.studio {
         Palette::studio_neutral()
     } else {
-        let theme = match p.theme {
-            Theme::Dark => builtin::nullkeel_dark(),
-            Theme::Light => builtin::nullkeel_light(),
-            Theme::WarmPaper => builtin::warm_paper(),
-        };
-        Palette::from_theme(&theme)
+        Palette::from_theme(&p.theme.builtin())
     }
 }
 
@@ -32,7 +27,7 @@ pub(crate) fn resolve_palette(live: &ActiveTheme, draft: &Preferences, previewin
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crowbar_actions::appearance::AppearancePaths;
+    use crowbar_actions::appearance::{AppearancePaths, Theme};
     use std::{
         fs,
         path::PathBuf,

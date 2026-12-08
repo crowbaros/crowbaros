@@ -202,7 +202,7 @@ pub(crate) fn run(args: Vec<String>) -> anyhow::Result<()> {
         }));
         let preferences = Preferences {
             theme: options.theme,
-            ..Default::default()
+            ..crate::theme::before_any_is_read()
         };
         let model = cx.new(|_| {
             Model::new(ModelInit {

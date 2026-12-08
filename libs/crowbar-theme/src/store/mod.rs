@@ -7,7 +7,7 @@ mod crud;
 use crate::{
     ActiveTheme, SCHEMA_VERSION, Theme, ThemeColors,
     builtin::{builtin_order, builtin_themes, is_builtin_id, nullkeel_dark},
-    generators::{LegacyAppearance, legacy_appearance_to_theme_id, legacy_wallpaper_to_background},
+    preferences::{AppearancePreferences, ArrayOrder, Leniency, UnnamedFields, WallpaperText},
     validate_filename, validate_slug,
 };
 use std::{
@@ -23,6 +23,19 @@ pub(super) const MAX_JSON_BYTES: u64 = 256 * 1024;
 /// The name the person's appearance preferences are saved under, in the
 /// config directory a [`ThemeStore`] is given.
 pub const APPEARANCE_FILE_NAME: &str = "appearance.json";
+
+/// The name the active theme is saved under, in the config directory a
+/// [`ThemeStore`] is given.
+pub const CURRENT_THEME_FILE_NAME: &str = "current-theme.json";
+
+/// How the theme store reads the saved appearance. It refuses a field the
+/// schema does not name, as a save does. Unlike a save, it takes any text as
+/// the wallpaper.
+const SAVED_APPEARANCE: Leniency = Leniency {
+    unnamed_fields: UnnamedFields::Refused,
+    wallpaper: WallpaperText::Any,
+    array: ArrayOrder::WallpaperThird,
+};
 
 /// Manages built-in, system, and user themes plus live activation on disk.
 #[derive(Clone, Debug)]
@@ -90,7 +103,7 @@ impl ThemeStore {
 
     /// Path to `<config_dir>/current-theme.json`.
     pub fn current_theme_path(&self) -> PathBuf {
-        self.config_dir.join("current-theme.json")
+        self.config_dir.join(CURRENT_THEME_FILE_NAME)
     }
 
     /// Path to `<config_dir>/appearance.json`.
@@ -172,12 +185,11 @@ impl ThemeStore {
             return active;
         }
 
-        if let Some(legacy) = self.read_legacy_appearance() {
-            let theme_id = legacy_appearance_to_theme_id(legacy.theme);
-            let theme = self.get_theme(theme_id).unwrap_or_else(nullkeel_dark);
-            let bg = legacy_wallpaper_to_background(&legacy.wallpaper).to_string();
+        if let Some(saved) = self.read_saved_appearance() {
+            let theme = self.get_theme(saved.theme.theme_id()).unwrap_or_else(nullkeel_dark);
+            let bg = saved.wallpaper.background_filename().to_string();
             let background_path = self.resolve_background_path(&theme, Some(&bg));
-            let colors = if legacy.studio {
+            let colors = if saved.studio {
                 ThemeColors::studio_neutral()
             } else {
                 theme.colors.clone()
@@ -187,7 +199,7 @@ impl ThemeStore {
                 theme_id: theme.id,
                 theme_name: theme.name,
                 appearance: theme.appearance,
-                studio: legacy.studio,
+                studio: saved.studio,
                 background: Some(bg),
                 background_path,
                 colors,
@@ -255,10 +267,9 @@ impl ThemeStore {
         (active.schema_version == SCHEMA_VERSION).then_some(active)
     }
 
-    pub(super) fn read_legacy_appearance(&self) -> Option<LegacyAppearance> {
+    pub(super) fn read_saved_appearance(&self) -> Option<AppearancePreferences> {
         let bytes = read_bounded(&self.appearance_path(), MAX_JSON_BYTES).ok()?;
-        let legacy: LegacyAppearance = serde_json::from_slice(&bytes).ok()?;
-        (legacy.schema_version == SCHEMA_VERSION).then_some(legacy)
+        AppearancePreferences::read_lenient(&bytes, SAVED_APPEARANCE)
     }
 }
 

@@ -117,11 +117,7 @@ fn bar_threads() -> AgentEvent {
 /// The installed themes a bar scene knows of: the built-ins, with the one
 /// matching `theme` active on its first background.
 pub(super) fn bar_theme_catalog(theme: Theme) -> anyhow::Result<crate::theme::ThemeCatalog> {
-    let id = match theme {
-        Theme::Dark => "nullkeel-dark",
-        Theme::Light => "nullkeel-light",
-        Theme::WarmPaper => "warm-paper",
-    };
+    let id = theme.theme_id();
     let active = crowbar_theme::builtin_theme(id).ok_or_else(|| anyhow::anyhow!("Unknown built-in theme: {id}"))?;
     let background = active.backgrounds.first().cloned();
     Ok(crate::theme::ThemeCatalog {
@@ -149,7 +145,7 @@ pub(crate) fn run_bar(args: Vec<String>) -> anyhow::Result<()> {
         }));
         let preferences = Preferences {
             theme: options.theme,
-            ..Default::default()
+            ..crate::theme::before_any_is_read()
         };
         let model = cx.new(|_| {
             Model::new(ModelInit {

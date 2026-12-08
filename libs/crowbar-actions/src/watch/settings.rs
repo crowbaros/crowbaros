@@ -189,8 +189,8 @@ impl AppearanceWatcher {
         let watcher = DirFileWatcher::new(
             paths.config_dir().to_path_buf(),
             vec![
-                "appearance.json".to_string(),
-                "current-theme.json".to_string(),
+                crowbar_theme::store::APPEARANCE_FILE_NAME.to_string(),
+                crowbar_theme::store::CURRENT_THEME_FILE_NAME.to_string(),
                 crowbar_theme::wallpaper::FILE_NAME.to_string(),
             ],
         )

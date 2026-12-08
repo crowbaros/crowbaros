@@ -2,166 +2,19 @@
 
 use crate::error::ActionError;
 use crate::settings_store;
+use crowbar_theme::preferences::InvalidName;
+pub use crowbar_theme::preferences::{AppearancePreferences, Theme, Wallpaper};
 use crowbar_theme::{ActiveTheme, ThemeStore};
 use serde::{Deserialize, Serialize};
 use std::ffi::OsStr;
-use std::fmt;
 use std::path::{Path, PathBuf};
-use std::str::FromStr;
 
 /// Schema version of `$XDG_CONFIG_HOME/crowbaros/appearance.json`.
-pub const APPEARANCE_SCHEMA_VERSION: u32 = 1;
+pub const APPEARANCE_SCHEMA_VERSION: u32 = crowbar_theme::SCHEMA_VERSION;
 
-/// Built-in Studio Settings appearance theme choice.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "kebab-case")]
-pub enum Theme {
-    #[default]
-    Dark,
-    Light,
-    WarmPaper,
-}
-
-impl Theme {
-    pub const ALL: [Self; 3] = [Self::Dark, Self::Light, Self::WarmPaper];
-
-    pub const fn slug(self) -> &'static str {
-        match self {
-            Self::Dark => "dark",
-            Self::Light => "light",
-            Self::WarmPaper => "warm-paper",
-        }
-    }
-
-    pub const fn label(self) -> &'static str {
-        match self {
-            Self::Dark => "Dark",
-            Self::Light => "Light",
-            Self::WarmPaper => "Warm Paper",
-        }
-    }
-
-    /// Canonical built-in `crowbar-theme` ID for this theme choice.
-    pub const fn theme_id(self) -> &'static str {
-        match self {
-            Self::Dark => "nullkeel-dark",
-            Self::Light => "nullkeel-light",
-            Self::WarmPaper => "warm-paper",
-        }
-    }
-}
-
-impl fmt::Display for Theme {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.write_str(self.slug())
-    }
-}
-
-impl FromStr for Theme {
-    type Err = ActionError;
-
-    fn from_str(s: &str) -> Result<Self, Self::Err> {
-        match s {
-            "dark" => Ok(Self::Dark),
-            "light" => Ok(Self::Light),
-            "warm-paper" => Ok(Self::WarmPaper),
-            other => Err(ActionError::invalid_input(format!(
-                "Invalid theme '{other}'. Expected one of: dark, light, warm-paper."
-            ))),
-        }
-    }
-}
-
-/// Built-in CrowbarOS wallpaper choice.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "kebab-case")]
-pub enum Wallpaper {
-    #[default]
-    SignalFeather,
-    Nightwatch,
-    QuietSignal,
-}
-
-impl Wallpaper {
-    pub const ALL: [Self; 3] = [Self::SignalFeather, Self::Nightwatch, Self::QuietSignal];
-
-    pub const fn slug(self) -> &'static str {
-        match self {
-            Self::SignalFeather => "signal-feather",
-            Self::Nightwatch => "nightwatch",
-            Self::QuietSignal => "quiet-signal",
-        }
-    }
-
-    pub const fn label(self) -> &'static str {
-        match self {
-            Self::SignalFeather => "Signal Feather",
-            Self::Nightwatch => "Nightwatch",
-            Self::QuietSignal => "Quiet Signal",
-        }
-    }
-
-    /// Filename under `/usr/share/crowbaros-shell/` and `apps/shell/assets/`.
-    pub const fn asset_name(self) -> &'static str {
-        match self {
-            Self::SignalFeather => "wallpaper.png",
-            Self::Nightwatch => "nightwatch.png",
-            Self::QuietSignal => "quiet-signal.png",
-        }
-    }
-
-    /// Canonical background filename inside `crowbar-theme` bundles.
-    pub const fn background_filename(self) -> &'static str {
-        match self {
-            Self::SignalFeather => "signal-feather.png",
-            Self::Nightwatch => "nightwatch.png",
-            Self::QuietSignal => "quiet-signal.png",
-        }
-    }
-}
-
-impl fmt::Display for Wallpaper {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.write_str(self.slug())
-    }
-}
-
-impl FromStr for Wallpaper {
-    type Err = ActionError;
-
-    fn from_str(s: &str) -> Result<Self, Self::Err> {
-        match s {
-            "signal-feather" => Ok(Self::SignalFeather),
-            "nightwatch" => Ok(Self::Nightwatch),
-            "quiet-signal" => Ok(Self::QuietSignal),
-            other => Err(ActionError::invalid_input(format!(
-                "Invalid wallpaper '{other}'. Expected one of: signal-feather, nightwatch, quiet-signal."
-            ))),
-        }
-    }
-}
-
-/// Strict schema-1 on-disk model for `$XDG_CONFIG_HOME/crowbaros/appearance.json`.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct AppearancePreferences {
-    pub schema_version: u32,
-    pub theme: Theme,
-    #[serde(default)]
-    pub wallpaper: Wallpaper,
-    pub studio: bool,
-    pub reduced_motion: bool,
-}
-
-impl Default for AppearancePreferences {
-    fn default() -> Self {
-        Self {
-            schema_version: APPEARANCE_SCHEMA_VERSION,
-            theme: Theme::Dark,
-            wallpaper: Wallpaper::SignalFeather,
-            studio: false,
-            reduced_motion: true,
-        }
+impl From<InvalidName> for ActionError {
+    fn from(name: InvalidName) -> Self {
+        Self::invalid_input(name.to_string())
     }
 }
 

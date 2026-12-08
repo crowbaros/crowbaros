@@ -1,90 +1,11 @@
 // SPDX-License-Identifier: MIT
-//! Omarchy-style per-app theme file generators and legacy `appearance.json` compatibility.
+//! Per-app theme file generators: Foot's colours and GTK's.
 
 use crate::{
-    ActiveTheme, Appearance, SCHEMA_VERSION,
+    ActiveTheme,
     color::{hex, hex_bare},
 };
-use serde::{Deserialize, Serialize};
 use std::fmt::Write as _;
-
-/// Backwards-compatible `appearance.json` payload matching `apps/studio-settings`
-/// (`#[serde(deny_unknown_fields)]`, schema version 1).
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub(crate) struct LegacyAppearance {
-    pub schema_version: u32,
-    pub theme: Appearance,
-    #[serde(default = "default_legacy_wallpaper")]
-    pub wallpaper: String,
-    pub studio: bool,
-    pub reduced_motion: bool,
-}
-
-fn default_legacy_wallpaper() -> String {
-    "signal-feather".to_string()
-}
-
-impl Default for LegacyAppearance {
-    fn default() -> Self {
-        Self {
-            schema_version: SCHEMA_VERSION,
-            theme: Appearance::Dark,
-            wallpaper: default_legacy_wallpaper(),
-            studio: false,
-            reduced_motion: true,
-        }
-    }
-}
-
-/// Map a background filename to one of the 3 legacy `appearance.json` wallpaper slugs, if it matches.
-pub(crate) fn background_to_legacy_wallpaper(background: Option<&str>) -> Option<&'static str> {
-    match background? {
-        "signal-feather.png" | "wallpaper.png" => Some("signal-feather"),
-        "nightwatch.png" => Some("nightwatch"),
-        "quiet-signal.png" | "quiet-signal-4k.png" => Some("quiet-signal"),
-        _ => None,
-    }
-}
-
-/// Map a legacy `appearance.json` wallpaper slug to its canonical theme background filename.
-pub(crate) fn legacy_wallpaper_to_background(wallpaper: &str) -> &'static str {
-    match wallpaper {
-        "nightwatch" => "nightwatch.png",
-        "quiet-signal" => "quiet-signal.png",
-        _ => "signal-feather.png",
-    }
-}
-
-/// Map a legacy `appearance.json` `Appearance` value to its canonical built-in theme ID.
-pub(crate) fn legacy_appearance_to_theme_id(appearance: Appearance) -> &'static str {
-    match appearance {
-        Appearance::Dark => "nullkeel-dark",
-        Appearance::Light => "nullkeel-light",
-        Appearance::WarmPaper => "warm-paper",
-    }
-}
-
-/// Build a strict 5-field `appearance.json` struct synced from `active` while preserving
-/// existing `reduced_motion` and fallback `wallpaper`.
-pub(crate) fn build_legacy_appearance(active: &ActiveTheme, previous: Option<&LegacyAppearance>) -> LegacyAppearance {
-    let prev_wallpaper = previous
-        .map(|p| p.wallpaper.as_str())
-        .filter(|w| matches!(*w, "signal-feather" | "nightwatch" | "quiet-signal"))
-        .unwrap_or("signal-feather");
-    let wallpaper = background_to_legacy_wallpaper(active.background.as_deref())
-        .unwrap_or(prev_wallpaper)
-        .to_string();
-    let reduced_motion = previous.map(|p| p.reduced_motion).unwrap_or(true);
-
-    LegacyAppearance {
-        schema_version: SCHEMA_VERSION,
-        theme: active.appearance,
-        wallpaper,
-        studio: active.studio,
-        reduced_motion,
-    }
-}
 
 /// Render `<xdg_config>/foot/theme.ini` for the Foot Wayland terminal.
 pub fn render_foot_ini(active: &ActiveTheme) -> String {

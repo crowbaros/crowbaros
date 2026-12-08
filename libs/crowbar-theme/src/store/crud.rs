@@ -4,7 +4,8 @@ use super::{ThemeStore, atomic_write, backgrounds::copy_background_image, refuse
 use crate::{
     ActiveTheme, Appearance, SCHEMA_VERSION, Theme, ThemeColors,
     builtin::is_builtin_id,
-    generators::{build_legacy_appearance, render_foot_ini, render_gtk_css},
+    generators::{render_foot_ini, render_gtk_css},
+    preferences::AppearancePreferences,
     slugify, validate_filename, validate_slug,
 };
 use std::{
@@ -36,7 +37,7 @@ impl ThemeStore {
             return Err("Background does not belong to this theme.".into());
         }
         let prev_current = self.read_current_theme();
-        let prev_legacy = self.read_legacy_appearance();
+        let prev_saved = self.read_saved_appearance();
         let prev_active = self.load_active();
 
         let studio_enabled = studio.unwrap_or(prev_active.studio);
@@ -83,11 +84,11 @@ impl ThemeStore {
             generation,
         };
 
-        let legacy = build_legacy_appearance(&active, prev_legacy.as_ref());
-        let mut legacy_bytes =
-            serde_json::to_vec_pretty(&legacy).map_err(|e| format!("Failed to serialize appearance.json: {e}"))?;
-        legacy_bytes.push(b'\n');
-        atomic_write(&self.appearance_path(), &legacy_bytes)?;
+        let saved = AppearancePreferences::beside(&active, prev_saved.as_ref());
+        let mut saved_bytes =
+            serde_json::to_vec_pretty(&saved).map_err(|e| format!("Failed to serialize appearance.json: {e}"))?;
+        saved_bytes.push(b'\n');
+        atomic_write(&self.appearance_path(), &saved_bytes)?;
 
         // Write current-theme.json after appearance.json so its mtime stays >= appearance.json for load_active().
         let mut active_bytes =

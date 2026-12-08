@@ -538,3 +538,33 @@ fn applying_a_theme_writes_the_saved_appearance_byte_for_byte() {
         "{\n  \"schema_version\": 1,\n  \"theme\": \"warm-paper\",\n  \"wallpaper\": \"signal-feather\",\n  \"studio\": false,\n  \"reduced_motion\": false\n}\n"
     );
 }
+
+#[test]
+fn every_saved_theme_choice_stands_for_the_built_in_theme_it_names() {
+    use preferences::{Theme as Choice, Wallpaper};
+    for choice in Choice::ALL {
+        let theme = choice.builtin();
+        assert_eq!(theme.id, choice.theme_id());
+        assert_eq!(builtin_theme(choice.theme_id()), Some(theme.clone()));
+        assert_eq!(Choice::from(theme.appearance), choice);
+        assert_eq!(choice.slug(), theme.appearance.as_str());
+        assert_eq!(choice.slug().parse(), Ok(choice));
+    }
+    for wallpaper in Wallpaper::ALL {
+        assert_eq!(wallpaper.slug().parse(), Ok(wallpaper));
+        assert!(
+            builtin::nullkeel_dark()
+                .backgrounds
+                .iter()
+                .any(|background| background == wallpaper.background_filename())
+        );
+    }
+    assert_eq!(
+        "nord".parse::<Choice>().unwrap_err().to_string(),
+        "Invalid theme 'nord'. Expected one of: dark, light, warm-paper."
+    );
+    assert_eq!(
+        "aurora".parse::<Wallpaper>().unwrap_err().to_string(),
+        "Invalid wallpaper 'aurora'. Expected one of: signal-feather, nightwatch, quiet-signal."
+    );
+}
