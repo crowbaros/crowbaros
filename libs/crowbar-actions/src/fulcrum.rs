@@ -7,8 +7,8 @@
 //! access to the shell's private control channel.
 
 use crate::error::ActionError;
-use crate::power::PowerSettings;
 use crate::settings_model::input::{INPUT_SCHEMA_VERSION, InputSettings};
+use crate::settings_model::power::{POWER_SCHEMA_VERSION, PowerSettings};
 use crowbar_ipc::line::{LineError, line_exchange_with_timeouts};
 use serde_json::{Value, json};
 use std::env;
@@ -296,7 +296,7 @@ impl FulcrumBridge for SocketFulcrumBridge {
             .and_then(|v| u32::try_from(v).ok())
             .ok_or_else(|| FulcrumError::Failed("Invalid suspend_after_secs in Fulcrum power reply.".into()))?;
         let settings = PowerSettings {
-            schema_version: crate::power::POWER_SCHEMA_VERSION,
+            schema_version: POWER_SCHEMA_VERSION,
             lock_after_secs,
             suspend_after_secs,
         };

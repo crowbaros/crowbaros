@@ -3,3 +3,4 @@
 //! saved: what the bridge and each setting's actions both build on.
 
 pub(crate) mod input;
+pub(crate) mod power;
