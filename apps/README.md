@@ -37,9 +37,9 @@ the shell run as service accounts of their own, and every app as the person. The
 covers launch, focus, workspaces, saved appearance, restart, and reboot.
 The apps have also rendered on [Void hardware](../docs/research/compositor-nvidia-2026-11-15.md).
 
-Base's desktop does not call the shell's retained Hyprland or
-systemd adapters, which are from before Void. The old hooks are archived and
-are not installed.
+The shell has no Hyprland or systemd path: it runs under Fulcrum alone and
+starts apps through the launcher service alone. The hooks from before Void
+are archived and are not installed.
 
 [Calculator](calc/README.md) provides standard, scientific, and programmer math;
 the shell launcher shares its evaluator for quick expressions.

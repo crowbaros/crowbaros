@@ -97,8 +97,8 @@ over a TTY/GPU used by another active session.
 
 ## What the desktop does not use
 
-The shell's Hyprland and systemd fallbacks are
-from before Void. The desktop's services do not use them. The launcher starts
+The shell has no Hyprland or systemd path: it runs under Fulcrum alone. The
+launcher starts
 apps as the person, at the compositor's ordinary socket for apps. The shell
 follows the preferences Settings saves. The compositor
 has no animations; the motion preference is stored for other desktops

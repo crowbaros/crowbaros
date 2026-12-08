@@ -651,10 +651,12 @@ their framing, under
 [the control channel](../../compositor/README.md#the-control-channel). Desktop shortcuts and window-layout behavior come
 from the compositor.
 
-`src/compositor.rs`, `src/launcher_client.rs`, and `src/control_server.rs`
-retain Hyprland, `systemd-run`, and `systemctl` fallback paths from before Void.
-Base's services do not use them; do not use `--start-session` as a Void startup
-command. Their old service and Lua hook are archived and are not installed.
+The shell talks to one compositor, Fulcrum, over the control channel
+(`src/compositor/`), and starts apps only through Base's launcher service
+(`src/launcher_client.rs`). A shell started without `CROWBAR_SHELL_CONTROL_FD`
+has no compositor to talk to, and one started without `CROWBAR_LAUNCH_SOCKET`
+cannot start an app. The service and Lua hook from before Void are archived
+and are not installed.
 
 The [desktop acceptance record](../../docs/development/void-desktop-smoke-2026-11-15.md)
 covers the desktop as it was on that date. Accessibility and input methods are
