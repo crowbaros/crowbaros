@@ -146,10 +146,20 @@ CrowbarOS organizes its Rust crates into two Cargo workspaces:
   module is excused: `MODULE_KNOTS` in `xtask`, the list of exceptions, is
   empty. In Fulcrum, what each part keeps is defined in `model/`, below the
   one `State` that holds it all, and the code that acts on `State` is above
-  it. The
-  same test holds the apps and the libraries to no `unsafe` code outside
-  tests, except in the files `APP_UNSAFE_FILES` names with the reason each
-  must. And it holds
+  it. Lever's `Service` and Fulcrum's `State` are each one struct that many
+  modules extend with `impl` blocks, and a call from one module's block to a
+  method another module defines is a dependency no path shows. The test
+  follows those calls too: the modules that are on a cycle of them today
+  are listed, no other may join one, and a listed module that leaves every
+  cycle must leave the list. It also lists, for each field of `Service`,
+  the modules that reach into it, and that list may only shrink. The
+  same test holds every crate of both workspaces to no `unsafe` code outside
+  tests, except in the files `UNSAFE_FILES` names with the reason each must.
+  A file is test code when the module that declares it is under
+  `#[cfg(test)]`, whatever it is called, and every source check decides it
+  that way. A runtime path under `/run/crowbar` or an environment name that
+  starts `CROWBAR_` is spelled in one crate, and the `crowbar` command names
+  the installer's archive crates for its tests alone. And it holds
   each file the person's settings are kept in (`appearance.json`,
   `current-theme.json`, `wallpaper.rgba`, `input.json`, `power.json`,
   `drawer.json`, `lever.json`, `dock.json`, `files.json`) to one crate that
