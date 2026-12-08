@@ -72,8 +72,7 @@ impl Log {
         let escaped = details.replace('\n', "\n    ");
         let line = format!("{} {}: {escaped}\n", utc_timestamp(), event.as_str());
         let bytes = line.as_bytes();
-        // The log is open before its size is read: opening it is what learns
-        // the size of a log that was not open.
+        // Open the log first so `self.size` reflects any existing file on disk.
         self.file()?;
         if self.size > 0 && self.size + (bytes.len() as u64) > self.limit {
             self.set_aside()?;
@@ -191,15 +190,11 @@ mod tests {
         let mut log = Log::open_with_limit(path.clone(), 200).unwrap();
         log.write(Event::Start, &"a".repeat(120)).unwrap();
 
-        // A rotation whose move works and whose open does not: a directory
-        // stands where the new log would go, so the line that asked for the
-        // rotation is lost and the log is left with no open file.
         log.set_aside().unwrap();
         std::fs::create_dir(&path).unwrap();
         assert!(log.write(Event::Connection, "lost").is_err());
         std::fs::remove_dir(&path).unwrap();
 
-        // The next line is far under the limit, and still opens the new log.
         log.write(Event::Connection, "c").unwrap();
 
         let old = std::fs::read_to_string(&backup).unwrap();
@@ -219,8 +214,6 @@ mod tests {
         let mut log = Log::open_with_limit(path.clone(), 200).unwrap();
         log.write(Event::Start, &"a".repeat(120)).unwrap();
 
-        // The full log is moved aside, and before the next line a log that is
-        // nearly full already stands where the next one opens.
         log.set_aside().unwrap();
         std::fs::write(&path, "x".repeat(190)).unwrap();
 

@@ -430,9 +430,7 @@ impl State {
                 continue;
             };
             if client.doomed || client.conn.waiting() >= CONTEXT_BACKPRESSURE_BYTES {
-                // Leave `prev` unchanged so the next diff (or an explicit
-                // `refresh`) reconciles every missed change without overflowing
-                // the client's outbound buffer.
+                // Keep previous snapshot so the next diff or refresh catches up after backpressure clears.
                 continue;
             }
             if self.agent_ops.context_watchers.get(&key) == Some(&curr) {
@@ -556,7 +554,6 @@ impl State {
             return;
         }
         let now = Instant::now();
-        // Prune expired holds (while keeping holds backed by a currently pressed key/button).
         let held_pkeys: HashSet<crate::agent_input::ProcessKey> = self.agent_input.active_human_hold_keys(now);
 
         let mut desired: HashSet<(ClientId, u32, SurfaceId)> = HashSet::new();
@@ -1187,9 +1184,7 @@ impl State {
             None
         };
 
-        // Check total descriptor budget (2 fds per pipe) BEFORE creating any
-        // pipes or asking any source client to write, so the shell's reserve
-        // is never breached and a dual-pipe read cannot partially fire.
+        // Budget both pipes (2 fds each) before creating either so a dual read cannot partially fire.
         let needed_fds = (usize::from(clip_target.is_some()) + usize::from(sel_target.is_some())) * 2;
         if needed_fds > 0 {
             if let Err(over) = self.may_hold_descriptors(client_id, needed_fds) {

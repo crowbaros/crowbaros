@@ -217,6 +217,7 @@ thread_local! {
     static OUTPUT_SINK: Cell<Option<SinkPtr>> = const { Cell::new(None) };
 }
 
+#[must_use]
 struct SinkGuard(Option<SinkPtr>);
 
 impl Drop for SinkGuard {
@@ -233,9 +234,7 @@ where
     F: FnOnce() -> T,
 {
     let trait_obj: &mut dyn FnMut(OutputStream, &str) = &mut on_output;
-    // SAFETY: `SinkGuard` restores the previous sink before `with_output_sink`
-    // returns (including on unwind), so the erased pointer never outlives
-    // `on_output` and is only accessed on this thread.
+    // SAFETY: `SinkGuard` restores the previous sink before return/unwind, so `ptr` never outlives `on_output`.
     let ptr: SinkPtr = unsafe { std::mem::transmute::<*mut dyn FnMut(OutputStream, &str), SinkPtr>(trait_obj) };
     let prev = OUTPUT_SINK.with(|cell| cell.replace(Some(ptr)));
     let _guard = SinkGuard(prev);
@@ -248,12 +247,9 @@ pub(crate) fn has_output_sink() -> bool {
 
 pub(crate) fn emit_chunk(stream: OutputStream, text: &str) {
     if let Some(ptr) = OUTPUT_SINK.with(Cell::take) {
-        // Restore the sink on return or unwind, while keeping `OUTPUT_SINK`
-        // empty during the callback so a reentrant call cannot alias `&mut`.
+        // Take OUTPUT_SINK across the callback and restore via SinkGuard to prevent reentrant &mut aliasing.
         let _restore = SinkGuard(Some(ptr));
-        // SAFETY: `ptr` was installed by `with_output_sink` on this thread, is
-        // uniquely held while removed from `OUTPUT_SINK`, and stays valid until
-        // `with_output_sink`'s `SinkGuard` drops.
+        // SAFETY: `ptr` was installed on this thread, is uniquely held while removed from OUTPUT_SINK, and remains valid until `with_output_sink` returns.
         unsafe { (*ptr)(stream, text) };
     } else {
         match stream {
@@ -379,10 +375,8 @@ mod tests {
 
     #[test]
     fn root_is_the_system_s_only_where_it_maps_to_root_outside() {
-        // The system's own namespace, and a container that shares its IDs.
         assert_eq!(outside_id("         0          0 4294967295\n", 0), Some(0));
-        // `unshare -r`, as Base's build root runs its tests, and a namespace
-        // with subordinate IDs besides.
+        // Maps `unshare -r` (as in Base's build root) and subordinate-ID namespaces.
         assert_eq!(outside_id("         0       1000          1\n", 0), Some(1000));
         assert_eq!(outside_id("0 1000 1\n1 100000 65536\n", 0), Some(1000));
         assert_eq!(outside_id("0 1000 1\n1 100000 65536\n", 5), Some(100004));

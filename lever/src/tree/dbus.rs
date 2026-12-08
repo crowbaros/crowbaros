@@ -164,7 +164,6 @@ impl Bus for DbusBus {
     }
 
     fn summary(&mut self, key: &NodeKey) -> Result<Summary, String> {
-        // A name that cannot be read cannot be ruled out as the window's.
         let name = self
             .property(key, ACCESSIBLE, "Name")
             .and_then(|v| String::try_from(v).map_err(|e| format!("Name: {e}")))?;
@@ -234,8 +233,7 @@ impl Bus for DbusBus {
             .flatten()
             .map(|list| list.into_iter().map(|(name, _, _)| name).collect())
             .unwrap_or_default();
-        // A password field's text is never asked for.
-        let text = (has("org.a11y.atspi.Text") && role != ROLE_PASSWORD_TEXT)
+        let text = should_read_text(role, &interfaces)
             .then(|| {
                 let count = self
                     .property(key, "org.a11y.atspi.Text", "CharacterCount")
@@ -292,5 +290,22 @@ impl<T: Bus + ?Sized> Bus for Box<T> {
 
     fn alive(&self) -> bool {
         (**self).alive()
+    }
+}
+
+fn should_read_text(role: u32, interfaces: &[String]) -> bool {
+    role != ROLE_PASSWORD_TEXT && interfaces.iter().any(|i| i == "org.a11y.atspi.Text")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn password_field_text_is_never_queried() {
+        let ifaces = vec!["org.a11y.atspi.Text".to_string()];
+        assert!(!should_read_text(ROLE_PASSWORD_TEXT, &ifaces));
+        assert!(should_read_text(0, &ifaces));
+        assert!(!should_read_text(0, &[]));
     }
 }

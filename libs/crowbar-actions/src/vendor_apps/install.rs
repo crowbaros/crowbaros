@@ -225,7 +225,7 @@ pub fn save_recipe(cx: &Context, args: &VendorAppSaveArgs) -> Result<VendorAppSa
         (Some(recipe), None) => {
             recipe.validate().map_err(ActionError::invalid_input)?;
             let toml = recipe.to_toml();
-            // Confirm canonical TOML round-trips cleanly.
+            // Verify canonical TOML round-trips cleanly before writing.
             let reparsed = crate::vendor_apps::recipe::parse(&toml).map_err(ActionError::internal)?;
             reparsed.check_supported().map_err(ActionError::internal)?;
             (reparsed, toml)
@@ -537,8 +537,7 @@ fn put_in_place(
         emit_out_line(&format!("{name} is installed already: this release takes its place."));
     }
 
-    // Written before anything outside the apps' folder changes, so a
-    // failure, or a stop, puts back all that this install changes.
+    // Begin journal before modifying anything outside the apps folder so failure/kill rolls back.
     let mut journal = Journal::begin(&cx.home, name, lock)?;
     let staging = cx.home.staging(name, lock)?;
     let download = staging.path.join("download");
@@ -587,9 +586,7 @@ fn put_in_place(
     if let Some(step) = &recipe.install {
         let program = &step.run[0];
         check_program(&staged, program).map_err(|e| format!("cannot run the install step: {e}"))?;
-        // Each path the step makes is in the journal, and what is there is
-        // set aside, before it runs: a step that fails, or a stop, puts back
-        // what an install before had there, even what the step overwrote.
+        // Journal and back up step-created paths before running the step so failure restores prior files.
         for path in &step.creates {
             journal.take_for_step(path)?;
         }
@@ -603,9 +600,7 @@ fn put_in_place(
                 "{name}'s install step did not make ~/.local/bin/{version}, so {name} is not installed"
             ));
         }
-        // A step can end well and install nothing, as one with updates
-        // turned off does, leaving the program an earlier install placed.
-        // The program must report the release just checked.
+        // Verify the installed version matches the release even if the step exited 0 (e.g. updates disabled).
         if let Some(wanted) = version::number(&release.tag) {
             let program = match links.get(version) {
                 Some(target) => staged.join(target),
@@ -621,8 +616,7 @@ fn put_in_place(
                 ));
             }
         }
-        // A bare program its step has placed is not kept twice, as the
-        // vendor's own installer deletes its download.
+        // Remove the staged binary once the install step has placed it so it is not stored twice.
         if recipe.format == Format::Binary && links.is_empty() {
             let _ = std::fs::remove_file(staged.join(program));
         }
@@ -647,31 +641,25 @@ fn put_in_place(
         install_id: String::new(),
     };
 
-    // The new folder takes the old one's place, the links are made, and old
-    // links the release no longer has are set aside; the record is written
-    // last. Each path is in the journal before it changes.
+    // Journal every target path before mutating it; commit the record last.
     journal.swap(&staged)?;
     let mut linked = Vec::new();
     for (link, target) in &links {
         journal.take(&format!(".local/bin/{link}"))?;
         linked.push(cx.home.link(link, name, target)?);
     }
-    // The launcher's files too: each is in the journal, and what is there
-    // set aside, before it is written.
     for path in &desktop_paths {
         journal.take(&path.to_string_lossy())?;
     }
     launcher::write(&cx.home, &desktop)?;
     if let Some(old) = &replacing {
         for link in old.links.keys().filter(|link| !links.contains_key(*link)) {
-            // Only a link still the app's goes; a person's own command put
-            // at that path since stays, as `--remove` leaves it.
+            // Leave any path the user replaced with their own command; only remove links owned by this app.
             if cx.home.owns_link(link, name)? {
                 journal.take(&format!(".local/bin/{link}"))?;
             }
         }
-        // What the step of the install before made, and this recipe no
-        // longer lists, is set aside, and goes with the commit.
+        // Back up obsolete step-created paths via the journal so they only disappear on commit.
         for path in old.creates.iter().filter(|path| !record.creates.contains(path)) {
             journal.take_for_step(path)?;
         }
@@ -805,8 +793,7 @@ pub fn update_apps(
     names: &[String],
 ) -> Result<VendorAppUpdateResult, ActionError> {
     refuse_systems_root()?;
-    // The lock puts right an install that was stopped partway. Each app's
-    // update takes it again.
+    // Acquire and drop the lock first to finish any interrupted recovery before listing installed apps.
     drop(cx.home.lock().map_err(ActionError::io)?);
     let mut installed = cx.home.installed().map_err(ActionError::io)?;
     if !names.is_empty() {
@@ -957,8 +944,7 @@ fn update_one(
                 root_acts_ran: 0,
             });
         }
-        // A tag with no version number, or one the app writes another way, is
-        // not installed again when its file is the one installed.
+        // Fall back to asset/checksum match when tag has no version or differs from --version output.
         let asset_name = found
             .recipe
             .asset_of(&machine, &release.tag)
@@ -1023,8 +1009,7 @@ fn update_one(
         }
     };
     let lock = cx.home.lock().map_err(ActionError::io)?;
-    // The release was looked up with no lock held; another run may have
-    // removed or installed the app meanwhile.
+    // Re-verify installed record under lock because lookup/preflight ran unlocked.
     let root_note = if root_acts_ran > 0 {
         " Note: the recipe's root acts already ran."
     } else {

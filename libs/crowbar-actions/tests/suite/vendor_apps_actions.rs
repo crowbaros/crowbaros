@@ -226,8 +226,6 @@ fn save_list_show_install_update_remove_round_trip_without_root() {
         tarball("demo", b"#!/bin/sh\necho 'demo 1.0.0'\n"),
     );
 
-    // 1. Create a new recipe via `vendor-apps save --json --input -` with `check_release: true`
-    // (the exact path Lever uses when asked to install an app without a shipped recipe).
     let save_input = json!({
         "name": "demo-tool",
         "check_release": true,
@@ -272,7 +270,6 @@ fn save_list_show_install_update_remove_round_trip_without_root() {
     assert_eq!(saved["checked_release"]["release"], "v1.0.0");
     assert!(home.join(".config/crowbaros/recipes/demo-tool.toml").is_file());
 
-    // 2. `vendor-apps list --json` returns both the shipped recipe and the newly saved recipe.
     let out = run_crowbar(
         &home,
         &shipped,
@@ -290,7 +287,6 @@ fn save_list_show_install_update_remove_round_trip_without_root() {
     assert_eq!(apps[1]["source"], "person");
     assert_eq!(apps[1]["installed"], false);
 
-    // 3. `vendor-apps install --json` installs cleanly without touching any root helper socket.
     let out = run_crowbar(
         &home,
         &shipped,
@@ -311,7 +307,6 @@ fn save_list_show_install_update_remove_round_trip_without_root() {
     assert_eq!(installed["version"], "demo 1.0.0");
     assert_eq!(installed["root_acts_ran"], 0);
 
-    // 4. `vendor-apps show --json` reports installed version and recipe TOML.
     let out = run_crowbar(
         &home,
         &shipped,
@@ -326,7 +321,6 @@ fn save_list_show_install_update_remove_round_trip_without_root() {
     assert_eq!(shown["version"], "demo 1.0.0");
     assert!(shown["toml"].as_str().unwrap().contains("github = \"example/demo\""));
 
-    // 5. Publish v2.0.0 and run `vendor-apps update --json`.
     server.publish_github(
         "example/demo",
         "v2.0.0",
@@ -346,7 +340,6 @@ fn save_list_show_install_update_remove_round_trip_without_root() {
     assert_eq!(updated["results"][0]["status"], "updated");
     assert_eq!(updated["results"][0]["version"], "demo 2.0.0");
 
-    // 6. `vendor-apps remove --json` removes the app cleanly.
     let out = run_crowbar(
         &home,
         &shipped,
@@ -409,8 +402,6 @@ fn recipe_needing_root_raises_one_ask_with_whole_list_and_runs_nothing_on_no() {
     );
     fs::write(shipped.join("rooted.toml"), recipe_toml).unwrap();
 
-    // 1. Refuse on install -> ONE batch ask sent, exit 5 (permission-denied),
-    // NOTHING downloaded, NOTHING installed in home!
     let helper = spawn_fake_root_helper(
         &sock,
         vec![RootReply::Error {
@@ -454,7 +445,6 @@ fn recipe_needing_root_raises_one_ask_with_whole_list_and_runs_nothing_on_no() {
         }
     );
 
-    // 2. Approve on install -> ONE batch ask sent, app installed, root_acts_ran == 2.
     let helper = spawn_fake_root_helper(
         &sock,
         vec![RootReply::Ok {
@@ -481,7 +471,6 @@ fn recipe_needing_root_raises_one_ask_with_whole_list_and_runs_nothing_on_no() {
     assert_eq!(seen.len(), 1);
     assert!(home.join(".local/bin/rooted").is_symlink());
 
-    // 3. Refuse on remove -> ONE ask sent for recorded root_remove, nothing removed in home!
     let helper = spawn_fake_root_helper(
         &sock,
         vec![RootReply::Error {
@@ -515,7 +504,6 @@ fn recipe_needing_root_raises_one_ask_with_whole_list_and_runs_nothing_on_no() {
         "must remove nothing on a no"
     );
 
-    // 4. Approve on remove -> ONE ask sent, app removed cleanly!
     let helper = spawn_fake_root_helper(
         &sock,
         vec![RootReply::Ok {
@@ -572,7 +560,6 @@ fn root_recipe_preflight_conflict_refuses_before_raising_root_ask() {
     let missing_sock = dir.0.join("must-never-connect.sock");
     fs::create_dir_all(home.join(".local/bin")).unwrap();
     fs::create_dir_all(&shipped).unwrap();
-    // Place the person's own file where the recipe wants to link `rooted`.
     fs::write(home.join(".local/bin/rooted"), b"#!/bin/sh\necho mine\n").unwrap();
 
     let server = StandIn::new();
@@ -610,8 +597,6 @@ packages = ["libfoo"]
     );
     fs::write(shipped.join("rooted.toml"), recipe).unwrap();
 
-    // If preflight failed to catch the link conflict first, crowbar would try to
-    // connect to `missing_sock` and fail with unavailable instead of conflict.
     let out = run_crowbar(
         &home,
         &shipped,

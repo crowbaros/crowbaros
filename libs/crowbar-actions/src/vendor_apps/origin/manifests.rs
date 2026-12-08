@@ -19,8 +19,7 @@ pub fn release(recipe: &Recipe, folder: &str, machine: &str) -> Result<Release, 
     let folder = folder.trim_end_matches('/');
     let manifest = recipe.asset(machine)?;
     let address = format!("{folder}/{manifest}");
-    // Fetched only from beneath the folder the recipe pins, so a redirect
-    // cannot swap in another vendor's manifest.
+    // Pin fetch beneath the recipe's folder so redirects cannot swap in another vendor's manifest.
     let text = fetch::text_under(&address, "application/json", folder)?;
     let named = read(&text).map_err(|e| format!("the release manifest {address}: {e}"))?;
     Ok(Release {

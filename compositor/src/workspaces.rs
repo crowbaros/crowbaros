@@ -127,9 +127,6 @@ impl State {
         self.note_workspaces_changed();
         self.agent_input_workspace_changed();
         if let Some(focus) = self.seat.desktop_keyboard_focus {
-            // Hidden is drawn on no display: on a workspace that does not
-            // show, or under a visit to an Agent's workspace that took its
-            // display, or in an Agent's workspace the person has left.
             let root = self.root_of(focus);
             let hidden = self.windows.iter().any(|window| window.surface == root) && !self.window_is_shown(root);
             let popup_of_hidden = self.toplevel_of(root).is_some_and(|toplevel| {
@@ -144,9 +141,6 @@ impl State {
         for surface in windows {
             self.update_outputs_of_window_tree(surface);
         }
-        // A window that no display shows now and the Agent drives, or a
-        // thread's own window, goes on off screen, its pending frames
-        // answered.
         let unseen: Vec<SurfaceId> = self
             .windows
             .iter()
@@ -212,10 +206,7 @@ impl State {
     /// waited on by the Agent, so Fulcrum keeps its output membership and
     /// progresses its frames off screen.
     pub(crate) fn is_window_offscreen_active(&self, surface: SurfaceId) -> bool {
-        // A thread's own window runs at full speed whenever no display shows
-        // it, and goes on while the desktop is locked, so a long job finishes
-        // (ADR 0046). A display that shows an Agent's workspace in place of
-        // the person's does not show the person's windows there.
+        // Keep thread windows active off-screen or while locked so long jobs finish (ADR 0046).
         if self.window_thread(surface).is_some() {
             return self.locked() || self.outputs_showing(surface).is_empty();
         }

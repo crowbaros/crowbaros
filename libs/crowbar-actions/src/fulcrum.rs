@@ -153,8 +153,7 @@ impl SocketFulcrumBridge {
             "Fulcrum settings bridge is not available in this session.",
             default_reject_msg,
         ) {
-            // If no explicit socket was configured and the well-known default path
-            // is stale/unreachable (for example, desktop not running), stay offline.
+            // Treat a stale/unreachable implicit default socket as offline rather than unavailable.
             Err(FulcrumError::Unavailable(msg)) if implicit_default => Err(FulcrumError::NotConfigured(msg)),
             other => other,
         }

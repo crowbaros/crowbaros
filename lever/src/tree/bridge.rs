@@ -247,8 +247,7 @@ fn unscale_coord(v: i32, scale_120: u32) -> i32 {
     unscaled.clamp(i64::from(i32::MIN), i64::from(i32::MAX)) as i32
 }
 
-// What an app says of a place is its own: the arithmetic on it saturates,
-// so no number it gives can overflow.
+// Saturate arithmetic on untrusted app-supplied coordinates to prevent overflow.
 fn near_within(a: (i32, i32), b: (i32, i32), slack: i32) -> bool {
     a.0.saturating_sub(b.0).saturating_abs() <= slack && a.1.saturating_sub(b.1).saturating_abs() <= slack
 }
@@ -320,8 +319,7 @@ pub fn match_frame<B: Bus>(bus: &mut B, watch: &Watch) -> Result<NodeKey, String
         }
     }
     let titled: Vec<_> = frames.into_iter().filter(|(_, f)| f.name == watch.title).collect();
-    // A window of the process with this title that is not on the bus yet
-    // could be this one: none is chosen until every one is there.
+    // Refuse to match until all alike-titled windows are on the bus so we do not pick a sibling.
     if titled.len() < watch.alike as usize {
         return Err(format!(
             "Not every window of the app titled {:?} is on the accessibility bus yet, so Lever cannot tell which tree is this window's. Use a capture, or read again.",
@@ -334,8 +332,7 @@ pub fn match_frame<B: Bus>(bus: &mut B, watch: &Watch) -> Result<NodeKey, String
             watch.title
         ));
     }
-    // Of the frames titled alike, the window's is the one of its size; one
-    // whose place could not be read cannot be ruled out.
+    // Fail closed if any candidate frame lacks extents because it might match the target window.
     if titled.iter().any(|(_, f)| f.extents.is_none()) {
         return Err(unread());
     }
@@ -514,8 +511,7 @@ impl<B: Bus> BridgeCore<B> {
     /// there is none.
     fn read(&mut self, window_id: &str) -> Option<Output> {
         let watch = self.windows.get(window_id)?.watch.clone();
-        // Matched afresh each read: what was this window's frame stops being
-        // so when a sibling of the same title and size comes onto the bus.
+        // Re-match on every read so newly opened same-title/size siblings trigger ambiguity checks.
         let frame = match match_frame(&mut self.bus, &watch) {
             Ok(key) => key,
             Err(message) => return self.unavailable(window_id, message),
@@ -600,7 +596,6 @@ impl<B: Bus> BridgeCore<B> {
             let node = match node {
                 Some(node) => node,
                 None => {
-                    // What is not drawn is left out before it is read.
                     reads += 2;
                     match self.bus.states(&key) {
                         Ok(states) if states.showing() => {}
@@ -608,7 +603,6 @@ impl<B: Bus> BridgeCore<B> {
                     }
                     match self.bus.node(&key) {
                         Ok(node) => node,
-                        // A node that went while it was read is left out.
                         Err(_) => continue,
                     }
                 }
@@ -646,7 +640,6 @@ impl<B: Bus> BridgeCore<B> {
             out.insert(id, out_node);
             if depth < MAX_DEPTH {
                 for (i, child) in node.children.into_iter().take(MAX_CHILDREN).enumerate() {
-                    // A node the tree reached already is not read twice.
                     if seen.insert(child.clone()) {
                         queue.push_back((child, None, id, i as u32, depth + 1));
                     }
@@ -804,7 +797,6 @@ pub(crate) mod tests {
         let outputs = bridge.watch(watch("0x9", 700, "Notes", (400, 300)));
         let (nodes, removes, focus) = given(&outputs);
         assert!(removes.is_empty());
-        // The hidden popover is left out.
         assert_eq!(nodes.len(), 3, "{nodes:?}");
         let root = &nodes[0];
         assert_eq!(
@@ -826,7 +818,6 @@ pub(crate) mod tests {
 
     #[test]
     fn a_toolkit_that_places_from_its_surface_is_moved_into_the_windows_coordinates() {
-        // Chromium: a frame the size of its surface, with a 10 px shadow.
         let mut bus = FakeBus::default();
         bus.gtk_window(":1.7", 800, "/w", "page - Chromium", (1050, 940));
         let mut bridge = BridgeCore::new(bus);
@@ -843,13 +834,10 @@ pub(crate) mod tests {
         let button = nodes.iter().find(|n| n.role == "button").unwrap();
         assert_eq!((button.x, button.y), (20, 69));
         assert_eq!(frame_offset((0, 0, 400, 300), &watch("0x1", 1, "", (400, 300))), (0, 0));
-        // Qt 6 decorating its own window, as on Base: a 3 px border and a
-        // 30 px title bar round its 400 by 300 content.
         assert_eq!(
             frame_offset((0, 0, 400, 300), &watch("0x1", 1, "", (406, 333))),
             (3, 30)
         );
-        // A frame far from the window's size is left where it says.
         assert_eq!(frame_offset((0, 0, 100, 100), &watch("0x1", 1, "", (406, 333))), (0, 0));
     }
 
@@ -859,7 +847,6 @@ pub(crate) mod tests {
         bus.gtk_window(":1.5", 700, "/w1", "Notes", (400, 300));
         bus.gtk_window(":1.5", 700, "/w2", "Other", (420, 320));
         bus.gtk_window(":1.5", 700, "/w3", "Notes", (300, 220));
-        // Another process with the same title is never this window.
         bus.gtk_window(":1.9", 900, "/w1", "Other", (420, 320));
         let mut bridge = BridgeCore::new(bus);
 
@@ -870,7 +857,6 @@ pub(crate) mod tests {
         bridge.watch(watch("0x1", 700, "Notes", (400, 300)));
         assert_eq!(bridge.windows["0x1"].frame, Some(key(":1.5", "/w1")));
 
-        // Same title, same size: no guess.
         bridge.bus.gtk_window(":1.5", 700, "/w4", "Notes", (400, 300));
         let outputs = bridge.watch(watch("0x5", 700, "Notes", (400, 300)));
         let [Output::Unavailable { window_id, message }] = outputs.as_slice() else {
@@ -879,15 +865,12 @@ pub(crate) mod tests {
         assert_eq!(window_id, "0x5");
         assert!(message.contains("2 windows titled \"Notes\" of this size"), "{message}");
 
-        // No window of that title.
         let outputs = bridge.watch(watch("0x6", 700, "Gone", (400, 300)));
         assert!(matches!(&outputs[..], [Output::Unavailable { message, .. }] if message.contains("titled \"Gone\"")));
-        // An app not on the bus at all, as foot is.
         let outputs = bridge.watch(watch("0x7", 4242, "foot", (400, 300)));
         assert!(
             matches!(&outputs[..], [Output::Unavailable { message, .. }] if message.contains("not on the accessibility bus"))
         );
-        // It is said once, not on every refresh.
         assert!(
             bridge
                 .refresh(None)
@@ -903,9 +886,7 @@ pub(crate) mod tests {
         let mut bridge = BridgeCore::new(bus);
         let first = bridge.watch(watch("0x1", 700, "Notes", (400, 300)));
         let ids: HashMap<String, u32> = given(&first).0.iter().map(|n| (n.role.clone(), n.id)).collect();
-        // Nothing changed: nothing is said.
         assert!(bridge.refresh(Some(":1.5")).is_empty());
-        // Another app's change does not read this one.
         let reads = bridge.bus.reads;
         assert!(bridge.refresh(Some(":1.9")).is_empty());
         assert_eq!(bridge.bus.reads, reads);
@@ -964,7 +945,6 @@ pub(crate) mod tests {
             .map(|n| 64 + n.role.len() + n.name.len() + n.value.len())
             .sum();
         assert!(bytes <= MAX_BYTES, "{bytes}");
-        // Names are cut on a character's boundary, within Fulcrum's bound.
         assert!(
             nodes
                 .iter()
@@ -978,7 +958,6 @@ pub(crate) mod tests {
         let mut bus = FakeBus::default();
         bus.gtk_window(":1.5", 700, "/w1", "Notes", (400, 300));
         bus.gtk_window(":1.5", 700, "/w2", "Notes", (300, 220));
-        // The shared window's own frame does not answer.
         bus.nodes.remove(&key(":1.5", "/w1"));
         let mut bridge = BridgeCore::new(bus);
         let outputs = bridge.watch(watch("0x1", 700, "Notes", (400, 300)));
@@ -994,11 +973,8 @@ pub(crate) mod tests {
         bus.gtk_window(":1.5", 700, "/w1", "Notes", (400, 300));
         bus.gtk_window(":1.5", 700, "/w2", "Other", (420, 320));
         let mut bridge = BridgeCore::new(bus);
-        // "Notes" is titled alone, but is not this window's size.
         let outputs = bridge.watch(watch("0x1", 700, "Notes", (900, 700)));
         assert!(matches!(&outputs[..], [Output::Unavailable { .. }]), "{outputs:?}");
-        // One frame on the bus is not this window without its size: the
-        // window could be a sibling that has not come onto the bus yet.
         let mut one = FakeBus::default();
         one.gtk_window(":1.6", 701, "/w1", "Solo", (400, 300));
         let mut bridge = BridgeCore::new(one);
@@ -1010,8 +986,6 @@ pub(crate) mod tests {
             &bridge.watch(watch("0x3", 701, "Solo", (400, 300)))[..],
             [Output::Give { .. }]
         ));
-        // Qt's content sits inside its own decoration: two Qt windows titled
-        // alike are told apart.
         let mut qt = FakeBus::default();
         qt.gtk_window(":1.7", 702, "/w1", "Tree Qt", (400, 300));
         qt.gtk_window(":1.7", 702, "/w2", "Tree Qt", (200, 150));
@@ -1028,7 +1002,6 @@ pub(crate) mod tests {
         let mut bridge = BridgeCore::new(bus);
         bridge.watch(watch("0x1", 700, "Notes", (400, 300)));
         assert_eq!(bridge.windows["0x1"].frame, Some(key(":1.5", "/w1")));
-        // The frames swap titles: the window is now the other frame.
         bridge.bus.nodes.get_mut(&key(":1.5", "/w1")).unwrap().name = "Draft".into();
         bridge.bus.nodes.get_mut(&key(":1.5", "/w2")).unwrap().name = "Notes".into();
         bridge.refresh(None);
@@ -1040,7 +1013,6 @@ pub(crate) mod tests {
         let mut bus = FakeBus::default();
         bus.gtk_window(":1.5", 700, "/w1", "Big", (400, 300));
         let frame = key(":1.5", "/w1");
-        // Tens of thousands of hidden controls, and a node that lists itself.
         let mut children = vec![frame.clone()];
         for i in 0..20_000 {
             let k = key(":1.5", &format!("/w1/hidden{i}"));
@@ -1101,7 +1073,6 @@ pub(crate) mod tests {
         let mut bus = FakeBus::default();
         bus.gtk_window(":1.5", 700, "/w1", "Notes", (400, 300));
         bus.gtk_window(":1.5", 700, "/w2", "Notes", (402, 300));
-        // The shared window's place does not answer; its sibling would fit.
         bus.nodes.get_mut(&key(":1.5", "/w1")).unwrap().extents = None;
         let mut bridge = BridgeCore::new(bus);
         let outputs = bridge.watch(watch("0x1", 700, "Notes", (400, 300)));
@@ -1148,11 +1119,9 @@ pub(crate) mod tests {
         let mut bridge = BridgeCore::new(bus);
         bridge.watch(watch("0x1", 700, "Notes", (400, 300)));
         let reads = bridge.bus.reads;
-        // Forgetting reads nothing now.
         assert!(bridge.forget("0x1"));
         assert_eq!(bridge.bus.reads, reads);
         assert!(!bridge.forget("0x9"));
-        // The next read gives the whole tree.
         let next = bridge.refresh(None);
         assert!(
             matches!(&next[..], [Output::Give { replace: true, nodes, .. }] if nodes.len() == 3),
@@ -1162,8 +1131,6 @@ pub(crate) mod tests {
 
     #[test]
     fn no_tree_is_chosen_while_a_window_titled_alike_is_not_on_the_bus() {
-        // Two windows of the process titled "Notes", the same size; only the
-        // one not shared is on the bus.
         let mut bus = FakeBus::default();
         bus.gtk_window(":1.5", 700, "/w2", "Notes", (400, 300));
         let mut bridge = BridgeCore::new(bus);
@@ -1174,7 +1141,6 @@ pub(crate) mod tests {
             matches!(&outputs[..], [Output::Unavailable { message, .. }] if message.contains("Not every window")),
             "{outputs:?}"
         );
-        // Both are on the bus, alike in title and size: still none.
         bridge.bus.gtk_window(":1.5", 700, "/w1", "Notes", (400, 300));
         let outputs = bridge.refresh(None);
         assert!(
@@ -1185,9 +1151,6 @@ pub(crate) mod tests {
 
     #[test]
     fn a_toolkit_reporting_device_pixels_on_a_scaled_display_is_matched_and_unscaled() {
-        // GPUI / AccessKit reports device pixels: a 980x720 window on a 1.5x
-        // (180/120) display reports 1470x1080, and a control at logical
-        // (20, 100, 144, 40) reports (30, 150, 216, 60).
         let mut bus = FakeBus::default();
         bus.gtk_window(":1.8", 850, "/w1", "Studio Settings", (1470, 1080));
         bus.nodes.get_mut(&key(":1.8", "/w1/button")).unwrap().extents = Some((30, 150, 216, 60));
@@ -1201,7 +1164,6 @@ pub(crate) mod tests {
         let button = nodes.iter().find(|n| n.role == "button").unwrap();
         assert_eq!((button.x, button.y, button.width, button.height), (20, 100, 144, 40));
 
-        // 2.0x display (240/120): logical 400x300 window reports 800x600.
         let mut bus2 = FakeBus::default();
         bus2.gtk_window(":1.9", 851, "/w1", "Studio Settings", (800, 600));
         bus2.nodes.get_mut(&key(":1.9", "/w1/button")).unwrap().extents = Some((60, 158, 740, 68));
@@ -1213,7 +1175,6 @@ pub(crate) mod tests {
         let button2 = nodes2.iter().find(|n| n.role == "button").unwrap();
         assert_eq!((button2.x, button2.y, button2.width, button2.height), (30, 79, 370, 34));
 
-        // GTK 4 reporting logical pixels on a 2.0x display is left unscaled.
         let mut bus_gtk = FakeBus::default();
         bus_gtk.gtk_window(":1.10", 852, "/w1", "Notes", (400, 300));
         let mut bridge_gtk = BridgeCore::new(bus_gtk);
@@ -1227,15 +1188,12 @@ pub(crate) mod tests {
             (30, 79, 370, 34)
         );
 
-        // On a 1x display, an 800x600 window does NOT match a 400x300 watch.
         let mut bus_1x = FakeBus::default();
         bus_1x.gtk_window(":1.11", 853, "/w1", "Notes", (800, 600));
         let mut bridge_1x = BridgeCore::new(bus_1x);
         let outputs_1x = bridge_1x.watch(watch("0x5", 853, "Notes", (400, 300)));
         assert!(matches!(&outputs_1x[..], [Output::Unavailable { .. }]));
 
-        // A scaled window with a client shadow (surface larger than window geometry)
-        // subtracts the scaled geometry offset before unscaling.
         let shadow_watch = Watch {
             window_id: "0x6".into(),
             pid: 854,
@@ -1250,9 +1208,6 @@ pub(crate) mod tests {
             Some(((-30, -30), 180))
         );
 
-        // If the frame's size no longer matches the watch (e.g. mid-read resize),
-        // frame_transform returns None and BridgeCore::walk reports Unavailable
-        // instead of falling back to 1x and publishing unscaled device pixels.
         assert_eq!(frame_transform((0, 0, 1200, 900), &shadow_watch), None);
 
         struct ResizingBus {

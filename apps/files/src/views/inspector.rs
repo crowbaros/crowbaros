@@ -37,7 +37,6 @@ pub fn render_inspector(app: &FilesApp, p: Palette, cx: &mut Context<FilesApp>) 
         );
     };
 
-    // Preview stage (top center) — reads strictly from cached image probe / text preview state.
     let preview_stage = if ctrl.can_preview_image(&entry) {
         div()
             .h(px(200.))
@@ -149,7 +148,6 @@ pub fn render_inspector(app: &FilesApp, p: Palette, cx: &mut Context<FilesApp>) 
         );
     }
 
-    // Bottom primary action button
     let cta_label = if in_trash {
         "Restore"
     } else if entry.is_dir {

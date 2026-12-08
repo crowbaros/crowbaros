@@ -41,8 +41,7 @@ fn plain_parts(relative: &Path) -> Result<Vec<&OsStr>, String> {
 }
 
 fn open_dir_at(dir: i32, name: &CString) -> io::Result<OwnedFd> {
-    // SAFETY: openat(2) with a valid descriptor and a NUL-ended name; the
-    // descriptor it returns is owned here.
+    // SAFETY: openat(2) with a valid dir fd and NUL-ended name; returns a newly owned fd.
     let fd = unsafe {
         libc::openat(
             dir,
@@ -175,8 +174,7 @@ impl Dir {
         match self.kind(name) {
             None => Ok(false),
             Some(Kind::Dir) => {
-                // This folder's own descriptor names it, so nothing above it is
-                // looked up again; std removes what is inside with no link followed.
+                // Naming via self's open dir fd avoids re-traversing parent paths; remove_dir_all never follows symlinks.
                 let through = PathBuf::from(format!("/proc/self/fd/{}", self.fd.as_raw_fd())).join(name);
                 std::fs::remove_dir_all(&through)
                     .map_err(|e| format!("cannot remove {}: {e}", self.path.join(name).display()))?;
@@ -305,8 +303,7 @@ impl Dir {
         }
         self.remove_file(name)?;
         let (target_c, name_c) = (c_name(target_name)?, c_name(name)?);
-        // SAFETY: linkat(2) with valid descriptors, NUL-ended names, and flags 0
-        // (which does not follow symlinks).
+        // SAFETY: linkat(2) with valid fds, NUL-ended names, and flags 0 (no symlink follow).
         check(unsafe {
             libc::linkat(
                 target_dir.fd.as_raw_fd(),

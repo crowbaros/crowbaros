@@ -178,8 +178,7 @@ impl DiscoveryRunner {
             let mut listing = discoverer.list_sessions()?;
             let fingerprint = listing_fingerprint(&listing.sessions);
             let mut found = discoverer.classify_sessions(std::mem::take(&mut listing.sessions), &known);
-            // Watched to the job's end: only the hand-over to the service is
-            // left for the service's own watcher.
+            // Fold changes observed during the job so only post-handoff changes re-trigger.
             found.changed_after |= listing.changed_since();
             Ok((found, fingerprint))
         });
@@ -192,9 +191,7 @@ impl DiscoveryRunner {
         self.start_job("lever-classify", move || {
             let fingerprint = listing_fingerprint(&sessions);
             let mut found = discoverer.classify_sessions(sessions, &known);
-            // The running harness's listing may have missed a write made
-            // after it read its sessions, as it cannot be watched apart from
-            // the harness's own turn.
+            // Mark changed_after since a live harness cannot be store-watched apart from its own turn.
             found.changed_after = true;
             Ok((found, fingerprint))
         });
@@ -339,7 +336,6 @@ impl DiscoverySchedule {
             self.missed = true;
             return;
         }
-        // The person's change: the next pass is not a follow-up.
         self.followup_next = false;
         let since = *self.dirty_since.get_or_insert(now);
         self.debounce_due = Some((now + self.debounce).min(since + self.max_wait));
@@ -403,9 +399,7 @@ impl DiscoverySchedule {
                     true
                 } else {
                     if changed_after && self.missed && !self.reconciled {
-                        // A change may yet be the person's: one later pass
-                        // looks again, and brings no more unless what it
-                        // lists has changed.
+                        // Schedule one delayed reconciliation pass in case a trailing write was the person's.
                         self.reconciled = true;
                         self.missed = false;
                         self.followup_next = true;
@@ -585,7 +579,6 @@ mod tests {
         assert_eq!(parse_rfc3339_unix("2024-02-29T12:00:00Z"), Some(1_709_208_000));
         assert_eq!(parse_rfc3339_unix("2025-02-29T12:00:00Z"), None);
         assert_eq!(parse_rfc3339_unix("not-a-timestamp"), None);
-        // Neither panics nor reads a sign as an hour.
         assert_eq!(parse_rfc3339_unix("2026-01-01T00:00:0\u{e9}Z"), None);
         assert_eq!(parse_rfc3339_unix("2026-01-01T-1:00:00Z"), None);
         assert_eq!(parse_rfc3339_unix("2026-01-01T00:00:00+-1:00"), None);
@@ -611,14 +604,12 @@ mod tests {
         s.store_changed(t0, false);
         assert!(!s.take_due(t0 + ms(399)));
         assert!(s.take_due(t0 + ms(400)));
-        // The listing writes to the store while it runs and as it closes.
         s.store_changed(t0 + ms(450), true);
         s.pass_finished(t0 + ms(600), listed(1));
         assert!(
             s.take_due(t0 + ms(1000)),
             "one follow-up, in case a change was the person's"
         );
-        // The follow-up lists the same: its writes were its own.
         s.store_changed(t0 + ms(1050), true);
         s.pass_finished(t0 + ms(1200), listed(1));
         assert_eq!(s.wait(t0 + ms(1200)), None);
@@ -638,7 +629,6 @@ mod tests {
         assert!(s.take_due(t0 + ms(900)));
         s.store_changed(t0 + ms(950), true);
         s.pass_finished(t0 + ms(1000), listed(1));
-        // Just after the follow-up ended, the person's session writes.
         s.store_changed(t0 + ms(1001), false);
         assert!(s.take_due(t0 + ms(1401)));
     }
@@ -652,7 +642,6 @@ mod tests {
         s.store_changed(t0 + ms(450), true);
         s.pass_finished(t0 + ms(500), listed(1));
         assert!(s.take_due(t0 + ms(900)));
-        // A session was started by hand while the follow-up ran.
         s.store_changed(t0 + ms(950), true);
         s.pass_finished(t0 + ms(1000), listed(2));
         assert!(s.take_due(t0 + ms(1400)));
@@ -670,7 +659,6 @@ mod tests {
         s.store_changed(t0 + ms(450), true);
         s.pass_finished(t0 + ms(500), listed(1));
         assert!(s.take_due(t0 + ms(900)));
-        // A session's export ran after the listing, while the person wrote.
         s.store_changed(t0 + ms(2000), true);
         s.pass_finished(
             t0 + ms(3000),
@@ -709,15 +697,12 @@ mod tests {
             passes += 1;
         }
         assert_eq!(passes, 2 + MAX_UNCHANGED_FOLLOWUPS);
-        // One later pass looks again, in case a change was the person's, and
-        // brings no more while it lists the same.
         assert!(!s.take_due(now + RECONCILE_AFTER - ms(600)));
         let later = now + RECONCILE_AFTER;
         assert!(s.take_due(later));
         s.store_changed(later + ms(10), true);
         s.pass_finished(later + ms(20), after);
         assert_eq!(s.wait(later + ms(20)), None);
-        // What it lists has changed: the person's session was there.
         let mut s2 = DiscoverySchedule::new(ms(400), ms(2000));
         s2.store_changed(t0, false);
         assert!(s2.take_due(t0 + ms(400)));
@@ -785,10 +770,8 @@ mod tests {
         assert!(s.take_due(t0 + ms(400)));
         s.store_changed(t0 + ms(450), true);
         s.pass_finished(t0 + ms(500), listed(1));
-        // The person writes before the follow-up starts.
         s.store_changed(t0 + ms(600), false);
         assert!(s.take_due(t0 + ms(1000)));
-        // It listed before their session was in; their write follows.
         s.store_changed(t0 + ms(1050), true);
         s.pass_finished(t0 + ms(1100), listed(1));
         assert!(s.take_due(t0 + ms(1500)));
@@ -836,7 +819,6 @@ mod tests {
         ];
         let b = [a[1].clone(), a[0].clone()];
         assert_eq!(listing_fingerprint(&a), listing_fingerprint(&b));
-        // Within the same second, a new version is a change.
         let c = [session("a", "2026-01-01T00:00:00.500Z"), a[1].clone()];
         assert_ne!(listing_fingerprint(&a), listing_fingerprint(&c));
     }

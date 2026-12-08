@@ -66,8 +66,7 @@ impl HistoryBuilder {
         match serde_json::from_value::<SessionUpdate>(raw_update.clone()) {
             Ok(SessionUpdate::UserMessageChunk(chunk)) => {
                 if let Some(text) = user_message_chunk_text(&chunk.content) {
-                    // Two messages in a row, the first left unanswered, are
-                    // two turns.
+                    // Consecutive distinct user messages without an answer start separate turns.
                     let new_message =
                         msg_id.is_some() && self.last_user_message_id.is_some() && msg_id != self.last_user_message_id;
                     if msg_id.is_some() {
@@ -99,8 +98,7 @@ impl HistoryBuilder {
                     if sep_needed && !turn.answer.is_empty() && !turn.answer.ends_with('\n') {
                         turn.answer.push_str("\n\n");
                     }
-                    // Words that follow an act begin a paragraph of their
-                    // own, as they do in a turn Lever watched.
+                    // Separate answer text following an act with a paragraph break to match live turns.
                     let at = turn.answer.len() as u64;
                     if at > 0
                         && !turn.answer.ends_with(ANSWER_BREAK)
@@ -257,8 +255,6 @@ impl HistoryBuilder {
                     });
                 }
             }
-            // A harness that tells of its subagents as ACP does, rather
-            // than through OpenCode's launcher calls, replays them so too.
             Ok(SessionUpdate::SubagentUpdate(sub)) => {
                 let child_sid = sub.session_id.0.as_ref().to_string();
                 if child_sid.is_empty() {
@@ -269,8 +265,7 @@ impl HistoryBuilder {
                     (_, MaybeUndefined::Value(d)) if !d.trim().is_empty() => Some(d.trim().to_string()),
                     _ => None,
                 };
-                // The session ended before it was read: a subagent it left
-                // working is done, as its acts are.
+                // Default unclosed replayed subagents to "done" since the historical session already ended.
                 let ended = match sub.state {
                     MaybeUndefined::Value(StateUpdate::Idle(idle)) => Some(match idle.stop_reason {
                         Some(IdleStopReason::Cancelled) => ("stopped", None),
@@ -310,8 +305,6 @@ impl HistoryBuilder {
                     prompt: None,
                 });
             }
-            // What the session asked of one of its subagents is that
-            // subagent's prompt.
             Ok(SessionUpdate::SessionMessage(msg)) => {
                 let MaybeUndefined::Value(recipient) = msg.recipient_session_id else {
                     return;
@@ -390,9 +383,7 @@ impl HistoryBuilder {
         model: Option<String>,
         effort: Option<String>,
     ) -> (SessionHistory, Vec<String>, Vec<String>) {
-        // Normalize any still-pending replayed acts to done since the historical
-        // turn already completed before import, and strip any share fences once
-        // across the fully assembled user message so split chunks cannot leak.
+        // Strip share fences after full message assembly (preventing split-chunk leaks) and mark pending imported acts done.
         for turn in &mut self.turns {
             turn.message = crate::fulcrum::strip_share_fences(&turn.message);
             for act in &mut turn.acts {

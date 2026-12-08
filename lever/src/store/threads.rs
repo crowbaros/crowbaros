@@ -654,17 +654,14 @@ impl Store {
                 params![session_id, instance_id, OPENCODE_INSTANCE_ID, thread_id],
             )
             .map_err(|e| format!("could not store harness session id: {e}"))?;
-        // A reassigned session ID is now live on `thread_id`, so invalidate
-        // any prior retirement/ignored entry for it in this instance so
-        // deleting an older thread never deletes this thread's live session.
+        // Clear prior ignored/retired entries for reassigned session IDs so old thread deletes cannot delete live sessions.
         self.conn
             .execute(
                 "DELETE FROM ignored_sessions WHERE harness_instance = ?1 AND harness_session_id = ?2",
                 params![instance_id, session_id],
             )
             .map_err(|e| format!("could not store harness session id: {e}"))?;
-        // A session this one replaces is Lever's still, and never a thread
-        // of its own when a listing finds it.
+        // Mark replaced session IDs ignored so discovery never re-imports them as new threads.
         self.conn
             .execute(
                 "INSERT OR IGNORE INTO ignored_sessions (harness_instance, harness_session_id, reason, created_at)

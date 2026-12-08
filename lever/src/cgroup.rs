@@ -217,8 +217,7 @@ impl CgroupManager {
         }
         let pgrp = sys::process_group(pid)?;
         let proc_start = sys::start_time(pid)?;
-        // As for an orphan: the group's leader is the harness that started
-        // then, and the group's other processes started after it.
+        // Match fallback PGIDs where processes started at or after the recorded leader.
         self.fallback_groups
             .iter()
             .find(|(_, groups)| {
@@ -245,8 +244,7 @@ impl CgroupManager {
             }
             return None;
         }
-        // Simulated test cgroup root outside `/sys/fs/cgroup`: inspect
-        // `threads/<tid>/cgroup.procs` across sibling thread directories.
+        // Fallback scan across threads/<tid>/cgroup.procs for simulated non-/sys/fs/cgroup test roots.
         let threads_dir = root.join(ipc_cgroup::THREADS_DIR_NAME);
         let entries = fs::read_dir(&threads_dir).ok()?;
         for entry in entries.flatten() {
@@ -323,10 +321,7 @@ impl CgroupManager {
         {
             return true;
         }
-        // For recorded fallback launches (when control groups were unavailable),
-        // also recognize an un-reaped zombie in the recorded POSIX process group
-        // so `wait(on="process_exited", pid=...)` can still open a pidfd without
-        // racing.
+        // Also match un-reaped zombies in fallback PGIDs so wait(process_exited) can open a pidfd without racing.
         if let Some(groups) = self.fallback_groups.get(thread_id) {
             for &(pgid, started) in groups {
                 if sys::pid_in_process_group_including_zombie(pid, pgid, started) {
@@ -383,7 +378,6 @@ fn prepare_root(root: &Path) -> io::Result<()> {
     let threads_dir = root.join(ipc_cgroup::THREADS_DIR_NAME);
     create_cgroup_dir(&threads_dir)?;
     enable_controllers(&threads_dir);
-    // Verify we can actually create and remove a child group under `threads/`.
     let probe = threads_dir.join(format!(".probe-{}", std::process::id()));
     create_cgroup_dir(&probe)?;
     let _ = fs::remove_dir(&probe);
@@ -554,20 +548,16 @@ mod tests {
         );
         assert!(root.join("threads").is_dir());
 
-        // Safe thread ID creates threads/<id>; traversal names are rejected.
         assert!(mgr.prepare_thread_group("../escape", &mut log).is_none());
         let tdir = mgr.prepare_thread_group("t-1234567890ab", &mut log).unwrap();
         assert_eq!(tdir, root.join("threads/t-1234567890ab"));
         assert!(tdir.is_dir());
 
-        // Write simulated cgroup.kill and cgroup.events files and kill the group.
         fs::write(tdir.join("cgroup.kill"), "").unwrap();
         fs::write(tdir.join("cgroup.events"), "populated 0\n").unwrap();
         mgr.kill_thread_group("t-1234567890ab", &[]);
         assert_eq!(fs::read_to_string(tdir.join("cgroup.kill")).unwrap(), "1\n");
 
-        // On a plain directory `remove_dir` won't remove non-empty simulated files;
-        // clean them up and verify `remove_if_empty` removes the empty directory.
         fs::remove_file(tdir.join("cgroup.kill")).unwrap();
         fs::remove_file(tdir.join("cgroup.events")).unwrap();
         mgr.remove_if_empty("t-1234567890ab");
@@ -618,22 +608,18 @@ mod tests {
         let mut mgr = CgroupManager::init(root.clone(), &mut log);
         assert!(mgr.is_enabled());
 
-        // Thread A is placed in a control group.
         let dir_a = mgr.prepare_thread_group("t-aaaa", &mut log).unwrap();
         fs::write(dir_a.join("cgroup.kill"), "").unwrap();
         fs::write(dir_a.join("cgroup.events"), "populated 0\n").unwrap();
 
-        // Later, Thread B's spawn placement fails.
         let dir_b = mgr.prepare_thread_group("t-bbbb", &mut log).unwrap();
         assert!(dir_b.is_dir());
         mgr.note_spawn_placement_failed("t-bbbb", &io::Error::from_raw_os_error(libc::EACCES), &mut log);
 
-        // New placements are disabled and empty B dir is removed.
         assert!(!mgr.is_enabled());
         assert!(!dir_b.exists());
         assert!(mgr.prepare_thread_group("t-cccc", &mut log).is_none());
 
-        // Earlier Thread A's control group still resolves and tears down via `cgroup.kill`.
         assert_eq!(mgr.thread_dir("t-aaaa"), Some(dir_a.clone()));
         mgr.kill_thread_group("t-aaaa", &[]);
         assert_eq!(fs::read_to_string(dir_a.join("cgroup.kill")).unwrap(), "1\n");
@@ -653,8 +639,6 @@ mod tests {
         let mut mgr = CgroupManager::init(root, &mut log);
         let dir_a = mgr.prepare_thread_group("t-aaaa", &mut log).unwrap();
 
-        // Spawn a real process group leader (acting as a harness) with one child
-        // in the same POSIX process group.
         let mut child = std::process::Command::new("/bin/sh");
         child
             .args(["-c", "sleep 30 & echo $!; wait"])
@@ -678,8 +662,6 @@ mod tests {
         }
         let grandchild_pid: u32 = line.trim().parse().expect("grandchild pid");
 
-        // Cgroup-backed thread A lists only `parent_pid` in its `cgroup.procs`
-        // (simulating `grandchild_pid` having been placed in another cgroup).
         fs::write(dir_a.join("cgroup.procs"), format!("{parent_pid}\n")).unwrap();
         assert!(
             !mgr.pid_belongs_to_thread("t-aaaa", grandchild_pid, Some(parent_pid), &[]),
@@ -691,7 +673,6 @@ mod tests {
             "cgroup-backed thread_child_pids must not leak a PID absent from its cgroup"
         );
 
-        // Once listed in `cgroup.procs`, cgroup membership accepts it.
         fs::write(dir_a.join("cgroup.procs"), format!("{parent_pid}\n{grandchild_pid}\n")).unwrap();
         assert!(mgr.pid_belongs_to_thread("t-aaaa", grandchild_pid, Some(parent_pid), &[]));
         assert!(
@@ -699,8 +680,6 @@ mod tests {
                 .contains(&grandchild_pid)
         );
 
-        // A recorded fallback launch (no cgroup) must STILL reject a PID owned
-        // by another thread's control group, even when it shares the fallback PGID.
         let parent_started = sys::start_time(parent_pid).unwrap();
         mgr.record_fallback_process("t-fallback", parent_pid, parent_started);
         assert!(
@@ -713,8 +692,6 @@ mod tests {
             "fallback thread_child_pids must not admit a PID owned by another thread's cgroup"
         );
 
-        // Once no other thread's cgroup owns `grandchild_pid`, the recorded
-        // fallback launch matches it via its POSIX process group.
         fs::write(dir_a.join("cgroup.procs"), format!("{parent_pid}\n")).unwrap();
         assert!(mgr.pid_belongs_to_thread("t-fallback", grandchild_pid, Some(parent_pid), &[]));
         assert!(

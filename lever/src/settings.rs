@@ -759,7 +759,6 @@ impl SettingsManager {
                 }
             }
             ReadSettings::Error(err) => {
-                // Keep the last good settings in place and report why.
                 let changed = self.error.as_deref() != Some(err.as_str());
                 self.error = Some(err.clone());
                 self.last_raw = None;
@@ -876,14 +875,12 @@ mod tests {
         mgr.save(next.clone()).unwrap();
         assert_eq!(mgr.settings().instances.len(), 3);
 
-        // Corrupt the file on disk.
         std::fs::write(&path, "{ not json").unwrap();
         let outcome = mgr.reload_now();
         assert!(matches!(outcome, ReloadOutcome::Error(_)));
         assert!(mgr.error().is_some());
         assert_eq!(mgr.settings(), &next, "last good settings stay in place");
 
-        // Fix the file on disk.
         write_settings_file(&path, &LeverSettings::default()).unwrap();
         assert_eq!(mgr.reload_now(), ReloadOutcome::Updated);
         assert!(mgr.error().is_none());
@@ -916,7 +913,6 @@ mod tests {
             Some("/tmp/opencode-work/cache")
         );
 
-        // Built-in OpenCode with no custom config_dir does not override XDG vars.
         let default_env = effective_env(&builtin_opencode());
         assert!(default_env.is_empty());
     }

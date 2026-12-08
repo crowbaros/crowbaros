@@ -193,8 +193,7 @@ impl State {
     ) -> Result<(), ProtocolError> {
         match request {
             wl_seat::Request::GetKeyboard { id } => {
-                // The keymap goes to the client as a descriptor of its own,
-                // which waits here until the client reads it.
+                // Reserve a descriptor for the keymap fd until the client reads it.
                 self.may_hold_descriptor(client_id).map_err(|over| ProtocolError {
                     object,
                     code: wl_display::error::NO_MEMORY,
@@ -209,8 +208,7 @@ impl State {
                         message: "the seat has no keyboard".into(),
                     });
                 };
-                // One keymap: a thread's virtual keyboard's while that thread
-                // has this client's keys, the person's otherwise.
+                // Send the owning agent's virtual keymap while it holds client focus; otherwise send the human keymap.
                 let agent_has_keys = matches!(
                     self.agent_input.client_keyboard_focus.get(&client_id),
                     Some((_, crate::agent_input::FocusHolder::Agent(_)))
@@ -221,8 +219,7 @@ impl State {
                     .get(&client_id)
                     .filter(|_| agent_has_keys)
                     .and_then(|keymap| keymap.file.try_clone().ok().map(|file| (file, keymap.size)));
-                // A thread's keymap left on this client's other keyboards gives
-                // way to the person's first, so the new keyboard hears one.
+                // Clear any agent keymap on this client before sending the human keymap to the new keyboard.
                 if !agent_has_keys && self.agent_input.client_keymap.contains_key(&client_id) {
                     self.ensure_client_keymap(client_id, None);
                 }
@@ -253,8 +250,7 @@ impl State {
                         },
                     );
                 }
-                // A keyboard made while its client has the keyboard hears so.
-                // Do not clobber an active Agent wire keyboard focus on this client.
+                // Skip sending human keyboard focus on creation if an agent already holds wire keyboard focus on this client.
                 if let Some((agent_surface, crate::agent_input::FocusHolder::Agent(thread))) =
                     self.agent_input.client_keyboard_focus.get(&client_id).cloned()
                 {
@@ -545,14 +541,13 @@ impl State {
     pub fn handle_key_from(&mut self, source: InputSource, key: u32, pressed: bool, time: u32) {
         if source == InputSource::Human {
             self.input_seen();
-            // First, so no early return below can lose the person letting go.
+            // Record human key release before any early return below can drop it.
             if !pressed {
                 self.note_human_release(HumanInput::Key(key));
                 self.note_person_key_up(key);
             }
         }
-        // Super tapped alone, with no other key or button between its press
-        // and its release, asks the shell for its launcher.
+        // Track solitary Super press/release to trigger the shell launcher.
         if SUPER.contains(&key) {
             if pressed {
                 self.seat.super_alone = self.seat.keys.is_empty() && self.seat.buttons.is_empty();
@@ -566,23 +561,16 @@ impl State {
             self.seat.withheld.retain(|held| *held != key);
             return;
         }
-        // When a trusted ask is active and unlocked, it owns all keyboard
-        // input: only real human input counts (ADR 0054). Nothing from the
-        // Agent's pointer, virtual input, or any client may answer or scroll
-        // an ask, and no key leaks to apps underneath.
+        // Trusted asks capture all real human keyboard input exclusively without leaking keys underneath (ADR 0054).
         let held = |keys: &[u32; 2]| self.seat.keys.iter().any(|held| keys.contains(held));
-        // A thread's ask has the keyboard only while the Agent's surface had
-        // it, and the summon gesture and every other Super chord still work
-        // over it: the person can put the surface away, and the ask waits.
+        // Let Super chords through over a thread ask so the human can dismiss or switch away from the Agent surface.
         let thread_ask_lets_super = self.ask_is_threads() && held(&SUPER) && !MODIFIERS.contains(&key);
         if self.ask_takes_keyboard() && !thread_ask_lets_super {
             if source != InputSource::Human {
                 return;
             }
             if !pressed {
-                // A key that went down before the ask, or a modifier pressed
-                // during it, is let go. No client has the keyboard, so only
-                // the seat's own record changes and no key sticks after it.
+                // Process key releases during an ask in seat/keymap state so keys do not stick afterward.
                 if self.seat.keys.contains(&key) {
                     self.seat.keys.retain(|held| *held != key);
                     if let Some(keyboard) = self.seat.keyboard.as_mut() {
@@ -640,7 +628,6 @@ impl State {
             }
             return;
         }
-        // Print and Super+Shift+S are the person's desktop capture shortcuts.
         if pressed && (key == KEY_PRINT || (key == KEY_S && held(&SUPER) && held(&SHIFT))) {
             if !self.seat.withheld.contains(&key) {
                 self.seat.withheld.push(key);
@@ -650,19 +637,14 @@ impl State {
             }
             return;
         }
-        // The confirm chord, Ctrl+Alt+Enter, is kept by the compositor and
-        // never reaches any client. Here no ask has the keyboard: a thread's
-        // ask answers it only from the Agent's surface, so a chord pressed in
-        // another window, perhaps for the person's own ask to come, can never
-        // say yes to a thread's act. With no ask showing, it does nothing.
+        // Swallow Ctrl+Alt+Enter even without an ask so it never leaks to clients or prematurely confirms a thread ask.
         if pressed && ENTER.contains(&key) && held(&CTRL) && held(&ALT) {
             if !self.seat.withheld.contains(&key) {
                 self.seat.withheld.push(key);
             }
             return;
         }
-        // Hardware media and brightness keys belong to the shell for volume,
-        // mute, and backlight OSD without leaking to focused clients.
+        // Intercept hardware media and brightness keys for the shell OSD without leaking to focused clients.
         if pressed && let Some(event) = media_key_event(key) {
             if !self.seat.withheld.contains(&key) {
                 self.seat.withheld.push(key);
@@ -704,8 +686,7 @@ impl State {
         if source == InputSource::Human {
             if pressed && !SUPER.contains(&key) && !super_held {
                 self.note_human_window_press(focus, Some(HumanInput::Key(key)));
-                // A key that reaches a window or a shell layer is typing
-                // (ADR 0057). Super, and every key Fulcrum kept above, is not.
+                // Record keys delivered to a window or shell layer as typing (ADR 0057).
                 self.note_person_typed(key);
             }
             self.ensure_human_keyboard_focus(focus);
@@ -765,7 +746,6 @@ impl State {
             .filter(|toplevel| self.windows.iter().any(|window| window.surface == *toplevel))
     }
 
-    /// Asks the focused window, if any, to close via `xdg_toplevel.close`.
     fn close_focused_window(&mut self) {
         if let Some(window) = self.focused_window() {
             self.close_toplevel(window);
@@ -808,8 +788,6 @@ impl State {
             KEY_DOWN => return self.toggle_mode(Mode::Floating),
             _ => {}
         }
-        // Super+Shift+0 sends a thread's window back to its Agent's
-        // workspace (`agent_workspaces.rs`).
         if key == KEY_0 {
             if shift && let Some(window) = self.focused_window() {
                 let _ = self.return_window(window);
@@ -842,8 +820,7 @@ impl State {
     pub(crate) fn end_pointer_focus(&mut self) {
         self.leave_pointer_focus();
         self.seat.buttons.clear();
-        // The person now moves or resizes the window rather than working in
-        // it, so the buttons held stop holding the Agent there.
+        // Clear held human window-press gates on grab start since moving/resizing is not working inside the window.
         self.forget_human_button_presses();
     }
 
@@ -858,9 +835,7 @@ impl State {
         self.refresh_keyboard_focus();
         self.leave_pointer_focus();
         self.reset_cursor();
-        // The client under a button still held heard `leave` just now, so
-        // the button is no longer held anywhere: its release reaches no one,
-        // and the pointer finds a window again as soon as the ask ends.
+        // Mark buttons still held when an ask starts as withheld so pointer focus resumes cleanly afterward.
         for button in std::mem::take(&mut self.seat.buttons) {
             if !self.seat.withheld_buttons.contains(&button) {
                 self.seat.withheld_buttons.push(button);
@@ -936,7 +911,6 @@ impl State {
         let (x, y) = self.clamp_to_outputs(x, y);
         self.pointer = (x, y);
         if self.ask_is_threads() {
-            // Its buttons light up, or go dark, as the pointer comes and goes.
             self.ask_pointer_motion();
         }
         if self.ask_takes_pointer() {
@@ -947,7 +921,6 @@ impl State {
             return;
         }
         if self.grab.is_some() {
-            // The pointer drives the window, and no client hears it.
             self.grab_motion();
         } else {
             self.update_pointer_focus(time);
@@ -1039,8 +1012,7 @@ impl State {
     }
 
     fn update_pointer_focus(&mut self, time: u32) {
-        // An ask has the pointer: no client under it may take the pointer or
-        // set the cursor's image over the card, whatever asked to look again.
+        // While an ask owns the pointer, keep focus cleared so underlying clients cannot steal cursor images.
         if self.ask_takes_pointer() {
             self.leave_pointer_focus();
             self.reset_cursor();
@@ -1146,8 +1118,7 @@ impl State {
     pub fn pointer_button_from(&mut self, source: InputSource, button: u32, pressed: bool, time: u32) {
         if source == InputSource::Human {
             self.input_seen();
-            // First, so neither a drag nor a move or resize can lose the
-            // person letting go.
+            // Record human button release before drag or grab early returns can drop it.
             if !pressed {
                 self.note_human_release(HumanInput::Button(button));
             }
@@ -1164,29 +1135,24 @@ impl State {
                     self.seat.withheld_buttons.push(button);
                 }
             } else {
-                // A button held from before the ask is let go: its client
-                // heard `leave` when the ask took the pointer.
+                // Drop pre-ask button releases locally because the client already received `leave`.
                 self.seat.withheld_buttons.retain(|held| *held != button);
                 self.seat.buttons.retain(|held| *held != button);
             }
             if pressed && self.ask_is_threads() {
-                // A press on a thread's ask is a press on the Agent's surface
-                // under it: the surface takes the keyboard, so the ask does.
+                // Clicking a thread ask focuses the underlying Agent surface so the ask receives keyboard focus.
                 self.ask_give_agent_surface_the_keyboard();
             }
             self.ask_pointer_button(button, pressed);
             return;
         }
-        // A button that went down on an ask is let go after it ended: no
-        // client heard the press, so none hears the release.
+        // Swallow post-ask releases for buttons pressed on the ask since no client saw the press.
         if !pressed && self.seat.withheld_buttons.contains(&button) {
             self.seat.withheld_buttons.retain(|held| *held != button);
             return;
         }
         if self.data.drag.is_some() {
-            // A drag leaves pointer focus empty, so the window the person
-            // presses or drops on is the one under the pointer. A drop is the
-            // person's input there, so it holds as a press does.
+            // Look up the surface under the pointer during drags (focus is empty) and count drops as human window presses.
             if source == InputSource::Human
                 && let Some((surface, _)) = self.surface_under(self.pointer.0, self.pointer.1)
             {
@@ -1213,8 +1179,6 @@ impl State {
             }
             return;
         }
-        // Super with the left button moves the window under the pointer,
-        // and with the right button resizes it. Neither press reaches it.
         if pressed && self.seat.buttons.is_empty() && self.seat.keys.iter().any(|held| SUPER.contains(held)) {
             let window = self
                 .surface_under(self.pointer.0, self.pointer.1)
@@ -1223,9 +1187,7 @@ impl State {
                 .filter(|toplevel| self.windows.iter().any(|window| window.surface == *toplevel));
             if let Some(window) = window {
                 self.raise(window);
-                // The press that begins the move holds the Agent there, as a
-                // press that begins an app's own move does; the move after it
-                // does not.
+                // Count the initial grab-start click as a human press on that window (unlike the subsequent drag).
                 if source == InputSource::Human && matches!(button, BTN_LEFT | BTN_RIGHT) {
                     self.note_human_window_press(window, None);
                 }
@@ -1373,8 +1335,7 @@ impl State {
     pub(crate) fn surface_under(&self, x: f64, y: f64) -> Option<(SurfaceId, (f64, f64))> {
         use fulcrum_wire::protocol::wlr_layer_shell_unstable_v1::zwlr_layer_shell_v1::layer;
         let point = (x.floor() as i32, y.floor() as i32);
-        // While the session is locked, only the lock screen is under the
-        // pointer.
+        // While locked, restrict pointer hit-testing to the lock screen layer.
         if self.locked() {
             let hit = self.layers.iter().rev().find_map(|surface| {
                 (surface.mapped && self.is_lock_screen(surface.surface))
@@ -1392,8 +1353,7 @@ impl State {
                     .find_map(|surface| self.tree_hit(surface.surface, (surface.rect.x, surface.rect.y), point, 0))
             })
         };
-        // As drawn: a fullscreen window, and every window above it, are
-        // above the top layers, and each window's popups are with it.
+        // Keep hit-testing stacking synced with `scene.rs`: fullscreen windows and above sit over TOP layers with their popups.
         let on_point = self
             .outputs
             .iter()

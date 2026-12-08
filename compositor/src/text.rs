@@ -272,8 +272,7 @@ impl TrustedFonts {
                     }
                 }
                 Err(reason) => {
-                    // A font that is there and was refused is worth a line:
-                    // it is why an ask has a fallback face, or no ask at all.
+                    // Log refusals only when the path exists to explain fallback or missing ask text.
                     if path.exists() {
                         log::warning!("refused a system font for asks: {reason}");
                     }
@@ -573,8 +572,6 @@ mod tests {
 
     #[test]
     fn non_root_or_symlink_or_home_fonts_are_refused() {
-        // Any file created in the test process's temp dir is rejected: both
-        // because /tmp is forbidden and because it is not owned by uid 0.
         let dir = std::env::temp_dir().join(format!("fulcrum-font-test-{}", std::process::id()));
         let _ = std::fs::create_dir_all(&dir);
         let file = dir.join("fake.ttf");
@@ -624,7 +621,6 @@ mod tests {
             assert!(!clean.contains(ch), "U+{:04X} reached the card", ch as u32);
             assert_eq!(clean, format!("rm\\u{{{:04X}}}-rf", ch as u32));
         }
-        // What a person reads stays as it is.
         assert_eq!(sanitize_for_ask("naïve パッケージ"), "naïve パッケージ");
     }
 

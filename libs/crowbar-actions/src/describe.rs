@@ -204,6 +204,15 @@ impl ActionId {
     }
 }
 
+const _: () = {
+    assert!(ActionId::ALL.len() == ActionId::COUNT);
+    let mut i = 0;
+    while i < ActionId::COUNT {
+        assert!(ActionId::ALL[i].index() == i);
+        i += 1;
+    }
+};
+
 /// Description of one OS action, with its two-word name, mutation/privilege
 /// metadata, and JSON Schemas for its typed arguments and typed answer.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -1743,6 +1752,25 @@ mod tests {
 
     #[test]
     fn every_action_id_is_described_with_valid_two_word_name_and_schemas() {
+        let src = include_str!("describe.rs");
+        let body = src
+            .split_once(concat!("pub enum ", "ActionId {"))
+            .and_then(|(_, rest)| rest.split_once('}'))
+            .expect("ActionId enum body")
+            .0;
+        let variant_count: usize = body
+            .lines()
+            .map(|l| l.split("//").next().unwrap_or("").trim())
+            .filter(|l| !l.is_empty())
+            .flat_map(|l| l.split(','))
+            .filter(|v| !v.trim().is_empty())
+            .count();
+        assert_eq!(
+            variant_count,
+            ActionId::COUNT,
+            "every ActionId variant must be in ActionId::COUNT/ALL"
+        );
+
         assert_eq!(
             ActionId::ALL.len(),
             ActionId::COUNT,

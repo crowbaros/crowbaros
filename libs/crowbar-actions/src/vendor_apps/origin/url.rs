@@ -19,8 +19,7 @@ pub fn release(recipe: &Recipe, url: &str) -> Result<Release, String> {
         }
         (None, None) => return Err("`origin.url` needs `origin.latest` or `origin.tag`".into()),
     };
-    // Every file the recipe names, so a release here is read as one on
-    // GitHub is: by the names of the files in it.
+    // Include both asset and checksum files so Release.assets mirrors GitHub releases.
     let mut names: Vec<String> = recipe
         .assets
         .values()

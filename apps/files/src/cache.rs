@@ -521,9 +521,6 @@ impl<J> PaneLoadQueue<J> {
             return Vec::new();
         }
 
-        // Visit candidate panes deterministically: finishing pane first, then remaining panes in
-        // ascending ID order, promoting idle (`active.is_none()`) queued panes before panes that
-        // need to retire another active worker.
         let mut rest: Vec<u64> = self.slots.keys().copied().filter(|&id| id != pane_id).collect();
         rest.sort_unstable();
         let mut candidates = Vec::with_capacity(self.slots.len());
@@ -533,7 +530,7 @@ impl<J> PaneLoadQueue<J> {
         candidates.extend(rest);
 
         let mut promoted = Vec::new();
-        // Pass 1: idle slots (`active.is_none()`) add zero cancelled workers.
+        // Promote idle slots first so waiting panes do not unnecessarily consume cancelled-worker slots.
         for &target_pane in &candidates {
             let Some(slot) = self.slots.get_mut(&target_pane) else {
                 continue;
@@ -553,7 +550,6 @@ impl<J> PaneLoadQueue<J> {
                 promoted.push(next_job);
             }
         }
-        // Pass 2: slots replacing an already-running worker consume one cancelled-worker slot.
         for &target_pane in &candidates {
             if self.cancelled_in_flight.len() >= MAX_CANCELLED_IN_FLIGHT {
                 break;
@@ -652,7 +648,6 @@ mod tests {
         assert_eq!(first.dirs, vec![a.clone(), b.clone()]);
         assert!(cache.request().is_none(), "only one columns worker may run at once");
 
-        // Invalidate while the first worker is still running.
         cache.invalidate();
         cache.set_wanted(vec![b.clone()]);
         assert!(
@@ -660,13 +655,11 @@ mod tests {
             "old worker still holds concurrency slot until it finishes"
         );
 
-        // Stale completion is rejected, releasing the slot for the new generation.
         assert!(!cache.finish(&first, vec![(b.clone(), Ok(vec![dummy_entry("/b/old.txt")]))]));
         assert!(cache.get(&b).is_none());
 
         let second = cache.request().unwrap();
         assert_eq!(second.dirs, vec![b.clone()]);
-        // Duplicate completion of the old request cannot release the new worker.
         assert!(!cache.finish(&first, vec![]));
         assert!(cache.request().is_none());
 
@@ -724,11 +717,9 @@ mod tests {
         assert_eq!(cache.dims_for_render(&p2, false), None);
         assert!(cache.take_stale_images().is_empty());
 
-        // Remaining image is batched next.
         let batch2 = cache.request(2).unwrap();
         assert_eq!(batch2.items, vec![(p3.clone(), None)]);
         cache.invalidate();
-        // Old worker result is rejected on generation mismatch.
         assert!(!cache.finish(
             &batch2,
             vec![ImageProbeOutcome::Probed {
@@ -740,13 +731,9 @@ mod tests {
         ));
         assert_eq!(cache.dims_for_render(&p3, false), None);
 
-        // After invalidation, an off-screen image cannot authorize a fresh decode before
-        // revalidation, while an image already decoded on screen keeps its dims without flicker.
         assert_eq!(cache.dims_for_render(&p1, false), None);
         assert_eq!(cache.dims_for_render(&p1, true), Some((800, 600)));
 
-        // After invalidation, known fingerprints are passed so unchanged files skip header reads,
-        // and changed files flag stale_images so GPUI evicts the old decoded image.
         let reverify = cache.request(2).unwrap();
         assert_eq!(reverify.items, vec![(p1.clone(), Some(fp1)), (p2.clone(), Some(fp2))]);
         let fp1_new = (1, 10, 150, None, 2, 0);
@@ -784,8 +771,6 @@ mod tests {
         ));
         assert!(cache.request(8).is_none());
 
-        // Leaving the folder clears verified so returning before re-probing cannot authorize a
-        // fresh decode of a replacement file with stale dimensions.
         cache.set_wanted(Vec::new());
         cache.set_wanted(vec![pic.clone()]);
         assert_eq!(
@@ -797,8 +782,6 @@ mod tests {
         assert!(cache.finish(&recheck, vec![ImageProbeOutcome::Unchanged(pic.clone())], HashSet::new));
         assert_eq!(cache.dims_for_render(&pic, false), Some((640, 480)));
 
-        // Navigate away so `pic` leaves `wanted`, and exceed `ImageSizes::LIMIT` elsewhere so
-        // `pic` is evicted from `sizes`.
         let others: Vec<PathBuf> = (0..=ImageSizes::LIMIT)
             .map(|i| PathBuf::from(format!("/other/{i}.png")))
             .collect();
@@ -823,7 +806,6 @@ mod tests {
             "off-screen image was trimmed at LIMIT"
         );
 
-        // Returning to `/album` must re-probe `pic` rather than skipping it as stale-verified.
         cache.set_wanted(vec![pic.clone()]);
         let revisit = cache.request(8).expect("revisited path must be probed again");
         assert_eq!(revisit.items, vec![(pic.clone(), None)]);
@@ -850,13 +832,11 @@ mod tests {
         let req_a = cache.request().unwrap();
         assert!(cache.request().is_none(), "only one preview worker may run at once");
 
-        // Rapid scrolling to b then c must not spawn additional workers while req_a is in flight.
         cache.set_wanted(Some(&b));
         assert!(cache.request().is_none());
         cache.set_wanted(Some(&c));
         assert!(cache.request().is_none());
 
-        // Late completion for `a` is discarded and releases the single slot for `c`.
         assert!(!cache.finish(&req_a, Some("old a".into())));
         assert_eq!(cache.text_for(&a), None);
         assert_eq!(cache.text_for(&c), None);
@@ -884,28 +864,22 @@ mod tests {
         let c5 = Arc::new(AtomicBool::new(false));
         let c6 = Arc::new(AtomicBool::new(false));
 
-        // Gen 1 hangs on a slow/stalled mount. Navigating to gen 2 cancels gen 1 and starts
-        // immediately so the pane is never stuck on "Loading…".
         assert_eq!(queue.enqueue(1, 1, c1.clone(), "hung1"), Some("hung1"));
         assert_eq!(queue.enqueue(1, 2, c2.clone(), "nav2"), Some("nav2"));
         assert!(c1.load(Ordering::Relaxed));
         assert!(!c2.load(Ordering::Relaxed));
 
-        // Up to MAX_CANCELLED_IN_FLIGHT (3) cancelled loads may unwind while a fresh load starts.
         assert_eq!(queue.enqueue(1, 3, c3.clone(), "nav3"), Some("nav3"));
         assert!(c2.load(Ordering::Relaxed));
         assert_eq!(queue.enqueue(1, 4, c4.clone(), "nav4"), Some("nav4"));
         assert!(c3.load(Ordering::Relaxed));
 
-        // Past the cancelled-worker cap, further rapid requests coalesce into one latest queued job.
         assert_eq!(queue.enqueue(1, 5, c5.clone(), "nav5"), None);
         assert!(c4.load(Ordering::Relaxed));
         assert_eq!(queue.enqueue(1, 6, c6.clone(), "nav6"), None);
         assert!(c5.load(Ordering::Relaxed));
         assert!(!c6.load(Ordering::Relaxed));
 
-        // Finishing a non-existent generation does nothing; finishing any cancelled worker frees a
-        // slot and immediately promotes the latest queued job (gen 6).
         assert!(queue.finish(1, 99).is_empty());
         assert_eq!(queue.finish(1, 1), vec!["nav6"]);
         assert!(queue.finish(1, 2).is_empty());
@@ -913,16 +887,12 @@ mod tests {
         assert!(queue.finish(1, 4).is_empty());
         assert!(queue.finish(1, 6).is_empty());
 
-        // Closing a split pane keeps its still-running cancelled worker counted against the
-        // queue-wide cap so repeated split/collapse cycles on a hung mount cannot flood the pool.
         for pane_id in 10..10 + MAX_CANCELLED_IN_FLIGHT as u64 {
             let c = Arc::new(AtomicBool::new(false));
             assert_eq!(queue.enqueue(pane_id, 1, c.clone(), "hung-split"), Some("hung-split"));
             queue.retain_panes(&[1]);
             assert!(c.load(Ordering::Relaxed));
         }
-        // When both live panes wait with no active worker while the cap is full, freeing one
-        // retired worker promotes BOTH live panes at once.
         let c_p1 = Arc::new(AtomicBool::new(false));
         let c_p2 = Arc::new(AtomicBool::new(false));
         assert_eq!(
@@ -933,9 +903,6 @@ mod tests {
         assert_eq!(queue.enqueue(100, 1, c_p2, "pane100"), None);
         assert_eq!(queue.finish(10, 1), vec!["pane99", "pane100"]);
 
-        // With three retired workers still hung, opening a new split pane while pane 99's active
-        // load is running starts that split pane as soon as pane 99 finishes (reusing the freed
-        // active worker slot without adding another cancelled worker).
         let c_retire = Arc::new(AtomicBool::new(false));
         assert_eq!(queue.enqueue(101, 1, c_retire, "retire"), Some("retire"));
         queue.retain_panes(&[99, 100]);
@@ -951,11 +918,9 @@ mod tests {
         img.set_wanted(vec![pic.clone()]);
         let in_flight = img.request(8).unwrap();
 
-        // User switches Grid -> List (pic leaves wanted) and back to Grid before in_flight returns.
         img.set_wanted(Vec::new());
         img.set_wanted(vec![pic.clone()]);
 
-        // The stale in-flight batch must not mark pic verified when it completes.
         assert!(img.finish(
             &in_flight,
             vec![ImageProbeOutcome::Probed {
@@ -984,7 +949,6 @@ mod tests {
             cols.request().is_none(),
             "panicked current-generation request must not respawn in a tight loop"
         );
-        // Adding a new directory or invalidating resumes normally.
         cols.set_wanted(vec![a.clone(), b.clone()]);
         assert_eq!(cols.request().unwrap().dirs, vec![b]);
         cols.invalidate();
@@ -1006,8 +970,6 @@ mod tests {
         ));
         assert_eq!(img.dims_for_render(&pic, false), Some((640, 480)));
 
-        // Re-probing after unverify: if the worker panics, abort_pending must drop the stale
-        // cached dimensions, flag stale_images, notify repaint, and avoid spin-looping.
         img.unverify(&pic);
         let ireq = img.request(8).unwrap();
         assert!(img.abort_pending(&ireq));
@@ -1019,8 +981,6 @@ mod tests {
         );
         assert_eq!(img.take_stale_images(), HashSet::from([pic.clone()]));
 
-        // Unverifying a path while a probe batch containing it is still running must prevent that
-        // in-flight batch from marking it verified, forcing a fresh probe on the next request.
         img.invalidate();
         let in_flight = img.request(8).unwrap();
         img.unverify(&pic);

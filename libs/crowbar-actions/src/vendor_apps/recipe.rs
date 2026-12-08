@@ -378,8 +378,7 @@ impl Places {
         let file = format!("{name}.toml");
         let person = self.person.join(&file);
         let shipped = self.shipped.join(&file);
-        // Anything at the person's path is theirs, even a link that leads
-        // nowhere: it is read, and refused if it cannot be, never passed over.
+        // Use symlink_metadata so a broken user symlink errors instead of falling back to shipped.
         let theirs = std::fs::symlink_metadata(&person).is_ok();
         let (path, mine, replaces) = match (theirs, shipped.is_file()) {
             (true, true) => (person, true, Some(shipped)),
@@ -537,8 +536,6 @@ impl Recipe {
             }
             _ => return Err("`origin` must name one of `github`, `url`, `apt`, and `manifests`".into()),
         }
-        // A `.deb` comes from an apt repository, and is checked against its
-        // index, and nothing else is.
         let apt = origin.apt.is_some();
         if apt != (self.format == Format::Deb) {
             return Err(
@@ -570,10 +567,7 @@ impl Recipe {
         if origin.github.is_some() && origin.latest.is_some() {
             return Err("`origin.latest` is for a vendor's site (`origin.url`)".into());
         }
-        // On GitHub a release's file is named; on a vendor's site it is a
-        // path under the site; in an apt repository it is the package's
-        // Debian architecture; in a folder of release manifests it is the
-        // machine's manifest, a path under the folder.
+        // Validate asset values per origin: apt arch, URL/manifest relative path, or GitHub filename.
         let check_file = |file: &str| match (&origin.url, apt) {
             (_, true) => check_apt_word(file),
             (Some(_), false) => check_site_path(file),
@@ -1245,10 +1239,8 @@ mod tests {
             let error = parse(&ANTIGRAVITY_CLI.replace(from, to)).unwrap_err();
             assert!(error.contains(what), "{to}: {error}");
         }
-        // Only a file from release manifests is checked against one.
         let codex = CODEX.replace("source = \"github-digest\"", "source = \"manifests\"");
         assert!(parse(&codex).unwrap_err().contains("checked against the manifest"));
-        // A manifest's folder may hold each machine's manifest in a folder of its own.
         parse(&ANTIGRAVITY_CLI.replace("\"linux_amd64.json\"", "\"linux/amd64.json\"")).unwrap();
     }
 
@@ -1706,7 +1698,6 @@ mod tests {
         assert_eq!(remove[0].argv, vec!["/usr/bin/rm", "-rf", "/etc/codex-1.2.3"]);
         assert_eq!(remove[0].cwd, "/");
 
-        // Hostile upstream tags are refused before root expansion.
         for bad_tag in ["", "../etc", "-rf", ".hidden", "1.0/../../etc", "1.0;id"] {
             assert!(recipe.install_root_acts(bad_tag).is_err(), "tag {bad_tag:?} must fail");
             assert!(
@@ -1715,7 +1706,6 @@ mod tests {
             );
         }
 
-        // Canonical TOML round-trips cleanly for all shipped recipes and a [root] recipe.
         for sample in [CODEX, CLAUDE_CODE, T3_CODE, GOOGLE_CHROME, with_root.as_str()] {
             let parsed = parse(sample).unwrap();
             let rendered = parsed.to_toml();
@@ -1724,7 +1714,6 @@ mod tests {
             assert_eq!(parsed, reparsed);
         }
 
-        // Invalid [root] sections are refused cleanly.
         for (bad_root, needle) in [
             ("[root]\n", "names no packages"),
             ("[root]\npackages = [\"-y\"]\n", "valid Void package"),

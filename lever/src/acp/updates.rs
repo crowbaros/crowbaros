@@ -86,8 +86,6 @@ impl AcpHarness {
             let _ = self.transport.on_writable();
             return;
         };
-        // A request in the name of a session that is not this thread's
-        // subagent is nobody's to answer here.
         if let Some(ref child_sid) = harness_subagent_id
             && !self.register_child(&thread_id, child_sid, subagent_title.as_deref())
         {
@@ -129,8 +127,7 @@ impl AcpHarness {
             .or_default()
             .insert(call_id.clone());
         let kind = call.fields.kind.map(|k| map_tool_kind(k).to_string());
-        // The command or the change is shown as the Model wrote it, as an
-        // act's is: the person answers for exactly that.
+        // Do not redact request details so the person sees the exact command or diff to approve.
         let (detail, path) = request_detail(call.fields.kind, &call.fields, &self.home);
         let raw_title = call
             .fields
@@ -177,7 +174,6 @@ impl AcpHarness {
         if let Some(handle) = handle
             && let Some(permission) = self.permissions.remove(&handle)
         {
-            // The request still gets its answer, as ACP has it: cancelled.
             self.transport.send_result_response(
                 permission.rpc_id,
                 RequestPermissionResponse::new(RequestPermissionOutcome::Cancelled),
@@ -279,13 +275,10 @@ impl AcpHarness {
         if let Some(p) = new_prompt {
             call.prompt = Some(p);
         }
-        // A launcher names one child. One that later names another is not
-        // believed: the first child keeps its prompt and its thread.
+        // Ignore later child_session_id values so a launcher cannot hijack another subagent.
         if call.child_session_id.is_none() {
             call.child_session_id = new_child_sid;
         }
-        // The child it names is taken out of what it says, though the thread
-        // has yet to take the child as its own.
         let named_child = call.child_session_id.clone();
         let failed = tcu.fields.status == Some(ToolCallStatus::Failed);
         let error = failed.then(|| {
@@ -357,8 +350,6 @@ impl AcpHarness {
         let Some(cid) = call.child_session_id.clone() else {
             return false;
         };
-        // A child that is a thread's own session, or another thread's
-        // subagent, is not this launcher's to take.
         if self.session_to_thread.contains_key(&cid)
             || self.child_to_thread.get(&cid).is_some_and(|owner| owner != thread_id)
         {
@@ -456,8 +447,7 @@ impl AcpHarness {
         if !had_child && let Some(turn) = retired_turn {
             self.child_retired_turn.entry(child_sid.to_string()).or_insert(turn);
         }
-        // A child of another of the thread's subagents was launched by it,
-        // though the launcher has yet to name it.
+        // Record nested launcher lineage even when `parent_sid` arrived before the launcher call.
         if let Some(parent) = parent_sid
             && parent != child_sid
             && self.child_to_thread.get(parent) == Some(&thread_id)
@@ -526,8 +516,7 @@ impl AcpHarness {
                 }
             }
             Ok(SessionUpdate::UserMessageChunk(chunk)) => {
-                // The launcher's prompt is the one shown when it came first;
-                // otherwise each piece of the stream is.
+                // Skip streamed user chunks when the launcher call already supplied the subagent prompt.
                 let from_launcher = self.child_prompts.get(child_sid) == Some(&PromptFrom::Launcher);
                 if !from_launcher && let Some(text) = content_block_text(&chunk.content) {
                     self.child_prompts.insert(child_sid.to_string(), PromptFrom::Stream);
@@ -547,16 +536,13 @@ impl AcpHarness {
                     .or_default()
                     .insert(call_id.clone());
                 let clean_title = self.dialect.strip_child_title_prefix(&tc.title, child_title.as_deref());
-                // A subagent that launches a subagent: the launch is kept as
-                // the root's is, and the grandchild becomes the thread's.
                 if self.take_launcher_call(thread_id, child_sid, &tc, &clean_title, raw_update, events) {
                     return;
                 }
                 let share_key = (thread_id.to_string(), child_sid.to_string(), call_id.clone());
                 let is_share = crate::fulcrum::share_tool_kind(&clean_title).is_some();
                 if is_share {
-                    // Keep classified through any late post-completion updates
-                    // (cleared per thread in `forget_session`).
+                    // Retain share classification for late updates (cleared in forget_session).
                     self.share_tool_calls.insert(share_key);
                 } else {
                     self.share_tool_calls.remove(&share_key);
@@ -652,9 +638,7 @@ impl AcpHarness {
         let Some(raw_update) = params.get("update") else {
             return;
         };
-        // When importing an externally-started session's history, capture the
-        // replayed updates into the session's `HistoryBuilder` instead of
-        // dropping them or streaming them as live turn events.
+        // Route replayed updates into HistoryBuilder during external session import instead of dropping or emitting live.
         if self.history_loads.contains_key(session_id) {
             if let Ok(SessionUpdate::AvailableCommandsUpdate(update)) =
                 serde_json::from_value::<SessionUpdate>(raw_update.clone())
@@ -677,10 +661,7 @@ impl AcpHarness {
             }
             return;
         }
-        // Ignore history replayed by the harness while `session/load` is in flight:
-        // Lever already owns the authoritative record in SQLite. The session's
-        // commands are no history, and are kept, as are those of a session
-        // Lever opened to read what the harness offers.
+        // Ignore replayed updates during session/load (SQLite is authoritative), keeping only AvailableCommandsUpdate.
         let loading = self.loading_sessions.contains(session_id);
         if loading || self.probe_sessions.iter().any(|s| s == session_id) {
             let thread_id = if loading { self.loading_thread(session_id) } else { None };
@@ -734,16 +715,10 @@ impl AcpHarness {
                 let share_key = (thread_id.clone(), session_id.to_string(), call_id.clone());
                 let is_share = crate::fulcrum::share_tool_kind(&tc.title).is_some();
                 if is_share {
-                    // Keep classified through any late post-completion updates
-                    // (cleared per thread in `forget_session`).
+                    // Retain share classification for late updates (cleared in forget_session).
                     self.share_tool_calls.insert(share_key);
                 } else {
-                    // A fresh `ToolCall` reusing a prior call ID resets stale
-                    // Share classification from an earlier turn so ordinary
-                    // tools keep their output and arbitrary-title share calls
-                    // reach `Service::sanitize_share_act_detail` with their
-                    // payload intact. Same-turn duplicate `ToolCall`s remain
-                    // protected by `Service::sanitize_share_act_detail`.
+                    // Reset stale share classification if a fresh ToolCall reuses a call ID (Service::sanitize_share_act_detail guards same-turn duplicates).
                     self.share_tool_calls.remove(&share_key);
                 }
                 let detail = (!is_share)
@@ -958,10 +933,7 @@ impl AcpHarness {
                     });
                 }
             }
-            // Known ACP v1 updates that Lever does not show as thread notes:
-            // thoughts stream a few tokens at a time, and modes, plans, usage,
-            // and notices are either dropped on purpose or handled in their
-            // own slices.
+            // Intentionally omit streaming thoughts and updates handled elsewhere or ignored.
             Ok(
                 SessionUpdate::UserMessageChunk(_)
                 | SessionUpdate::AgentThoughtChunk(_)
@@ -975,8 +947,6 @@ impl AcpHarness {
                 | SessionUpdate::CompactionSummaryChunk(_)
                 | SessionUpdate::SessionMessageChunk(_),
             ) => {}
-            // Any unrecognized or future update is kept as JSON in the record
-            // and rendered plainly.
             Ok(_) | Err(_) => {
                 let plain = self.render_unknown_update(&thread_id, raw_update);
                 events.push(HarnessEvent::UnknownUpdate {
@@ -1023,10 +993,7 @@ impl AcpHarness {
         let Some(obj) = raw.as_object() else {
             return self.redact_for_thread(Some(thread_id), &raw.to_string());
         };
-        // The update's own session and tool call IDs are taken out of what
-        // it says too, with the IDs Lever knows, in one pass: an update can
-        // name a tool call Lever has seen no act for, and the longest ID
-        // must go first whichever kind it is.
+        // Redact the update's own IDs alongside known IDs in one longest-first pass.
         let own_ids: Vec<String> = ["sessionId", "toolCallId"]
             .iter()
             .filter_map(|field| match obj.get(*field) {

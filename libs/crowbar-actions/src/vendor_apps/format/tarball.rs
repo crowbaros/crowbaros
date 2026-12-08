@@ -131,8 +131,7 @@ fn unpack_tar_with_limits(
                 ));
             }
             let size = entry.size();
-            // Count every entry's declared size before filtering or skipping,
-            // so filtered-out paths (such as etc/) cannot hide a decompression bomb.
+            // Count every entry before filtering so excluded paths (like etc/) cannot hide a decompression bomb.
             total = total.saturating_add(size);
             if total > limit {
                 return Err(format!(
@@ -172,8 +171,7 @@ fn unpack_tar_with_limits(
             let shown = path.display().to_string();
             match entry_type {
                 EntryType::Directory => {
-                    // Made with owner rwx whatever mode the tarball gives, so what
-                    // goes in it can be written, and it can be removed again.
+                    // Ignore tarball dir mode and use 0755 so contents can always be written and later removed.
                     make_folder(into, &plain).map_err(|e| format!("cannot unpack {shown}: {e}"))?;
                     step_remaining.set(header_budget);
                 }
@@ -244,8 +242,7 @@ fn unpack_tar_with_limits(
             }
         }
     }
-    // Drain the trailing zero blocks and compressed stream footer so truncated
-    // or corrupt compressed streams are caught before staging succeeds.
+    // Drain trailing zero blocks and stream footer to catch truncated or corrupt streams.
     step_remaining.set(header_budget);
     let mut stream = archive.into_inner();
     io::copy(&mut stream, &mut io::sink()).map_err(|e| format!("the tarball cannot be read: {e}"))?;
@@ -466,7 +463,6 @@ pub mod tests {
 
     #[test]
     fn in_tree_symlinks_cannot_bypass_record_or_excluded_paths() {
-        // Symlink `alias -> .` then `alias/.crowbar-install.toml` must be refused.
         let dir = TestDir::new();
         let mut builder = tar::Builder::new(Vec::new());
         let mut link = tar::Header::new_gnu();
@@ -487,7 +483,6 @@ pub mod tests {
         assert!(err.contains("is a symbolic link"), "{err}");
         assert!(!into.join(RECORD).exists());
 
-        // Symlink `alias -> etc` with real `etc` filter: `alias/job` must be refused.
         let mut builder = tar::Builder::new(Vec::new());
         let mut link = tar::Header::new_gnu();
         link.set_size(0);
@@ -563,7 +558,6 @@ pub mod tests {
         .unwrap_err();
         assert!(err.contains("more than 5 entries"), "{err}");
 
-        // Truncate right after the entry's data on a 512-byte boundary (removing zero trailer).
         let mut builder = tar::Builder::new(Vec::new());
         let mut h = tar::Header::new_gnu();
         h.set_size(4);
@@ -571,7 +565,7 @@ pub mod tests {
         h.set_entry_type(EntryType::Regular);
         builder.append_data(&mut h, "a", &b"1234"[..]).unwrap();
         let mut raw = builder.into_inner().unwrap();
-        raw.truncate(1024); // 512-byte header + 512-byte data block, no zero trailer.
+        raw.truncate(1024); // 512-byte header + 512-byte data block, omitting the zero trailer.
         let err = unpack_tar(raw.as_slice(), &dir.path().join("trunc"), 1024, &|_| true).unwrap_err();
         assert!(err.contains("end-of-archive marker"), "{err}");
     }
@@ -579,7 +573,6 @@ pub mod tests {
     #[test]
     fn oversized_pax_metadata_is_refused_and_staging_symlinks_preserve_sibling_files() {
         let dir = TestDir::new();
-        // A PAX header larger than `header_budget` is stopped before tar buffers it.
         let mut builder = tar::Builder::new(Vec::new());
         let big_comment = vec![b'x'; 8192];
         builder
@@ -603,8 +596,6 @@ pub mod tests {
         .unwrap_err();
         assert!(err.contains("header metadata exceeds"), "{err}");
 
-        // Unpacking a symlink `foo` does not touch a regular file `.foo.crowbar-install`,
-        // and a self-hard-link `a -> a` preserves `a`.
         let mut builder = tar::Builder::new(Vec::new());
         let mut sibling = tar::Header::new_gnu();
         sibling.set_size(4);

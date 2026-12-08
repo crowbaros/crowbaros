@@ -152,8 +152,7 @@ impl Reader<'_> {
                                 .and_then(|digits| u32::from_str_radix(digits, 16).ok())
                                 .ok_or("a bad \\u escape")?;
                             self.at += 4;
-                            // Surrogates are refused rather than paired: no
-                            // request needs them.
+                            // Refuse UTF-16 surrogates rather than pairing them; no IPC request needs them.
                             char::from_u32(digits).ok_or("a \\u escape that is no character")?
                         }
                         _ => return Err("a bad escape".into()),

@@ -274,9 +274,7 @@ fn search_pages(text: &str, query: &str, page_count: usize) -> Vec<SearchHit> {
     }
     let mut hits = Vec::new();
     for (page, text) in text.split('\u{c}').take(page_count).enumerate() {
-        // Lowercasing can change UTF-8 lengths (İ, for example). Preserve the
-        // original byte position for each lowered byte instead of slicing the
-        // source with an offset into the lowered string.
+        // Map each lowered byte back to its source offset because case folding can change UTF-8 lengths (e.g. İ).
         let mut folded = String::new();
         let mut original_offsets = Vec::new();
         for (offset, character) in text.char_indices() {
@@ -490,7 +488,6 @@ mod tests {
         let document = PdfDocument::open(file.path()).unwrap();
         assert_eq!(document.page_count(), 1);
         assert_eq!(document.page_size(0).unwrap(), (300.0, 300.0));
-        // Replacing the source cannot change the document the person is viewing.
         fs::write(file.path(), b"replaced source").unwrap();
         let rendered = document.render_page(0, 240).unwrap();
         assert_eq!((rendered.width, rendered.height), (240, 240));

@@ -293,20 +293,17 @@ impl State {
                 let pressed = match state {
                     wl_keyboard::key_state::PRESSED => true,
                     wl_keyboard::key_state::RELEASED => false,
-                    // Neither a press nor a release: nothing to do.
                     _ => {
                         self.virtual_input.dropped += 1;
                         return Ok(());
                     }
                 };
                 if key > KEY_MAX {
-                    // No keyboard has it, so nothing is held for it.
                     self.virtual_input.dropped += 1;
                     return Ok(());
                 }
                 if !pressed {
                     if !keyboard.pressed.contains(&key) {
-                        // A release with no press undoes nothing.
                         self.virtual_input.dropped += 1;
                         return Ok(());
                     }
@@ -321,8 +318,7 @@ impl State {
                         key: Some((key, pressed)),
                     }),
                 );
-                // A press is held only once it is queued, so a press dropped
-                // at the queue's bound brings no release past it.
+                // Record pressed keys only once queued so dropped presses do not permit later releases.
                 if pressed
                     && queued
                     && let Some(keyboard) = self.virtual_input.keyboards.get_mut(&device)
@@ -482,7 +478,6 @@ impl State {
                 };
                 if !pressed {
                     if !pointer.pressed.contains(&button) {
-                        // A release with no press undoes nothing.
                         self.virtual_input.dropped += 1;
                         return Ok(());
                     }
@@ -647,8 +642,7 @@ impl State {
                     clamp_into(y + dy, rect.y, rect.height),
                 ))
             }
-            // Within the window with the Agent's keyboard, found when the
-            // event runs, so a `give_keyboard` queued before it counts.
+            // Resolve relative motion lazily against the keyboard window on dispatch so queued `give_keyboard` applies.
             None => Some(PointerAt::WindowBy(dx, dy)),
         }
     }
@@ -780,8 +774,7 @@ impl State {
             self.refuse_give_keyboard(&event, "busy", "too many virtual events are waiting");
             return false;
         }
-        // Only a motion to a place says where the pointer is: one by a
-        // distance is off by the one that was dropped.
+        // Clear `pointer_lost` only on absolute moves since relative deltas remain offset by dropped moves.
         if matches!(
             event,
             VirtualEvent::Motion(PointerAt::Desktop(..) | PointerAt::WindowAt(..))
@@ -804,8 +797,7 @@ impl State {
                 return;
             }
             let Some(event) = queue.events.pop_front() else {
-                // A queue whose pointer's place is unknown is kept, empty,
-                // till the next motion to a place or the socket's close.
+                // Keep empty queues while `pointer_lost` is set until an absolute move or socket close.
                 if !queue.pointer_lost {
                     self.virtual_input.queues.remove(&id);
                 }
@@ -847,8 +839,7 @@ impl State {
         let refused_glide = queue.gliding && !done;
         queue.gliding = false;
         if refused_glide {
-            // A glide refused partway leaves the pointer in no window, so the
-            // click after it is not made where the glide stopped.
+            // Leave the pointer in no window if a glide fails partway so later clicks cannot hit the intermediate target.
             let thread = queue.thread.clone();
             let from = self.agent_input.threads.get(&thread).and_then(|st| st.pointer_window);
             self.virtual_pointer_in_no_window(&thread, from);
@@ -858,8 +849,7 @@ impl State {
         };
         queue.waiting = false;
         if queue.timer.is_none() && !queue.events.is_empty() {
-            // Run the rest from the loop, not from inside the code that
-            // ended this op.
+            // Schedule the next event via timer to avoid re-entering completion callbacks.
             queue.waiting = true;
             queue.timer = Some(self.event_loop.set_timer(Instant::now(), TimerKey::VirtualInput(id)));
         }
@@ -876,8 +866,7 @@ impl State {
     /// Runs one event through the Agent's pointer. A refusal drops it.
     fn run_virtual_event(&mut self, queue: u64, thread: &str, event: VirtualEvent) -> Ran {
         let reply = AgentOpReplyTarget::Virtual { queue };
-        // One op at a time for a thread, as for Lever's ops. A release is
-        // never held back: it only undoes what was already given.
+        // Serialize one op at a time per thread, except releases which only undo prior input.
         if !event.is_release()
             && self
                 .agent_input
@@ -888,8 +877,7 @@ impl State {
             if matches!(event, VirtualEvent::Motion(_))
                 && let Some(queue) = self.virtual_input.queues.get_mut(&queue)
             {
-                // The move did not happen: the pointer's place is lost, and
-                // presses and scrolls wait for a motion to a place.
+                // Mark pointer position lost when a motion is dropped so subsequent presses/scrolls wait for an absolute move.
                 queue.pointer_lost = true;
             }
             self.refuse_give_keyboard(
@@ -918,8 +906,7 @@ impl State {
                 };
                 let pressed = matches!(key.key, Some((_, true)));
                 let result = self.agent_input_virtual_key_op(thread, &window_id(window), &key);
-                // A release refused for any reason is let go all the same:
-                // it only undoes what the window was given.
+                // Force-release agent keys even if the op is refused so keys cannot stay stuck.
                 if let (Some((evdev, false)), Some(Err(_))) = (key.key, result.as_ref()) {
                     self.force_release_agent_key(thread, window, evdev);
                 }
@@ -929,8 +916,7 @@ impl State {
                 result
             }
             VirtualEvent::Motion(at @ (PointerAt::WindowBy(..) | PointerAt::WindowAt(..))) => {
-                // While a button is held, the drag stays in the window it
-                // was pressed in.
+                // Keep pointer motion inside the grabbed window while a button is held.
                 let in_window = match grabbed {
                     Some(window) => self
                         .windows
@@ -982,23 +968,20 @@ impl State {
                 };
                 let mut local = ((x.floor() as i32) - rect.x, (y.floor() as i32) - rect.y);
                 if grabbed.is_some() {
-                    // A drag past the window's edge stays at its edge, as the
-                    // window's grab of the pointer would keep it.
+                    // Clamp grabbed drag coordinates to window bounds to match implicit pointer grab behavior.
                     local = (
                         local.0.clamp(0, (rect.width - 1).max(0)),
                         local.1.clamp(0, (rect.height - 1).max(0)),
                     );
                 }
                 let result = self.agent_input_pointer_move_op(reply, thread, &window_id(window), local.0, local.1, 0);
-                // A move that was refused leaves the pointer nowhere, so the
-                // click after it lands in no window, not the one it left.
+                // Reset pointer window on a refused move so subsequent clicks do not hit the stale window.
                 if matches!(result, Some(Err(_))) {
                     self.virtual_pointer_in_no_window(thread, pointer_window);
                 }
                 result
             }
             VirtualEvent::Button { button, pressed } => {
-                // A release goes to the window its press went to.
                 let pressed_in = self
                     .agent_input
                     .threads
@@ -1021,8 +1004,7 @@ impl State {
                     self.force_release_agent_button(thread, window, button);
                 }
                 if pressed && matches!(result, Some(Ok(_))) {
-                    // A press gives the window the Agent's keyboard, as a
-                    // click gives the person's.
+                    // Transfer agent keyboard focus to the pressed window, matching human click-to-focus.
                     self.set_agent_keyboard_window(thread, window);
                 }
                 result
@@ -1043,8 +1025,7 @@ impl State {
 
     /// The Agent's pointer is in no window, and its drawn pointer goes.
     fn virtual_pointer_in_no_window(&mut self, thread: &str, from: Option<SurfaceId>) {
-        // The window it was in hears it go, unless a button pressed there is
-        // still held: its release goes there yet.
+        // Suppress pointer leave while a button pressed in that window remains held for its release.
         let held_there = from.is_some_and(|window| st_holds_any_button(self, thread, window));
         if !held_there {
             self.leave_virtual_pointer(thread, from, None);
@@ -1071,8 +1052,7 @@ impl State {
             .values()
             .any(|sock| sock.id != thread_socket && sock.thread_id == thread);
         if others_serve_thread {
-            // The thread goes on through its other socket: only this
-            // socket's devices go, letting go of what each holds.
+            // When other sockets serve the thread, release only devices owned by this disconnecting socket.
             let keyboards: Vec<VirtualDeviceId> = self
                 .virtual_input
                 .keyboards
@@ -1114,7 +1094,6 @@ impl State {
                     self.event_loop.cancel_timer(timer);
                 }
                 self.virtual_input.dropped += queue.events.len() as u64;
-                // Every `give_keyboard` is answered once.
                 for event in &queue.events {
                     self.refuse_give_keyboard(event, "unavailable", "thread socket is closed");
                 }
@@ -1285,7 +1264,6 @@ mod tests {
         assert!(read_keymap(&file, 0).is_err());
         let (reader, _writer) = rustix::pipe::pipe().unwrap();
         assert!(read_keymap(&reader, 15).is_err(), "a pipe could keep Fulcrum waiting");
-        // A file on disk, as the build's own directory is.
         let on_disk = std::fs::File::open(concat!(env!("CARGO_MANIFEST_DIR"), "/Cargo.toml")).unwrap();
         let on_disk = std::os::fd::OwnedFd::from(on_disk);
         let fs = rustix::fs::fstatfs(&on_disk).unwrap();

@@ -475,9 +475,7 @@ impl State {
         self.tell_agent_of_changes();
         self.run_due_draws();
         self.run_due_offscreen_draws();
-        // Flushing lets go of clients that are done, and a client that goes
-        // can take a window or capture session with it: reconcile shares,
-        // capture streams, and draws before the loop sleeps.
+        // Reconcile shares, captures, and draws before sleeping if flushing disconnected any client.
         let disconnected = self.flush_clients();
         if disconnected {
             self.agent_input_reconcile_owners();
@@ -573,17 +571,7 @@ impl State {
                 if !self.clients.contains_key(&id) {
                     break;
                 }
-                // Descriptors are in this process from the moment they
-                // arrive, whatever request takes them. The requests that
-                // came with them are read first, in their order, so what
-                // they let go of is free again: an app that destroys a pool
-                // no buffer still uses, and makes another, has taken nothing. If an app's
-                // descriptors then leave less than the shell's reserve, and
-                // less than before they came, the app is refused, and those
-                // no request took are closed. A request that passes one on
-                // to another client checks for itself, before it does. An
-                // app one of its own requests has already ended is checked
-                // too: it would otherwise hold them until the turn ends.
+                // Check fd reserve after dispatching buffered requests so freed fds count first; disconnect on excess so dead clients free fds now.
                 if arrived && let Err(over) = self.may_keep_descriptors(id, left) {
                     self.refuse_descriptors(id, over);
                     break;
@@ -614,7 +602,6 @@ impl State {
                 code: wl_display::error::NO_MEMORY,
                 message: format!("no descriptor is taken: {over}"),
             });
-            // The error is sent if the socket takes it now.
             let _ = client.conn.flush();
             self.disconnect(id);
         }
@@ -749,7 +736,6 @@ impl State {
         }
     }
 
-    /// One request, from its header to the code that carries it out.
     fn dispatch(&mut self, client_id: ClientId, incoming: Incoming) -> Result<(), ProtocolError> {
         let Incoming { header, body } = incoming;
         let client = self.clients.get_mut(&client_id).expect("the client is dispatching");
@@ -785,8 +771,7 @@ impl State {
             )));
         }
         let what = || format!("{}#{}.{}", info.name, header.object, message.name);
-        // Every object argument names an existing object of the interface
-        // the protocol says, as libwayland checks.
+        // Validate every object argument's existence and interface, matching libwayland.
         for (arg, named) in message
             .object_args(&body)
             .map_err(|error| invalid_method(format!("invalid arguments for {}: {error}", what())))?
@@ -1333,9 +1318,7 @@ mod tests {
         use crate::{event_loop::Readiness, limits::RESERVE};
 
         let words = |words: &[u32]| -> Vec<u8> { words.iter().flat_map(|word| word.to_ne_bytes()).collect() };
-        // `wl_display.sync`, which takes no descriptor.
         let sync = words(&[1, 12 << 16, 2]);
-        // A request `wl_display` has not, which ends the client that sends it.
         let unknown = words(&[1, (8 << 16) | 9]);
         for (sent, why) in [
             (sync.clone(), "the refused app is still held"),
@@ -1350,7 +1333,6 @@ mod tests {
             let before = state.descriptors_held();
             state.set_descriptor_limit(before + RESERVE);
 
-            // A descriptor beside the requests, which none of them takes.
             let descriptor: OwnedFd = std::fs::File::open("/dev/null").unwrap().into();
             let mut peer = Connection::new(peer).unwrap();
             peer.queue(sent, vec![descriptor]).unwrap();
@@ -1388,7 +1370,6 @@ mod tests {
             .unwrap();
         state.clients.insert(1, client);
         let device = std::fs::File::open("/dev/null").unwrap();
-        // A surface's point holds a timeline like this, beside the compositor.
         let point = Rc::new(Timeline::unbacked(Rc::new(device.into())));
         state.explicit_sync.timelines.insert(7, point.clone());
 

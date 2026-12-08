@@ -275,7 +275,6 @@ impl Nested {
         }
     }
 
-    /// Reads and handles every event that has arrived.
     fn read(&mut self, state: &mut State) -> io::Result<()> {
         loop {
             let read = match self.conn.fill() {
@@ -287,7 +286,7 @@ impl Nested {
             while let Some(incoming) = self.conn.next_message().map_err(io::Error::other)? {
                 let object = incoming.header.object;
                 let Some(interface) = self.objects.get(&object).copied() else {
-                    // An object this end already let go of.
+                    // Ignore events for objects this end already destroyed.
                     continue;
                 };
                 let mut fds = std::mem::take(self.conn.fds());
@@ -478,8 +477,7 @@ impl Nested {
                 }
             }
             wl_pointer::Event::Leave { .. } => {
-                // A button held as the pointer left is let go, or the
-                // compositor's implicit grab would never end.
+                // Release held buttons on pointer leave so implicit grabs do not stay stuck.
                 let buttons: Vec<u32> = self.buttons.drain().collect();
                 for button in buttons {
                     state.pointer_button(button, false, self.time);
@@ -508,23 +506,20 @@ impl Nested {
                 state.handle_key(key, pressed, time);
             }
             wl_keyboard::Event::Leave { .. } => {
-                // The keys still down when the window loses the keyboard are
-                // let go, or a modifier would stay held in the compositor.
+                // Release held keys on keyboard leave so modifiers do not stay stuck.
                 let held: Vec<u32> = self.held.drain().collect();
                 for key in held {
                     state.handle_key(key, false, self.time);
                 }
             }
-            // The compositor has its own keymap; the keys come as evdev
-            // codes either way.
+            // Ignore host keymap events; the compositor uses its own keymap and evdev codes.
             _ => {}
         }
     }
 
-    /// A free buffer of the window's size, made if there is none.
     fn free_buffer(&mut self) -> io::Result<usize> {
         let size = self.size;
-        // Buffers of an old size are let go once the host is done with them.
+        // Drop old-sized buffers only once the host is no longer using them.
         let stale: Vec<u32> = self
             .buffers
             .iter()

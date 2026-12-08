@@ -168,8 +168,7 @@ impl FilesApp {
             quick_preview_loads: PaneLoadQueue::default(),
         };
         app.sync_title(window);
-        // Submit the primary pane's startup open ahead of the sidebar scan so even on a single-CPU
-        // executor a hung mount during drive discovery never delays opening the initial folder.
+        // Enqueue initial_job before sidebar_job so a hung mount in drive discovery cannot delay opening.
         app.run_bg(
             move || initial_job.run(),
             move |this, result, cx| match result {
@@ -236,8 +235,6 @@ impl FilesApp {
             cx.remove_asset::<ImgResourceLoader>(&resource);
         }
     }
-
-    // ── Background task runners ───────────────────────────────────────────────
 
     fn save_pending(&self) -> bool {
         self.save_in_flight || self.pending_save.is_some()
@@ -336,8 +333,7 @@ impl FilesApp {
         );
     }
 
-    // Deliberately keeps at most one sidebar scan running at a time (coalescing newer refreshes)
-    // so repeated F5 presses on a hung mount in `/proc/mounts` never pile up blocked workers.
+    // Keep at most one sidebar scan in flight so repeated refreshes on a hung mount never pile up workers.
     fn spawn_sidebar_load(&mut self, job: SidebarLoadJob, cx: &mut Context<Self>) {
         self.pending_sidebar = Some(job);
         if self.sidebar_in_flight {
@@ -521,8 +517,6 @@ impl FilesApp {
             cx,
         );
     }
-
-    // ── Coordinator methods called by views and action handlers ───────────────
 
     pub(crate) fn navigate_active(
         &mut self,
@@ -912,8 +906,6 @@ impl FilesApp {
             cx.notify();
         }
     }
-
-    // ── Action handlers ───────────────────────────────────────────────────────
 
     /// How far Up and Down move: a row of Grid as the active pane shows it, else one item.
     fn row_step(&self) -> usize {
@@ -1490,7 +1482,6 @@ fn main() {
         }
     };
 
-    // Load initial theme and saved preferences once before starting the GPUI UI loop.
     let active_theme = theme::load_active_theme();
     let saved = SavedState::load();
 
@@ -1533,13 +1524,11 @@ mod tests {
 
     #[test]
     fn grid_steps_by_the_columns_its_pane_shows() {
-        // Padding 14 each side, tiles 124 wide with 10 between them.
         assert_eq!(views::grid_columns(28. + 124.), 1);
         assert_eq!(views::grid_columns(28. + 124. * 2. + 10.), 2);
         assert_eq!(views::grid_columns(28. + 124. * 2. + 10. - 1.), 1);
         assert_eq!(views::grid_columns(28. + 124. * 4. + 30.), 4);
         assert_eq!(views::grid_columns(28. + 124. * 7. + 60.), 7);
-        // Not laid out yet, or narrower than a tile: one at a time.
         assert_eq!(views::grid_columns(0.), 1);
         assert_eq!(views::grid_columns(60.), 1);
     }
@@ -1633,12 +1622,7 @@ mod tests {
                 .count();
         }
 
-        // Root window sets FONT_UI (Manrope); FONT_MONO appears strictly on technical-data sites:
-        // 1. Path prompt input, 2. Breadcrumb "/" separator, 3. Breadcrumb path segment,
-        // 4. List size/count column, 5. List date column, 6. Split-pane directory path header,
-        // 7. Inspector text snippet, 8. Inspector metadata values, 9. View menu shortcut hints,
-        // 10. Context menu shortcut hints, 11. Quick preview text body, 12. Help shortcut keys,
-        // 13. Compression format shortcut keys.
+        // Enforces FONT_MONO strictly on 13 technical-data sites (prompts, paths, metadata, shortcuts, previews).
         assert_eq!(
             mono_sites, 13,
             "unexpected FONT_MONO call count ({mono_sites}); update this list only for genuine technical data"
@@ -1693,7 +1677,6 @@ mod tests {
                 );
             }
         }
-        // Check all of `FilesApp` and `Render` in `main.rs` (excluding CLI startup parsing).
         let app_code = include_str!("main.rs")
             .split("enum CliAction")
             .next()

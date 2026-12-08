@@ -11,7 +11,6 @@ fn opens_and_migrates_v2_database_without_threads_model_column() {
     std::fs::create_dir_all(&dir).unwrap();
     let db = dir.join("lever.db");
 
-    // Create a schema-v2 database (without `threads.model`).
     {
         let conn = Connection::open(&db).unwrap();
         conn.execute_batch(
@@ -182,7 +181,6 @@ fn opens_a_v4_database_with_no_modes_or_requests_and_keeps_both_after() {
     assert_eq!(rec.turns[1].mode.as_deref(), Some("plan"));
     assert_eq!(rec.turns[1].requests[0].state, "answered");
 
-    // A request the database takes only part of is not kept at all.
     store
         .conn
         .execute_batch("CREATE TRIGGER refused BEFORE UPDATE ON threads BEGIN SELECT RAISE(ABORT, 'refused'); END")
@@ -220,8 +218,6 @@ fn a_v6_database_takes_subagents_and_harness_turns_and_keeps_no_half_subagent() 
     std::fs::create_dir_all(&dir).unwrap();
     let db = dir.join("lever.db");
 
-    // The schema a Lever before subagents left: no subagent tables, no
-    // `requests.subagent_id`, no `turns.origin`.
     {
         let conn = Connection::open(&db).unwrap();
         conn.execute_batch(
@@ -268,7 +264,6 @@ fn a_v6_database_takes_subagents_and_harness_turns_and_keeps_no_half_subagent() 
     let (turn, sub) = store.upsert_subagent(&patch, 102).unwrap();
     assert_eq!((turn, sub.state.as_str()), (1, "working"));
 
-    // A turn the harness began is its own, and only the newest is reopened.
     let woke = store.begin_harness_turn("t-v6", 103).unwrap();
     assert_eq!(woke, 2);
     assert_eq!(
@@ -295,8 +290,6 @@ fn a_v6_database_takes_subagents_and_harness_turns_and_keeps_no_half_subagent() 
     assert_eq!(rec.turns[1].origin.as_deref(), Some("harness"));
     assert_eq!(rec.turns[1].message, "");
 
-    // A subagent the database takes only part of is not kept at all,
-    // nor is half a reopened turn.
     store
         .conn
         .execute_batch("CREATE TRIGGER refused BEFORE UPDATE ON threads BEGIN SELECT RAISE(ABORT, 'refused'); END")
@@ -413,7 +406,6 @@ fn discovered_threads_import_history_atomically_and_track_ignored_sessions() {
     assert!(!meta.needs_history);
     assert_eq!(meta.model.as_deref(), Some("stub/stub-1"));
     assert_eq!(meta.effort.as_deref(), Some("high"));
-    // A Model the person chose before opening it outlives the import.
     store
         .create_discovered_thread(
             "t-ext2",
@@ -452,8 +444,6 @@ fn discovered_threads_import_history_atomically_and_track_ignored_sessions() {
     let (_, ignored_after) = store.known_harness_sessions("opencode").unwrap();
     assert!(ignored_after.contains("ses-sub-2"));
 
-    // A session found empty is remembered with its stamp, until it is a
-    // thread or ignored.
     store
         .remember_quiet_session("opencode", "ses-quiet", "2026-01-01T00:00:00.100Z")
         .unwrap();
@@ -485,7 +475,6 @@ fn discovered_threads_import_history_atomically_and_track_ignored_sessions() {
         .remember_ignored_session("opencode", "ses-quiet-2", "subagent", 97)
         .unwrap();
     assert!(store.quiet_sessions("opencode").unwrap().is_empty());
-    // A thread and its quiet mark are written together or not at all.
     store
         .remember_quiet_session("opencode", "ses-quiet-3", "2026-01-01T00:00:00.100Z")
         .unwrap();
@@ -517,14 +506,11 @@ fn discovered_threads_import_history_atomically_and_track_ignored_sessions() {
     assert!(store.quiet_sessions("opencode").unwrap().contains_key("ses-quiet-3"));
     store.conn.execute_batch("DROP TRIGGER refused").unwrap();
 
-    // A session a new one replaces is never taken for one started by hand.
     store.set_harness_session_id("t-ext1", "ses-ext-1b").unwrap();
     let (owned, ignored) = store.known_harness_sessions("opencode").unwrap();
     assert!(owned.contains("ses-ext-1b"));
     assert!(ignored.contains("ses-ext-1"));
 
-    // Deleting remembers the thread's session and its subagents', whether
-    // or not the harness deleted its own copy.
     store
         .conn
         .execute(
@@ -566,7 +552,6 @@ fn retired_sessions_respect_deletion_and_reassignment() {
         vec!["ses-old-1".to_string()]
     );
 
-    // Moving again retires the second session too.
     store.set_harness_session_id("t-move", "ses-old-2").unwrap();
     store
         .move_thread_to_project("t-move", "/home/p/proj-b", true, Some("ses-old-2"), 30)
@@ -576,16 +561,12 @@ fn retired_sessions_respect_deletion_and_reassignment() {
         vec!["ses-old-1".to_string(), "ses-old-2".to_string()]
     );
 
-    // Marking a retired session deleted clears its thread association so a
-    // retry after partial failure will not ask the harness to delete it again.
     store.mark_session_deleted("t-move", "ses-old-1", 40).unwrap();
     assert_eq!(
         store.retired_sessions_for_thread("t-move").unwrap(),
         vec!["ses-old-2".to_string()]
     );
 
-    // Reassigning a retired session ID to another thread invalidates its
-    // retirement record so deleting `t-move` never deletes `t-other`'s live session.
     let other_thread = NewThread {
         title: "Other",
         cwd: "/home/p",
@@ -597,8 +578,6 @@ fn retired_sessions_respect_deletion_and_reassignment() {
     store.set_harness_session_id("t-other", "ses-old-2").unwrap();
     assert!(store.retired_sessions_for_thread("t-move").unwrap().is_empty());
 
-    // Marking a live current session deleted clears threads.harness_session_id
-    // and keeps it ignored as deleted.
     store.mark_session_deleted("t-other", "ses-old-2", 60).unwrap();
     assert_eq!(store.thread_meta("t-other").unwrap().unwrap().harness_session_id, None);
     let (owned, ignored) = store.known_harness_sessions("stub-1").unwrap();
@@ -664,8 +643,6 @@ fn store_redacts_base64_png_payloads_on_live_acts_and_history_import() {
     };
     store.import_thread_history("t-imp", &history, None, 105).unwrap();
 
-    // Direct upsert_act with a raw base64 PNG payload is also redacted, while
-    // a short prose mention of the magic string ("iVBORw0KGgo") is preserved.
     store
         .upsert_act(
             &ActPatch {
@@ -716,7 +693,6 @@ fn store_redacts_base64_png_payloads_on_live_acts_and_history_import() {
 fn streaming_png_redactor_catches_chunk_split_payloads_and_preserves_normal_text() {
     let png_b64 = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==";
 
-    // 1. Ordinary text ending in 'i' or 'iVX' streams cleanly without doubling or dropping.
     let mut r1 = StreamingPngRedactor::default();
     assert_eq!(r1.push("hi"), "hi");
     assert_eq!(r1.push(" there"), " there");
@@ -725,7 +701,6 @@ fn streaming_png_redactor_catches_chunk_split_payloads_and_preserves_normal_text
     assert_eq!(r1.push("X!"), "VX!");
     assert_eq!(r1.flush(), "");
 
-    // 2. Payload split 1 byte at a time across chunks never emits any PNG signature or body.
     let mut r2 = StreamingPngRedactor::default();
     let full = format!("before {png_b64} after");
     let mut combined = String::new();
@@ -743,7 +718,6 @@ fn streaming_png_redactor_catches_chunk_split_payloads_and_preserves_normal_text
     assert!(combined.contains("[PNG image omitted]"));
     assert!(combined.ends_with(" after"));
 
-    // 3. Payload split across a data URI boundary is redacted cleanly.
     let mut r3 = StreamingPngRedactor::default();
     let mut out3 = String::new();
     out3.push_str(&r3.push("see data:image/png;base64,iVB"));
@@ -753,9 +727,6 @@ fn streaming_png_redactor_catches_chunk_split_payloads_and_preserves_normal_text
     out3.push_str(&r3.flush());
     assert_eq!(out3, "see [PNG image omitted] end");
 
-    // 4. JSON-escaped `\n` / `\/` line-wrapped PNG fed in 32-char chunks and 1-byte
-    //    chunks (including split across `\` and `n`) never emits any PNG bytes,
-    //    while preserving non-base64 escapes like `\"` immediately after the PNG.
     let escaped_wrapped = format!(
         r#"{}\n{}\n{}\""#,
         &png_b64[..32],
@@ -794,8 +765,6 @@ fn streaming_png_redactor_catches_chunk_split_payloads_and_preserves_normal_text
     assert!(out5.starts_with("pre "));
     assert!(out5.ends_with(r#"[PNG image omitted]\" post"#));
 
-    // 5. Base64 JPEG payloads (including `data:image/jpeg;base64,` split across
-    //    chunk boundaries) are redacted cleanly without affecting normal slashes.
     let jpeg_b64 = format!("/9j/4AAQSkZJRgABAQAAAQABAAD/{}", "ABCD".repeat(20));
     assert!(contains_base64_png_payload(&jpeg_b64));
     assert_eq!(
@@ -822,8 +791,6 @@ fn streaming_png_redactor_catches_chunk_split_payloads_and_preserves_normal_text
     out7.push_str(&r7.flush());
     assert_eq!(out7, "photo [JPEG image omitted] end");
 
-    // 6. JSON-escaped forward slashes (`\/9j\/...`) and non-JFIF JPEG headers
-    //    (`/9j/2...`) are caught by both JSON storage redaction and streaming redaction.
     let escaped_jpeg_json = format!(r#"{{"img":"\/9j\/4AAQSkZJRgABAQAAAQABAAD\/{}"}}"#, "WXYZ".repeat(20));
     assert!(contains_base64_png_payload(&escaped_jpeg_json));
     let sanitized_json = sanitize_json_str_for_storage(&escaped_jpeg_json);
@@ -860,8 +827,7 @@ fn sqlite_redacts_json_escaped_wrapped_pngs_in_notes_and_harness_titles() {
             100,
         )
         .unwrap();
-    // Wrap base64 with a newline BEFORE 48 chars so JSON serialization emits `\n`
-    // inside the string literal, which naive raw-string scanning would split on.
+    // Break before 48 chars so JSON `\n` splits the base64 run before the threshold.
     let png_wrapped =
         "iVBORw0KGgoAAAANSUhEUg\nAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==";
     let unique_tail = "42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==";
@@ -949,7 +915,6 @@ fn sqlite_redacts_json_escaped_wrapped_pngs_in_notes_and_harness_titles() {
     assert!(!req.title.contains(unique_tail));
     assert!(req.detail.is_none());
 
-    // Also verify imported notes and imported act titles redact JSON-escaped PNGs.
     store
         .create_discovered_thread(
             "t-r3-imp",
@@ -991,8 +956,6 @@ fn sqlite_redacts_json_escaped_wrapped_pngs_in_notes_and_harness_titles() {
         )
         .unwrap();
 
-    // Also verify literal `\n`-escaped PNGs inside act titles, live thread title
-    // updates, and discovered thread titles/updates are all redacted.
     let png_lit_escaped =
         r"iVBORw0KGgoAAAANSUhEUg\nAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==";
     let (_, esc_act) = store
@@ -1047,7 +1010,6 @@ fn session_ids_are_scoped_per_harness_instance_and_v12_migrates_to_opencode() {
     std::fs::create_dir_all(&dir).unwrap();
     let db = dir.join("lever.db");
 
-    // Seed a v12-shaped database without harness_instance columns.
     {
         let conn = rusqlite::Connection::open(&db).unwrap();
         conn.execute_batch(
@@ -1080,8 +1042,6 @@ fn session_ids_are_scoped_per_harness_instance_and_v12_migrates_to_opencode() {
     assert!(store.known_harness_sessions("opencode").unwrap().1.contains("ses-ign"));
     assert!(store.quiet_sessions("opencode").unwrap().contains_key("ses-q"));
 
-    // A second independent instance using the exact same session ID must not
-    // clear or collide with the first instance's thread or ignored/quiet sets.
     let second = NewThread {
         title: "Work chat",
         cwd: "/tmp",
@@ -1267,7 +1227,6 @@ fn a_title_the_person_or_a_model_wrote_is_kept_from_the_harness() {
         Some(("fix the thing in the list".into(), None))
     );
 
-    // The harness titles its session: the first line gives way.
     assert!(
         store
             .set_thread_title("t-a", "Fix the list", TitleBy::Harness, 20)
@@ -1275,7 +1234,6 @@ fn a_title_the_person_or_a_model_wrote_is_kept_from_the_harness() {
     );
     assert_eq!(summary_of(&store, "t-a").title, "Fix the list");
 
-    // A Model's title stands over what the harness says after.
     assert!(
         store
             .set_thread_title("t-a", "List row repair", TitleBy::Model, 30)
@@ -1288,8 +1246,6 @@ fn a_title_the_person_or_a_model_wrote_is_kept_from_the_harness() {
     );
     assert_eq!(summary_of(&store, "t-a").title, "List row repair");
 
-    // The person's own title stands over both, and renaming moves the thread
-    // nowhere in the list.
     let before = summary_of(&store, "t-a").updated;
     assert!(
         store
@@ -1307,8 +1263,6 @@ fn a_title_the_person_or_a_model_wrote_is_kept_from_the_harness() {
         store.thread_title("t-a").unwrap(),
         Some(("My name for it".into(), Some(TitleBy::Person)))
     );
-    // A Model writes over the person's title only when asked to, which is
-    // the caller's to know.
     assert!(store.set_thread_title("t-a", "Asked for", TitleBy::Model, 70).unwrap());
 
     assert!(
@@ -1329,19 +1283,15 @@ fn a_thread_is_unread_from_a_turns_end_until_the_person_looks() {
     assert!(store.set_thread_unread("t-a", false).unwrap());
     assert!(!summary_of(&store, "t-a").unread);
 
-    // The person marks it unread again.
     assert!(store.set_thread_unread("t-a", true).unwrap());
     assert!(summary_of(&store, "t-a").unread);
-    // Saying so twice changes nothing.
     assert!(!store.set_thread_unread("t-a", true).unwrap());
 
-    // A turn the person stopped, or one a restart interrupted, is not news.
     for (state, id) in [("stopped", "t-s"), ("interrupted", "t-i")] {
         let turn = begin_thread(&store, id, "hello");
         store.finish_turn(id, turn, state, None, 20).unwrap();
         assert!(!summary_of(&store, id).unread, "{state}");
     }
-    // One that failed is.
     let turn = begin_thread(&store, "t-f", "hello");
     store.finish_turn("t-f", turn, "failed", Some("no Model"), 20).unwrap();
     assert!(summary_of(&store, "t-f").unread);
@@ -1371,15 +1321,10 @@ fn an_act_is_kept_where_the_answer_stood_and_the_words_after_it_begin_a_paragrap
             .1
     };
 
-    // An act before any words falls at the answer's start, and the first
-    // words take no break.
     assert_eq!(act("call-0", 11).at, Some(0));
     assert_eq!(store.append_answer("t-a", turn, "Chrome is open. ", 12).unwrap(), "");
-    // Words that go on with no act between run on as they came.
     assert_eq!(store.append_answer("t-a", turn, "Né.", 13).unwrap(), "");
 
-    // An act falls where the answer has come to, counted in bytes, and an
-    // update of it leaves it there.
     let first = act("call-1", 14);
     assert_eq!(first.at, Some("Chrome is open. Né.".len() as u64));
     assert_eq!(act("call-2", 15).at, first.at);
@@ -1401,11 +1346,9 @@ fn an_act_is_kept_where_the_answer_stood_and_the_words_after_it_begin_a_paragrap
         .unwrap();
     assert_eq!((updated.state.as_str(), updated.at), ("done", first.at));
 
-    // The words after the acts begin a paragraph, once.
     assert_eq!(store.append_answer("t-a", turn, "It is loading", 17).unwrap(), "\n\n");
     assert_eq!(store.append_answer("t-a", turn, " now.", 18).unwrap(), "");
 
-    // Words that bring their own break, or follow one, take no other.
     act("call-3", 19);
     assert_eq!(
         store
@@ -1490,22 +1433,16 @@ fn a_subagents_act_is_kept_where_its_answer_stood_and_its_words_after_begin_a_pa
     };
     let say = |role: &str, text: &str| store.append_subagent_message("t-s", &sub.id, role, text, 13).unwrap();
 
-    // Its prompt is none of what it answers: an act after it falls at the
-    // answer's start, and the first words take no break.
     assert_eq!(say("prompt", "Check the layout"), Some(""));
     assert_eq!(act("call-0", "done").at, Some(0));
     assert_eq!(say("answer", "I'll read "), Some(""));
     assert_eq!(say("answer", "it."), Some(""));
 
-    // An act falls where the answer has come to, an update leaves it
-    // there, and the words after it begin a paragraph, once.
     assert_eq!(act("call-1", "working").at, Some(13));
     assert_eq!(act("call-1", "done").at, Some(13));
     assert_eq!(say("answer", "Found"), Some("\n\n"));
     assert_eq!(say("answer", " two files."), Some(""));
 
-    // A prompt that repeats is not kept, and one that follows an act takes
-    // no break, nor do the words that begin a message of their own after it.
     assert_eq!(say("prompt", "Check the layout"), Some(""));
     assert_eq!(say("prompt", "Check the layout"), None);
     assert_eq!(act("call-2", "done").at, Some(31));
@@ -1549,7 +1486,6 @@ fn an_imported_act_is_placed_in_the_answer_as_kept_with_its_images_taken_out() {
             95,
         )
         .unwrap();
-    // The harness places its acts in the answer as it told it, image and all.
     let before = format!("Né: here it is {png_b64} shown.");
     let answer = format!("{before}\n\nDone.");
     let act = |call: &str, at: u64| ImportedAct {

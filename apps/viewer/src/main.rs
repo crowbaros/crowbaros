@@ -393,8 +393,7 @@ impl Viewer {
             .map(|hit| hit.offset);
         let focus = self.text_focus_pending && self.text;
         self.text_focus_pending = false;
-        // This runs only from an asynchronous completion, with the window
-        // back in App. The field is read-only but keeps normal selection keys.
+        // Async completions run with the window unborrowed in App, so window.update succeeds cleanly.
         let _ = self.window.update(cx, |_, w, cx| {
             field.update(cx, |field, cx| {
                 field.set_value(text, w, cx);
@@ -898,8 +897,7 @@ impl Render for Viewer {
                                         Some(Document::Pdf(doc)) => doc.page_count(),
                                         _ => 0,
                                     };
-                                    // GPUI's last_item_size holds the viewport,
-                                    // not the height of one PDF page row.
+                                    // Use pdf_layout().1 rather than GPUI's last_item_size, which stores the viewport height.
                                     view_model::page_from_scroll(
                                         f32::from(scroll.base_handle.offset().y),
                                         s.pdf_layout().1,
@@ -961,7 +959,7 @@ impl Render for Viewer {
                                 .flex_1()
                                 .min_h_0()
                                 .child(
-                                    // Read-only keeps focus, selection, and copy, as disabled did before.
+                                    // Use readonly instead of disabled so focus, selection, and copy remain enabled.
                                     Textarea::new(&self.text_field)
                                         .readonly(true)
                                         .appearance(false)

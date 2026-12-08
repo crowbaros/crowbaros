@@ -83,7 +83,6 @@ impl Store {
     }
 
     pub fn upsert_subagent(&self, patch: &SubagentPatch<'_>, now: i64) -> Result<(u64, SubagentRecord), String> {
-        // All of it, or none: the record never holds half a change.
         self.all_or_none("keep a subagent", || self.upsert_subagent_unguarded(patch, now))
     }
 
@@ -226,7 +225,6 @@ impl Store {
         error: Option<&str>,
         now: i64,
     ) -> Result<(), String> {
-        // All of it, or none: the record never holds half a change.
         self.all_or_none("end a subagent", || {
             self.finish_subagent_unguarded(thread_id, subagent_id, state, error, now)
         })
@@ -266,7 +264,6 @@ impl Store {
         text: &str,
         now: i64,
     ) -> Result<Option<&'static str>, String> {
-        // All of it, or none: the record never holds half a change.
         self.all_or_none("keep a subagent's message", || {
             self.append_subagent_message_unguarded(thread_id, subagent_id, role, text, now)
         })
@@ -357,7 +354,6 @@ impl Store {
     /// Inserts or updates an act belonging to a subagent, returning Lever's
     /// own act ID (`act-...`).
     pub fn upsert_subagent_act(&self, patch: &SubagentActPatch<'_>, now: i64) -> Result<ActRecord, String> {
-        // All of it, or none: the record never holds half a change.
         self.all_or_none("keep a subagent's act", || {
             self.upsert_subagent_act_unguarded(patch, now)
         })
@@ -424,7 +420,6 @@ impl Store {
             let new_title = safe_title.unwrap_or_else(|| "Act".to_string());
             let new_state = patch.state.unwrap_or("pending").to_string();
             let new_detail = safe_detail;
-            // The act falls where the subagent's answer has come to.
             let at = self.subagent_answered(patch.subagent_id)?;
             self.conn
                 .execute(

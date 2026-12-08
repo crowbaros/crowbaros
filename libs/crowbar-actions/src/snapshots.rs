@@ -236,7 +236,6 @@ mod tests {
             );
         }
 
-        // A no at Fulcrum's ask comes back as permission-denied.
         let sock = TempSocket::new("refused");
         let server = answer_once(
             &sock,
@@ -267,7 +266,7 @@ mod tests {
         let err = list_at(&missing.0).unwrap_err();
         assert_eq!(err.kind, ErrorKind::Unavailable);
 
-        // Peer immediately dropped (SO_PEERCRED refusal) -> PermissionDenied.
+        // Closing immediately before handshake represents SO_PEERCRED refusal.
         let sock = TempSocket::new("refuse");
         let listener = UnixListener::bind(&sock.0).unwrap();
         let server = std::thread::spawn(move || {
@@ -277,7 +276,6 @@ mod tests {
         assert_eq!(err.kind, ErrorKind::PermissionDenied);
         server.join().unwrap();
 
-        // Helper closes AFTER completing handshake (e.g. crash/restart) -> Unavailable, not PermissionDenied.
         let sock = TempSocket::new("drop-after-handshake");
         let listener = UnixListener::bind(&sock.0).unwrap();
         let server = std::thread::spawn(move || {
@@ -289,13 +287,11 @@ mod tests {
                 .write_frame_before(&json!({ "version": PROTOCOL_VERSION }), deadline)
                 .unwrap();
             let _: RootRequest = framed.read_frame_before(deadline).unwrap();
-            // Drop without sending reply.
         });
         let err = list_at(&sock.0).unwrap_err();
         assert_eq!(err.kind, ErrorKind::Unavailable);
         server.join().unwrap();
 
-        // Helper returns structured Conflict -> Conflict.
         let sock = TempSocket::new("conflict");
         let listener = UnixListener::bind(&sock.0).unwrap();
         let server = std::thread::spawn(move || {

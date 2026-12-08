@@ -285,8 +285,7 @@ impl State {
 
     /// Why `thread` may not read `surface`'s tree now, or Ok.
     fn tree_read_gate(&self, thread: &str, surface: SurfaceId) -> Result<(), (&'static str, &'static str)> {
-        // A window the thread opened is its own: it needs no share, and is
-        // read while the desktop is locked too, as it is captured.
+        // Threads can read their own windows' trees without a share, even while locked.
         if self.thread_owns_window(thread, surface) {
             return Ok(());
         }
@@ -404,7 +403,6 @@ impl State {
         }
     }
 
-    /// Starts watching `surface`, when it is not watched yet.
     fn watch_tree(&mut self, surface: SurfaceId) {
         if self.trees.windows.contains_key(&surface) {
             return;
@@ -428,7 +426,6 @@ impl State {
         self.send_watch(surface, &told);
     }
 
-    /// Stops watching `surface`, drops its tree, and tells the bridge.
     fn unwatch_tree(&mut self, surface: SurfaceId) {
         let Some(tree) = self.trees.windows.remove(&surface) else {
             return;
@@ -457,7 +454,6 @@ impl State {
         }
     }
 
-    /// Refuses one reader, once, and forgets it.
     fn refuse_reader(&mut self, key: (ClientId, u32), code: &str, message: &str) {
         self.forget_reader(key);
         if let Some(client) = self.clients.get_mut(&key.0)
@@ -564,8 +560,7 @@ impl State {
         if started {
             return;
         }
-        // A thread's own window takes no share, so nothing is spent and no
-        // take of the person's is told; locked, nothing shows.
+        // Own windows spend no share and emit no take mark; outlines are suppressed while locked.
         if self.thread_owns_window(&thread, surface) {
             if !self.locked() {
                 self.show_capture_outline(CaptureOutlineTarget::Window(surface));
@@ -693,8 +688,7 @@ impl State {
                     )?;
                 }
                 let surface = parse_window_id(window_id.trim());
-                // A new change for a window supersedes one the bridge left
-                // open for it, as after a send that did not go whole.
+                // Drop any incomplete staged change from the same bridge/window when a new one starts.
                 for ((c, _), staged) in self.trees.staged.iter_mut() {
                     if *c == client_id && staged.surface == surface && !staged.dropped {
                         staged.drop_for("a newer change to the window superseded it");
@@ -713,8 +707,7 @@ impl State {
                         "no such window".into(),
                     ))
                 } else if !watched {
-                    // Begun for a window no longer watched: never applied, even
-                    // when the window is watched again before its commit.
+                    // Reject changes started after unwatch permanently even if the window is re-watched before commit.
                     Some((
                         crowbar_agent_tree_update_v1::reason::NOT_WATCHED,
                         "Fulcrum is not watching that window".into(),
@@ -765,7 +758,6 @@ impl State {
         Ok(())
     }
 
-    /// The bridge went: every tree goes with it.
     fn tree_bridge_gone(&mut self) {
         self.trees.bridge = None;
         self.trees.staged.clear();
@@ -902,8 +894,7 @@ impl State {
         let Some(tree) = self.trees.windows.get(&surface) else {
             return Err((reason::NOT_WATCHED, "Fulcrum is not watching that window".into()));
         };
-        // A lock or a share's end may have come in this turn, before the
-        // watch is dropped at its end.
+        // Re-check visibility at commit because a lock or share end earlier in the turn precedes unwatch.
         if !self.some_thread_can_see(surface) {
             return Err((reason::NOT_WATCHED, "no share lets a thread see that window now".into()));
         }
@@ -920,7 +911,6 @@ impl State {
             touched.push(id);
             nodes.insert(id, node);
         }
-        // What no longer reaches the root goes, with what it held.
         let roots: Vec<u32> = nodes.iter().filter(|(_, n)| n.parent == 0).map(|(&id, _)| id).collect();
         if roots.len() != 1 {
             return Err((
@@ -1002,8 +992,7 @@ impl State {
                 self.send_whole_tree(key, surface);
                 continue;
             }
-            // This reader's share may have ended in this turn while another
-            // thread's still covers the window.
+            // Check per-reader shares because another thread's share may still cover the window after this reader's ended.
             if let Err((code, message)) = self.tree_change_gate(&thread, surface) {
                 self.refuse_reader(key, code, message);
                 continue;
@@ -1086,7 +1075,6 @@ impl State {
         let surfaces: Vec<_> = self.trees.windows.keys().copied().collect();
         for surface in surfaces {
             let exists = self.windows.iter().any(|w| w.surface == surface);
-            // Locked, only a thread's own window is still seen.
             if !exists || !self.some_thread_can_see(surface) {
                 self.refuse_readers_of(surface, "not_shared", "no share lets a thread see the window");
                 self.unwatch_tree(surface);

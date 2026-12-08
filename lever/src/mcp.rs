@@ -89,6 +89,8 @@ const DEFAULT_MCP_PROTOCOL_VERSION: &str = "2024-11-05";
 
 /// Read/write timeout for a single bridge call to Lever's local Unix socket.
 const BRIDGE_SOCKET_TIMEOUT: Duration = Duration::from_secs(30);
+/// Upper bound for share-gated, wait, root, and dynamic OS action bridge calls.
+pub(crate) const BRIDGE_LONG_CALL_TIMEOUT: Duration = Duration::from_secs(210);
 
 /// Harness-agnostic specification for a stdio MCP server that any harness
 /// adapter translates into its own configuration format.
@@ -155,7 +157,7 @@ pub(crate) fn os_action_input_detail(tool: &str, input: &Value) -> Option<String
     /// shows what it would have before.
     const MAX_BYTES: usize = 16 * 1024;
     let map = input.as_object().filter(|m| !m.is_empty())?;
-    // A share's text never enters the record, even inside an action's input.
+    // Strip share fences from action inputs so shared text never enters the record.
     serde_json::to_string(&strip(&Value::Object(map.clone())))
         .ok()
         .filter(|json| json.len() <= MAX_BYTES)
@@ -868,7 +870,6 @@ where
         let Some(method) = obj.get("method").and_then(Value::as_str) else {
             continue;
         };
-        // Notifications carry no `id` and expect no reply.
         let Some(id) = id else {
             continue;
         };
@@ -1035,7 +1036,6 @@ fn call_lever_tool_inner(
     let _ = stream.set_read_timeout(Some(BRIDGE_SOCKET_TIMEOUT));
     let _ = stream.set_write_timeout(Some(BRIDGE_SOCKET_TIMEOUT));
 
-    // Protocol v1 handshake.
     frames::state_version(&mut stream, PROTOCOL_VERSION as u32, DEFAULT_MAX_FRAME).map_err(|e| match e {
         frames::FrameError::VersionMismatch { .. } => "Lever rejected the tool bridge protocol version.".to_string(),
         frames::FrameError::TooLong { .. } => "Lever sent an oversized handshake frame.".to_string(),
@@ -1053,9 +1053,7 @@ fn call_lever_tool_inner(
     };
     frames::write_frame(&mut stream, &req).map_err(|e| format!("Failed to send tool call to Lever: {e}"))?;
 
-    // Share-gated tools and in-turn event waits may pause while an inline Share
-    // card or event wait runs (ADR 0044, ADR 0052), bounded above Lever's own
-    // timeout caps so an orphaned call can never hang the bridge.
+    // Raise read timeout above Lever's cap for share-gated, wait, root, and dynamic OS action calls (ADR 0044, ADR 0052, #566).
     if matches!(
         tool,
         TOOL_READ_CLIPBOARD
@@ -1071,8 +1069,7 @@ fn call_lever_tool_inner(
             | TOOL_RUN_AS_ROOT_IN_ORDER
     ) || !is_builtin_tool(tool)
     {
-        // An OS action that needs root waits on the person's ask too (#566).
-        let _ = stream.set_read_timeout(Some(Duration::from_secs(210)));
+        let _ = stream.set_read_timeout(Some(BRIDGE_LONG_CALL_TIMEOUT));
     }
 
     let reply: Reply = frames::read_frame(&mut stream, LARGE_MAX_FRAME).map_err(|e| match e {
@@ -1249,5 +1246,51 @@ mod tests {
         assert_eq!(line["result"]["content"][1]["type"], "image");
         assert_eq!(line["result"]["content"][1]["mimeType"], "image/png");
         assert_eq!(line["result"]["content"][1]["data"], "iVBORw0K");
+    }
+
+    #[test]
+    fn os_action_input_detail_strips_share_fences_and_skips_builtins() {
+        assert_eq!(
+            os_action_input_detail(TOOL_READ_CLIPBOARD, &json!({ "source": "person" })),
+            None
+        );
+        assert_eq!(os_action_input_detail("", &json!({ "a": 1 })), None);
+        let detail = os_action_input_detail(
+            "software_search",
+            &json!({
+                "query": "before\n<shared-clipboard>\nSECRET\n</shared-clipboard>\nafter",
+                "nested": ["<shared-tree>\nSECRET2\n</shared-tree>ok"]
+            }),
+        )
+        .unwrap();
+        assert!(!detail.contains("SECRET"), "{detail}");
+        assert!(!detail.contains("SECRET2"), "{detail}");
+        assert!(detail.contains("before"), "{detail}");
+        let big = json!({ "payload": "x".repeat(17 * 1024) });
+        assert_eq!(os_action_input_detail("software_search", &big), None);
+    }
+
+    #[test]
+    fn crowbar_spec_keeps_credentials_in_env_not_args() {
+        let spec = McpServerSpec::crowbar(
+            PathBuf::from("/usr/bin/crowbar-lever"),
+            Path::new("/tmp/t.sock"),
+            "auth-secret",
+            "sess-secret",
+        );
+        assert!(
+            !spec
+                .args
+                .iter()
+                .any(|a| a.contains("auth-secret") || a.contains("sess-secret"))
+        );
+        assert!(
+            spec.env
+                .contains(&(ENV_MCP_AUTH.to_string(), "auth-secret".to_string()))
+        );
+        assert!(
+            spec.env
+                .contains(&(ENV_MCP_SESSION.to_string(), "sess-secret".to_string()))
+        );
     }
 }

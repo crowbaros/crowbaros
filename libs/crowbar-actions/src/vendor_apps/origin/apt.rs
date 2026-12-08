@@ -147,8 +147,7 @@ fn choose(text: &str, package: &str, architecture: &str, tag: Option<&str>) -> R
     {
         candidates.retain(|s| s.version == tag);
     }
-    // Sort by Debian version, then `"all"` before exact architecture, so
-    // equal-(version, arch) duplicates are adjacent and the last item wins.
+    // Sort by version then "all" before exact arch so duplicates are adjacent and pop() picks exact arch.
     candidates.sort_by(|a, b| {
         compare(&a.version, &b.version)
             .then_with(|| (a.architecture != "all").cmp(&(b.architecture != "all")))
@@ -465,7 +464,7 @@ mod tests {
         let rev2 = choose(&text, "app", "amd64", Some("1.0")).unwrap();
         assert_eq!((rev2.version.as_str(), rev2.sha256.as_str()), ("1.0-2", SHA_B));
 
-        // Exact full-version match `1.0-1` must win over `1.0-1-2` (whose upstream is `1.0-1`).
+        // 1.0-1-2 shares upstream 1.0-1; exact full-version match must win.
         let hyphenated = format!(
             "Package: app\nVersion: 1.0-1-2\nArchitecture: amd64\nFilename: pool/b.deb\nSHA256: {SHA_B}\n\n\
              Package: app\nVersion: 1.0-1\nArchitecture: amd64\nFilename: pool/a.deb\nSHA256: {SHA_A}\n"
@@ -473,7 +472,6 @@ mod tests {
         let exact = choose(&hyphenated, "app", "amd64", Some("1.0-1")).unwrap();
         assert_eq!((exact.version.as_str(), exact.sha256.as_str()), ("1.0-1", SHA_A));
 
-        // Conflicting duplicates must be caught even when a higher version comes first.
         let ordered = format!(
             "Package: app\nVersion: 2.0-1\nArchitecture: amd64\nFilename: pool/2.deb\nSHA256: {SHA_A}\n\n\
              Package: app\nVersion: 1.0-1\nArchitecture: amd64\nFilename: pool/a.deb\nSHA256: {SHA_A}\n\n\

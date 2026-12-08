@@ -96,8 +96,6 @@ fn rules_for_default_allow(documents: &[Value], agent_name: &str, action: &str) 
 }
 
 fn rules_for_with_default(documents: &[Value], agent_name: &str, action: &str, default_effect: &str) -> Value {
-    // An action is matched as OpenCode matches it: `*` is any run of
-    // characters and `?` any one.
     let named = |name: &str| matches_wildcard(action, name);
     let mut rules: Vec<(String, String)> = Vec::new();
     let mut collect_rules = |obj: &Value| {
@@ -130,17 +128,13 @@ fn rules_for_with_default(documents: &[Value], agent_name: &str, action: &str, d
     for document in documents {
         collect_rules(document);
     }
-    // Preserve any explicit rules the person set directly on `agent_name`
-    // (for example in `opencode.json` or `OPENCODE_CONFIG_CONTENT`), applying
-    // them after top-level rules without leaking primary-agent rules into
-    // subagents.
+    // Apply per-agent overrides after top-level rules without leaking primary-agent rules into subagents.
     for document in documents {
         if let Some(agent_cfg) = document.get("agent").and_then(|a| a.get(agent_name)) {
             collect_rules(agent_cfg);
         }
     }
-    // A pattern given again is where it was given last: that is the one
-    // that counts.
+    // Keep only the final occurrence of each pattern so last-match-wins holds after JSON key ordering.
     let mut last: Vec<(String, String)> = Vec::new();
     for (pattern, effect) in rules {
         last.retain(|(p, _)| *p != pattern);
@@ -175,7 +169,6 @@ fn legacy_action(key: &str) -> &str {
 /// characters and `?` for any one character, and nothing else is special.
 fn matches_wildcard(input: &str, pattern: &str) -> bool {
     let (text, pat): (Vec<char>, Vec<char>) = (input.chars().collect(), pattern.chars().collect());
-    // The last `*` seen, and where in the input it began to match.
     let (mut t, mut p, mut star, mut from) = (0, 0, None, 0);
     while t < text.len() {
         if p < pat.len() && (pat[p] == '?' || pat[p] == text[t]) {
@@ -220,8 +213,7 @@ fn ask_first_permission_for_with_actions(
     permission.insert("crowbar_*".to_string(), rules_for(documents, agent_name, "crowbar_*"));
     let make_project = format!("{}_{}", crate::mcp::MCP_SERVER_NAME, crate::mcp::TOOL_MAKE_PROJECT);
     permission.insert(make_project.clone(), rules_for(documents, agent_name, &make_project));
-    // A wait that outlasts its turn is the Agent setting itself to work
-    // later, so the thread's mode judges it (ADR 0052).
+    // Durable waits let the Agent schedule future work, so the thread mode gates them (ADR 0052).
     let set_wait = format!("{}_{}", crate::mcp::MCP_SERVER_NAME, crate::mcp::TOOL_SET_WAIT);
     permission.insert(set_wait.clone(), rules_for(documents, agent_name, &set_wait));
     let desktop_context = format!("{}_{}", crate::mcp::MCP_SERVER_NAME, crate::mcp::TOOL_DESKTOP_CONTEXT);
@@ -247,8 +239,7 @@ fn ask_first_permission_for_with_actions(
         crate::mcp::TOOL_READ_TREE,
         crate::mcp::TOOL_LIST_WAITS,
         crate::mcp::TOOL_END_WAIT,
-        // Fulcrum asks the person before any act as root runs (ADR 0054):
-        // the harness does not ask a second time.
+        // Fulcrum guards root actions with its own ask (ADR 0054); avoid double-asking here.
         crate::mcp::TOOL_RUN_AS_ROOT,
         crate::mcp::TOOL_RUN_AS_ROOT_IN_ORDER,
     ] {
@@ -257,9 +248,7 @@ fn ask_first_permission_for_with_actions(
     }
     for action in actions {
         let key = format!("{}_{}", crate::mcp::MCP_SERVER_NAME, action.tool_name);
-        // Per ADR 0049 and ADR 0054, root actions are gated by Fulcrum's ask
-        // through the root helper in every mode (so the harness does not ask a
-        // second time), while non-root mutating actions follow the thread's mode.
+        // Root actions auto-allow (Fulcrum asks per ADR 0049/0054); non-root mutating actions follow thread mode.
         let rules = if action.mutates && !action.needs_root {
             rules_for(documents, agent_name, &key)
         } else {
@@ -365,7 +354,6 @@ fn link_target(db: &Path) -> Option<PathBuf> {
     if let Ok(target) = std::fs::canonicalize(db) {
         return Some(target);
     }
-    // As many links as the system follows before it gives up.
     const MAX_LINKS: usize = 40;
     let mut current = db.to_path_buf();
     for _ in 0..MAX_LINKS {
@@ -380,7 +368,6 @@ fn link_target(db: &Path) -> Option<PathBuf> {
                 .unwrap_or_else(|_| dir.to_path_buf())
                 .join(link)
         };
-        // The folder it names, where it is there, is taken as it really is.
         current = match (
             joined.parent().and_then(|dir| std::fs::canonicalize(dir).ok()),
             joined.file_name(),
@@ -468,9 +455,7 @@ fn ask_first_primary_permission(person: &[Value], actions: &[crate::actions::Act
         .as_object()
         .cloned()
         .unwrap_or_default();
-    // Unless the person explicitly refused all subagents, route Ask first to
-    // Lever's Ask-first subagents instead of OpenCode's unrestricted built-in
-    // `general` and `explore` subagents.
+    // Route Ask first subagents through Lever's gated subagents unless all subagents are denied.
     let denies_all_subagents = subagent.get("*").and_then(Value::as_str) == Some(DENY)
         && subagent
             .iter()
@@ -680,8 +665,7 @@ pub fn watch_specs_for(config: &HarnessConfig) -> Vec<WatchSpec> {
     let mut watch_specs = watch_specs_from_paths(&config.watch_paths);
     if let Some(db) = database_path(&config.env) {
         watch_specs.extend(database_watch(&db));
-        // A database that is a link is written where it leads, and its
-        // sidecars are kept there.
+        // Also watch the resolved symlink target because SQLite creates sidecars alongside it.
         if let Some(target) = link_target(&db)
             && target != db
         {
@@ -783,7 +767,6 @@ impl OpenCodeSessionDiscoverer {
             retry: Instant::now(),
             stamp: None,
         });
-        // A session the harness has changed since starts its count again.
         if failed.stamp != session.stamp {
             failed.count = 0;
         }
@@ -818,10 +801,8 @@ impl SessionDiscoverer for OpenCodeSessionDiscoverer {
         let started = Instant::now();
         let mut found = Classified::default();
         let (mut unseen, seen): (Vec<_>, Vec<_>) = sessions.into_iter().partition(|s| known.unseen(s));
-        // One found empty or archived, unchanged since, is no thread.
         found.sessions = seen.into_iter().filter(|s| !known.is_quiet(s)).collect();
-        // The newest first, so a session started just now is not held back
-        // behind older ones Lever has yet to look at.
+        // Sort newest first so recent sessions are not delayed behind older unclassified ones.
         unseen.sort_by(|a, b| b.updated.cmp(&a.updated).then_with(|| b.stamp.cmp(&a.stamp)));
         for mut session in unseen {
             let sid = session.harness_session_id.clone();
@@ -830,13 +811,11 @@ impl SessionDiscoverer for OpenCodeSessionDiscoverer {
                 continue;
             }
             let left = CLASSIFY_BUDGET.saturating_sub(started.elapsed());
-            // Too little left for an export to finish is left for the next pass.
             if found.changed_after && left < EXPORT_FLOOR {
                 found.more = true;
                 break;
             }
-            // The first export has its full time; the rest only what is left
-            // of the pass's, so a slow old one does not hold back the newest.
+            // Give the first export full cli_timeout so subsequent slow ones only consume remaining pass budget.
             let first = !found.changed_after;
             let timeout = if first {
                 self.cli_timeout
@@ -844,17 +823,14 @@ impl SessionDiscoverer for OpenCodeSessionDiscoverer {
                 left.min(self.cli_timeout)
             };
             found.changed_after = true;
-            // Only the session's own export says it has a message and no
-            // parent: a title and a later `updated` come from a rename too.
+            // Export is required to distinguish empty/renamed/child sessions from real user threads.
             let summary = match self.run_cli_export(&sid, timeout) {
                 Ok(summary) => summary,
                 Err(Ran::TimedOut) if !first => {
-                    // Out of the pass's time: first in line on the next.
                     found.more = true;
                     break;
                 }
                 Err(_) => {
-                    // Unknown: never published, and tried again after a wait.
                     let retry = self.failed(&session);
                     found.retry_at = Some(found.retry_at.map_or(retry, |at| at.min(retry)));
                     continue;
@@ -1038,7 +1014,6 @@ mod tests {
                 "quote": "a \" // not a comment",
             }))
         );
-        // A comment after a trailing comma, or in place of the last entry.
         let commented = "{ \"permission\": { \"bash\": {\n  \"rm *\": \"deny\", // keep\n  // \"ls\": \"allow\"\n} } }";
         assert_eq!(
             parse_jsonc(commented),
@@ -1051,8 +1026,6 @@ mod tests {
 
     #[test]
     fn ask_first_asks_before_all_and_keeps_the_persons_own_rules_after_it() {
-        // With no settings of the person's, it asks before every command, edit,
-        // and CrowbarOS MCP tool.
         assert_eq!(
             ask_first_permission(&[]),
             json!({
@@ -1079,13 +1052,11 @@ mod tests {
                 "crowbar_read_tree": { "*": "allow" },
                 "crowbar_list_waits": { "*": "allow" },
                 "crowbar_end_wait": { "*": "allow" },
-                // Fulcrum asks before any act as root: no second ask here.
                 "crowbar_run_as_root": { "*": "allow" },
                 "crowbar_run_as_root_in_order": { "*": "allow" }
             })
         );
 
-        // Their refusals and their own allowances still decide what they name.
         let theirs = json!({
             "permission": {
                 "bash": { "*": "allow", "git status": "allow", "rm *": "deny" },
@@ -1125,10 +1096,8 @@ mod tests {
                 "crowbar_run_as_root_in_order": { "*": "allow" }
             })
         );
-        // Order is what decides, so it is kept.
         let bash: Vec<&String> = permission["bash"].as_object().unwrap().keys().collect();
         assert_eq!(bash, ["*", "git status", "rm *"]);
-        // Concrete CrowbarOS tool keys follow `crowbar_*` so last-match-wins picks them.
         let top_keys: Vec<&String> = permission.as_object().unwrap().keys().collect();
         let star_pos = top_keys.iter().position(|k| k.as_str() == "crowbar_*").unwrap();
         let make_pos = top_keys
@@ -1164,7 +1133,6 @@ mod tests {
                 && cap_disp_pos > star_pos
         );
 
-        // A refusal of everything stays a refusal, where the person put it.
         let deny_all = json!({ "permission": { "bash": { "git *": "allow", "*": "deny" }, "edit": "deny" } });
         let permission = ask_first_permission(&[deny_all]);
         let bash: Vec<(&String, &Value)> = permission["bash"].as_object().unwrap().iter().collect();
@@ -1177,9 +1145,6 @@ mod tests {
         );
         assert_eq!(permission["edit"], json!({ "*": "deny" }));
 
-        // A rule for every action is one for commands, edits, and CrowbarOS MCP
-        // tools too, where the person put it, and the newer list of rules is
-        // read as well.
         let every = json!({ "permission": { "*": "deny", "read": "allow", "bash": { "git status": "allow" } } });
         assert_eq!(
             ask_first_permission(&[every]),
@@ -1247,9 +1212,6 @@ mod tests {
             })
         );
 
-        // An explicit refusal or ask rule for `crowbar_make_project`,
-        // `crowbar_desktop_context`, `crowbar_read_clipboard`, or
-        // `crowbar_read_selection` (or a narrower pattern) wins over defaults.
         let deny_make = json!({ "permission": { "crowbar_make_project": "deny" } });
         let perm_deny_make = ask_first_permission(&[deny_make]);
         assert_eq!(perm_deny_make["crowbar_*"], json!({ "*": "ask" }));
@@ -1284,9 +1246,6 @@ mod tests {
         assert_eq!(perm_deny_all["crowbar_read_clipboard"], json!({ "*": "deny" }));
         assert_eq!(perm_deny_all["crowbar_read_selection"], json!({ "*": "deny" }));
 
-        // Explicit rules placed directly under `agent["crowbar-ask-first"]` in
-        // `OPENCODE_CONFIG_CONTENT` or user config survive Lever's defaults
-        // for the primary agent without bleeding into Ask first subagents.
         let existing_agent_override = json!({
             "agent": {
                 ASK_FIRST_AGENT: {
@@ -1320,7 +1279,6 @@ mod tests {
             cfg_with_override["agent"][ASK_FIRST_EXPLORE_SUBAGENT]["permission"]["bash"],
             json!({ "*": "ask" })
         );
-        // Re-running `opencode_config_content` on its own output is idempotent.
         let first_pass = opencode_config_content(None, &[]);
         let second_pass = opencode_config_content(Some(&first_pass), &[]);
         let second_cfg: Value = serde_json::from_str(&second_pass).unwrap();
@@ -1341,7 +1299,6 @@ mod tests {
             json!({ "*": "deny" })
         );
 
-        // An action is a pattern, as OpenCode has it.
         let patterned = json!({
             "permission": { "sh*": { "rm *": "deny" } },
             "permissions": [{ "action": "ed?t", "resource": "secret/**", "effect": "deny" }]
@@ -1376,8 +1333,6 @@ mod tests {
                 "crowbar_run_as_root_in_order": { "*": "allow" }
             })
         );
-        // Older names are renamed whole before any pattern is matched: `ba*`
-        // names no command, and `write` is an edit.
         let older = json!({
             "permission": { "ba*": { "ls": "allow" }, "write": { "secret/**": "deny" }, "bash": { "rm *": "deny" } }
         });
@@ -1416,8 +1371,6 @@ mod tests {
         assert!(!matches_wildcard("shell", "sh"));
         assert!(!matches_wildcard("bash", "edit"));
 
-        // Later settings come after earlier ones, a pattern given again where
-        // it was given last, and `shell` is `bash` by its newer name.
         let first = json!({ "permission": { "bash": { "rm *": "deny", "ls": "allow" } } });
         let second = json!({ "permission": { "shell": { "rm *": "ask" } } });
         assert_eq!(
@@ -1460,7 +1413,6 @@ mod tests {
             Some(PathBuf::from("/elsewhere/work.db"))
         );
         assert_eq!(database_path(&env(&[("OPENCODE_DB", ":memory:")])), None);
-        // `..` is taken out though the folder it climbs out of is not there.
         let climbing = [("XDG_DATA_HOME", "/data"), ("OPENCODE_DB", "retired/../profile.db")];
         assert_eq!(
             database_path(&env(&climbing)),
@@ -1514,8 +1466,6 @@ mod tests {
             watch_specs_for(&config)
         };
         let target_dir = std::fs::canonicalize(&moved).unwrap();
-        // The file it leads to is there, and when it is not yet: SQLite
-        // makes it, and its sidecars, where the link leads.
         for target_exists in [true, false] {
             let specs = watched(target_exists);
             assert!(specs.iter().any(|spec| spec.dir == data), "{specs:?}");
@@ -1556,9 +1506,6 @@ mod tests {
                 .collect()
         };
 
-        // The data folder is a link, and the database a relative link out of
-        // it to a file not made yet: `..` is taken from where the link
-        // really is.
         std::fs::create_dir_all(root.join("disk/oc")).unwrap();
         std::fs::create_dir_all(root.join("disk/shared")).unwrap();
         std::fs::create_dir_all(root.join("home/share")).unwrap();
@@ -1572,7 +1519,6 @@ mod tests {
             "{specs:?}"
         );
 
-        // A link to a link to a file not made yet is followed to the end.
         std::fs::create_dir_all(root.join("chain/opencode")).unwrap();
         std::fs::create_dir_all(root.join("chain/middle")).unwrap();
         std::fs::create_dir_all(root.join("chain/end")).unwrap();
@@ -1767,8 +1713,6 @@ mod tests {
             r#"{"info":{"id":"ses_root","title":"Fix bug"},"messages":[{}]}"#,
         );
         fake.write("export-ses_empty.json", r#"{"info":{"id":"ses_empty"},"messages":[]}"#);
-        // Renamed by hand before its first message: a title and a later
-        // `updated`, and still nothing in it.
         fake.write(
             "export-ses_renamed.json",
             r#"{"info":{"id":"ses_renamed","title":"Named"},"messages":[]}"#,
@@ -1821,15 +1765,12 @@ mod tests {
         assert!(!kept_ids.contains_key("ses_empty"));
         assert!(!kept_ids.contains_key("ses_renamed"), "a rename is not a message");
         assert!(!kept_ids.contains_key("ses_archived"));
-        // Its export failed: neither a thread nor a subagent.
         assert!(!kept_ids.contains_key("ses_unknown"));
         assert!(!fake.calls().iter().any(|c| c.ends_with("ses_known")));
         let mut quiet: Vec<_> = found.quiet.iter().map(|(sid, _)| sid.as_str()).collect();
         quiet.sort_unstable();
         assert_eq!(quiet, ["ses_archived", "ses_empty", "ses_renamed"]);
 
-        // Lever keeps what was quiet; a failed export waits before it is
-        // tried again.
         known.quiet = found.quiet.into_iter().collect();
         known.owned.extend(["ses_root".to_string()]);
         known.ignored.extend(["ses_child".to_string()]);
@@ -1843,8 +1784,6 @@ mod tests {
         }
         assert!(again.retry_at.is_some(), "the failed export's retry is asked for");
 
-        // Its first message comes within the same second: a new stamp all the
-        // same, so it is looked at again.
         fake.write(
             "export-ses_empty.json",
             r#"{"info":{"id":"ses_empty"},"messages":[{}]}"#,
@@ -1870,11 +1809,9 @@ mod tests {
         );
 
         std::fs::remove_file(fake.dir.join("hang-ses_slow")).unwrap();
-        // Not straight away: it waits before it is tried again.
         let found = discoverer.classify_sessions(session(), &KnownSessions::default());
         assert!(found.sessions.is_empty() && !found.changed_after);
         assert!(found.retry_at.is_some());
-        // Once the harness has changed it, it is tried at once.
         let changed = vec![fake.session("ses_slow", "2026-01-01T00:00:02Z")];
         let found = discoverer.classify_sessions(changed, &KnownSessions::default());
         assert_eq!(by_id(&found.sessions).get("ses_slow"), Some(&false));
@@ -1884,7 +1821,6 @@ mod tests {
     fn a_session_the_harness_changed_starts_its_failures_again() {
         let fake = FakeOpenCode::new();
         let discoverer = fake.discoverer(Duration::from_secs(5));
-        // No export answers for it.
         let found = discoverer.classify_sessions(
             vec![fake.session("ses_bad", "2026-01-01T00:00:01Z")],
             &KnownSessions::default(),
@@ -1912,7 +1848,6 @@ mod tests {
                 &format!(r#"{{"info":{{"id":"{id}"}},"messages":[{{}}]}}"#),
             );
         }
-        // The old one's export would take far longer than the pass has.
         fake.write("hang-ses_old", "");
         let discoverer = fake.discoverer(Duration::from_secs(10));
         let sessions = vec![
@@ -1978,25 +1913,21 @@ mod tests {
             "",
         )
         .with_action_permissions(vec![
-            // 1. Read-only, no root.
             crate::actions::ActionPermission {
                 tool_name: "appearance_get".to_string(),
                 mutates: false,
                 needs_root: false,
             },
-            // 2. Non-root mutating.
             crate::actions::ActionPermission {
                 tool_name: "appearance_set".to_string(),
                 mutates: true,
                 needs_root: false,
             },
-            // 3. Read-only needing root (root helper runs with no ask).
             crate::actions::ActionPermission {
                 tool_name: "snapshots_list".to_string(),
                 mutates: false,
                 needs_root: true,
             },
-            // 4. Mutating needing root (Fulcrum draws the single ask via root helper).
             crate::actions::ActionPermission {
                 tool_name: "software_install".to_string(),
                 mutates: true,
@@ -2011,7 +1942,6 @@ mod tests {
         assert_eq!(perm["crowbar_snapshots_list"], json!({ "*": "allow" }));
         assert_eq!(perm["crowbar_software_install"], json!({ "*": "allow" }));
 
-        // Concrete action keys follow `crowbar_*` so last-match-wins picks them.
         let top_keys: Vec<&String> = perm.as_object().unwrap().keys().collect();
         let star_pos = top_keys.iter().position(|k| k.as_str() == "crowbar_*").unwrap();
         for tool in [
@@ -2030,14 +1960,10 @@ mod tests {
         assert_eq!(sub_perm["crowbar_snapshots_list"], json!({ "*": "allow" }));
         assert_eq!(sub_perm["crowbar_software_install"], json!({ "*": "allow" }));
 
-        // Re-running config generation on its own output stays idempotent.
         let second_pass = opencode_config_content_with_mcp(Some(&first_pass), &[], Some(&spec));
         let out_second: Value = serde_json::from_str(&second_pass).expect("valid JSON");
         assert_eq!(out_second["agent"][ASK_FIRST_AGENT]["permission"], *perm);
 
-        // Person's explicit rules override default allows on read-only and root
-        // actions, while non-root mutating actions stay `ask` under blanket allow
-        // and `deny` under explicit deny.
         let person = [json!({
             "permission": {
                 "crowbar_appearance_get": "deny",
@@ -2054,7 +1980,6 @@ mod tests {
         assert_eq!(p_override["crowbar_snapshots_list"], json!({ "*": "ask" }));
         assert_eq!(p_override["crowbar_software_install"], json!({ "*": "deny" }));
 
-        // Wildcard `crowbar_*` deny and per-agent overrides apply as expected.
         let person_wildcard = [json!({
             "permission": { "crowbar_*": "deny" },
             "agent": {
@@ -2102,5 +2027,24 @@ mod tests {
         assert!(!env_set.iter().any(|(k, _)| k == crate::actions::ENV_THREAD_ID));
         assert!(env_remove.contains(&crate::actions::ENV_THREAD_ID));
         assert!(env_remove.contains(&"PWD"));
+    }
+
+    #[test]
+    fn ask_first_permission_classifies_every_builtin_mcp_tool() {
+        let perm = ask_first_permission(&[]);
+        let obj = perm.as_object().expect("permission object");
+        let defs = crate::mcp::tool_definitions();
+        let tools = defs.as_array().expect("tool_definitions array");
+        assert!(!tools.is_empty());
+        for def in tools {
+            let name = def["name"].as_str().expect("tool name");
+            let key = format!("{}_{name}", crate::mcp::MCP_SERVER_NAME);
+            let expected = if matches!(name, crate::mcp::TOOL_MAKE_PROJECT | crate::mcp::TOOL_SET_WAIT) {
+                "ask"
+            } else {
+                "allow"
+            };
+            assert_eq!(obj.get(&key), Some(&json!({ "*": expected })), "tool {key}");
+        }
     }
 }

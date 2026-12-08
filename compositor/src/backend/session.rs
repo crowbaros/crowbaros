@@ -298,8 +298,7 @@ mod tests {
 
     #[test]
     fn the_enable_seatd_sends_just_after_opening_the_seat_is_not_a_switch() {
-        // seatd enables the seat after its reply to open it, so the enable
-        // is read during the next request and kept until the first dispatch.
+        // Keep the post-open Enable queued until the first dispatch so it is not treated as a VT switch.
         let (mut session, seatd) = active_session();
         session.events.push_back(SessionEvent::Enabled);
         say(&seatd, SERVER_ENABLE_SEAT);
@@ -322,7 +321,6 @@ mod tests {
         });
         session.close_device(fd);
         let _seatd = replies.join().unwrap();
-        // Nothing is left on the socket to say the pause is there.
         assert!(session.has_queued());
         assert_eq!(session.dispatch().unwrap(), vec![SessionEvent::Disabled]);
         assert!(!session.has_queued());
@@ -345,7 +343,6 @@ mod tests {
             session.dispatch().unwrap(),
             vec![SessionEvent::Disabled, SessionEvent::Enabled]
         );
-        // After the pause is acknowledged, the return is a return.
         session.acknowledge_disable().unwrap();
         say(&seatd, SERVER_ENABLE_SEAT);
         assert_eq!(session.dispatch().unwrap(), vec![SessionEvent::Enabled]);

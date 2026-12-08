@@ -82,6 +82,7 @@ const MAX_DIAGNOSTIC_BYTES: usize = 256;
 /// 8 s `gio launch` timeout so launcher timeouts return a structured refusal.
 const LAUNCH_READ_TIMEOUT: Duration = Duration::from_secs(9);
 const LAUNCH_WRITE_TIMEOUT: Duration = Duration::from_secs(2);
+const _: () = assert!(LAUNCH_READ_TIMEOUT.as_secs() > THREAD_LAUNCH_TIMEOUT.as_secs());
 
 /// Full parsed launcher entry shared between `crowbar-actions` and the shell's
 /// launcher.
@@ -676,9 +677,7 @@ pub fn read_personal_entry_text(root: &Path, relative_path: &Path, owner_uid: u3
 }
 
 fn split_personal_dir(dir: &Path) -> Option<(PathBuf, PathBuf)> {
-    // When `dir` is `<home>/.local/share/applications`, peel all three trailing
-    // segments so symlinks on `.local`, `share`, or `applications` are refused,
-    // matching `crowbar-launcher`'s `open_beneath(&home, ".local/share/applications")`.
+    // Peel all 3 segments under <home> so symlinks on .local/share/applications are all refused (matching crowbar-launcher).
     let rel_std = Path::new(".local/share/applications");
     if dir.ends_with(rel_std)
         && let Some(home) = dir.parent().and_then(Path::parent).and_then(Path::parent)
@@ -802,8 +801,7 @@ pub fn merge_entries(person: &[PersonDesktopEntry], system: Vec<DesktopEntry>, l
     let mut apps: Vec<DesktopEntry> = person
         .iter()
         .filter(|e| !e.hidden)
-        // `crowbar-launcher` (or `read_personal_entries_in`) already checked
-        // `TryExec` on the person's PATH.
+        // TryExec was already checked on the person's PATH by crowbar-launcher or read_personal_entries_in.
         .filter_map(|e| parse_desktop_entry_with(e.id.clone(), e.path.clone(), &e.text, locale, |_| true))
         .chain(system.into_iter().filter(|a| !ids.contains(a.id.as_str())))
         .collect();
@@ -1256,9 +1254,6 @@ mod tests {
         fs::create_dir_all(&personal).unwrap();
         fs::create_dir_all(&system).unwrap();
 
-        // System entries: Editor (with MimeType), Foot (will be overridden), Masked (will be masked),
-        // NoDisplayApp (filtered), GnomeOnly (OnlyShowIn filtered), NotCrowbar (NotShowIn filtered),
-        // MissingTryExec (TryExec filtered), RelativeTryExec (relative TryExec with slash filtered).
         fs::write(
             system.join("com.crowbaros.Editor.desktop"),
             "[Desktop Entry]\nType=Application\nName=Editor\nName[fr]=Éditeur\\sCrowbar\n\
@@ -1303,9 +1298,6 @@ mod tests {
         )
         .unwrap();
 
-        // Personal entries: override foot.desktop, mask masked.desktop, add personal browser.
-        // Also add a personal symlink for com.crowbaros.Editor.desktop and a hard-linked entry:
-        // matching `crowbar-launcher`, both are skipped and never mask system entries.
         fs::write(
             personal.join("foot.desktop"),
             "[Desktop Entry]\nType=Application\nName=My Foot\nComment=Personal terminal\nExec=foot\nOnlyShowIn=CrowbarOS;\n",
@@ -1339,7 +1331,6 @@ mod tests {
 
         let list = list_in(Some(&personal), std::slice::from_ref(&system), "fr_CA");
         let ids: Vec<&str> = list.apps.iter().map(|a| a.id.as_str()).collect();
-        // Sorted by lowercase name: "my browser", "my foot", "éditeur crowbar" (U+00E9 > ASCII).
         assert_eq!(ids, ["browser.desktop", "foot.desktop", "com.crowbaros.Editor.desktop"]);
 
         let browser = &list.apps[0];
@@ -1414,7 +1405,6 @@ mod tests {
             requests
         });
 
-        // 1. Start with relative and absolute files on a %F entry.
         let started = start_with(
             &AppsStartArgs {
                 id: "com.crowbaros.Editor.desktop".into(),
@@ -1439,7 +1429,6 @@ mod tests {
             }
         );
 
-        // 2. Start with an HTTPS link on a %U entry; URI reaches launcher unchanged.
         let started_link = start_with(
             &AppsStartArgs {
                 id: "browser.desktop".into(),
@@ -1456,7 +1445,6 @@ mod tests {
         .unwrap();
         assert!(started_link.started);
 
-        // 3. file:// URI is allowed on a %F entry, and DBusActivatable accepts links.
         assert!(
             start_with(
                 &AppsStartArgs {
@@ -1492,7 +1480,6 @@ mod tests {
             .started
         );
 
-        // 4. Launcher refusal propagates the bounded launch diagnostic.
         let refused = start_with(
             &AppsStartArgs {
                 id: "com.crowbaros.Editor.desktop".into(),
@@ -1514,7 +1501,6 @@ mod tests {
             refused.message
         );
 
-        // 5. A file reaches an entry whose Exec= has no field code, as `gio launch` passes it.
         start_with(
             &AppsStartArgs {
                 id: "foot.desktop".into(),
@@ -1579,7 +1565,6 @@ mod tests {
             })
         );
 
-        // 6. Links an entry's Exec= field codes would drop are refused.
         let link_on_file_only = start_with(
             &AppsStartArgs {
                 id: "com.crowbaros.Editor.desktop".into(),
@@ -1619,8 +1604,6 @@ mod tests {
             assert_eq!(err.kind, ErrorKind::InvalidInput, "{id}");
         }
 
-        // 7. Encoded request exceeding MAX_LAUNCH_REQUEST_BYTES is refused as InvalidInput
-        // before touching the socket, even when count and per-arg bounds pass.
         let big_files: Vec<String> = (0..24).map(|i| format!("/tmp/{i:02}-{}", "a".repeat(3000))).collect();
         let oversized_req = start_with(
             &AppsStartArgs {
@@ -1643,7 +1626,6 @@ mod tests {
             oversized_req.message
         );
 
-        // 8. Unknown ID (with helpful .desktop hint) -> InvalidInput.
         let unknown = start_with(
             &AppsStartArgs {
                 id: "com.crowbaros.Editor".into(),
@@ -1665,7 +1647,6 @@ mod tests {
             unknown.message
         );
 
-        // 9. Bad link and mixing files + link -> InvalidInput.
         let bad_link = start_with(
             &AppsStartArgs {
                 id: "browser.desktop".into(),
@@ -1698,7 +1679,6 @@ mod tests {
         .unwrap_err();
         assert_eq!(both.kind, ErrorKind::InvalidInput);
 
-        // 10. Missing launcher socket -> Unavailable.
         let missing = start_with(
             &AppsStartArgs {
                 id: "com.crowbaros.Editor.desktop".into(),

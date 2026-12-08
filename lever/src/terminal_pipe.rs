@@ -79,8 +79,7 @@ pub fn read_bounded_terminal_input<R: Read>(
     let mut total_bytes: u64 = 0;
 
     if scope == SCOPE_SCROLLBACK {
-        // Keep a rolling window of at most `cap * 2` bytes and compact back to
-        // `cap + 4` whenever it grows, giving O(1) memory even on huge scrollback.
+        // Compact rolling window at 2*(cap+4) to keep O(1) memory on unbounded scrollback.
         let keep = cap.saturating_add(4);
         let compact_at = keep.saturating_mul(2).max(16 * 1024);
         let mut window: Vec<u8> = Vec::with_capacity(keep.min(64 * 1024 + 4));
@@ -113,9 +112,7 @@ pub fn read_bounded_terminal_input<R: Read>(
         let truncated = drained_cap_hit || total_bytes > cap as u64;
         let slice = if window.len() > cap {
             let mut start = window.len() - cap;
-            // Advance past at most 3 leading UTF-8 continuation bytes so we
-            // start cleanly at a valid sequence boundary without discarding
-            // an arbitrarily long run of malformed bytes.
+            // Skip at most 3 leading UTF-8 continuation bytes so malformed runs cannot drain the slice.
             let max_start = (start + 3).min(window.len());
             while start < max_start && (window[start] & 0xC0) == 0x80 {
                 start += 1;
@@ -160,9 +157,7 @@ pub fn read_bounded_terminal_input<R: Read>(
         let truncated = drained_cap_hit || total_bytes > cap as u64;
         let mut end = buf.len().min(cap);
         if end < buf.len() {
-            // Back off at most 3 bytes for a trailing partial multi-byte UTF-8
-            // sequence so a long run of invalid continuation bytes cannot back
-            // `end` all the way to zero.
+            // Back off at most 3 trailing continuation bytes so malformed runs cannot shrink end to zero.
             let min_end = end.saturating_sub(3);
             while end > min_end && (buf[end] & 0xC0) == 0x80 {
                 end -= 1;
@@ -238,7 +233,7 @@ mod tests {
 
     #[test]
     fn visible_keeps_head_on_utf8_boundary_and_counts_total_bytes() {
-        let input = "é".repeat(40); // 80 bytes
+        let input = "é".repeat(40);
         let cap = 25;
         let out = read_bounded_terminal_input(input.as_bytes(), SCOPE_VISIBLE, cap).unwrap();
         assert!(out.truncated);

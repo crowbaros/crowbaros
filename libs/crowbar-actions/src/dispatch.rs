@@ -765,8 +765,7 @@ fn format_vendor_app_save(saved: &VendorAppSaveResult) -> String {
 fn printable(text: &str) -> String {
     text.chars()
         .map(|c| {
-            // Controls, and the format characters that reorder or hide text
-            // in a terminal: zero-width marks and bidirectional overrides.
+            // Also escape zero-width marks and bidi overrides that hide or reorder terminal text.
             if c.is_control()
                 || matches!(c, '\u{200B}'..='\u{200F}' | '\u{202A}'..='\u{202E}' | '\u{2066}'..='\u{2069}')
             {
@@ -793,7 +792,6 @@ fn format_window_list(list: &WindowList) -> String {
         .map(|w| {
             [
                 printable(&w.id),
-                // Fulcrum says 0 for a window in its thread's Agent's workspace.
                 if w.workspace == crate::windows::AGENT_WORKSPACE {
                     "agent".to_string()
                 } else {
@@ -998,7 +996,6 @@ mod tests {
         assert_eq!(out["theme"], "warm-paper");
         assert_eq!(out["studio"], true);
 
-        // Input get & set round-trip and bad value rejection.
         let (id, out) = run_json("input", "get", json!({}), &paths).unwrap();
         assert_eq!(id, ActionId::InputGet);
         assert_eq!(out["layout"], "us");
@@ -1023,7 +1020,6 @@ mod tests {
         let (_, after_input) = run_json("input", "get", json!({}), &paths).unwrap();
         assert_eq!(after_input["repeat_rate"], 50);
 
-        // One-field typed struct serialized to JSON round-trips through dispatch without null errors.
         let one_input = serde_json::to_value(InputSetArgs {
             pointer_speed: Some(4),
             ..Default::default()
@@ -1032,7 +1028,6 @@ mod tests {
         let (_, out) = run_json("input", "set", one_input, &paths).unwrap();
         assert_eq!(out["pointer_speed"], 4);
 
-        // Power get & set round-trip and bad value rejection.
         let (id, out) = run_json("power", "get", json!({}), &paths).unwrap();
         assert_eq!(id, ActionId::PowerGet);
         assert_eq!(out["lock_after_secs"], 300);

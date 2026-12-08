@@ -106,8 +106,7 @@ impl State {
             return Err("the desktop is locked".into());
         }
         match self.agent_surface() {
-            // As a window it may be under others, or on a workspace that
-            // does not show: it comes forward as any window asked for does.
+            // Popped-out windows may be buried or on a hidden workspace, so bring them forward too.
             Some(surface) if self.is_agent_window(surface) => self.focus_window(surface),
             Some(surface) => self.set_keyboard_focus(Some(surface)),
             None => self.agent.wants_keyboard = true,
@@ -233,10 +232,8 @@ impl State {
         }
     }
 
-    /// Whether the keyboard is in the Agent's surface.
     fn agent_has_keyboard(&self) -> bool {
-        // A thread's ask over the surface holds the keyboard for it: the
-        // surface still counts as where the keyboard is.
+        // A thread's ask over the surface borrows keyboard focus while the surface still holds it.
         let focus = if self.ask_is_threads() && self.ask_takes_keyboard() {
             self.seat.desktop_keyboard_focus
         } else {

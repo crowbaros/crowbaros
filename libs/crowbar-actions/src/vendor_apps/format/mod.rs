@@ -18,7 +18,6 @@ pub fn unpack(format: Format, download: &Path, asset: &str, into: &Path) -> Resu
         Format::Tarball => tarball::unpack(download, into),
         Format::Binary => binary::unpack(download, asset, into),
         Format::Deb => deb::unpack(download, into),
-        // Kept whole, never unpacked: see `appimage`.
         Format::Appimage => Err("an AppImage is kept whole, not unpacked".into()),
     }
 }

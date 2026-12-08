@@ -119,7 +119,6 @@ fn render_view_menu(app: &FilesApp, p: Palette, cx: &mut Context<FilesApp>) -> S
 
     div()
         .id("view-backdrop")
-        // Nothing under a backdrop takes a click meant to dismiss it.
         .occlude()
         .absolute()
         .inset_0()
@@ -211,7 +210,6 @@ fn render_sort_menu(app: &FilesApp, p: Palette, cx: &mut Context<FilesApp>) -> S
 
     div()
         .id("sort-backdrop")
-        // Nothing under a backdrop takes a click meant to dismiss it.
         .occlude()
         .absolute()
         .inset_0()
@@ -402,7 +400,6 @@ fn render_context_menu(app: &FilesApp, entry: &Entry, p: Palette, cx: &mut Conte
 
     div()
         .id("ctx-backdrop")
-        // Nothing under a backdrop takes a click meant to dismiss it.
         .occlude()
         .absolute()
         .inset_0()
@@ -475,7 +472,6 @@ fn render_confirm_delete(entry: &Entry, p: Palette, cx: &mut Context<FilesApp>) 
     let target = entry.clone();
     div()
         .id("del-backdrop")
-        // Nothing under a backdrop takes a click meant to dismiss it.
         .occlude()
         .absolute()
         .inset_0()
@@ -628,7 +624,6 @@ fn render_quick_preview(
 
     div()
         .id("preview-backdrop")
-        // Nothing under a backdrop takes a click meant to dismiss it.
         .occlude()
         .absolute()
         .inset_0()
@@ -742,7 +737,6 @@ fn render_help(p: Palette, cx: &mut Context<FilesApp>) -> Stateful<Div> {
     }
     div()
         .id("help-backdrop")
-        // Nothing under a backdrop takes a click meant to dismiss it.
         .occlude()
         .absolute()
         .inset_0()

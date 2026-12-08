@@ -220,7 +220,6 @@ impl State {
                         "[]".to_string(),
                         false,
                     ),
-                    // A shell that connects with no ask waiting is told of none.
                     told_asks: Some(Vec::new()),
                     told_root: crate::ask::RootState::default(),
                     held: None,
@@ -286,8 +285,6 @@ impl State {
                 return false;
             };
             if !connection.versioned {
-                // The first frame states the version, and nothing is done
-                // for a peer that states another or none.
                 if frames::stated_version(&message) != Some(i64::from(VERSION)) {
                     log::warning!("closed a control connection: its first frame did not state version {VERSION}");
                     return true;
@@ -599,7 +596,6 @@ impl State {
         }
     }
 
-    /// One request, and its reply.
     fn control_request(&mut self, id: u64, message: &str) -> String {
         let request = match parse_object(message) {
             Ok(request) => request,
@@ -791,14 +787,11 @@ impl State {
     /// Shows a window's workspace, raises the window, and gives it the
     /// keyboard.
     pub(crate) fn focus_window(&mut self, surface: SurfaceId) {
-        // A window some display shows already is focused where it is, and
-        // leaves a visit on another display alone.
+        // Leave an already-visible window on its current display rather than moving an agent visit.
         if let Some(workspace) = self.workspace_of(surface).filter(|_| !self.window_is_shown(surface)) {
             match self.agent_workspace_thread(workspace).map(str::to_string) {
                 Some(thread) => {
-                    // Shown where the person goes to look at its thread's
-                    // Agent's workspace; refused only while locked, when
-                    // nothing is focused anyway.
+                    // Ignore refusal while locked because focus changes are no-ops when locked anyway.
                     let _ = self.show_agent_workspace(&thread);
                 }
                 _ => self.show_workspace(workspace),
@@ -979,7 +972,7 @@ impl State {
         if let Some(position) = wanted.position {
             self.set_output_position(number, position);
         }
-        // What is kept is the output as it now is.
+        // Persist the output's resulting placement rather than only the requested fields.
         let Some(output) = self.outputs.iter().find(|output| output.number == number) else {
             return Ok(());
         };
