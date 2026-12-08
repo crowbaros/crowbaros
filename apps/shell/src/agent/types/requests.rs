@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: MIT
+use crowbar_protocol::lever::{action_tool_name, bare_tool_name};
 use serde::{Deserialize, Serialize};
 
 use super::{RequestAnswer, RequestQuestion, ShareAudit, answer_label};
@@ -401,9 +402,10 @@ pub(crate) struct ActionField {
     pub(crate) lines: Vec<String>,
 }
 
-/// The card for a request whose title names one of the OS actions, as
-/// `crowbar_apps_start` or `mcp__crowbar__apps_start`, after a subagent's
-/// name or not, with its input in `detail` as Lever sends it. `app_name`
+/// The card for a request whose title names one of the OS actions with
+/// either prefix a harness puts before a tool's name
+/// ([`crowbar_protocol::lever::bare_tool_name`]), after a subagent's name or
+/// not, with its input in `detail` as Lever sends it. `app_name`
 /// names an app by its entry's ID.
 pub(crate) fn action_request(
     title: &str,
@@ -412,13 +414,11 @@ pub(crate) fn action_request(
 ) -> Option<ActionRequest> {
     use crowbar_actions::describe::{ActionId, descriptor_for};
     let lower = title.split_whitespace().last()?.to_ascii_lowercase();
-    let tool = lower
-        .strip_prefix("mcp__crowbar__")
-        .or_else(|| lower.strip_prefix("crowbar_"))?;
+    let tool = bare_tool_name(&lower)?;
     let id = ActionId::ALL
         .iter()
         .copied()
-        .find(|id| format!("{}_{}", id.thing(), id.act()).replace('-', "_") == tool)?;
+        .find(|id| action_tool_name(id.thing(), id.act()) == tool)?;
     Some(action_request_for(&descriptor_for(id), detail, app_name))
 }
 

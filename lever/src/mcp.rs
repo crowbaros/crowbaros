@@ -18,56 +18,12 @@ use std::os::unix::net::UnixStream;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
-/// The MCP server name Lever registers with every harness.
-pub const MCP_SERVER_NAME: &str = "crowbar";
-
-/// The MCP tool that makes the calling thread a project.
-pub const TOOL_MAKE_PROJECT: &str = "make_project";
-/// The read-only MCP tool that returns Fulcrum's full desktop state snapshot.
-pub const TOOL_DESKTOP_CONTEXT: &str = "desktop_context";
-/// The Fulcrum-guarded MCP tool that reads the person's clipboard.
-pub const TOOL_READ_CLIPBOARD: &str = "read_clipboard";
-/// The Fulcrum-guarded MCP tool that reads the person's primary selection.
-pub const TOOL_READ_SELECTION: &str = "read_selection";
-/// The Fulcrum-guarded MCP tool that captures one window as PNG.
-pub const TOOL_CAPTURE_WINDOW: &str = "capture_window";
-/// The Fulcrum-guarded MCP tool that captures one display as PNG.
-pub const TOOL_CAPTURE_DISPLAY: &str = "capture_display";
-/// The Fulcrum-guarded MCP tool that captures one window as PNG (computer-use naming).
-pub const TOOL_CAPTURE: &str = "capture";
-/// The Fulcrum-guarded MCP tool that clicks inside a shared window using the Agent's pointer.
-pub const TOOL_CLICK: &str = "click";
-/// The Fulcrum-guarded MCP tool that double-clicks inside a shared window using the Agent's pointer.
-pub const TOOL_DOUBLE_CLICK: &str = "double_click";
-/// The Fulcrum-guarded MCP tool that drags between two points inside a shared window.
-pub const TOOL_DRAG: &str = "drag";
-/// The Fulcrum-guarded MCP tool that scrolls inside a shared window.
-pub const TOOL_SCROLL: &str = "scroll";
-/// The Fulcrum-guarded MCP tool that types plain UTF-8 text into a shared window.
-pub const TOOL_TYPE: &str = "type";
-/// The Fulcrum-guarded MCP tool that presses a named key or key chord in a shared window.
-pub const TOOL_KEY: &str = "key";
-/// The Fulcrum-guarded MCP tool that waits for a shared window to draw (optionally returning a capture).
-pub const TOOL_WAIT: &str = "wait";
-/// The Fulcrum-guarded MCP tool that captures a cropped zoomed region of a shared window.
-pub const TOOL_ZOOM: &str = "zoom";
-/// The Fulcrum-guarded MCP tool that reads a shared `foot` terminal window as plain text.
-pub const TOOL_READ_TERMINAL: &str = "read_terminal";
-/// The Fulcrum-guarded MCP tool that reads the tree of a shared window's controls (#530).
-pub const TOOL_READ_TREE: &str = "read_tree";
-/// The MCP tool that sets a wait that outlasts the turn, or a schedule (ADR 0052).
-pub const TOOL_SET_WAIT: &str = "set_wait";
-/// The read-only MCP tool that lists the calling thread's waits that outlast their turn.
-pub const TOOL_LIST_WAITS: &str = "list_waits";
-/// The MCP tool that ends one of the calling thread's waits that outlast their turn.
-pub const TOOL_END_WAIT: &str = "end_wait";
-
-/// The MCP tool that runs one explicit command as root behind the person's
-/// ask over the Agent's surface (ADR 0054).
-pub const TOOL_RUN_AS_ROOT: &str = "run_as_root";
-/// The MCP tool that runs an ordered list of acts as root behind one ask,
-/// stopping at the first that fails (ADR 0054).
-pub const TOOL_RUN_AS_ROOT_IN_ORDER: &str = "run_as_root_in_order";
+pub use crowbar_protocol::lever::{
+    MCP_SERVER_NAME, TOOL_CAPTURE, TOOL_CAPTURE_DISPLAY, TOOL_CAPTURE_WINDOW, TOOL_CLICK, TOOL_DESKTOP_CONTEXT,
+    TOOL_DOUBLE_CLICK, TOOL_DRAG, TOOL_END_WAIT, TOOL_KEY, TOOL_LIST_WAITS, TOOL_MAKE_PROJECT, TOOL_READ_CLIPBOARD,
+    TOOL_READ_SELECTION, TOOL_READ_TERMINAL, TOOL_READ_TREE, TOOL_RUN_AS_ROOT, TOOL_RUN_AS_ROOT_IN_ORDER, TOOL_SCROLL,
+    TOOL_SET_WAIT, TOOL_TYPE, TOOL_WAIT, TOOL_ZOOM,
+};
 
 /// Environment variable holding Lever's private tool Unix socket path.
 pub const ENV_MCP_SOCKET: &str = "CROWBAR_MCP_SOCKET";

@@ -1,0 +1,257 @@
+// SPDX-License-Identifier: MIT
+//! The names of the tools Lever serves the Agent over MCP, and how a harness
+//! spells them: Lever writes them and the shell reads them, so a tool has one
+//! name.
+
+macro_rules! server_name {
+    () => {
+        "crowbar"
+    };
+}
+
+/// The MCP server name Lever registers with every harness.
+pub const MCP_SERVER_NAME: &str = server_name!();
+
+/// What comes before a tool's name where a harness names the tool by its
+/// server and an underscore, as OpenCode does and as Lever writes an act's or
+/// a request's title: `crowbar_zoom`.
+pub const TOOL_PREFIX: &str = concat!(server_name!(), "_");
+
+/// What comes before a tool's name as Claude Code names an MCP tool:
+/// `mcp__crowbar__zoom`.
+pub const MCP_TOOL_PREFIX: &str = concat!("mcp__", server_name!(), "__");
+
+/// The MCP tool that makes the calling thread a project.
+pub const TOOL_MAKE_PROJECT: &str = "make_project";
+/// The read-only MCP tool that returns Fulcrum's full desktop state snapshot.
+pub const TOOL_DESKTOP_CONTEXT: &str = "desktop_context";
+/// The Fulcrum-guarded MCP tool that reads the person's clipboard.
+pub const TOOL_READ_CLIPBOARD: &str = "read_clipboard";
+/// The Fulcrum-guarded MCP tool that reads the person's primary selection.
+pub const TOOL_READ_SELECTION: &str = "read_selection";
+/// The Fulcrum-guarded MCP tool that captures one window as PNG.
+pub const TOOL_CAPTURE_WINDOW: &str = "capture_window";
+/// The Fulcrum-guarded MCP tool that captures one display as PNG.
+pub const TOOL_CAPTURE_DISPLAY: &str = "capture_display";
+/// The Fulcrum-guarded MCP tool that captures one window as PNG (computer-use naming).
+pub const TOOL_CAPTURE: &str = "capture";
+/// The Fulcrum-guarded MCP tool that clicks inside a shared window using the Agent's pointer.
+pub const TOOL_CLICK: &str = "click";
+/// The Fulcrum-guarded MCP tool that double-clicks inside a shared window using the Agent's pointer.
+pub const TOOL_DOUBLE_CLICK: &str = "double_click";
+/// The Fulcrum-guarded MCP tool that drags between two points inside a shared window.
+pub const TOOL_DRAG: &str = "drag";
+/// The Fulcrum-guarded MCP tool that scrolls inside a shared window.
+pub const TOOL_SCROLL: &str = "scroll";
+/// The Fulcrum-guarded MCP tool that types plain UTF-8 text into a shared window.
+pub const TOOL_TYPE: &str = "type";
+/// The Fulcrum-guarded MCP tool that presses a named key or key chord in a shared window.
+pub const TOOL_KEY: &str = "key";
+/// The Fulcrum-guarded MCP tool that waits for a shared window to draw (optionally returning a capture).
+pub const TOOL_WAIT: &str = "wait";
+/// The Fulcrum-guarded MCP tool that captures a cropped zoomed region of a shared window.
+pub const TOOL_ZOOM: &str = "zoom";
+/// The Fulcrum-guarded MCP tool that reads a shared `foot` terminal window as plain text.
+pub const TOOL_READ_TERMINAL: &str = "read_terminal";
+/// The Fulcrum-guarded MCP tool that reads the tree of a shared window's controls (#530).
+pub const TOOL_READ_TREE: &str = "read_tree";
+/// The MCP tool that sets a wait that outlasts the turn, or a schedule (ADR 0052).
+pub const TOOL_SET_WAIT: &str = "set_wait";
+/// The read-only MCP tool that lists the calling thread's waits that outlast their turn.
+pub const TOOL_LIST_WAITS: &str = "list_waits";
+/// The MCP tool that ends one of the calling thread's waits that outlast their turn.
+pub const TOOL_END_WAIT: &str = "end_wait";
+/// The MCP tool that runs one explicit command as root behind the person's
+/// ask over the Agent's surface (ADR 0054).
+pub const TOOL_RUN_AS_ROOT: &str = "run_as_root";
+/// The MCP tool that runs an ordered list of acts as root behind one ask,
+/// stopping at the first that fails (ADR 0054).
+pub const TOOL_RUN_AS_ROOT_IN_ORDER: &str = "run_as_root_in_order";
+
+/// The name of the tool Lever makes from the OS action `thing` `act`
+/// (ADR 0049): the two words joined by an underscore, with an underscore for
+/// each hyphen, so `software` `search` is `software_search`.
+pub fn action_tool_name(thing: &str, act: &str) -> String {
+    format!("{}_{}", thing.replace('-', "_"), act.replace('-', "_"))
+}
+
+/// A tool's name with [`TOOL_PREFIX`] before it, as Lever writes it in an
+/// act's or a request's title.
+pub fn prefixed_tool_name(tool: &str) -> String {
+    format!("{TOOL_PREFIX}{tool}")
+}
+
+/// The bare name of the tool `spelling` names with [`MCP_TOOL_PREFIX`] or
+/// [`TOOL_PREFIX`] before it, or `None` when it begins with neither. It
+/// compares as written: a reader that takes any case gives it lower case.
+pub fn bare_tool_name(spelling: &str) -> Option<&str> {
+    spelling
+        .strip_prefix(MCP_TOOL_PREFIX)
+        .or_else(|| spelling.strip_prefix(TOOL_PREFIX))
+}
+
+/// Whether `spelling` is `tool` with the server's name before it, in any
+/// way a harness writes one: [`MCP_TOOL_PREFIX`] then the tool, or the
+/// server's name, one or more of `_`, `:`, `/`, `.`, `-`, and a space, then
+/// the tool. The bare name alone is not one. It compares as written: a
+/// reader that takes any case gives it lower case.
+pub fn names_tool(spelling: &str, tool: &str) -> bool {
+    spelling.strip_prefix(MCP_TOOL_PREFIX) == Some(tool)
+        || spelling
+            .strip_prefix(MCP_SERVER_NAME)
+            .and_then(|rest| rest.strip_suffix(tool))
+            .is_some_and(|sep| !sep.is_empty() && sep.chars().all(|c| matches!(c, '_' | ':' | '/' | '.' | '-' | ' ')))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_server_and_its_prefixes_are_spelled_as_harnesses_spell_them() {
+        assert_eq!(MCP_SERVER_NAME, "crowbar");
+        assert_eq!(TOOL_PREFIX, "crowbar_");
+        assert_eq!(MCP_TOOL_PREFIX, "mcp__crowbar__");
+    }
+
+    #[test]
+    fn a_built_in_tool_keeps_the_name_harnesses_were_given() {
+        let names = [
+            (TOOL_MAKE_PROJECT, "make_project"),
+            (TOOL_DESKTOP_CONTEXT, "desktop_context"),
+            (TOOL_READ_CLIPBOARD, "read_clipboard"),
+            (TOOL_READ_SELECTION, "read_selection"),
+            (TOOL_CAPTURE_WINDOW, "capture_window"),
+            (TOOL_CAPTURE_DISPLAY, "capture_display"),
+            (TOOL_CAPTURE, "capture"),
+            (TOOL_CLICK, "click"),
+            (TOOL_DOUBLE_CLICK, "double_click"),
+            (TOOL_DRAG, "drag"),
+            (TOOL_SCROLL, "scroll"),
+            (TOOL_TYPE, "type"),
+            (TOOL_KEY, "key"),
+            (TOOL_WAIT, "wait"),
+            (TOOL_ZOOM, "zoom"),
+            (TOOL_READ_TERMINAL, "read_terminal"),
+            (TOOL_READ_TREE, "read_tree"),
+            (TOOL_SET_WAIT, "set_wait"),
+            (TOOL_LIST_WAITS, "list_waits"),
+            (TOOL_END_WAIT, "end_wait"),
+            (TOOL_RUN_AS_ROOT, "run_as_root"),
+            (TOOL_RUN_AS_ROOT_IN_ORDER, "run_as_root_in_order"),
+        ];
+        for (name, expected) in names {
+            assert_eq!(name, expected);
+        }
+    }
+
+    #[test]
+    fn an_actions_tool_name_joins_its_words_with_underscores_for_hyphens() {
+        assert_eq!(action_tool_name("apps", "start"), "apps_start");
+        assert_eq!(action_tool_name("software", "search"), "software_search");
+        assert_eq!(action_tool_name("night-light", "set"), "night_light_set");
+        assert_eq!(
+            action_tool_name("windows", "move-to-workspace"),
+            "windows_move_to_workspace"
+        );
+        assert_eq!(action_tool_name("a-b", "c-d-e"), "a_b_c_d_e");
+    }
+
+    #[test]
+    fn a_prefixed_tool_name_is_the_title_lever_writes() {
+        assert_eq!(prefixed_tool_name(TOOL_READ_CLIPBOARD), "crowbar_read_clipboard");
+        assert_eq!(prefixed_tool_name("apps_start"), "crowbar_apps_start");
+        assert_eq!(prefixed_tool_name("*"), "crowbar_*");
+        assert_eq!(
+            bare_tool_name(&prefixed_tool_name(TOOL_ZOOM)),
+            Some(TOOL_ZOOM),
+            "what Lever writes is read back"
+        );
+    }
+
+    #[test]
+    fn a_bare_tool_name_is_what_follows_either_prefix() {
+        assert_eq!(bare_tool_name("crowbar_apps_start"), Some("apps_start"));
+        assert_eq!(bare_tool_name("mcp__crowbar__apps_start"), Some("apps_start"));
+        assert_eq!(bare_tool_name("crowbar_desktop_context"), Some("desktop_context"));
+        assert_eq!(bare_tool_name("mcp__crowbar__run_as_root"), Some("run_as_root"));
+        assert_eq!(bare_tool_name("crowbar_"), Some(""));
+        assert_eq!(bare_tool_name("mcp__crowbar__"), Some(""));
+        assert_eq!(bare_tool_name("crowbar__apps_start"), Some("_apps_start"));
+    }
+
+    #[test]
+    fn a_bare_tool_name_takes_no_other_spelling() {
+        for spelling in [
+            "",
+            "apps_start",
+            "crowbar",
+            "crowbar:apps_start",
+            "crowbar.apps_start",
+            "crowbar-apps_start",
+            "crowbar apps_start",
+            "Crowbar_apps_start",
+            "MCP__CROWBAR__apps_start",
+            "mcp__other__apps_start",
+            "mcp_crowbar_apps_start",
+            " crowbar_apps_start",
+        ] {
+            assert_eq!(bare_tool_name(spelling), None, "{spelling:?}");
+        }
+    }
+
+    #[test]
+    fn a_tool_is_named_with_the_servers_name_before_it() {
+        for spelling in [
+            "crowbar_read_clipboard",
+            "mcp__crowbar__read_clipboard",
+            "crowbar:read_clipboard",
+            "crowbar/read_clipboard",
+            "crowbar.read_clipboard",
+            "crowbar-read_clipboard",
+            "crowbar read_clipboard",
+            "crowbar__read_clipboard",
+            "crowbar: read_clipboard",
+        ] {
+            assert!(names_tool(spelling, TOOL_READ_CLIPBOARD), "{spelling:?}");
+        }
+    }
+
+    #[test]
+    fn a_tool_is_not_named_bare_or_by_another_server_or_tool() {
+        for spelling in [
+            "",
+            "read_clipboard",
+            "crowbarread_clipboard",
+            "crowbar",
+            "crowbar_",
+            "mcp__crowbar__",
+            "crowbar_read_clipboard_now",
+            "crowbar_xread_clipboard",
+            "crowbar_my_read_clipboard",
+            "mcp__crowbar__my_read_clipboard",
+            "mcp__other__read_clipboard",
+            "other_read_clipboard",
+            "Crowbar_read_clipboard",
+            "crowbar_Read_Clipboard",
+            " crowbar_read_clipboard",
+            "crowbar_read_clipboard ",
+            "crowbar_read_selection",
+        ] {
+            assert!(!names_tool(spelling, TOOL_READ_CLIPBOARD), "{spelling:?}");
+        }
+    }
+
+    #[test]
+    fn a_tool_whose_name_ends_anothers_is_told_apart() {
+        assert!(names_tool("crowbar_capture", TOOL_CAPTURE));
+        assert!(!names_tool("crowbar_capture_window", TOOL_CAPTURE));
+        assert!(names_tool("crowbar_capture_window", TOOL_CAPTURE_WINDOW));
+        assert!(!names_tool("crowbar_double_click", TOOL_CLICK));
+        assert!(names_tool("crowbar_double_click", TOOL_DOUBLE_CLICK));
+        assert!(names_tool("mcp__crowbar__wait", TOOL_WAIT));
+        assert!(!names_tool("mcp__crowbar__set_wait", TOOL_WAIT));
+        assert!(!names_tool("crowbar_set_wait", TOOL_WAIT));
+        assert!(!names_tool("wait", TOOL_WAIT));
+    }
+}

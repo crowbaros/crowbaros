@@ -4,7 +4,9 @@
 use crate::actions::ActionPermission;
 use crate::harness::{EffortOption, HarnessCommand, ModelCatalog, ModelOption};
 use crate::mcp;
-use crowbar_protocol::lever::{RequestQuestion, RequestQuestionOption};
+use crowbar_protocol::lever::{
+    MCP_TOOL_PREFIX, RequestQuestion, RequestQuestionOption, TOOL_PREFIX, prefixed_tool_name,
+};
 use serde_json::{Map, Value};
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::Path;
@@ -209,14 +211,14 @@ pub(crate) fn parse_initialize_commands(init: &Value) -> Vec<HarnessCommand> {
 /// Extracts the bare CrowbarOS MCP tool name when `raw` names a tool on
 /// Lever's registered `crowbar` MCP server (`mcp__crowbar__<name>`).
 pub(crate) fn crowbar_mcp_tool_name(raw: &str) -> Option<&str> {
-    raw.strip_prefix("mcp__crowbar__").filter(|s| !s.is_empty())
+    raw.strip_prefix(MCP_TOOL_PREFIX).filter(|s| !s.is_empty())
 }
 
 /// Normalizes a Claude Code tool name so internal `mcp__` prefixes never cross
 /// Lever's wire protocol and Crowbar Share/input matchers recognize `crowbar_*`.
 pub(crate) fn normalize_tool_name(raw: &str) -> String {
     if let Some(tool) = crowbar_mcp_tool_name(raw) {
-        return format!("{}_{}", mcp::MCP_SERVER_NAME, tool);
+        return prefixed_tool_name(tool);
     }
     if let Some(rest) = raw.strip_prefix("mcp__") {
         return format!("mcp_{}", rest.replace("__", "_"));
@@ -293,7 +295,7 @@ pub(crate) fn format_tool_call(
     display_name: Option<&str>,
 ) -> FormattedTool {
     if let Some(tool) = crowbar_mcp_tool_name(raw_tool_name) {
-        let title = format!("{}_{}", mcp::MCP_SERVER_NAME, tool);
+        let title = prefixed_tool_name(tool);
         let kind = if matches!(
             tool,
             mcp::TOOL_DESKTOP_CONTEXT
@@ -781,8 +783,8 @@ pub(crate) fn format_exit_plan_mode(
 /// shown to the person or persisted in Lever's store.
 pub(crate) fn redact_claude_text(input: &str, known_ids: Vec<&str>) -> String {
     let mut out = crate::format::redact_ids(input, known_ids);
-    if out.contains("mcp__crowbar__") {
-        out = out.replace("mcp__crowbar__", "crowbar_");
+    if out.contains(MCP_TOOL_PREFIX) {
+        out = out.replace(MCP_TOOL_PREFIX, TOOL_PREFIX);
     }
     out
 }

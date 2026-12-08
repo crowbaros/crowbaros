@@ -68,6 +68,16 @@ links none of what is here (`xtask` checks it,
   every other client. `DEFAULT_OPENCODE_PROGRAM`,
   `DEFAULT_CLAUDE_CODE_PROGRAM`, and `HarnessKind::default_program` name the
   program each harness kind starts unless the person names another.
+  The tools Lever serves the Agent over MCP are named here once, for Lever,
+  which serves them, and the shell, which knows them by name to draw them and
+  to keep a secret out of what it shows: the server's name
+  (`MCP_SERVER_NAME`), each built-in tool's (`TOOL_READ_CLIPBOARD` and the
+  rest), the prefixes a harness puts before one (`TOOL_PREFIX`,
+  `MCP_TOOL_PREFIX`), `action_tool_name` for the tool made from an OS
+  action, `prefixed_tool_name` for the title Lever writes, and the two
+  readers of a harness's spelling: `bare_tool_name`, which takes either
+  prefix off, and `names_tool`, which says whether a spelling is one tool
+  with the server's name before it.
 - **`notifications`**: The versioned link from the person's notification
   service (`base/notify`) to the shell: `ToShell`, `ToService`, `CloseReason`,
   `Urgency`, how long a card stays (`timeout_for`, `clamp_timeout`), and

@@ -9,6 +9,7 @@ use agent_client_protocol_schema::v1::{
     McpServerStdio, Role, SessionConfigKind, SessionConfigOption, SessionConfigOptionCategory, SessionConfigSelect,
     SessionConfigSelectOptions, TextContent, ToolCallContent, ToolCallStatus, ToolCallUpdateFields, ToolKind,
 };
+use crowbar_protocol::lever::TOOL_PREFIX;
 use serde_json::Value;
 use std::path::Path;
 
@@ -157,7 +158,7 @@ pub(super) fn request_detail(
             let action_detail = fields
                 .title
                 .as_deref()
-                .and_then(|t| t.strip_prefix(mcp::MCP_SERVER_NAME)?.strip_prefix('_'))
+                .and_then(|t| t.strip_prefix(TOOL_PREFIX))
                 .zip(input)
                 .and_then(|(tool, input)| mcp::os_action_input_detail(tool, input));
             let code_detail = field("code").map(|c| truncate_detail_lines(c.trim_end()));

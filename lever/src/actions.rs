@@ -111,7 +111,7 @@ pub(crate) fn parse_description(bytes: &[u8]) -> Result<Vec<ActionTool>, String>
                 action.thing, action.act
             ));
         }
-        let tool_name = format!("{}_{}", action.thing.replace('-', "_"), action.act.replace('-', "_"));
+        let tool_name = crowbar_protocol::lever::action_tool_name(&action.thing, &action.act);
         if mcp::is_builtin_tool(&tool_name) {
             return Err(format!("OS action '{tool_name}' collides with a built-in Lever tool."));
         }

@@ -3,6 +3,7 @@
 use super::discoverer::env_var;
 use super::jsonc::parse_jsonc;
 use crate::mcp::{self, McpServerSpec};
+use crowbar_protocol::lever::prefixed_tool_name;
 use serde_json::{Map, Value, json};
 use std::path::PathBuf;
 
@@ -185,13 +186,14 @@ fn ask_first_permission_for_with_actions(
     let mut permission = Map::new();
     permission.insert("bash".to_string(), rules_for(documents, agent_name, "shell"));
     permission.insert("edit".to_string(), rules_for(documents, agent_name, "edit"));
-    permission.insert("crowbar_*".to_string(), rules_for(documents, agent_name, "crowbar_*"));
-    let make_project = format!("{}_{}", crate::mcp::MCP_SERVER_NAME, crate::mcp::TOOL_MAKE_PROJECT);
+    let every_tool = prefixed_tool_name("*");
+    permission.insert(every_tool.clone(), rules_for(documents, agent_name, &every_tool));
+    let make_project = prefixed_tool_name(crate::mcp::TOOL_MAKE_PROJECT);
     permission.insert(make_project.clone(), rules_for(documents, agent_name, &make_project));
     // Durable waits let the Agent schedule future work, so the thread mode gates them (ADR 0052).
-    let set_wait = format!("{}_{}", crate::mcp::MCP_SERVER_NAME, crate::mcp::TOOL_SET_WAIT);
+    let set_wait = prefixed_tool_name(crate::mcp::TOOL_SET_WAIT);
     permission.insert(set_wait.clone(), rules_for(documents, agent_name, &set_wait));
-    let desktop_context = format!("{}_{}", crate::mcp::MCP_SERVER_NAME, crate::mcp::TOOL_DESKTOP_CONTEXT);
+    let desktop_context = prefixed_tool_name(crate::mcp::TOOL_DESKTOP_CONTEXT);
     permission.insert(
         desktop_context.clone(),
         rules_for_default_allow(documents, agent_name, &desktop_context),
@@ -218,11 +220,11 @@ fn ask_first_permission_for_with_actions(
         crate::mcp::TOOL_RUN_AS_ROOT,
         crate::mcp::TOOL_RUN_AS_ROOT_IN_ORDER,
     ] {
-        let key = format!("{}_{tool}", crate::mcp::MCP_SERVER_NAME);
+        let key = prefixed_tool_name(tool);
         permission.insert(key.clone(), rules_for_default_allow(documents, agent_name, &key));
     }
     for action in actions {
-        let key = format!("{}_{}", crate::mcp::MCP_SERVER_NAME, action.tool_name);
+        let key = prefixed_tool_name(&action.tool_name);
         // Root actions auto-allow (Fulcrum asks per ADR 0049/0054); non-root mutating actions follow thread mode.
         let rules = if action.mutates && !action.needs_root {
             rules_for(documents, agent_name, &key)

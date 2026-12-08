@@ -4,6 +4,11 @@
 pub(crate) use crowbar_protocol::lever::{
     DesktopContext, DesktopContextDelta, DesktopDisplay, DesktopWindow, MovedWindow, RetitledWindow, WindowRect,
 };
+use crowbar_protocol::lever::{
+    TOOL_CAPTURE, TOOL_CAPTURE_DISPLAY, TOOL_CAPTURE_WINDOW, TOOL_CLICK, TOOL_DOUBLE_CLICK, TOOL_DRAG, TOOL_KEY,
+    TOOL_READ_CLIPBOARD, TOOL_READ_SELECTION, TOOL_READ_TERMINAL, TOOL_READ_TREE, TOOL_SCROLL, TOOL_TYPE, TOOL_WAIT,
+    TOOL_ZOOM, names_tool,
+};
 use serde_json::json;
 use std::collections::{BTreeMap, HashMap};
 use std::path::Path;
@@ -741,38 +746,29 @@ pub(crate) fn format_shared_clipboard_image_path(path: &Path) -> String {
 /// acts to SQLite).
 pub(crate) fn share_tool_kind(title: &str) -> Option<&'static str> {
     let lower = title.trim().to_ascii_lowercase();
-    let matches_tool = |tool: &str| {
-        lower == tool
-            || lower == format!("mcp__crowbar__{tool}")
-            || lower
-                .strip_prefix("crowbar")
-                .and_then(|rest| rest.strip_suffix(tool))
-                .is_some_and(|sep| {
-                    !sep.is_empty() && sep.chars().all(|c| matches!(c, '_' | ':' | '/' | '.' | '-' | ' '))
-                })
-    };
-    if matches_tool("read_clipboard") || lower == "read clipboard" || lower == "reading clipboard" {
+    let matches_tool = |tool: &str| lower == tool || names_tool(&lower, tool);
+    if matches_tool(TOOL_READ_CLIPBOARD) || lower == "read clipboard" || lower == "reading clipboard" {
         Some("clipboard")
-    } else if matches_tool("read_selection")
+    } else if matches_tool(TOOL_READ_SELECTION)
         || lower == "read selection"
         || lower == "reading selection"
         || lower == "read primary selection"
         || lower == "reading primary selection"
     {
         Some("selection")
-    } else if matches_tool("capture_window")
-        || matches_tool("capture")
-        || matches_tool("zoom")
-        || matches_tool("read_tree")
+    } else if matches_tool(TOOL_CAPTURE_WINDOW)
+        || matches_tool(TOOL_CAPTURE)
+        || matches_tool(TOOL_ZOOM)
+        || matches_tool(TOOL_READ_TREE)
         || lower == "read tree"
         || lower == "reading tree"
         || lower == "capture window"
         || lower == "capturing window"
     {
         Some("window")
-    } else if matches_tool("capture_display") || lower == "capture display" || lower == "capturing display" {
+    } else if matches_tool(TOOL_CAPTURE_DISPLAY) || lower == "capture display" || lower == "capturing display" {
         Some("display")
-    } else if matches_tool("read_terminal") || lower == "read terminal" || lower == "reading terminal" {
+    } else if matches_tool(TOOL_READ_TERMINAL) || lower == "read terminal" || lower == "reading terminal" {
         Some("terminal")
     } else {
         None
@@ -785,18 +781,17 @@ pub(crate) fn share_tool_kind(title: &str) -> Option<&'static str> {
 /// or `wait` are never suppressed.
 pub(crate) fn is_input_tool_title(title: &str) -> bool {
     let lower = title.trim().to_ascii_lowercase();
-    let matches_tool = |tool: &str| {
-        lower == format!("mcp__crowbar__{tool}")
-            || lower
-                .strip_prefix("crowbar")
-                .and_then(|rest| rest.strip_suffix(tool))
-                .is_some_and(|sep| {
-                    !sep.is_empty() && sep.chars().all(|c| matches!(c, '_' | ':' | '/' | '.' | '-' | ' '))
-                })
-    };
-    ["click", "double_click", "drag", "scroll", "type", "key", "wait"]
-        .into_iter()
-        .any(matches_tool)
+    [
+        TOOL_CLICK,
+        TOOL_DOUBLE_CLICK,
+        TOOL_DRAG,
+        TOOL_SCROLL,
+        TOOL_TYPE,
+        TOOL_KEY,
+        TOOL_WAIT,
+    ]
+    .into_iter()
+    .any(|tool| names_tool(&lower, tool))
 }
 
 /// Decodes standard RFC 4648 base64 bytes (used for volatile PNG capture fallback).

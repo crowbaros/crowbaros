@@ -1,4 +1,8 @@
 // SPDX-License-Identifier: MIT
+use crowbar_protocol::lever::{
+    TOOL_CAPTURE, TOOL_CAPTURE_DISPLAY, TOOL_CAPTURE_WINDOW, TOOL_DESKTOP_CONTEXT, TOOL_READ_CLIPBOARD,
+    TOOL_READ_SELECTION, TOOL_ZOOM, names_tool,
+};
 use serde::{Deserialize, Serialize};
 
 use super::formatting::format_context_summary;
@@ -60,19 +64,19 @@ impl Act {
 
     /// Whether this act is an on-demand `desktop_context` MCP tool call.
     pub(crate) fn is_desktop_context(&self) -> bool {
-        self.matches_crowbar_tool("desktop_context")
+        self.matches_crowbar_tool(TOOL_DESKTOP_CONTEXT)
     }
 
     /// Whether this act is a `read_clipboard` MCP tool call.
     pub(crate) fn is_read_clipboard(&self) -> bool {
         let lower = self.title.trim().to_ascii_lowercase();
-        self.matches_crowbar_tool("read_clipboard") || lower == "read clipboard" || lower == "reading clipboard"
+        self.matches_crowbar_tool(TOOL_READ_CLIPBOARD) || lower == "read clipboard" || lower == "reading clipboard"
     }
 
     /// Whether this act is a `read_selection` MCP tool call.
     pub(crate) fn is_read_selection(&self) -> bool {
         let lower = self.title.trim().to_ascii_lowercase();
-        self.matches_crowbar_tool("read_selection")
+        self.matches_crowbar_tool(TOOL_READ_SELECTION)
             || lower == "read selection"
             || lower == "reading selection"
             || lower == "read primary selection"
@@ -82,9 +86,9 @@ impl Act {
     /// Whether this act is a `capture_window`, `capture`, or `zoom` MCP tool call.
     pub(crate) fn is_capture_window(&self) -> bool {
         let lower = self.title.trim().to_ascii_lowercase();
-        self.matches_crowbar_tool("capture_window")
-            || self.matches_crowbar_tool("capture")
-            || self.matches_crowbar_tool("zoom")
+        self.matches_crowbar_tool(TOOL_CAPTURE_WINDOW)
+            || self.matches_crowbar_tool(TOOL_CAPTURE)
+            || self.matches_crowbar_tool(TOOL_ZOOM)
             || lower == "capture window"
             || lower == "capturing window"
             || lower.starts_with("captured window")
@@ -93,7 +97,7 @@ impl Act {
     /// Whether this act is a `capture_display` MCP tool call.
     pub(crate) fn is_capture_display(&self) -> bool {
         let lower = self.title.trim().to_ascii_lowercase();
-        self.matches_crowbar_tool("capture_display")
+        self.matches_crowbar_tool(TOOL_CAPTURE_DISPLAY)
             || lower == "capture display"
             || lower == "capturing display"
             || lower.starts_with("captured display")
@@ -111,13 +115,7 @@ impl Act {
 
     fn matches_crowbar_tool(&self, tool: &str) -> bool {
         let lower = self.title.trim().to_ascii_lowercase();
-        let crowbar_qualified = lower == format!("mcp__crowbar__{tool}")
-            || lower
-                .strip_prefix("crowbar")
-                .and_then(|rest| rest.strip_suffix(tool))
-                .is_some_and(|sep| {
-                    !sep.is_empty() && sep.chars().all(|c| matches!(c, '_' | ':' | '/' | '.' | '-' | ' '))
-                });
+        let crowbar_qualified = names_tool(&lower, tool);
         match self.kind.as_str() {
             "other" => lower == tool || crowbar_qualified,
             "read" => crowbar_qualified,
