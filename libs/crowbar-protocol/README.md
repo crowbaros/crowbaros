@@ -23,11 +23,15 @@ links none of what is here (`xtask` checks it,
   `ActionDescriptor::secret_inputs` names the input fields whose schema says
   `"writeOnly": true`.
 - **`launcher`**: The wire contract of Base's launcher service
-  (`base/launcher`), which the service reads and the shell and
-  `crowbar-actions` write: `Request` for the shell's socket and
-  `PersonRequest` for the person's, each one line of JSON named by `op`, with
-  `PowerAction`; where the sockets are (`SHELL_SOCKET`, `person_socket`,
-  `SOCKET_ENV`, `socket_for_caller`); and the limits both ends hold to: the
+  (`base/launcher`), which the service reads and the shell,
+  `crowbar-actions`, and Lever Settings write: `Request` for the shell's
+  socket and `PersonRequest` for the person's, each one line of JSON named by
+  `op`, with `PowerAction`. The person's socket reads two requests, each
+  written as the shell's of the same name: `launch`, and `save_drawer_place`,
+  by which Lever Settings has the service save where the Agent's surface
+  shows, so `drawer.json` has one writer. It also gives where the sockets are
+  (`SHELL_SOCKET`, `person_socket`, `SOCKET_ENV`, `socket_for_caller`), and
+  the limits both ends hold to: the
   longest request each socket reads (`MAX_SHELL_REQUEST_BYTES`,
   `MAX_PERSON_REQUEST_BYTES`), the longest replies (`MAX_REPLY_BYTES`,
   `MAX_THEMES_REPLY_BYTES`, `MAX_ENTRIES_REPLY_BYTES`), the icon square
@@ -39,7 +43,7 @@ links none of what is here (`xtask` checks it,
   wrote before the types were shared.
 
   The service writes its replies from the types here and the shell reads
-  them: `Reply<T>`, which is `"ok": true` with the fields of `T` beside it or
+  them, as Lever Settings reads the `Done` of its save: `Reply<T>`, which is `"ok": true` with the fields of `T` beside it or
   `"ok": false` with an `error`, and one `T` for each kind of reply: `Done`,
   `Themes`, `SavedPreferences`, `WallpaperInfo`, `WallpaperData`,
   `SavedDrawerPlace`, `SavedDockPins`, `LauncherEntries` with `PersonEntry`

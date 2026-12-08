@@ -75,7 +75,11 @@ directly to Lever over the person socket (`$XDG_RUNTIME_DIR/crowbar-lever/person
 - **General**: switches the Agent's surface between docked drawer and popped-out
   window, adjusts drawer width (`~/.config/crowbaros/drawer.json`, live-synced
   with the shell without restarting either), and shows Lever's version and
-  settings file path.
+  settings file path. Lever Settings reads that file and never writes it: it
+  asks Base's launcher service, the file's one writer, to save the place
+  (`save_drawer_place` on the person's launcher socket), as the shell does on
+  its own socket. When the launcher cannot be reached or refuses, the window
+  says so and keeps showing the place that is saved.
 
 Changes made in the window show in Lever's settings file right away, and changes
 made to the file or via `crowbar-agent` show in the open window through Lever's
