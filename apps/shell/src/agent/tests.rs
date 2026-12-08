@@ -4,9 +4,10 @@ use super::transport::{
     INIT_DEADLINE, load_saved_thread, save_active_thread, start, start_with_options, start_with_stream_clone,
 };
 use super::types::*;
-use super::wire::{MAX_FRAME, encode_frame, parse_lever_message, parse_turn, read_frame};
+use super::wire::{MAX_FRAME, parse_lever_message, parse_turn, read_frame};
 use crate::compositor;
 use crate::events;
+use crowbar_ipc::frames::encode_frame;
 use futures::StreamExt;
 use std::{
     io::{self, Write},

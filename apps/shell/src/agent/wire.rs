@@ -20,11 +20,6 @@ pub(super) const SURFACE_VERSION: u32 = frames::VERSION_1;
 /// `resume` replies carrying long threads are not truncated).
 pub(super) const MAX_FRAME: usize = frames::LARGE_MAX_FRAME;
 
-/// Encodes one framed JSON message (4-byte big-endian length + UTF-8 JSON).
-pub(super) fn encode_frame<T: serde::Serialize + ?Sized>(message: &T) -> Vec<u8> {
-    frames::encode_frame(message)
-}
-
 /// Reads one framed message from `stream` and decodes it directly into a
 /// [`LeverMessage`] without an intermediate `serde_json::Value` clone.
 pub(super) fn read_lever_message(stream: &mut UnixStream) -> Result<Option<LeverMessage>> {

@@ -3,7 +3,7 @@
 //! command writer, and runtime-directory persistence for active thread & picks.
 
 use anyhow::Result;
-use crowbar_ipc::frames::{FrameError, FramedStream};
+use crowbar_ipc::frames::{FrameError, FramedStream, encode_frame};
 use crowbar_protocol::lever::{ClientRequest, LEVER_SOCKET_ENV};
 use std::{
     io::{self, ErrorKind, Write},
@@ -14,9 +14,7 @@ use std::{
 };
 
 use super::types::{AgentCommand, AgentEvent, LeverMessage, ResumedThread, StatusInfo, calm_turn_error};
-use super::wire::{
-    MAX_FRAME, SURFACE_VERSION, decode_lever_message, encode_frame, frame_error_to_anyhow, read_lever_message,
-};
+use super::wire::{MAX_FRAME, SURFACE_VERSION, decode_lever_message, frame_error_to_anyhow, read_lever_message};
 use crate::events::{Event, Sender};
 
 const INITIAL_BACKOFF: Duration = Duration::from_millis(200);
