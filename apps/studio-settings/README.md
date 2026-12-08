@@ -117,8 +117,7 @@ Viewer can set a custom wallpaper. Choosing a built-in wallpaper here and
 saving removes that override, including when choosing the same built-in
 wallpaper again. A save that changes only theme or motion preserves it.
 
-Owned source is MIT, and the GPUI/probe notices remain with the app in
-[`licenses/`](licenses/). The app draws with the Manrope and IBM Plex Mono
-faces `crowbar-ui` embeds, which keep their OFL notices in
+Owned source is MIT ([`LICENSE`](LICENSE)). The app draws with the Manrope
+and IBM Plex Mono faces `crowbar-ui` embeds, which keep their OFL notices in
 [`libs/crowbar-ui/fonts/`](../../libs/crowbar-ui/fonts/). See
 [font provenance](../../libs/crowbar-ui/fonts/README.md).
