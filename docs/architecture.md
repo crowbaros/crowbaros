@@ -49,7 +49,7 @@ CrowbarOS organizes its Rust crates into two Cargo workspaces:
 | **Apps** | `apps/*` (10 workspace crates) | `libs/*` but for the `crowbar` command, GPUI crates | Other `apps/*`, `base/*`, `lever/*`, `compositor/*` |
 | **Command** | `crowbar-cli`, the `crowbar` command (`libs/crowbar-actions/cli`) | Foundation and Domain crates: it hands `crowbar-vendor-apps`'s engine to `crowbar-actions`'s dispatch. Its tests alone use `fulcrum-wire`, to stand in for Fulcrum | `crowbar-ui`, GPUI/UI crates, `apps/*`, `base/*`, `lever/*`, `compositor/*`; no crate may depend on it |
 | **Base** | `crowbar-helpers`, `crowbar-launcher`, `crowbar-notify`, `crowbar-portal`, and the library `crowbar-person` | Foundation crates. `crowbar-helpers` and `crowbar-launcher` may also use `crowbar-person`, the one library in Base, which holds the person's account and the environment their programs start with, and itself takes Foundation crates only. `crowbar-launcher`, `crowbar-notify`, and `crowbar-portal` may also use `crowbar-theme`, and `crowbar-launcher` uses `crowbar-actions` for power, desktop entries, and applying a theme per [ADR 0049](adr/0049-every-act-has-a-name-and-the-person-and-the-agent-call-the-same-one.md) and [ADR 0054](adr/0054-the-root-helper-acts-on-fulcrums-word-and-fulcrum-draws-every-ask.md) | `crowbar-ui`, GPUI/UI crates, `apps/*`, other `base/*` but for `crowbar-person`, `lever/*`, `compositor/*`; `crowbar-helpers`, which holds the root helper, and `crowbar-person` also take no Domain crate and never `crowbar-protocol`; nothing outside `crowbar-helpers` and `crowbar-launcher` may depend on `crowbar-person` |
-| **Lever** | `crowbar-lever`, `crowbar-agent` | Foundation crates; `crowbar-lever` also uses `fulcrum-wire` ([ADR 0047](adr/0047-fulcrum-holds-each-windows-tree-and-the-agents-ops-and-frames-share-one-wayland-wire.md)) | `crowbar-actions` ([ADR 0049](adr/0049-every-act-has-a-name-and-the-person-and-the-agent-call-the-same-one.md): discovers actions dynamically via `crowbar describe`), `crowbar-theme`, `crowbar-ui`, GPUI/UI crates, `apps/*`, `base/*`, `crowbar-agent -> crowbar-lever`, `crowbar-compositor`, `fulcrum-sys` |
+| **Lever** | `crowbar-lever`, `crowbar-agent` | Foundation crates; `crowbar-lever` also uses `fulcrum-wire` ([ADR 0047](adr/0047-fulcrum-holds-each-windows-tree-and-the-agents-ops-and-frames-share-one-wayland-wire.md)). `crowbar-lever`'s tests alone use `crowbar-agent`'s library, to build the terminal client they start against Lever | `crowbar-actions` ([ADR 0049](adr/0049-every-act-has-a-name-and-the-person-and-the-agent-call-the-same-one.md): discovers actions dynamically via `crowbar describe`), `crowbar-theme`, `crowbar-ui`, GPUI/UI crates, `apps/*`, `base/*`, `crowbar-agent -> crowbar-lever`, `crowbar-lever -> crowbar-agent` outside tests, `crowbar-compositor`, `fulcrum-sys` |
 | **Tooling** | `xtask` | Standard library and workspace metadata parsers | No crate may depend on `xtask`, and Base never builds it |
 
 ### Compositor workspace layers
@@ -147,14 +147,21 @@ CrowbarOS organizes its Rust crates into two Cargo workspaces:
   depth, depend on each other in a cycle, printed as `a -> b -> a`. No
   module is excused: `MODULE_KNOTS` in `xtask`, the list of exceptions, is
   empty. In Fulcrum, what each part keeps is defined in `model/`, below the
-  one `State` that holds it all, and the code that acts on `State` is above
-  it. Lever's `Service` and Fulcrum's `State` are each one struct that many
-  modules extend with `impl` blocks, and a call from one module's block to a
-  method another module defines is a dependency no path shows. The test
-  follows those calls too: the modules that are on a cycle of them today
-  are listed, no other may join one, and a listed module that leaves every
-  cycle must leave the list. It also lists, for each field of `Service`,
-  the modules that reach into it, and that list may only shrink. The
+  one `State` that holds it all, and a part that keeps its own state
+  (the lock, the asks, the Shares, the Agent's ops, the thread sockets,
+  the trees, virtual input, the window actions) keeps its fields private
+  and is reached through its methods. A struct that several modules of one
+  directory extend with `impl` blocks, as Fulcrum's `State` and Lever's
+  `Service` are, hides a dependency no path shows: a call from one
+  module's block to a method another module defines. The test finds every
+  such struct in both workspaces by itself and follows those calls too:
+  the modules that are on a cycle of them today are listed in
+  `xtask/src/struct_knots.rs`, no other may join one, and a listed module
+  that leaves every cycle must leave the list. For `State` and `Service`
+  it also lists, in `xtask/src/field_users.rs`, the modules that name each
+  field, and no module may start naming one. Both lists are printed from
+  the code (`cargo run -p xtask -- knots`, `-- fields`, and `-- shared`
+  for the structs found) and may only shrink. The
   same test holds every crate of both workspaces to no `unsafe` code outside
   tests, except in the files `UNSAFE_FILES` names with the reason each must:
   the compiler refuses `unsafe` code that no `expect` declares, and this
@@ -167,12 +174,15 @@ CrowbarOS organizes its Rust crates into two Cargo workspaces:
   each file the person's settings are kept in (`appearance.json`,
   `current-theme.json`, `wallpaper.rgba`, `input.json`, `power.json`,
   `drawer.json`, `lever.json`, `dock.json`, `files.json`) to one crate that
-  names it: any other crate that spells the name outside tests, alone or at
-  the end of a path, fails the test. The person's settings folder
-  (`.config/crowbaros`, named by `crowbar-fs`) and the system's themes folder
-  (named by `crowbar-theme`) are held the same way, and so are the words the
-  root helper reports a no at Fulcrum's ask with: only `crowbar-ipc` writes
-  and reads them, and its callers ask it which no an error is. Lever's own suite fails when one harness adapter names
+  names it: any other crate that spells the name outside tests, as a whole
+  part of any path, fails the test. The person's settings folder
+  (`.config/crowbaros`, named by `crowbar-fs`), the system's themes folder
+  and the shell's assets folder (named by `crowbar-theme`), and the shipped
+  recipes' folder (named by `crowbar-actions`) are held the same way, and so
+  are words that carry a meaning between programs: the words the root
+  helper reports a no at Fulcrum's ask with, which only `crowbar-ipc`
+  writes and reads, and the prefix of the names a harness calls the Agent's
+  tools by, which only `crowbar-protocol` writes. Lever's own suite fails when one harness adapter names
   another's module, and when a request its wire defines has no handler.
 - **Acts go through actions**: the parity test in `crowbar-actions` scans the
   sources of every app in the workspace and of Base's launcher for a setting
@@ -180,6 +190,7 @@ CrowbarOS organizes its Rust crates into two Cargo workspaces:
   is named in the test, and a stale one fails it.
 - **One owner for each shared contract**: the desktop's wire contracts are
   `crowbar-protocol`, where Lever's protocol is `crowbar_protocol::lever`,
+  with the names of the Agent's tools in `crowbar_protocol::lever::tools`,
   the launcher's requests, replies, sockets, and limits are
   `crowbar_protocol::launcher`, the notification link is
   `crowbar_protocol::notifications`, and the catalog `crowbar describe`
@@ -199,7 +210,10 @@ CrowbarOS organizes its Rust crates into two Cargo workspaces:
   fixtures under `compositor/tests/fixtures/` that both ends are tested
   against: the settings bridge, the root helper's ask channel, the unlock
   authority's channel, the shell's control channel, the names of the shell's
-  layers Fulcrum treats apart, the frame format, and the control group file
-  that names a thread. A base unit test holds the person's user ID, every
+  layers and the two app IDs Fulcrum treats apart, the limits on the text of a
+  node in a window's tree, the request Ctrl+Alt+Del sends the root helper, the frame format,
+  and the control group file that names a thread. CI's classifier names
+  the crates that read each directory, so a change to a fixture runs both
+  ends' tests. A base unit test holds the person's user ID, every
   socket path, and the snapshot helper's mount point to one value across
   `base/image.py`, the service scripts, and the Rust defaults.
