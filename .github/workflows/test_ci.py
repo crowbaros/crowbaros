@@ -443,6 +443,7 @@ class Changes(unittest.TestCase):
         head = self.commit({'third_party/gpui/patches/new.patch': 'patch\n'})
         needs = self.needs(base=self.first, head=head)
         self.assertEqual(needs['boot'], 'true')
+        self.assertEqual(needs['lab_scripts'], 'true')
         self.assertEqual(needs['rust_packages'], '')
         self.assertIn('crowbaros-shell', needs['interface_packages'].split())
         self.assertIn('crowbaros-editor', needs['interface_packages'].split())

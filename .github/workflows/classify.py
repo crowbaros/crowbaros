@@ -41,6 +41,7 @@ LAB_SCRIPT_PREFIXES = (
     b"base/system/",
     b"lab/void/",
     b"third_party/gpui/packaging/",
+    b"third_party/gpui/patches/",
     b".github/workflows/",
 )
 LAB_SCRIPT_EXACT = {b"base/config.json"}
