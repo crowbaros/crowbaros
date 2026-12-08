@@ -2,6 +2,7 @@
 //! thread a line at a time, watching live events and answering requests.
 
 use crate::connection::{Connection, Happening, Typing, plain};
+use crate::ended::Ended;
 use crate::onboarding;
 use crate::render::{
     Answer, Subagents, answers_of, message_line, refused, show_act, show_note, show_queued, show_request,
@@ -10,18 +11,6 @@ use crate::render::{
 use crowbar_protocol::lever::{ClientRequest, Event, Reply, RequestQuestion, RequestWire, ServerMessage};
 use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
 use std::io::{ErrorKind, IsTerminal, Result, Write, stderr};
-
-/// How a turn ended, as the client's exit status says it.
-#[derive(Clone, Copy, Debug, PartialEq)]
-pub(crate) enum Ended {
-    Done,
-    /// The Agent gave no answer, the turn was interrupted, or no harness is available.
-    Failed,
-    /// The person stopped it.
-    Stopped,
-    /// This thread was still working on the turn before it.
-    Refused,
-}
 
 fn current_cwd() -> Option<String> {
     std::env::current_dir()

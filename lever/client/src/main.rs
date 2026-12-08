@@ -8,6 +8,7 @@
 mod cli;
 mod commands;
 mod connection;
+mod ended;
 mod onboarding;
 mod render;
 #[expect(
@@ -19,8 +20,8 @@ mod talk;
 
 use cli::{Command, USAGE, command};
 use connection::{Connection, Unconnected};
+use ended::Ended;
 use std::process::ExitCode;
-use talk::Ended;
 
 fn main() -> ExitCode {
     let args: Vec<String> = std::env::args().skip(1).collect();

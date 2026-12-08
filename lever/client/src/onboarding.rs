@@ -4,8 +4,8 @@
 //! harness onboarding flows can live alongside or replace this cleanly.
 
 use crate::connection::{Connection, Happening, Typing};
+use crate::ended::Ended;
 use crate::render::refused;
-use crate::talk::Ended;
 use crowbar_protocol::lever::{
     ClientRequest, HarnessInstanceConfig, HarnessKind, InstancesSnapshot, Reply, expand_tilde,
 };
