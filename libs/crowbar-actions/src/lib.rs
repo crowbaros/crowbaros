@@ -27,4 +27,4 @@ pub mod watch;
 pub mod windows;
 
 pub use describe::{ActionDescriptor, ActionId, CatalogDescription, DESCRIPTION_SCHEMA_VERSION, describe};
-pub use error::{ActionError, ErrorKind};
+pub use error::{ActionError, AskRefusal, ErrorKind};
