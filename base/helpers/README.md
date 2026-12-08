@@ -3,12 +3,13 @@
 The programs at the desktop's security boundaries, in one Rust
 binary, `crowbar-helpers`. Base installs it in `/usr/local/bin` with a link
 for each helper, and the binary takes the helper from the name it runs by.
-It depends on [`crowbar-ipc`](../../libs/crowbar-ipc/README.md) and on no
-other crate of ours, which `xtask` checks
-([the layers](../../docs/architecture.md)), so the root helper links none of
-what the launcher needs to start apps and draw their icons. The launcher
-service, `crowbar-launcher`, is a program of its own, in
-[`../launcher/`](../launcher/README.md).
+It depends on [`crowbar-ipc`](../../libs/crowbar-ipc/README.md), on
+[`crowbar-person`](../person/README.md), which holds the person's account
+and the environment their programs start with, and on no other crate of
+ours, which `xtask` checks ([the layers](../../docs/architecture.md)), so
+the root helper links none of what the launcher needs to start apps and draw
+their icons. The launcher service, `crowbar-launcher`, is a program of its
+own, in [`../launcher/`](../launcher/README.md).
 
 | Command | Runs as | What it does |
 | --- | --- | --- |
@@ -39,8 +40,8 @@ are settled here:
    `crowbar-helpers` (linked at `/usr/local/bin/crowbar-root-helper`, supervised
    by `/etc/sv/crowbar-root-helper`) alongside Base's other root services
    (`crowbar-unlock` and `crowbar-ctrl-alt-del`). It shares `snapshots.rs`'s
-   Btrfs verification and inventory code directly in-process, reuses `sys.rs`
-   and `crowbar-ipc`, and reuses `crypt.rs` and `unlock.rs`'s password
+   Btrfs verification and inventory code directly in-process, reuses `sys.rs`,
+   `crowbar-person`, and `crowbar-ipc`, and reuses `crypt.rs` and `unlock.rs`'s password
    checking for the password off the desktop, without adding a separate
    binary, lockfile, or CI job.
 2. **Socket message schema (`crowbar_ipc::root_helper`).** Clients connect to

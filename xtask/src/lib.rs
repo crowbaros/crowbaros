@@ -94,7 +94,9 @@ pub fn classify_crate(name: &str) -> Option<Layer> {
         | "crowbaros-studio-settings"
         | "crowbaros-theme-studio"
         | "crowbaros-viewer" => Some(Layer::App),
-        "crowbar-helpers" | "crowbar-launcher" | "crowbar-notify" | "crowbar-portal" => Some(Layer::Base),
+        "crowbar-helpers" | "crowbar-launcher" | "crowbar-notify" | "crowbar-person" | "crowbar-portal" => {
+            Some(Layer::Base)
+        }
         "crowbar-lever" | "crowbar-agent" => Some(Layer::Lever),
         "xtask" => Some(Layer::Tooling),
         "fulcrum-codegen" => Some(Layer::CompositorCodegen),
@@ -134,9 +136,11 @@ fn edge_allowed(src_name: &str, src_layer: Layer, dep_name: &str, dep_kind: DepK
         Layer::Ui => matches!(dst_layer, Layer::Foundation) || dep_name == "crowbar-theme",
         Layer::App => matches!(dst_layer, Layer::Foundation | Layer::Domain | Layer::Ui),
         Layer::Base => match src_name {
-            "crowbar-helpers" => matches!(dst_layer, Layer::Foundation),
+            "crowbar-person" => matches!(dst_layer, Layer::Foundation),
+            "crowbar-helpers" => matches!(dst_layer, Layer::Foundation) || dep_name == "crowbar-person",
             "crowbar-launcher" => {
-                matches!(dst_layer, Layer::Foundation) || matches!(dep_name, "crowbar-theme" | "crowbar-actions")
+                matches!(dst_layer, Layer::Foundation)
+                    || matches!(dep_name, "crowbar-theme" | "crowbar-actions" | "crowbar-person")
             }
             "crowbar-notify" | "crowbar-portal" => {
                 matches!(dst_layer, Layer::Foundation) || dep_name == "crowbar-theme"
@@ -657,7 +661,11 @@ mod tests {
                     ("gpui-pre", DepKind::Normal),
                 ],
             ),
-            ("crowbar-helpers", vec![("crowbar-ipc", DepKind::Normal)]),
+            ("crowbar-person", vec![("libc", DepKind::Normal)]),
+            (
+                "crowbar-helpers",
+                vec![("crowbar-ipc", DepKind::Normal), ("crowbar-person", DepKind::Normal)],
+            ),
             (
                 "crowbar-launcher",
                 vec![
@@ -665,6 +673,7 @@ mod tests {
                     ("crowbar-ipc", DepKind::Normal),
                     ("crowbar-theme", DepKind::Normal),
                     ("crowbar-actions", DepKind::Normal),
+                    ("crowbar-person", DepKind::Normal),
                 ],
             ),
             ("crowbar-notify", vec![("crowbar-ipc", DepKind::Normal)]),
@@ -745,6 +754,9 @@ mod tests {
         assert_edge_rejected("crowbar-helpers", "crowbar-actions", DepKind::Normal);
         assert_edge_rejected("crowbar-helpers", "crowbar-theme", DepKind::Normal);
         assert_edge_rejected("crowbar-launcher", "crowbar-ui", DepKind::Normal);
+        assert_edge_rejected("crowbar-person", "crowbar-actions", DepKind::Normal);
+        assert_edge_rejected("crowbar-notify", "crowbar-person", DepKind::Normal);
+        assert_edge_rejected("crowbaros-calc", "crowbar-person", DepKind::Normal);
         assert_edge_rejected("crowbar-lever", "crowbar-actions", DepKind::Normal);
         assert_edge_rejected("crowbar-agent", "crowbar-lever", DepKind::Normal);
         assert_edge_rejected("crowbaros-calc", "crowbaros-editor", DepKind::Normal);

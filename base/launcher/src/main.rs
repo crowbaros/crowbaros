@@ -32,8 +32,8 @@ mod session_bus;
 #[expect(unsafe_code, reason = "POSIX credential, session, and parent-death syscalls")]
 mod sys;
 
-use crowbar_ipc::account::PERSON_UID;
 use crowbar_ipc::request;
+use crowbar_person::account::PERSON_UID;
 use protocol::{PersonRequest, Request};
 use quick_controls::PowerAction;
 use serde_json::{Value, json};

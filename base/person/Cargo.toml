@@ -1,0 +1,13 @@
+[package]
+name = "crowbar-person"
+version = "0.1.0"
+edition = "2024"
+license = "MIT"
+publish = false
+description = "The person's account on this machine and the environment their programs are started with, shared by Base's helpers and launcher. Part of Base."
+
+[dependencies]
+libc = "0.2"
+
+[lints]
+workspace = true

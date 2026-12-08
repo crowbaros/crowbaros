@@ -1,4 +1,3 @@
-// SPDX-License-Identifier: MIT
 //! Accounts, as `/etc/passwd` lists them, and what a service that starts as
 //! root does with one: binds a listening socket that an owner and one group
 //! alone may use, and takes an account's groups and IDs.
@@ -144,7 +143,7 @@ pub(crate) mod tests {
         pub(crate) fn new() -> TempDir {
             static NEXT: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
             let n = NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-            let path = std::env::temp_dir().join(format!("crowbar-ipc-{}-{n}", std::process::id()));
+            let path = std::env::temp_dir().join(format!("crowbar-person-{}-{n}", std::process::id()));
             let _ = std::fs::remove_dir_all(&path);
             std::fs::create_dir(&path).unwrap();
             TempDir(path)
@@ -155,12 +154,6 @@ pub(crate) mod tests {
         fn drop(&mut self) {
             let _ = std::fs::remove_dir_all(&self.0);
         }
-    }
-
-    #[test]
-    fn a_peer_is_known_by_its_user_id() {
-        let (ours, _theirs) = UnixStream::pair().unwrap();
-        assert_eq!(crate::peer_uid(&ours).unwrap(), uid());
     }
 
     #[test]

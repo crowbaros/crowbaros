@@ -826,7 +826,7 @@ class Account(BuildFixture):
         env, _ = self.build()
         uid = str(image.PERSON_UID)
         self.assertEqual(env['PERSON_UID'], uid)
-        account = (rootfs.ROOT / 'libs/crowbar-ipc/src/account.rs').read_text()
+        account = (rootfs.ROOT / 'base/person/src/account.rs').read_text()
         self.assertIn(f'pub const PERSON_UID: u32 = {uid};\n', account)
         for name in ('compositor-run', 'launcher-run', 'lever-run', 'pipewire-run', 'root-helper-run'):
             self.assertIn(f'PERSON_UID={uid}\n', (rootfs.HERE / 'desktop' / name).read_text(), name)
@@ -1464,7 +1464,7 @@ class PersonPathChecks(unittest.TestCase):
 
     def test_the_persons_path_is_the_launchers(self):
         self.assertEqual(boot_checks.person_path(self.HOME), self.PATH)
-        apps = (rootfs.ROOT / 'libs/crowbar-ipc/src/app_environment.rs').read_text()
+        apps = (rootfs.ROOT / 'base/person/src/app_environment.rs').read_text()
         self.assertIn('/.local/bin:' + boot_checks.SYSTEM_PATH + '"', apps)
 
     def test_a_console_login_and_an_app_share_one_path(self):
@@ -1597,7 +1597,7 @@ class SessionBusChecks(unittest.TestCase):
         self.assertFalse(as_person)
         self.assertIn('org.a11y.Bus.GetAddress', command)
         self.assertIn(boot_checks.A11Y_LAUNCHER, command)
-        a11y_rs = (rootfs.ROOT / 'libs/crowbar-ipc/src/app_environment.rs').read_text()
+        a11y_rs = (rootfs.ROOT / 'base/person/src/app_environment.rs').read_text()
         for entry in boot_checks.A11Y_ENVIRONMENT:
             key, val = entry.split('=', 1)
             self.assertIn(f'("{key}", "{val}")', a11y_rs)
@@ -1925,7 +1925,7 @@ class PortalChecks(unittest.TestCase):
             'Name': name, 'Exec': '/usr/local/bin/crowbar-portal'}})
         self.assertIn('crowbar-portal', image.PROGRAMS)
         self.assertIn('XDG_CURRENT_DESKTOP", "CrowbarOS"',
-                      (rootfs.ROOT / 'libs/crowbar-ipc/src/app_environment.rs').read_text())
+                      (rootfs.ROOT / 'base/person/src/app_environment.rs').read_text())
 class KeyringChecks(unittest.TestCase):
     """The person's keyring, which the unlock helper unlocks (ADR 0041)."""
 

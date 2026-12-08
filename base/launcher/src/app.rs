@@ -3,8 +3,8 @@
 
 use crate::sys::{self, Account};
 #[cfg(test)]
-pub(super) use crowbar_ipc::app_environment::app_environment;
-pub(super) use crowbar_ipc::app_environment::{LOCALE, app_command, app_path, system_locale};
+pub(super) use crowbar_person::app_environment::app_environment;
+pub(super) use crowbar_person::app_environment::{LOCALE, app_command, app_path, system_locale};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::time::{Duration, Instant};

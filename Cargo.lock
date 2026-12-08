@@ -1472,6 +1472,7 @@ name = "crowbar-helpers"
 version = "0.1.0"
 dependencies = [
  "crowbar-ipc",
+ "crowbar-person",
  "libc",
  "serde",
  "serde_json",
@@ -1494,6 +1495,7 @@ dependencies = [
  "crowbar-actions",
  "crowbar-fs",
  "crowbar-ipc",
+ "crowbar-person",
  "crowbar-theme",
  "image",
  "libc",
@@ -1531,6 +1533,13 @@ dependencies = [
  "serde_json",
  "zbus 5.19.0",
  "zvariant",
+]
+
+[[package]]
+name = "crowbar-person"
+version = "0.1.0"
+dependencies = [
+ "libc",
 ]
 
 [[package]]

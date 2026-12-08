@@ -1,17 +1,17 @@
 //! The system calls std does not offer the launcher: dropping root for the
 //! person's account, a session of a command's own, and a command that ends
 //! with its parent. Accounts and the sockets they own are
-//! `crowbar_ipc::account`'s.
+//! `crowbar_person::account`'s.
 
-use crowbar_ipc::account::{groups_of, take_account};
+use crowbar_person::account::{groups_of, take_account};
 use std::io;
 use std::os::unix::process::CommandExt;
 use std::process::Command;
 
-pub(crate) use crowbar_ipc::account::{Account, account_by_name, account_by_uid, listen_as, require, uid};
 /// The user ID of the process at the other end of a Unix socket, as the
 /// kernel recorded it when the connection was made.
 pub(crate) use crowbar_ipc::peer_uid;
+pub(crate) use crowbar_person::account::{Account, account_by_name, account_by_uid, listen_as, require, uid};
 
 /// Drops root for this account and its groups, for good.
 pub(crate) fn become_account(account: &Account) -> io::Result<()> {

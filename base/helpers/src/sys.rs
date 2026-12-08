@@ -1,17 +1,17 @@
 //! The system calls std does not offer the helpers: a command run as an
 //! account, signals to init and to a process group, and a descriptor kept
-//! across exec. Accounts and the sockets they own are `crowbar_ipc::account`'s.
+//! across exec. Accounts and the sockets they own are `crowbar_person::account`'s.
 
-use crowbar_ipc::account::{groups_of, take_account};
+use crowbar_person::account::{groups_of, take_account};
 use std::io;
 use std::os::fd::AsRawFd;
 use std::os::unix::process::CommandExt;
 use std::process::Command;
 
-pub(crate) use crowbar_ipc::account::{Account, account_by_name, account_by_uid, listen_as, require, uid};
 /// The user ID of the process at the other end of a Unix socket, as the
 /// kernel recorded it when the connection was made.
 pub(crate) use crowbar_ipc::peer_uid;
+pub(crate) use crowbar_person::account::{Account, account_by_name, account_by_uid, listen_as, require, uid};
 
 /// Has the command run as this account, with its groups, while this process
 /// stays as it is.
@@ -54,6 +54,9 @@ pub(crate) fn keep_across_exec(fd: &impl AsRawFd) -> io::Result<()> {
 
 #[cfg(test)]
 pub(crate) mod tests {
+    use super::*;
+    use std::os::unix::net::UnixStream;
+
     /// A fresh, empty directory under the system's temporary one, removed
     /// when dropped.
     pub(crate) struct TempDir(pub(crate) std::path::PathBuf);
@@ -73,5 +76,11 @@ pub(crate) mod tests {
         fn drop(&mut self) {
             let _ = std::fs::remove_dir_all(&self.0);
         }
+    }
+
+    #[test]
+    fn a_peer_is_known_by_its_user_id() {
+        let (ours, _theirs) = UnixStream::pair().unwrap();
+        assert_eq!(peer_uid(&ours).unwrap(), uid());
     }
 }

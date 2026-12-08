@@ -9,7 +9,8 @@ It runs as root, then as the person. It binds the shell's launcher socket (`/run
 
 It checks its peers with `SO_PEERCRED`. On its sockets it takes one line of
 JSON and answers with one (`crowbar_ipc::request`). The environment it gives
-an app is `crowbar_ipc::app_environment`, which the unlock helper gives the
+an app is `crowbar_person::app_environment`
+([`../person/`](../person/README.md)), which the unlock helper gives the
 keyring's daemon too.
 
 ## The launcher service's `launch` request and person socket

@@ -20,6 +20,9 @@ CrowbarOS organizes its Rust crates into two Cargo workspaces:
   Layer 4 (leaf binaries — no crate may depend on these)
     apps/*                 base/*                  lever/, lever/client
       │                      │                       │
+      │                      ├──► base/person        │
+      │                      │    (helpers and       │
+      │                      │    launcher only)     │
       ├──► crowbar-ui        │                       ├──► fulcrum-wire (lever only)
       │       │              │                       │
       ▼       ▼              ▼                       ▼
@@ -37,7 +40,7 @@ CrowbarOS organizes its Rust crates into two Cargo workspaces:
 | **Domain** | `crowbar-theme`, `crowbar-actions` | Foundation crates; `crowbar-actions` may also use `crowbar-theme` and `fulcrum-wire` ([ADR 0057](adr/0057-arranging-the-persons-windows-needs-no-share-and-never-moves-the-keyboard-while-they-type.md)) | `crowbar-ui`, GPUI/UI crates, `apps/*`, `base/*`, `lever/*`, `crowbar-compositor`, `fulcrum-sys` |
 | **UI toolkit** | `crowbar-ui` | `crowbar-theme`, Foundation crates, `gpui-pre` / `gpui-component` | `crowbar-actions`, `apps/*`, `base/*`, `lever/*`, `compositor/*` |
 | **Apps** | `apps/*` (10 workspace crates) | `libs/*`, GPUI crates | Other `apps/*`, `base/*`, `lever/*`, `compositor/*` |
-| **Base** | `crowbar-helpers`, `crowbar-launcher`, `crowbar-notify`, `crowbar-portal` | Foundation crates. `crowbar-launcher`, `crowbar-notify`, and `crowbar-portal` may also use `crowbar-theme`, and `crowbar-launcher` uses `crowbar-actions` for power and desktop entries per [ADR 0049](adr/0049-every-act-has-a-name-and-the-person-and-the-agent-call-the-same-one.md) and [ADR 0054](adr/0054-the-root-helper-acts-on-fulcrums-word-and-fulcrum-draws-every-ask.md) | `crowbar-ui`, GPUI/UI crates, `apps/*`, other `base/*`, `lever/*`, `compositor/*`; `crowbar-helpers`, which holds the root helper, also takes no Domain crate |
+| **Base** | `crowbar-helpers`, `crowbar-launcher`, `crowbar-notify`, `crowbar-portal`, and the library `crowbar-person` | Foundation crates. `crowbar-helpers` and `crowbar-launcher` may also use `crowbar-person`, the one library in Base, which holds the person's account and the environment their programs start with, and itself takes Foundation crates only. `crowbar-launcher`, `crowbar-notify`, and `crowbar-portal` may also use `crowbar-theme`, and `crowbar-launcher` uses `crowbar-actions` for power and desktop entries per [ADR 0049](adr/0049-every-act-has-a-name-and-the-person-and-the-agent-call-the-same-one.md) and [ADR 0054](adr/0054-the-root-helper-acts-on-fulcrums-word-and-fulcrum-draws-every-ask.md) | `crowbar-ui`, GPUI/UI crates, `apps/*`, other `base/*` but for `crowbar-person`, `lever/*`, `compositor/*`; `crowbar-helpers`, which holds the root helper, and `crowbar-person` also take no Domain crate; nothing outside `crowbar-helpers` and `crowbar-launcher` may depend on `crowbar-person` |
 | **Lever** | `crowbar-lever`, `crowbar-agent` | Foundation crates; `crowbar-lever` also uses `fulcrum-wire` ([ADR 0047](adr/0047-fulcrum-holds-each-windows-tree-and-the-agents-ops-and-frames-share-one-wayland-wire.md)) | `crowbar-actions` ([ADR 0049](adr/0049-every-act-has-a-name-and-the-person-and-the-agent-call-the-same-one.md): discovers actions dynamically via `crowbar describe`), `crowbar-theme`, `crowbar-ui`, GPUI/UI crates, `apps/*`, `base/*`, `crowbar-agent -> crowbar-lever`, `crowbar-compositor`, `fulcrum-sys` |
 | **Tooling** | `xtask` | Standard library and workspace metadata parsers | No crate may depend on `xtask`, and Base never builds it |
 
@@ -61,9 +64,9 @@ CrowbarOS organizes its Rust crates into two Cargo workspaces:
   ([ADR 0028](adr/0028-the-compositor-is-written-from-the-ground-up.md)). Every
   other compositor crate sets `#![forbid(unsafe_code)]`.
 - Outside `compositor/`, `unsafe` is quarantined in low-level syscall and FFI
-  modules (such as `crowbar-ipc::{account, peer, secret, frames::connect_sys}`,
-  `crowbar-helpers::{crypt, sys}`, `crowbar-launcher::sys`, `crowbar-agent::sys`,
-  and `crowbar-lever::sys`).
+  modules (such as `crowbar-ipc::{peer, secret, frames::connect_sys}`,
+  `crowbar-person::account`, `crowbar-helpers::{crypt, sys}`,
+  `crowbar-launcher::sys`, `crowbar-agent::sys`, and `crowbar-lever::sys`).
 
 ## Deterministic guardrails
 

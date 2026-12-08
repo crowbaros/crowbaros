@@ -22,7 +22,8 @@
 //! image build sets the lab's password.
 
 use crate::{crypt, keyring, sys};
-use crowbar_ipc::{app_environment, frames, line::zeroize_bytes, request};
+use crowbar_ipc::{frames, line::zeroize_bytes, request};
+use crowbar_person::app_environment;
 use serde_json::{Value, json};
 use std::io::{Read, Write};
 use std::os::unix::net::{UnixListener, UnixStream};

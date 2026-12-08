@@ -10,8 +10,8 @@
 
 use super::{BusTiming, app};
 use crate::sys::{self, Account};
-use crowbar_ipc::app_environment::bus_address_at as address_at;
-pub(super) use crowbar_ipc::app_environment::{session_bus_address as address, session_bus_socket as socket};
+use crowbar_person::app_environment::bus_address_at as address_at;
+pub(super) use crowbar_person::app_environment::{session_bus_address as address, session_bus_socket as socket};
 use std::io;
 use std::os::unix::net::UnixStream;
 use std::path::Path;

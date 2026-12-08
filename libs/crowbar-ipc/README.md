@@ -3,19 +3,6 @@
 Shared local IPC primitives for CrowbarOS Rust components (`base/helpers`, `base/launcher`,
 `base/notify`, `lever`, `lever/client`, `libs/crowbar-actions`, `apps/shell`, and `apps/studio-settings`):
 
-- **`account`**: What Base's helpers and its launcher, which start as root,
-  share about accounts: the person's user ID (`PERSON_UID`), an `Account` as
-  `/etc/passwd` lists it (`account_by_name`, `account_by_uid`, `require`),
-  this process's real user ID (`uid`), a listening socket one owner and
-  group alone may use (`listen_as`), and an account's groups and the call
-  that takes them with its IDs (`groups_of`, `take_account`).
-- **`app_environment`**: The environment of the person's apps
-  (`app_environment`, `app_command`), with the system's locale
-  (`system_locale`), the apps' `PATH` (`app_path`), the session bus's socket
-  and address, and what tells an app to offer its tree on the accessibility
-  bus (`ACCESSIBILITY_ENVIRONMENT`). The launcher gives it to every app and
-  to the session bus, and the unlock helper to the keyring's daemon, so it
-  has one definition.
 - **`cgroup`**: Lever's per-thread Linux control group (cgroup v2) path
   contract and `/proc/<pid>/cgroup` parser ([ADR 0050](../../docs/adr/0050-a-thread-has-a-harness-process-and-a-process-group-of-its-own.md),
   [ADR 0054](../../docs/adr/0054-the-root-helper-acts-on-fulcrums-word-and-fulcrum-draws-every-ask.md)).

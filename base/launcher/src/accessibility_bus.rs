@@ -12,7 +12,7 @@
 //! any app asks.
 //!
 //! An app reads from its environment whether to offer a tree: see
-//! [`crowbar_ipc::app_environment::ACCESSIBILITY_ENVIRONMENT`].
+//! [`crowbar_person::app_environment::ACCESSIBILITY_ENVIRONMENT`].
 
 use super::{BusTiming, app, session_bus};
 use crate::sys::{self, Account};

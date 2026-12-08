@@ -17,7 +17,7 @@ mod snapshots;
 mod sys;
 mod unlock;
 
-use crowbar_ipc::account::PERSON_UID;
+use crowbar_person::account::PERSON_UID;
 use std::process::ExitCode;
 
 #[derive(Clone, Copy, Debug, PartialEq)]

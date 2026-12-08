@@ -1,4 +1,3 @@
-// SPDX-License-Identifier: MIT
 //! The environment of the person's apps. Base's launcher gives it to every
 //! app it starts and to the session bus it keeps, and Base's unlock helper
 //! gives it to the keyring's daemon, so a program either starts is at the
