@@ -102,20 +102,35 @@ CrowbarOS organizes its Rust crates into two Cargo workspaces:
   `[workspace.lints]` in both workspaces, a single `rustfmt.toml`, and
   `gpui-pre` feature hygiene directly against `cargo metadata`. `xtask` owns
   the layering policy: each `wrappers` list in `deny.toml` for `gpui-pre`,
-  `crowbar-ui`, `crowbar-actions`, and `fulcrum-wire` must name exactly the
-  root workspace crates that depend on that crate, and the test fails when
-  the two disagree. It also holds `crowbar-helpers`, which contains the root
-  helper, and the two libraries it links (`crowbar-person`, `crowbar-ipc`) to
-  a fixed list of dependencies, so the root helper links `crowbar-ipc`'s
-  transport and its own contract and none of the desktop's contracts in
-  `crowbar-protocol`, and Lever's own suite fails when one harness adapter
-  names another's module.
+  `crowbar-ui`, `crowbar-actions`, `fulcrum-wire`, and the vendor-app
+  installer's HTTP and archive crates (`ureq`, `backhand`, `liblzma`,
+  `ruzstd`, which only `crowbar-actions` may use) must name exactly the root
+  workspace crates that depend on that crate, and the test fails when the two
+  disagree. It also holds `crowbar-helpers`, which contains the root helper,
+  and the two libraries it links (`crowbar-person`, `crowbar-ipc`) to a fixed
+  list of dependencies, so the root helper links `crowbar-ipc`'s transport
+  and its own contract and none of the desktop's contracts in
+  `crowbar-protocol`; and it pins every crate Cargo resolves into
+  `crowbar-helpers` when the whole workspace is built, so a feature another
+  crate turns on cannot add code to the root helper unseen. Lever's own suite
+  fails when one harness adapter names another's module, and when a request
+  its wire defines has no handler.
+- **Acts go through actions**: the parity test in `crowbar-actions` scans the
+  sources of every app in the workspace and of Base's launcher for a setting
+  written or a system command run where an OS action exists. Each exception
+  is named in the test, and a stale one fails it.
 - **One owner for each shared contract**: the desktop's wire contracts are
   `crowbar-protocol`, where Lever's protocol is `crowbar_protocol::lever`,
   the launcher's requests, sockets, and limits are
   `crowbar_protocol::launcher`, the notification link is
   `crowbar_protocol::notifications`, and the catalog `crowbar describe`
   prints is `crowbar_protocol::describe`; the root helper's contract is
-  `crowbar_ipc::root_helper`; the settings bridge is the fixtures in
-  `compositor/tests/fixtures/settings-bridge/`, which Fulcrum, the shell,
-  Studio Settings, and `crowbar-actions` are each tested against.
+  `crowbar_ipc::root_helper`; Base's service report is
+  `crowbar_protocol::service_report`. What crosses between the two Cargo
+  workspaces cannot share code, so each such channel is a directory of
+  fixtures under `compositor/tests/fixtures/` that both ends are tested
+  against: the settings bridge, the root helper's ask channel, the unlock
+  authority's channel, the shell's control channel, the frame format, and the
+  control group file that names a thread. A base unit test holds the person's
+  user ID and every socket path to one value across `base/image.py`, the
+  service scripts, and the Rust defaults.
