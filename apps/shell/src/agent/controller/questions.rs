@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT
-use super::super::types::{AgentCommand, Request, RequestQuestion, RequestView, request_view, share_request_view};
+use super::super::types::AgentCommand;
 use super::*;
 use crate::agent::slash;
 
@@ -39,242 +39,25 @@ impl AgentController {
         effects.push(AgentEffect::NotifyDrawer);
     }
 
-    pub(super) fn sync_composer_placeholder(&mut self, effects: &mut Vec<AgentEffect>) {
-        let desired = self.composer_placeholder();
-        if desired != self.last_composer_placeholder {
-            self.last_composer_placeholder = desired.clone();
-            if let Some(prev) = effects
-                .iter_mut()
-                .rev()
-                .find(|e| matches!(e, AgentEffect::SetComposerPlaceholder(_)))
-            {
-                *prev = AgentEffect::SetComposerPlaceholder(desired);
-            } else {
-                effects.push(AgentEffect::SetComposerPlaceholder(desired));
-            }
-        }
-    }
-
-    pub(super) fn active_ask_queue(&self) -> Vec<QueuedAsk<'_>> {
-        if self.state.list_view {
-            return Vec::new();
-        }
-        let mut queue = Vec::new();
-        for turn in &self.state.turns {
-            for req in &turn.requests {
-                let sending = match request_view(&turn.state, req) {
-                    RequestView::Waiting => None,
-                    RequestView::Sending(name) => Some(name),
-                    _ => continue,
-                };
-                let subagent_title = req
-                    .subagent
-                    .as_deref()
-                    .and_then(|sid| turn.subagents.iter().find(|s| s.id == sid).map(|s| s.title.as_str()));
-                queue.push(QueuedAsk::Request {
-                    request: req,
-                    subagent_title,
-                    sending,
-                });
-            }
-        }
-        for turn in &self.state.turns {
-            for req in &turn.share_requests {
-                let sending = match share_request_view(&turn.state, req) {
-                    RequestView::Waiting => None,
-                    RequestView::Sending(name) => Some(name),
-                    _ => continue,
-                };
-                queue.push(QueuedAsk::Share { request: req, sending });
-            }
-        }
-        queue
-    }
-
-    pub(super) fn active_structured_question(&self) -> Option<(&Request, bool)> {
-        match self.active_ask_queue().into_iter().next()? {
-            QueuedAsk::Request { request, sending, .. }
-                if request.kind == "question" && !request.questions.is_empty() =>
-            {
-                Some((request, sending.is_some()))
-            }
-            _ => None,
-        }
-    }
-
-    pub(super) fn pending_ask_snapshot(&self, pq: Option<&PendingQuestionSnapshot>) -> Option<PendingAskSnapshot> {
-        let queue = self.active_ask_queue();
-        let pending_count = queue.len();
-        let head = queue.into_iter().next()?;
-        match head {
-            QueuedAsk::Request {
-                request,
-                subagent_title,
-                sending,
-            } => {
-                if request.kind == "question" && !request.questions.is_empty() {
-                    let q = pq?.clone();
-                    return Some(PendingAskSnapshot {
-                        id: q.request_id.clone(),
-                        collapsed: q.collapsed,
-                        kind: PendingAskKind::Question(q),
-                        pending_count,
-                    });
-                }
-                let id = request.id.clone();
-                let collapsed = self.collapsed_ask_id.as_deref() == Some(id.as_str());
-                Some(PendingAskSnapshot {
-                    id,
-                    kind: PendingAskKind::Request {
-                        request: request.clone(),
-                        subagent_title: subagent_title.map(str::to_string),
-                        sending,
-                    },
-                    collapsed,
-                    pending_count,
-                })
-            }
-            QueuedAsk::Share { request, sending } => {
-                let id = request.id.clone();
-                let collapsed = self.collapsed_ask_id.as_deref() == Some(id.as_str());
-                Some(PendingAskSnapshot {
-                    id,
-                    kind: PendingAskKind::Share {
-                        request: request.clone(),
-                        sending,
-                    },
-                    collapsed,
-                    pending_count,
-                })
-            }
-        }
-    }
-
-    pub(super) fn resolved_question_answer(
-        q: &RequestQuestion,
-        draft: Option<&PendingQuestionDraft>,
-    ) -> Option<String> {
-        let draft = draft?;
-        let custom = draft.custom.trim();
-        if !custom.is_empty() {
-            return Some(custom.to_string());
-        }
-        if draft.selected.is_empty() {
-            return None;
-        }
-        if q.multi_select {
-            Some(draft.selected.join(", "))
-        } else {
-            draft.selected.first().cloned()
-        }
-    }
-
-    pub(super) fn pending_question_snapshot(&self) -> Option<PendingQuestionSnapshot> {
-        let pq = self.pending_question.as_ref()?;
-        let (req, sending) = self.active_structured_question()?;
-        if req.id != pq.request_id {
-            return None;
-        }
-        let idx = pq.question_index.min(req.questions.len().saturating_sub(1));
-        let active_q = req.questions.get(idx)?.clone();
-        let active_draft = pq.drafts.get(&active_q.id);
-        let custom_answer = active_draft.map(|d| d.custom.clone()).unwrap_or_default();
-        let selected_options = if !custom_answer.trim().is_empty() {
-            Vec::new()
-        } else {
-            active_draft.map(|d| d.selected.clone()).unwrap_or_default()
-        };
-        let can_advance = Self::resolved_question_answer(&active_q, active_draft).is_some();
-        let is_complete = req
-            .questions
-            .iter()
-            .all(|q| Self::resolved_question_answer(q, pq.drafts.get(&q.id)).is_some());
-        let dismissible = req.answers.iter().any(|a| a.answer == "no");
-        Some(PendingQuestionSnapshot {
-            request_id: req.id.clone(),
-            question_index: idx,
-            question_count: req.questions.len(),
-            active_question: active_q,
-            selected_options,
-            custom_answer,
-            collapsed: pq.collapsed,
-            can_advance,
-            is_last_question: idx + 1 >= req.questions.len(),
-            is_complete,
-            sending,
-            dismissible,
-        })
-    }
-
-    /// Takes active `pending_question`, optionally saving its multi-question
-    /// progress for later drawer/thread re-entry, and restores any stashed
-    /// thread draft back into `self.composer.drafts`.
-    ///
-    /// Returns `None` if no question was active, `Some(None)` if a question
-    /// was active with no prior composer draft, or `Some(Some((key, draft)))`
-    /// if a prior draft was stashed.
-    pub(super) fn take_pending_question(&mut self, preserve_progress: bool) -> Option<Option<(String, String)>> {
-        let prev = self.pending_question.take()?;
-        if preserve_progress {
-            if self.saved_question_progress.len() >= 16
-                && let Some(evict_key) = self.saved_question_progress.keys().next().cloned()
-            {
-                self.saved_question_progress.remove(&evict_key);
-            }
-            self.saved_question_progress.insert(
-                prev.request_id,
-                SavedQuestionProgress {
-                    question_index: prev.question_index,
-                    drafts: prev.drafts,
-                },
-            );
-        }
-        let restored = if let Some((stash_key, stashed)) = prev.stashed_composer_draft {
-            if stashed.trim().is_empty() || slash::is_drawer_command(&stashed) {
-                self.composer.drafts.remove(&stash_key);
-            } else {
-                self.composer.drafts.insert(stash_key.clone(), stashed.clone());
-            }
-            Some((stash_key, stashed))
-        } else {
-            None
-        };
-        Some(restored)
-    }
-
     pub(super) fn sync_pending_question(&mut self, effects: &mut Vec<AgentEffect>) {
-        self.saved_question_progress.retain(|req_id, _| {
-            !self.state.turns.iter().any(|turn| {
-                turn.requests.iter().any(|r| {
-                    &r.id == req_id
-                        && !matches!(
-                            request_view(&turn.state, r),
-                            RequestView::Waiting | RequestView::Sending(_)
-                        )
-                })
-            })
-        });
-
-        let head_matches_collapsed = self
-            .active_ask_queue()
-            .into_iter()
-            .next()
-            .is_some_and(|head| self.collapsed_ask_id.as_deref() == Some(head.id()));
-        if !head_matches_collapsed {
-            self.collapsed_ask_id = None;
-        }
-        if let Some((req_id, q_count, q_ids)) = self.active_structured_question().map(|(req, _)| {
+        self.asks.forget_what_is_settled(&self.state);
+        if let Some((req_id, q_count, q_ids)) = active_structured_question(&self.state).map(|(req, _)| {
             let ids: Vec<String> = req.questions.iter().map(|q| q.id.clone()).collect();
             (req.id.clone(), req.questions.len(), ids)
         }) {
-            if self.pending_question.as_ref().is_some_and(|p| p.request_id == req_id) {
-                if let Some(pq) = &mut self.pending_question {
+            if self
+                .asks
+                .pending_question
+                .as_ref()
+                .is_some_and(|p| p.request_id == req_id)
+            {
+                if let Some(pq) = &mut self.asks.pending_question {
                     pq.question_index = pq.question_index.min(q_count.saturating_sub(1));
                 }
-                self.sync_composer_placeholder(effects);
+                self.asks.sync_composer_placeholder(&self.state, effects);
                 return;
             }
-            let prev = self.take_pending_question(false);
+            let prev = self.asks.take_pending_question(&mut self.composer.drafts, false);
             let had_pending = prev.is_some();
             let restored = prev.flatten();
             let key = draft_key(&self.state);
@@ -288,7 +71,7 @@ impl AgentController {
                     .then(|| self.composer.current_draft.clone())
                 })
                 .or_else(|| self.composer.drafts.get(&key).cloned());
-            let saved = self.saved_question_progress.remove(&req_id);
+            let saved = self.asks.take_saved_progress(&req_id);
             let question_index = saved
                 .as_ref()
                 .map(|s| s.question_index.min(q_count.saturating_sub(1)))
@@ -299,7 +82,7 @@ impl AgentController {
                 .and_then(|qid| drafts.get(qid))
                 .map(|d| d.custom.clone())
                 .unwrap_or_default();
-            self.pending_question = Some(PendingQuestionState {
+            self.asks.pending_question = Some(PendingQuestionState {
                 request_id: req_id,
                 question_index,
                 collapsed: false,
@@ -308,11 +91,11 @@ impl AgentController {
             });
             self.slash_menu.forget_dismissal();
             self.composer.set_composer_text_only(initial_custom, effects);
-            self.sync_composer_placeholder(effects);
+            self.asks.sync_composer_placeholder(&self.state, effects);
             return;
         }
 
-        if let Some(stashed_opt) = self.take_pending_question(false) {
+        if let Some(stashed_opt) = self.asks.take_pending_question(&mut self.composer.drafts, false) {
             if !self.state.list_view {
                 let key = draft_key(&self.state);
                 let restored = match stashed_opt {
@@ -321,9 +104,9 @@ impl AgentController {
                 };
                 self.composer.set_composer_text_only(restored, effects);
             }
-            self.sync_composer_placeholder(effects);
+            self.asks.sync_composer_placeholder(&self.state, effects);
         } else {
-            self.sync_composer_placeholder(effects);
+            self.asks.sync_composer_placeholder(&self.state, effects);
         }
     }
 
@@ -334,7 +117,7 @@ impl AgentController {
         option_label: String,
         effects: &mut Vec<AgentEffect>,
     ) {
-        let Some((req, sending)) = self.active_structured_question() else {
+        let Some((req, sending)) = active_structured_question(&self.state) else {
             return;
         };
         if sending || req.id != request {
@@ -347,7 +130,7 @@ impl AgentController {
         if !q.options.iter().any(|o| o.label == option_label) {
             return;
         }
-        let Some(pq) = &mut self.pending_question else {
+        let Some(pq) = &mut self.asks.pending_question else {
             return;
         };
         if pq.request_id != request {
@@ -365,14 +148,13 @@ impl AgentController {
             entry.selected = vec![option_label];
         }
         self.composer.set_composer_text_only(String::new(), effects);
-        self.sync_composer_placeholder(effects);
+        self.asks.sync_composer_placeholder(&self.state, effects);
         effects.push(AgentEffect::SyncAgentView);
         effects.push(AgentEffect::NotifyDrawer);
     }
 
     pub(super) fn question_advance(&mut self, request: String, effects: &mut Vec<AgentEffect>) {
-        let Some((req_id, questions, sending)) = self
-            .active_structured_question()
+        let Some((req_id, questions, sending)) = active_structured_question(&self.state)
             .map(|(req, sending)| (req.id.clone(), req.questions.clone(), sending))
         else {
             return;
@@ -380,7 +162,7 @@ impl AgentController {
         if sending || req_id != request {
             return;
         }
-        let (idx, drafts) = match &self.pending_question {
+        let (idx, drafts) = match &self.asks.pending_question {
             Some(pq) if pq.request_id == request => (
                 pq.question_index.min(questions.len().saturating_sub(1)),
                 pq.drafts.clone(),
@@ -390,7 +172,7 @@ impl AgentController {
         let Some(active_q) = questions.get(idx) else {
             return;
         };
-        if Self::resolved_question_answer(active_q, drafts.get(&active_q.id)).is_none() {
+        if Asks::resolved_question_answer(active_q, drafts.get(&active_q.id)).is_none() {
             return;
         }
         if idx + 1 < questions.len() {
@@ -400,18 +182,18 @@ impl AgentController {
                 .and_then(|q| drafts.get(&q.id))
                 .map(|d| d.custom.clone())
                 .unwrap_or_default();
-            if let Some(pq) = &mut self.pending_question {
+            if let Some(pq) = &mut self.asks.pending_question {
                 pq.question_index = next_idx;
             }
             self.composer.set_composer_text_only(next_custom, effects);
-            self.sync_composer_placeholder(effects);
+            self.asks.sync_composer_placeholder(&self.state, effects);
             effects.push(AgentEffect::SyncAgentView);
             effects.push(AgentEffect::NotifyDrawer);
             return;
         }
         let mut responses = BTreeMap::new();
         for q in &questions {
-            let Some(ans) = Self::resolved_question_answer(q, drafts.get(&q.id)) else {
+            let Some(ans) = Asks::resolved_question_answer(q, drafts.get(&q.id)) else {
                 return;
             };
             responses.insert(q.id.clone(), ans);
@@ -421,8 +203,7 @@ impl AgentController {
     }
 
     pub(super) fn question_previous(&mut self, request: String, effects: &mut Vec<AgentEffect>) {
-        let Some((req_id, questions, sending)) = self
-            .active_structured_question()
+        let Some((req_id, questions, sending)) = active_structured_question(&self.state)
             .map(|(req, sending)| (req.id.clone(), req.questions.clone(), sending))
         else {
             return;
@@ -431,7 +212,7 @@ impl AgentController {
             return;
         }
         let prev_custom = {
-            let Some(pq) = &mut self.pending_question else {
+            let Some(pq) = &mut self.asks.pending_question else {
                 return;
             };
             if pq.request_id != request || pq.question_index == 0 {
@@ -445,7 +226,7 @@ impl AgentController {
                 .unwrap_or_default()
         };
         self.composer.set_composer_text_only(prev_custom, effects);
-        self.sync_composer_placeholder(effects);
+        self.asks.sync_composer_placeholder(&self.state, effects);
         effects.push(AgentEffect::SyncAgentView);
         effects.push(AgentEffect::NotifyDrawer);
     }

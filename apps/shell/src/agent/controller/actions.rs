@@ -41,9 +41,8 @@ impl AgentController {
         }
         match action {
             ThreadAction::List => {
-                self.take_pending_question(true);
-                self.collapsed_ask_id = None;
-                self.sync_composer_placeholder(effects);
+                self.asks.put_away(&mut self.composer.drafts);
+                self.asks.sync_composer_placeholder(&self.state, effects);
                 self.state.list_view = true;
                 self.kept_unread = None;
                 self.confirm_delete = false;
@@ -57,8 +56,7 @@ impl AgentController {
                 if !self.state.connected {
                     return false;
                 }
-                self.take_pending_question(true);
-                self.collapsed_ask_id = None;
+                self.asks.put_away(&mut self.composer.drafts);
                 self.kept_unread = None;
                 self.confirm_delete = false;
                 self.delete_target = None;

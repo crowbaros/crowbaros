@@ -266,7 +266,7 @@ impl AgentController {
         {
             return;
         }
-        if let Some(pq) = &self.pending_question {
+        if let Some(pq) = &self.asks.pending_question {
             let req_id = pq.request_id.clone();
             self.question_advance(req_id, effects);
             return;

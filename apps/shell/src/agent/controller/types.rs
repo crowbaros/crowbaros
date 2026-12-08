@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT
-use std::collections::{HashMap, HashSet};
+use std::collections::HashSet;
 
 use super::super::state::AgentState;
 use super::super::types::{
@@ -234,8 +234,6 @@ pub(crate) enum CopyWhat {
     Id,
 }
 
-pub(super) const DEFAULT_COMPOSER_PLACEHOLDER: &str = "Ask the Agent. / for commands";
-
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub(crate) struct PendingQuestionDraft {
     pub(crate) selected: Vec<String>,
@@ -278,42 +276,6 @@ pub(crate) struct PendingAskSnapshot {
     pub(crate) kind: PendingAskKind,
     pub(crate) collapsed: bool,
     pub(crate) pending_count: usize,
-}
-
-pub(super) enum QueuedAsk<'a> {
-    Request {
-        request: &'a Request,
-        subagent_title: Option<&'a str>,
-        sending: Option<String>,
-    },
-    Share {
-        request: &'a ShareRequest,
-        sending: Option<String>,
-    },
-}
-
-impl QueuedAsk<'_> {
-    pub(super) fn id(&self) -> &str {
-        match self {
-            QueuedAsk::Request { request, .. } => &request.id,
-            QueuedAsk::Share { request, .. } => &request.id,
-        }
-    }
-}
-
-#[derive(Clone, Debug)]
-pub(super) struct SavedQuestionProgress {
-    pub(super) question_index: usize,
-    pub(super) drafts: HashMap<String, PendingQuestionDraft>,
-}
-
-#[derive(Clone, Debug)]
-pub(super) struct PendingQuestionState {
-    pub(super) request_id: String,
-    pub(super) question_index: usize,
-    pub(super) collapsed: bool,
-    pub(super) drafts: HashMap<String, PendingQuestionDraft>,
-    pub(super) stashed_composer_draft: Option<(String, String)>,
 }
 
 /// Which focusable element inside the Agent drawer should hold keyboard focus.

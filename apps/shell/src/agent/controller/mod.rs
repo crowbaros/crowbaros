@@ -10,6 +10,7 @@
 //! unit-testable in-process without GPUI.
 
 mod actions;
+mod asks;
 mod composer;
 mod desktop;
 mod fetches;
@@ -20,6 +21,7 @@ mod shares;
 mod slash_menu;
 mod types;
 
+use asks::{Asks, PendingQuestionState, QueuedAsk, active_ask_queue, active_structured_question};
 pub(crate) use composer::reconcile_draft_on_sent;
 use composer::{Composer, draft_key};
 use desktop::Desktop;
@@ -31,9 +33,8 @@ use slash_menu::SlashMenu;
 #[cfg(test)]
 pub(crate) use slash_menu::list_for_key;
 pub(crate) use types::*;
-use types::{DEFAULT_COMPOSER_PLACEHOLDER, PendingQuestionState, QueuedAsk, SavedQuestionProgress};
 
-use std::collections::{BTreeMap, HashMap, HashSet};
+use std::collections::{BTreeMap, HashSet};
 
 use super::state::AgentState;
 use super::types::{AgentCommand, AgentEvent, DirListing};
@@ -67,6 +68,7 @@ pub(crate) struct AgentController {
     expanded_context: HashSet<u64>,
     opened_turns: HashSet<u64>,
     expanded_subagents: HashSet<String>,
+    asks: Asks,
     composer: Composer,
     desktop: Desktop,
     shares: Shares,
@@ -77,10 +79,6 @@ pub(crate) struct AgentController {
     /// not clear the stop.
     stop_unconfirmed: bool,
     was_choosing: bool,
-    pending_question: Option<PendingQuestionState>,
-    saved_question_progress: HashMap<String, SavedQuestionProgress>,
-    collapsed_ask_id: Option<String>,
-    last_composer_placeholder: String,
 }
 
 impl AgentController {
@@ -103,6 +101,7 @@ impl AgentController {
             expanded_context: HashSet::new(),
             opened_turns: HashSet::new(),
             expanded_subagents: HashSet::new(),
+            asks: Asks::new(),
             composer: Composer::new(),
             desktop: Desktop::new(),
             shares: Shares::new(),
@@ -110,10 +109,6 @@ impl AgentController {
             slash_menu: SlashMenu::new(),
             stop_unconfirmed: false,
             was_choosing,
-            pending_question: None,
-            saved_question_progress: HashMap::new(),
-            collapsed_ask_id: None,
-            last_composer_placeholder: DEFAULT_COMPOSER_PLACEHOLDER.to_string(),
         }
     }
 
@@ -146,13 +141,13 @@ impl AgentController {
 
     /// Current structured Q&A ask snapshot without cloning full `AgentState`.
     pub(crate) fn pending_question(&self) -> Option<PendingQuestionSnapshot> {
-        self.pending_question_snapshot()
+        self.asks.pending_question_snapshot(&self.state)
     }
 
     /// Current head of the unified docked-ask queue without cloning full `AgentState`.
     pub(crate) fn pending_ask(&self) -> Option<PendingAskSnapshot> {
-        let pq = self.pending_question_snapshot();
-        self.pending_ask_snapshot(pq.as_ref())
+        let pq = self.asks.pending_question_snapshot(&self.state);
+        self.asks.pending_ask_snapshot(&self.state, pq.as_ref())
     }
 
     pub(crate) fn current_draft(&self) -> &str {
@@ -201,8 +196,8 @@ impl AgentController {
     pub(crate) fn render_snapshot(&self) -> AgentRenderSnapshot {
         let menu = self.menu();
         let list_snapshot = self.slash_menu.list_snapshot(menu.as_ref());
-        let pending_question = self.pending_question_snapshot();
-        let pending_ask = self.pending_ask_snapshot(pending_question.as_ref());
+        let pending_question = self.asks.pending_question_snapshot(&self.state);
+        let pending_ask = self.asks.pending_ask_snapshot(&self.state, pending_question.as_ref());
         AgentRenderSnapshot {
             state: self.state.clone(),
             draft: self.composer.current_draft.clone(),
@@ -238,21 +233,12 @@ impl AgentController {
     }
 
     pub(crate) fn composer_placeholder(&self) -> String {
-        match self.pending_question_snapshot() {
-            Some(q) => {
-                if q.active_question.options.is_empty() {
-                    "Type your answer".to_string()
-                } else {
-                    "Type your own answer, or leave this blank to use the selected option".to_string()
-                }
-            }
-            None => DEFAULT_COMPOSER_PLACEHOLDER.to_string(),
-        }
+        self.asks.composer_placeholder(&self.state)
     }
 
     /// Pure read-only calculation of the open slash menu, if any.
     pub(crate) fn menu(&self) -> Option<Menu> {
-        if self.pending_question.is_some()
+        if self.asks.pending_question.is_some()
             || self.state.needs_first_run_card()
             || self.state.list_view
             || self.confirm_delete
@@ -264,9 +250,7 @@ impl AgentController {
     }
 
     fn reset_ephemeral_drawer_ui(&mut self) {
-        self.take_pending_question(true);
-        self.collapsed_ask_id = None;
-        self.last_composer_placeholder = DEFAULT_COMPOSER_PLACEHOLDER.to_string();
+        self.asks.drawer_reset(&mut self.composer.drafts);
         self.composer.current_draft.clear();
         self.confirm_delete = false;
         self.delete_target = None;
@@ -430,7 +414,7 @@ impl AgentController {
         self.shares.share_request_resolved(resolved_share_request, &mut effects);
 
         if is_disconnected {
-            self.take_pending_question(true);
+            self.asks.take_pending_question(&mut self.composer.drafts, true);
             self.composer.submitted = None;
             self.shares.disconnected(&self.state, &mut effects);
         }
@@ -549,7 +533,7 @@ impl AgentController {
                 effects.push(AgentEffect::AgentKeyboard(true));
             }
             AgentIntent::DraftChanged(text) => {
-                if let Some(pq) = &mut self.pending_question {
+                if let Some(pq) = &mut self.asks.pending_question {
                     let req_id = pq.request_id.clone();
                     let active_qid = self
                         .state
@@ -708,21 +692,7 @@ impl AgentController {
             AgentIntent::QuestionPrevious { request } => {
                 self.question_previous(request, &mut effects);
             }
-            AgentIntent::AskToggleCollapsed => {
-                if let Some(pq) = &mut self.pending_question {
-                    pq.collapsed = !pq.collapsed;
-                    effects.push(AgentEffect::SyncAgentView);
-                    effects.push(AgentEffect::NotifyDrawer);
-                } else if let Some(head_id) = self.active_ask_queue().into_iter().next().map(|a| a.id().to_string()) {
-                    if self.collapsed_ask_id.as_deref() == Some(head_id.as_str()) {
-                        self.collapsed_ask_id = None;
-                    } else {
-                        self.collapsed_ask_id = Some(head_id);
-                    }
-                    effects.push(AgentEffect::SyncAgentView);
-                    effects.push(AgentEffect::NotifyDrawer);
-                }
-            }
+            AgentIntent::AskToggleCollapsed => self.asks.toggle_collapsed(&self.state, &mut effects),
             AgentIntent::QuestionDismiss { request } => {
                 self.answer_request(request, "no".into(), &mut effects);
                 self.sync_pending_question(&mut effects);

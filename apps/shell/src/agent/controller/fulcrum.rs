@@ -45,7 +45,7 @@ impl AgentController {
         if self.confirm_delete || self.project_form_open() {
             return;
         }
-        let Some(head) = self.active_ask_queue().into_iter().next() else {
+        let Some(head) = active_ask_queue(&self.state).into_iter().next() else {
             return;
         };
         match head {
