@@ -19,7 +19,6 @@ mod ops;
 mod queue;
 mod requests;
 mod root_asks;
-mod share_audit;
 mod share_audit_state;
 mod shares;
 mod slots;
@@ -645,17 +644,15 @@ impl Service {
         let retry = self.journal.retry_wait();
         let stop = self
             .turns
-            .working_turns
-            .values()
-            .filter_map(|t| t.stop_asked)
-            .chain(self.turns.working_subagents.values().filter_map(|s| s.stop_asked))
+            .working_turns()
+            .filter_map(|(_, t)| t.stop_asked)
+            .chain(self.turns.working_subagents().filter_map(|s| s.stop_asked))
             .map(|asked| self.stop_timeout.saturating_sub(asked.elapsed()))
             .chain(self.catalog.min_mode_wait(self.stop_timeout))
             .min();
         let quiet = self
             .turns
-            .working_turns
-            .iter()
+            .working_turns()
             .filter_map(|(tid, active)| self.harness_turn_quiet_in(tid, active))
             .min();
         let discovery = self.discovery.next_wait(Instant::now());
@@ -786,8 +783,7 @@ impl Service {
         // Quiet HarnessStarted turns with no active work after Stop end as stopped without killing the harness.
         let mut stopped_quiet: Vec<(String, u64)> = self
             .turns
-            .working_turns
-            .iter()
+            .working_turns()
             .filter(|(tid, t)| {
                 let TurnDispatch::HarnessStarted {
                     last_heard, open_acts, ..
@@ -801,13 +797,11 @@ impl Service {
                     && open_acts.is_empty()
                     && !self
                         .turns
-                        .waiting
-                        .values()
+                        .waiting_requests()
                         .any(|w| &w.thread_id == *tid && w.turn == t.turn)
                     && !self
                         .turns
-                        .waiting_shares
-                        .values()
+                        .waiting_shares()
                         .any(|w| &w.thread_id == *tid && w.turn == t.turn)
                     && !self.terminal_reads.has_work_for_turn(tid, t.turn)
                     && !self.captures.has_work_for_turn(tid, t.turn)
@@ -815,15 +809,14 @@ impl Service {
                     && !self.pending_actions.has_work_for_turn(tid, t.turn)
                     && !self
                         .turns
-                        .working_subagents
-                        .values()
+                        .working_subagents()
                         .any(|s| &s.thread_id == *tid && s.turn == t.turn)
             })
             .map(|(tid, t)| (tid.clone(), t.turn))
             .collect();
         stopped_quiet.sort();
         for (thread_id, turn) in stopped_quiet {
-            self.turns.working_turns.remove(&thread_id);
+            self.turns.take_working_turn(&thread_id);
             effects
                 .broadcasts
                 .extend(self.end_turn(&thread_id, turn, TurnState::Stopped, None, log));
@@ -834,8 +827,7 @@ impl Service {
         }
         let mut overdue: Vec<(String, u64)> = self
             .turns
-            .working_turns
-            .iter()
+            .working_turns()
             .filter(|(_, t)| t.stop_asked.is_some_and(|asked| asked.elapsed() >= self.stop_timeout))
             .map(|(tid, t)| (tid.clone(), t.turn))
             .collect();
@@ -845,8 +837,7 @@ impl Service {
         }
         let mut quiet: Vec<(String, u64)> = self
             .turns
-            .working_turns
-            .iter()
+            .working_turns()
             .filter(|(tid, active)| {
                 self.harness_turn_quiet_in(tid, active)
                     .is_some_and(|left| left.is_zero())
@@ -860,8 +851,7 @@ impl Service {
         self.refresh_idle_timers();
         let mut overdue_subagent_threads: Vec<String> = self
             .turns
-            .working_subagents
-            .values()
+            .working_subagents()
             .filter(|s| s.stop_asked.is_some_and(|asked| asked.elapsed() >= self.stop_timeout))
             .map(|s| s.thread_id.clone())
             .collect();
@@ -927,7 +917,7 @@ impl Service {
         self.pending_peer_broadcasts.extend(cancelled_waits);
         self.captures.cancel_for_peer(peer_id, "The connection closed.");
         self.pending_actions.cancel_peer(peer_id);
-        if was_surface && self.surface_peers.is_empty() && !self.turns.waiting_shares.is_empty() {
+        if was_surface && self.surface_peers.is_empty() && self.turns.any_share_waits() {
             let no_surface = self.withdraw_waiting_shares(
                 |_| true,
                 "The Agent's surface closed before the share request was answered.",

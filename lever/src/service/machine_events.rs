@@ -272,7 +272,7 @@ impl Service {
     /// wait in it hears what changed since it began, or while a wait on a
     /// service is set.
     fn wants_report(&self) -> bool {
-        !self.turns.working_turns.is_empty() || self.waits.has_service_wait() || self.later_has_service_wait()
+        self.turns.any_turn_works() || self.waits.has_service_wait() || self.later_has_service_wait()
     }
 
     /// Starts reading the report, when Lever was given one. It fails closed:

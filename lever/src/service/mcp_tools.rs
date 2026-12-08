@@ -314,8 +314,7 @@ impl Service {
             let is_subagent = harness.is_subagent_session(sid);
             let tid = if is_subagent {
                 self.turns
-                    .working_subagents
-                    .values()
+                    .working_subagents()
                     .find(|s| s.thread_id == owner_tid && s.harness_session_id == sid)
                     .map(|s| s.thread_id.clone())
             } else {
@@ -346,7 +345,7 @@ impl Service {
         }
 
         let require_active_main_turn = |stopped_msg: &str| -> Result<(), String> {
-            let Some(active) = self.turns.working_turns.get(&thread_id) else {
+            let Some(active) = self.turns.working_turn(&thread_id) else {
                 return Err("Could not identify an active turn for this tool call.".to_string());
             };
             if active.stop_asked.is_some() {
@@ -421,8 +420,7 @@ impl Service {
                 if is_subagent {
                     let live_sub = caller_session_id.as_deref().is_some_and(|sid| {
                         self.turns
-                            .working_subagents
-                            .values()
+                            .working_subagents()
                             .any(|s| s.harness_session_id == sid && s.stop_asked.is_none())
                     });
                     if !live_sub {
@@ -471,8 +469,7 @@ impl Service {
                 let turn = if is_subagent {
                     let Some(sub_turn) = caller_session_id.as_deref().and_then(|sid| {
                         self.turns
-                            .working_subagents
-                            .values()
+                            .working_subagents()
                             .find(|s| s.harness_session_id == sid && s.stop_asked.is_none())
                             .map(|s| s.turn)
                     }) else {
@@ -483,11 +480,7 @@ impl Service {
                     if let Err(msg) = require_active_main_turn("This turn was stopped.") {
                         return mcp_error(&msg);
                     }
-                    self.turns
-                        .working_turns
-                        .get(&thread_id)
-                        .map(|active| active.turn)
-                        .unwrap_or(1)
+                    self.turns.working_turn_number(&thread_id).unwrap_or(1)
                 };
                 let (target, fresh) = match tool {
                     mcp::TOOL_READ_CLIPBOARD | mcp::TOOL_READ_SELECTION => match arguments {
@@ -584,8 +577,7 @@ impl Service {
                 let (turn, subagent_id) = if is_subagent {
                     let Some((sub_turn, sub_id)) = caller_session_id.as_deref().and_then(|sid| {
                         self.turns
-                            .working_subagents
-                            .values()
+                            .working_subagents()
                             .find(|s| s.harness_session_id == sid && s.stop_asked.is_none())
                             .map(|s| (s.turn, s.subagent_id.clone()))
                     }) else {
@@ -596,12 +588,7 @@ impl Service {
                     if let Err(msg) = require_active_main_turn("This turn was stopped.") {
                         return mcp_error(&msg);
                     }
-                    let turn = self
-                        .turns
-                        .working_turns
-                        .get(&thread_id)
-                        .map(|active| active.turn)
-                        .unwrap_or(1);
+                    let turn = self.turns.working_turn_number(&thread_id).unwrap_or(1);
                     (turn, None)
                 };
                 let op = match parse_input_tool_args(tool, arguments) {
@@ -623,8 +610,7 @@ impl Service {
                 let (turn, subagent_id) = if is_subagent {
                     let Some((sub_turn, sub_id)) = caller_session_id.as_deref().and_then(|sid| {
                         self.turns
-                            .working_subagents
-                            .values()
+                            .working_subagents()
                             .find(|s| s.harness_session_id == sid && s.stop_asked.is_none())
                             .map(|s| (s.turn, s.subagent_id.clone()))
                     }) else {
@@ -635,12 +621,7 @@ impl Service {
                     if let Err(msg) = require_active_main_turn("This turn was stopped.") {
                         return mcp_error(&msg);
                     }
-                    let turn = self
-                        .turns
-                        .working_turns
-                        .get(&thread_id)
-                        .map(|active| active.turn)
-                        .unwrap_or(1);
+                    let turn = self.turns.working_turn_number(&thread_id).unwrap_or(1);
                     (turn, None)
                 };
                 self.handle_mcp_wait_tool(peer_id, &thread_id, turn, subagent_id, arguments)
@@ -649,8 +630,7 @@ impl Service {
                 let (turn, subagent_id) = if is_subagent {
                     let Some((sub_turn, sub_id)) = caller_session_id.as_deref().and_then(|sid| {
                         self.turns
-                            .working_subagents
-                            .values()
+                            .working_subagents()
                             .find(|s| s.harness_session_id == sid && s.stop_asked.is_none())
                             .map(|s| (s.turn, s.subagent_id.clone()))
                     }) else {
@@ -661,12 +641,7 @@ impl Service {
                     if let Err(msg) = require_active_main_turn("This turn was stopped.") {
                         return mcp_error(&msg);
                     }
-                    let turn = self
-                        .turns
-                        .working_turns
-                        .get(&thread_id)
-                        .map(|active| active.turn)
-                        .unwrap_or(1);
+                    let turn = self.turns.working_turn_number(&thread_id).unwrap_or(1);
                     (turn, None)
                 };
                 let (id, scope) = match super::terminal::parse_read_terminal_args(arguments) {
@@ -680,8 +655,7 @@ impl Service {
                 if is_subagent {
                     let live_sub = caller_session_id.as_deref().is_some_and(|sid| {
                         self.turns
-                            .working_subagents
-                            .values()
+                            .working_subagents()
                             .any(|s| s.harness_session_id == sid && s.stop_asked.is_none())
                     });
                     if !live_sub {
@@ -702,8 +676,7 @@ impl Service {
                 let turn = if is_subagent {
                     let Some(sub_turn) = caller_session_id.as_deref().and_then(|sid| {
                         self.turns
-                            .working_subagents
-                            .values()
+                            .working_subagents()
                             .find(|s| s.harness_session_id == sid && s.stop_asked.is_none())
                             .map(|s| s.turn)
                     }) else {
@@ -714,11 +687,7 @@ impl Service {
                     if let Err(msg) = require_active_main_turn("This turn was stopped.") {
                         return mcp_error(&msg);
                     }
-                    self.turns
-                        .working_turns
-                        .get(&thread_id)
-                        .map(|active| active.turn)
-                        .unwrap_or(1)
+                    self.turns.working_turn_number(&thread_id).unwrap_or(1)
                 };
                 let acts = if tool == mcp::TOOL_RUN_AS_ROOT {
                     super::root_asks::parse_command(arguments).map(|act| vec![act])
@@ -738,8 +707,7 @@ impl Service {
                 if is_subagent {
                     let live_sub = caller_session_id.as_deref().is_some_and(|sid| {
                         self.turns
-                            .working_subagents
-                            .values()
+                            .working_subagents()
                             .any(|s| s.harness_session_id == sid && s.stop_asked.is_none())
                     });
                     if !live_sub {
@@ -760,12 +728,11 @@ impl Service {
                         .filter(|_| is_subagent)
                         .and_then(|sid| {
                             self.turns
-                                .working_subagents
-                                .values()
+                                .working_subagents()
                                 .find(|s| s.harness_session_id == sid)
                                 .map(|s| s.turn)
                         })
-                        .or_else(|| self.turns.working_turns.get(&thread_id).map(|active| active.turn))
+                        .or_else(|| self.turns.working_turn_number(&thread_id))
                         .unwrap_or(1);
                     let act = crowbar_ipc::root_helper::RootAct::Action {
                         thing: action.thing.clone(),
@@ -784,7 +751,7 @@ impl Service {
                 // Run every action with the thread's own Wayland socket so Fulcrum attributes it to this thread.
                 let wayland_display = self.thread_wayland_socket(&thread_id, log);
                 self.sync_fulcrum_wayland_generation();
-                let turn = self.turns.working_turns.get(&thread_id).map(|t| t.turn);
+                let turn = self.turns.working_turn_number(&thread_id);
                 self.pending_actions.spawn(super::ActionInvocationRequest {
                     peer_id,
                     thread_id,
@@ -843,22 +810,15 @@ impl Service {
         self.forget_thread_file_scopes(thread_id);
 
         // Prevent the active turn on the old session from clearing SQLite's new needs_handoff flag.
-        if let Some(active) = self.turns.working_turns.get_mut(thread_id) {
+        if let Some(active) = self.turns.working_turn_mut(thread_id) {
             active.handoff_pending = false;
         }
 
-        let retired_turn = self
-            .turns
-            .working_turns
-            .get(thread_id)
-            .map(|active| active.turn)
-            .or(meta.latest_turn);
+        let retired_turn = self.turns.working_turn_number(thread_id).or(meta.latest_turn);
         if from_active_turn && self.turns.has_live_session_work(thread_id) {
-            self.turns
-                .pending_session_resets
-                .insert(thread_id.to_string(), retired_turn);
+            self.turns.mark_session_reset(thread_id.to_string(), retired_turn);
         } else {
-            self.turns.pending_session_resets.remove(thread_id);
+            self.turns.take_session_reset(thread_id);
             if let Some(harness) = self.thread_harness_mut(thread_id) {
                 harness.detach_session(thread_id, retired_turn);
             }
@@ -881,13 +841,13 @@ impl Service {
     /// remains on it. Returns `true` when no pre-move session remains attached
     /// (either none was pending or it was just detached).
     pub(super) fn flush_pending_session_reset(&mut self, thread_id: &str) -> bool {
-        if !self.turns.pending_session_resets.contains_key(thread_id) {
+        if !self.turns.session_reset_pending(thread_id) {
             return true;
         }
         if self.turns.has_live_session_work(thread_id) {
             return false;
         }
-        let retired_turn = self.turns.pending_session_resets.remove(thread_id).flatten();
+        let retired_turn = self.turns.take_session_reset(thread_id).flatten();
         if let Some(harness) = self.thread_harness_mut(thread_id) {
             harness.detach_session(thread_id, retired_turn);
         }
@@ -900,7 +860,7 @@ impl Service {
     /// Clears `needs_handoff` in SQLite once the harness acknowledges or
     /// answers a turn that carried `<thread-history>`.
     pub(super) fn mark_handoff_delivered(&mut self, thread_id: &str, log: &mut Log) {
-        if let Some(active) = self.turns.working_turns.get_mut(thread_id)
+        if let Some(active) = self.turns.working_turn_mut(thread_id)
             && active.handoff_pending
             && matches!(active.dispatch, TurnDispatch::PromptInFlight { .. })
         {

@@ -89,7 +89,7 @@ impl Service {
             thread_id,
             turn,
         };
-        self.turns.fulcrum_turn_active.insert(thread_id.to_string());
+        self.turns.mark_fulcrum_turn(thread_id.to_string());
         if self.active_waits_for_thread(thread_id) >= MAX_ACTIVE_WAITS_PER_THREAD {
             let msg =
                 format!("Too many waits are already active on this thread (limit {MAX_ACTIVE_WAITS_PER_THREAD}).");
@@ -117,7 +117,7 @@ impl Service {
         };
         let wait_ms_u32 = u32::try_from(effective_wait_ms).unwrap_or(u32::MAX);
         let timeout = Duration::from_millis(effective_wait_ms.max(500) + 4000);
-        let alias = self.turns.pending_share_aliases.get(thread_id).cloned();
+        let alias = self.turns.pending_share_alias(thread_id).cloned();
 
         let primary_path = match self
             .fulcrum_wayland
@@ -284,7 +284,7 @@ impl Service {
                 (true, describe_input_done(&op, done.drawn))
             }
             Err(FulcrumError::NotShared) => {
-                if let Some(w) = self.turns.waiting_shares.get_mut(&ctx.request_id) {
+                if let Some(w) = self.turns.waiting_share_mut(&ctx.request_id) {
                     w.resolving = false;
                 }
                 return error_outcome_for_request(
@@ -297,7 +297,7 @@ impl Service {
         };
         let err_ref = (!ok).then_some(text.as_str());
         let mut broadcasts = self.record_input_act(thread_id, turn, subagent_id.as_deref(), &op, ok, err_ref);
-        if let Some(waiting) = self.turns.waiting_shares.remove(&ctx.request_id) {
+        if let Some(waiting) = self.turns.take_waiting_share(&ctx.request_id) {
             self.pending_peer_replies.push(PeerReply {
                 peer_id: waiting.peer_id,
                 message: mcp_result(ok, text, None),

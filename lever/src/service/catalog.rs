@@ -694,8 +694,7 @@ impl Service {
         };
         let wanted = self
             .turns
-            .working_turns
-            .get(thread_id)
+            .working_turn(thread_id)
             .filter(|active| !matches!(active.dispatch, TurnDispatch::PromptInFlight { .. }))
             .and_then(|active| active.desired_effort.clone());
         let effort = match (&selector, wanted) {
@@ -840,7 +839,7 @@ impl Service {
             );
         }
 
-        if !self.turns.pending_session_resets.contains_key(thread_id)
+        if !self.turns.session_reset_pending(thread_id)
             && self
                 .thread_harness(thread_id)
                 .is_some_and(crate::harness::Harness::is_initialized)

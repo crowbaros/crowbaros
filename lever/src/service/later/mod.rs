@@ -127,8 +127,7 @@ impl Service {
         let seq = self.waits.current_seq();
         let working: HashMap<String, u64> = self
             .turns
-            .working_turns
-            .iter()
+            .working_turns()
             .map(|(thread, t)| (thread.clone(), t.turn))
             .collect();
         for live in self.later.live.values_mut() {
@@ -340,7 +339,7 @@ impl Service {
             On::Event(matcher) if matcher.is_machine() => {
                 let own_turn_works = matches!(matcher, EventMatcher::FileChanged { .. })
                     && live.started_turn.is_some()
-                    && self.turns.working_turns.get(&live.thread_id).map(|t| t.turn) == live.started_turn;
+                    && self.turns.working_turn_number(&live.thread_id) == live.started_turn;
                 let events: Vec<(u64, Value)> = self
                     .waits
                     .machine
@@ -656,11 +655,10 @@ impl Service {
             broadcasts: Vec::new(),
         };
         if self.later.stopped.contains(thread_id)
-            || self.turns.held_stops.contains(thread_id)
+            || self.turns.stop_held(thread_id)
             || self
                 .turns
-                .working_turns
-                .get(thread_id)
+                .working_turn(thread_id)
                 .is_some_and(|active| active.stop_asked.is_some())
         {
             return fail("The person stopped this thread. No wait is set until their next message.".to_string());

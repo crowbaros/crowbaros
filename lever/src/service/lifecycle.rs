@@ -51,11 +51,7 @@ impl Service {
             self.flush_pending_session_reset(thread);
             let mut broadcasts = Vec::new();
             if archived {
-                for pending in &mut self.turns.pending_steers {
-                    if pending.thread_id == thread {
-                        pending.stopped = true;
-                    }
-                }
+                self.turns.stop_pending_steers(thread);
                 broadcasts.extend(self.drop_queued(thread, None, log));
                 broadcasts.extend(self.end_title_runs_for(thread, log));
                 broadcasts.extend(self.withdraw_waiting_shares(|w| w.thread_id == thread, "This thread was archived."));
@@ -176,7 +172,7 @@ impl Service {
                 if let Err(e) = self.ensure_harness(harness_key.clone(), inst_id, log) {
                     return error_outcome(ErrorCode::HarnessError, &e);
                 }
-                self.turns.pending_deletes.push(PendingDelete {
+                self.turns.push_pending_delete(PendingDelete {
                     peer_id,
                     thread: thread.into(),
                     harness_key: harness_key.clone(),
@@ -208,10 +204,10 @@ impl Service {
             outcome.broadcasts = ended_waits;
             return outcome;
         }
-        self.turns.subagent_threads.remove(thread);
-        self.turns.held_stops.remove(thread);
-        self.turns.drain_wanted.remove(thread);
-        self.turns.pending_session_resets.remove(thread);
+        self.turns.forget_subagent_thread(thread);
+        self.turns.lift_held_stop(thread);
+        self.turns.drain_done(thread);
+        self.turns.take_session_reset(thread);
         self.turns.purge_desktop_context(thread);
         self.waits.drop_thread(thread);
         self.withdraw_root_asks(thread, "This thread was deleted.", log);
@@ -284,16 +280,16 @@ impl Service {
         warning: Option<&str>,
         log: &mut Log,
     ) -> Effects {
-        let Some(i) = self.turns.pending_deletes.iter().position(|p| p.thread == thread) else {
+        let Some(i) = self.turns.pending_delete_position(thread) else {
             return Effects::default();
         };
-        let harness_key = self.turns.pending_deletes[i].harness_key.clone();
+        let harness_key = self.turns.pending_delete_at(i).harness_key.clone();
         if result.is_ok() && warning.is_none() {
-            if let Some(deleted) = self.turns.pending_deletes[i].in_flight.take()
+            if let Some(deleted) = self.turns.pending_delete_at_mut(i).in_flight.take()
                 && let Err(err) = self.store.mark_session_deleted(thread, &deleted.session_id, unix_now())
             {
                 store_failed(log, &err);
-                let pending = self.turns.pending_deletes.remove(i);
+                let pending = self.turns.remove_pending_delete(i);
                 self.refresh_idle_timers();
                 return Effects {
                     broadcasts: Vec::new(),
@@ -304,24 +300,26 @@ impl Service {
                     }],
                 };
             }
-            if !self.turns.pending_deletes[i].remaining.is_empty() {
+            if !self.turns.pending_delete_at(i).remaining.is_empty() {
                 return self.dispatch_deletes_for(&harness_key, log);
             }
         } else if result.is_err()
-            && self.turns.pending_deletes[i]
+            && self
+                .turns
+                .pending_delete_at(i)
                 .in_flight
                 .as_ref()
                 .is_some_and(|t| t.retired)
         {
             // Warn on retired-session delete errors instead of blocking delete; keep its row until delete_record so retries preserve the warning.
-            let _ = self.turns.pending_deletes[i].in_flight.take();
+            let _ = self.turns.pending_delete_at_mut(i).in_flight.take();
             let _ = log.write(Event::Error, "could not delete a retired harness session");
-            self.turns.pending_deletes[i].warning =
+            self.turns.pending_delete_at_mut(i).warning =
                 Some("Could not delete an earlier session on the harness; its copy may remain.".to_string());
-            if !self.turns.pending_deletes[i].remaining.is_empty() {
+            if !self.turns.pending_delete_at(i).remaining.is_empty() {
                 return self.dispatch_deletes_for(&harness_key, log);
             }
-            let pending = self.turns.pending_deletes.remove(i);
+            let pending = self.turns.remove_pending_delete(i);
             let outcome = self.delete_record(thread, pending.warning.as_deref(), log);
             self.refresh_idle_timers();
             return Effects {
@@ -337,7 +335,7 @@ impl Service {
                     .collect(),
             };
         }
-        let pending = self.turns.pending_deletes.remove(i);
+        let pending = self.turns.remove_pending_delete(i);
         let combined_warning = warning.or(pending.warning.as_deref());
         let outcome = match result {
             Ok(()) => self.delete_record(thread, combined_warning, log),
@@ -369,7 +367,7 @@ impl Service {
             .unwrap_or_else(|| crate::settings::OPENCODE_INSTANCE_ID.to_string());
         if ready {
             let mut to_send: Vec<(usize, String, String)> = Vec::new();
-            for (idx, pending) in self.turns.pending_deletes.iter_mut().enumerate() {
+            for (idx, pending) in self.turns.pending_deletes_mut().enumerate() {
                 if pending.harness_key != *key || pending.in_flight.is_some() {
                     continue;
                 }
@@ -394,7 +392,7 @@ impl Service {
                     .get_mut(key)
                     .is_some_and(|s| s.harness.delete_session(&thread, &sid));
                 if !sent {
-                    if let Some(pending) = self.turns.pending_deletes.get_mut(idx) {
+                    if let Some(pending) = self.turns.pending_delete_mut(idx) {
                         pending.in_flight = None;
                     }
                     unsupported.push(thread);

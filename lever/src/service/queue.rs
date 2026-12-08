@@ -27,7 +27,7 @@ impl Service {
     /// session: one whose prompt the harness is working on, that the person
     /// has not asked to stop, on a session Lever is changing nothing of.
     pub(super) fn steerable_turn(&self, thread_id: &str) -> Option<(u64, String)> {
-        let active = self.turns.working_turns.get(thread_id)?;
+        let active = self.turns.working_turn(thread_id)?;
         if active.stop_asked.is_some() || self.session_change_pending(thread_id) {
             return None;
         }
@@ -127,8 +127,7 @@ impl Service {
                 return error_outcome(ErrorCode::StorageError, &err);
             }
         };
-        let steer = self.turns.next_steer;
-        self.turns.next_steer += 1;
+        let steer = self.turns.next_steer_number();
         let pre_strip_shares = attached.audits.clone();
         let saved_share_images = attached.images.clone();
         let (resolved_images, image_fallback_blocks) =
@@ -158,7 +157,7 @@ impl Service {
         } else {
             ambient.snapshot
         };
-        self.turns.pending_steers.push(PendingSteer {
+        self.turns.push_pending_steer(PendingSteer {
             steer,
             peer_id: Some(peer_id),
             thread_id: thread_id.to_string(),
@@ -191,7 +190,7 @@ impl Service {
     /// the person's works, they have not asked to stop it, and Lever is
     /// changing nothing of its session.
     pub(super) fn queueable_turn(&self, thread_id: &str) -> bool {
-        self.turns.working_turns.get(thread_id).is_some_and(|active| {
+        self.turns.working_turn(thread_id).is_some_and(|active| {
             active.stop_asked.is_none() && !matches!(active.dispatch, TurnDispatch::HarnessStarted { .. })
         }) && !self.session_change_pending(thread_id)
     }
@@ -329,7 +328,7 @@ impl Service {
             && !is_archived
             && (share_prompt.is_some() || !share_images.is_empty() || !pre_strip_shares.is_empty())
         {
-            self.turns.queued_shares.insert(
+            self.turns.keep_queued_share(
                 queued.id.clone(),
                 AttachedSharePayload {
                     thread_id: thread_id.clone(),
@@ -391,7 +390,7 @@ impl Service {
         if let Some(attached) = attached_shares
             && (attached.prompt.is_some() || !attached.images.is_empty() || !attached.audits.is_empty())
         {
-            self.turns.queued_shares.insert(queued.id.clone(), attached);
+            self.turns.keep_queued_share(queued.id.clone(), attached);
         }
         self.announce_queued(peer_id, thread_id, turn, &queued)
     }
@@ -399,8 +398,8 @@ impl Service {
     /// Tells who watches a thread of a message that now waits behind `turn`,
     /// or was dropped there, and answers `peer_id` with `queued`.
     fn announce_queued(&mut self, peer_id: Option<u64>, thread_id: &str, turn: u64, queued: &QueuedRecord) -> Effects {
-        if queued.state == QueuedState::Queued && !self.turns.working_turns.contains_key(thread_id) {
-            self.turns.drain_wanted.insert(thread_id.to_string());
+        if queued.state == QueuedState::Queued && !self.turns.has_working_turn(thread_id) {
+            self.turns.want_drain(thread_id.to_string());
         }
         Effects {
             broadcasts: vec![Broadcast {
@@ -426,7 +425,7 @@ impl Service {
     /// Drops what waits behind a thread's turn, or all it has waiting, and
     /// tells who watches the thread.
     pub(super) fn drop_queued(&mut self, thread_id: &str, turn: Option<u64>, log: &mut Log) -> Vec<Broadcast> {
-        self.turns.drain_wanted.remove(thread_id);
+        self.turns.drain_done(thread_id);
         let mut dropped_images = false;
         let broadcasts = match self.store.drop_queued(thread_id, turn) {
             Ok(dropped) => dropped
@@ -434,8 +433,7 @@ impl Service {
                 .map(|(turn, q)| {
                     if self
                         .turns
-                        .queued_shares
-                        .remove(&q.id)
+                        .take_queued_share(&q.id)
                         .is_some_and(|share| !share.images.is_empty())
                     {
                         dropped_images = true;
@@ -480,8 +478,7 @@ impl Service {
         }
         if self
             .turns
-            .queued_shares
-            .remove(id)
+            .take_queued_share(id)
             .is_some_and(|share| !share.images.is_empty())
         {
             self.drop_thread_capture_sessions(thread_id);
@@ -503,15 +500,15 @@ impl Service {
     /// Lever cannot begin now is tried again at the next pass.
     pub(super) fn drain_queues(&mut self, log: &mut Log) -> Vec<Broadcast> {
         let mut broadcasts = Vec::new();
-        let wanted: Vec<String> = self.turns.drain_wanted.iter().cloned().collect();
+        let wanted: Vec<String> = self.turns.threads_wanting_drain().cloned().collect();
         for thread_id in wanted {
-            if self.turns.working_turns.contains_key(&thread_id) {
-                self.turns.drain_wanted.remove(&thread_id);
+            if self.turns.has_working_turn(&thread_id) {
+                self.turns.drain_done(&thread_id);
                 continue;
             }
             // Stop draining archived threads so we never respawn their ended harness.
             if self.store.is_thread_archived(&thread_id).unwrap_or(false) {
-                self.turns.drain_wanted.remove(&thread_id);
+                self.turns.drain_done(&thread_id);
                 continue;
             }
             if self.session_change_pending(&thread_id)
@@ -528,7 +525,7 @@ impl Service {
                 }
             };
             let Some((behind, queued)) = next else {
-                self.turns.drain_wanted.remove(&thread_id);
+                self.turns.drain_done(&thread_id);
                 continue;
             };
             // Mark "going" before sending so a later store failure cannot replay the message.
@@ -544,7 +541,7 @@ impl Service {
                 }
             }
             let is_person = !(queued.from_surface || queued.context.is_some());
-            let queued_share = self.turns.queued_shares.remove(&queued.id);
+            let queued_share = self.turns.take_queued_share(&queued.id);
             let effective_share = match queued_share.clone() {
                 Some(share) => Some(share),
                 None if queued.had_shares => Some(AttachedSharePayload {
@@ -565,7 +562,7 @@ impl Service {
             };
             if outcome.reply.as_ref().and_then(ReplyFrame::sent_turn).is_none() {
                 if let Some(share) = queued_share {
-                    self.turns.queued_shares.insert(queued.id.clone(), share);
+                    self.turns.keep_queued_share(queued.id.clone(), share);
                 }
                 if let Err(err) =
                     self.store
@@ -573,13 +570,13 @@ impl Service {
                 {
                     store_failed(log, &err);
                 }
-                if self.turns.drain_stuck.insert(thread_id.clone()) {
+                if self.turns.mark_drain_stuck(thread_id.clone()) {
                     let _ = log.write(Event::Error, "a queued message could not begin its turn yet");
                 }
                 continue;
             }
-            self.turns.drain_wanted.remove(&thread_id);
-            self.turns.drain_stuck.remove(&thread_id);
+            self.turns.drain_done(&thread_id);
+            self.turns.clear_drain_stuck(&thread_id);
             if let Err(err) = self.store.forget_queued(&queued.id) {
                 store_failed(log, &err);
             }
@@ -598,10 +595,9 @@ impl Service {
     /// kept with its turn, at the place in the answer it came to, and told
     /// to who watches the thread; one it did not take is queued behind it.
     pub(super) fn steer_answered(&mut self, steer: u64, taken: Result<(), String>, log: &mut Log) -> Effects {
-        let Some(at) = self.turns.pending_steers.iter().position(|p| p.steer == steer) else {
+        let Some(pending) = self.turns.take_pending_steer(steer) else {
             return Effects::default();
         };
-        let pending = self.turns.pending_steers.remove(at);
         if taken.is_err() {
             return self.queue_untaken(pending, log);
         }

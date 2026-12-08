@@ -313,7 +313,7 @@ impl Service {
         target: Option<&str>,
         token: Option<&str>,
     ) -> Result<(String, Option<McpImageBlock>, ShareAudit), FulcrumError> {
-        let alias = self.turns.pending_share_aliases.get(thread_id).cloned();
+        let alias = self.turns.pending_share_alias(thread_id).cloned();
         if self.fulcrum_wayland.is_none() {
             return Err(FulcrumError::Unavailable("Fulcrum is not configured.".to_string()));
         }
@@ -529,7 +529,7 @@ impl Service {
                     state: "waiting".to_string(),
                     answer: None,
                 };
-                self.turns.waiting_shares.insert(
+                self.turns.hold_share_request(
                     id.clone(),
                     WaitingShare {
                         id,
@@ -567,7 +567,7 @@ impl Service {
         thread_id: &str,
         op: &PendingInputOp,
     ) -> Result<InputDonePayload, FulcrumError> {
-        let alias = self.turns.pending_share_aliases.get(thread_id).cloned();
+        let alias = self.turns.pending_share_alias(thread_id).cloned();
         let coords = self.turns.last_window_capture(thread_id, op.window_id());
         if let PendingInputOp::Key { key, .. } = op
             && self.terminal_reads.active.is_some()
@@ -828,7 +828,7 @@ impl Service {
         tool: &str,
         op: PendingInputOp,
     ) -> RequestOutcome {
-        self.turns.fulcrum_turn_active.insert(thread_id.to_string());
+        self.turns.mark_fulcrum_turn(thread_id.to_string());
         if let PendingInputOp::Zoom {
             id,
             x,
@@ -926,7 +926,7 @@ impl Service {
                     state: "waiting".to_string(),
                     answer: None,
                 };
-                self.turns.waiting_shares.insert(
+                self.turns.hold_share_request(
                     id.clone(),
                     WaitingShare {
                         id,

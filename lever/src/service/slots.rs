@@ -278,7 +278,7 @@ impl Service {
         self.next_harness_gen = self.next_harness_gen.wrapping_add(1);
         let generation = self.next_harness_gen;
         if let Some(tid) = thread_id.as_deref() {
-            self.turns.pending_session_resets.remove(tid);
+            self.turns.take_session_reset(tid);
         }
         let slot_in_cgroup = in_cgroup && harness.is_in_cgroup();
         self.harnesses.insert(
@@ -460,7 +460,7 @@ impl Service {
         replies.extend(self.drain_peer_replies());
 
         let mut remaining_steers = Vec::new();
-        for pending in std::mem::take(&mut self.turns.pending_steers) {
+        for pending in self.turns.take_pending_steers() {
             if pending.thread_id == tid {
                 let effects = self.queue_untaken(pending, log);
                 replies.extend(effects.replies);
@@ -469,19 +469,18 @@ impl Service {
                 remaining_steers.push(pending);
             }
         }
-        self.turns.pending_steers = remaining_steers;
+        self.turns.keep_pending_steers(remaining_steers);
 
         let now = unix_now();
         let sub_ids: Vec<String> = self
             .turns
-            .working_subagents
-            .iter()
+            .working_subagents_by_id()
             .filter(|(_, s)| s.thread_id == tid)
             .map(|(id, _)| id.clone())
             .collect();
         let mut ended_subs: Vec<WorkingSubagent> = sub_ids
             .into_iter()
-            .filter_map(|id| self.turns.working_subagents.remove(&id))
+            .filter_map(|id| self.turns.take_working_subagent(&id))
             .collect();
         ended_subs.sort_by(|a, b| a.thread_id.cmp(&b.thread_id).then(a.subagent_id.cmp(&b.subagent_id)));
         for sub in ended_subs {
@@ -507,7 +506,7 @@ impl Service {
             });
         }
 
-        if let Some(active) = self.turns.working_turns.remove(tid) {
+        if let Some(active) = self.turns.take_working_turn(tid) {
             let (state, end) = if active.stop_asked.is_some() {
                 (TurnState::Stopped, TurnEnd::Stopped)
             } else {

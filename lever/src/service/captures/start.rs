@@ -166,7 +166,7 @@ impl Service {
             target,
             fresh,
         } = req;
-        let alias = self.turns.pending_share_aliases.get(thread_id).cloned();
+        let alias = self.turns.pending_share_alias(thread_id).cloned();
         let (socket_path, alias_socket_path, ephemeral) =
             match self.prepare_capture_sockets(thread_id, alias.as_deref()) {
                 Ok(s) => s,
@@ -275,7 +275,7 @@ impl Service {
             (Ok(mapped), Some(c)) => (mapped, c),
             (Err(msg), _) => {
                 if let Some(ctx) = answer_share {
-                    if let Some(waiting) = self.turns.waiting_shares.remove(&ctx.request_id) {
+                    if let Some(waiting) = self.turns.take_waiting_share(&ctx.request_id) {
                         self.pending_peer_replies.push(PeerReply {
                             peer_id: waiting.peer_id,
                             message: mcp_result(false, msg, None),
@@ -340,7 +340,7 @@ impl Service {
                 mapped.0, mapped.1, mapped.2, mapped.3, id, live_logical_w, live_logical_h
             );
             if let Some(ctx) = answer_share {
-                if let Some(waiting) = self.turns.waiting_shares.remove(&ctx.request_id) {
+                if let Some(waiting) = self.turns.take_waiting_share(&ctx.request_id) {
                     self.pending_peer_replies.push(PeerReply {
                         peer_id: waiting.peer_id,
                         message: mcp_result(false, msg, None),
@@ -379,7 +379,7 @@ impl Service {
             logical_width: live_logical_w,
             logical_height: live_logical_h,
         };
-        let alias = self.turns.pending_share_aliases.get(thread_id).cloned();
+        let alias = self.turns.pending_share_alias(thread_id).cloned();
         let (socket_path, alias_socket_path, ephemeral) =
             match self.prepare_capture_sockets(thread_id, alias.as_deref()) {
                 Ok(s) => s,
@@ -428,7 +428,7 @@ impl Service {
     ) -> RequestOutcome {
         let msg = format_input_refusal(&err, "window", true);
         if let Some(ctx) = answer_share {
-            if let Some(waiting) = self.turns.waiting_shares.remove(&ctx.request_id) {
+            if let Some(waiting) = self.turns.take_waiting_share(&ctx.request_id) {
                 self.pending_peer_replies.push(PeerReply {
                     peer_id: waiting.peer_id,
                     message: mcp_result(false, msg, None),
@@ -473,7 +473,7 @@ impl Service {
             thread_id,
             turn,
         } = site;
-        let alias = self.turns.pending_share_aliases.get(thread_id).cloned();
+        let alias = self.turns.pending_share_alias(thread_id).cloned();
         let (socket_path, alias_socket_path, ephemeral) =
             match self.prepare_capture_sockets(thread_id, alias.as_deref()) {
                 Ok(s) => s,
@@ -562,7 +562,7 @@ impl Service {
             (!ok).then_some(text.as_str()),
         );
         if let Some(ctx) = answer_share {
-            if let Some(waiting) = self.turns.waiting_shares.remove(&ctx.request_id) {
+            if let Some(waiting) = self.turns.take_waiting_share(&ctx.request_id) {
                 self.pending_peer_replies.push(PeerReply {
                     peer_id: waiting.peer_id,
                     message: mcp_result(ok, text, image),

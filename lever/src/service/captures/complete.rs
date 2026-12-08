@@ -285,7 +285,7 @@ impl Service {
                 peer_id, answer_share, ..
             } => {
                 if let Some(ctx) = answer_share {
-                    let had_waiting = if let Some(waiting) = self.turns.waiting_shares.remove(&ctx.request_id) {
+                    let had_waiting = if let Some(waiting) = self.turns.take_waiting_share(&ctx.request_id) {
                         // Cancelling the act does not undo the person's share answer already received.
                         let answered = self.answered_card_event(waiting, &ctx.answer);
                         effects.broadcasts.push(answered);
@@ -327,7 +327,7 @@ impl Service {
                 ..
             } => {
                 if let Some(ctx) = answer_share {
-                    let had_waiting = if let Some(waiting) = self.turns.waiting_shares.remove(&ctx.request_id) {
+                    let had_waiting = if let Some(waiting) = self.turns.take_waiting_share(&ctx.request_id) {
                         effects.broadcasts.extend(self.record_input_act(
                             &thread_id,
                             turn,
@@ -412,7 +412,7 @@ impl Service {
                         }
                         CaptureOutcome::Unchanged(unchanged) => format_mcp_unchanged(unchanged, now),
                     };
-                    if let Some(waiting) = self.turns.waiting_shares.remove(&ctx.request_id) {
+                    if let Some(waiting) = self.turns.take_waiting_share(&ctx.request_id) {
                         let extra_payload = image.as_ref().map(|img| img.data.as_str());
                         self.turns
                             .record_share_audit(thread_id, kind, audit, Some(text.as_str()), extra_payload);
@@ -437,7 +437,7 @@ impl Service {
                     }
                 }
                 Err(FulcrumError::NotShared) => {
-                    if let Some(waiting) = self.turns.waiting_shares.get_mut(&ctx.request_id) {
+                    if let Some(waiting) = self.turns.waiting_share_mut(&ctx.request_id) {
                         waiting.resolving = false;
                     }
                     effects.replies.push(PeerReply {
@@ -553,7 +553,7 @@ impl Service {
                     state: "waiting".to_string(),
                     answer: None,
                 };
-                self.turns.waiting_shares.insert(
+                self.turns.hold_share_request(
                     id.clone(),
                     WaitingShare {
                         id,
@@ -605,7 +605,7 @@ impl Service {
                 Ok(cap) => {
                     let (base_text, image, audit) = format_mcp_capture(cap, now);
                     let text = format!("Zoomed region ({x}, {y}, {width}x{height}): {base_text}");
-                    if let Some(waiting) = self.turns.waiting_shares.remove(&ctx.request_id) {
+                    if let Some(waiting) = self.turns.take_waiting_share(&ctx.request_id) {
                         let extra_payload = image.as_ref().map(|img| img.data.as_str());
                         self.turns
                             .record_share_audit(thread_id, "window", audit, Some(text.as_str()), extra_payload);
@@ -630,7 +630,7 @@ impl Service {
                     }
                 }
                 Err(FulcrumError::NotShared) => {
-                    if let Some(waiting) = self.turns.waiting_shares.get_mut(&ctx.request_id) {
+                    if let Some(waiting) = self.turns.waiting_share_mut(&ctx.request_id) {
                         waiting.resolving = false;
                     }
                     effects.replies.push(PeerReply {
@@ -645,7 +645,7 @@ impl Service {
                 }
                 Err(err) => {
                     let msg = format_input_refusal(&err, "window", true);
-                    if let Some(waiting) = self.turns.waiting_shares.remove(&ctx.request_id) {
+                    if let Some(waiting) = self.turns.take_waiting_share(&ctx.request_id) {
                         effects.replies.push(PeerReply {
                             peer_id: waiting.peer_id,
                             message: mcp_result(false, msg, None),
@@ -703,7 +703,7 @@ impl Service {
                     state: "waiting".to_string(),
                     answer: None,
                 };
-                self.turns.waiting_shares.insert(
+                self.turns.hold_share_request(
                     req_id.clone(),
                     WaitingShare {
                         id: req_id,

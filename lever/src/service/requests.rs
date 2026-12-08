@@ -36,7 +36,11 @@ impl Service {
     ) -> RequestOutcome {
         // Query SQLite only on miss to explain why no request is held.
         let no_request = || error_outcome(ErrorCode::NoRequest, "That request no longer waits.");
-        let Some(waiting) = self.turns.waiting.get(request_id).filter(|w| w.thread_id == thread_id) else {
+        let Some(waiting) = self
+            .turns
+            .waiting_request(request_id)
+            .filter(|w| w.thread_id == thread_id)
+        else {
             return match self.store.thread_meta(thread_id) {
                 Ok(Some(_)) => no_request(),
                 Ok(None) => error_outcome(ErrorCode::NoThread, &format!("There is no thread {thread_id}.")),
@@ -107,7 +111,7 @@ impl Service {
         answer: Option<&str>,
         log: &mut Log,
     ) -> Vec<Broadcast> {
-        let Some(waiting) = self.turns.waiting.remove(request_id) else {
+        let Some(waiting) = self.turns.take_waiting_request(request_id) else {
             return Vec::new();
         };
         self.turns.heard_from(&waiting.thread_id);
@@ -135,15 +139,14 @@ impl Service {
     pub(super) fn withdraw_requests(&mut self, which: impl Fn(&Waiting) -> bool, log: &mut Log) -> Vec<Broadcast> {
         let mut ids: Vec<String> = self
             .turns
-            .waiting
-            .iter()
+            .waiting_requests_by_id()
             .filter(|(_, w)| which(w))
             .map(|(id, _)| id.clone())
             .collect();
         ids.sort();
         let mut broadcasts = Vec::new();
         for id in ids {
-            if let Some((tid, handle)) = self.turns.waiting.get(&id).map(|w| (w.thread_id.clone(), w.handle))
+            if let Some((tid, handle)) = self.turns.waiting_request(&id).map(|w| (w.thread_id.clone(), w.handle))
                 && let Some(harness) = self.thread_harness_mut(&tid)
             {
                 harness.answer_permission(handle, None);
@@ -174,8 +177,7 @@ impl Service {
         // Reject requests on deleting/stopped turns or subagents; older-turn subagents stay allowed unless their turn stopped.
         let stopped_turn = self
             .turns
-            .working_turns
-            .get(thread_id)
+            .working_turn(thread_id)
             .filter(|active| active.stop_asked.is_some())
             .map(|active| active.turn);
         let stopping = self.turns.deleting(thread_id)
@@ -184,8 +186,7 @@ impl Service {
                 None => stopped_turn.is_some(),
                 Some(cid) => self
                     .turns
-                    .working_subagents
-                    .values()
+                    .working_subagents()
                     .find(|s| s.thread_id == thread_id && s.harness_session_id == cid)
                     .is_some_and(|s| s.stop_asked.is_some() || stopped_turn == Some(s.turn)),
             };
@@ -205,11 +206,10 @@ impl Service {
         };
         // Cancel main-session requests if a held Stop caught or started this turn.
         if harness_subagent_id.is_none()
-            && (self.turns.held_stops.contains(thread_id)
+            && (self.turns.stop_held(thread_id)
                 || self
                     .turns
-                    .working_turns
-                    .get(thread_id)
+                    .working_turn(thread_id)
                     .is_some_and(|active| active.turn == turn && active.stop_asked.is_some()))
         {
             if let Some(harness) = self.thread_harness_mut(thread_id) {
@@ -230,8 +230,7 @@ impl Service {
             if sub.state != SubagentState::Working
                 || self
                     .turns
-                    .working_subagents
-                    .get(&sub.id)
+                    .working_subagent(&sub.id)
                     .is_some_and(|s| s.stop_asked.is_some())
             {
                 if let Some(harness) = self.thread_harness_mut(thread_id) {
@@ -315,7 +314,7 @@ impl Service {
         };
         match self.store.insert_request(&request, unix_now()) {
             Ok(record) => {
-                self.turns.waiting.insert(
+                self.turns.hold_request(
                     record.id.clone(),
                     Waiting {
                         handle,

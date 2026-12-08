@@ -128,7 +128,7 @@ impl Service {
             )));
         }
         // Fall back to the pending share alias until the shell binds a new thread.
-        let alias = self.turns.pending_share_aliases.get(thread_id).cloned();
+        let alias = self.turns.pending_share_alias(thread_id).cloned();
         let tree = match self.read_tree_on(thread_id, None, &window_id) {
             Err(FulcrumError::NotShared) if alias.is_some() => {
                 self.read_tree_on(thread_id, alias.as_deref(), &window_id)?

@@ -83,7 +83,7 @@ impl Service {
                         "share_thread must be a non-empty pending: share key.",
                     ));
                 }
-                if self.turns.pending_share_aliases.values().any(|used| used == alias) {
+                if self.turns.share_alias_in_use(alias) {
                     return Err(error_outcome(
                         ErrorCode::InvalidRequest,
                         "That pending share key is already bound to another thread.",

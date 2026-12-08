@@ -834,7 +834,7 @@ impl Service {
                 draw.pending.cancel();
                 self.release_draw_ephemeral_socket(draw.ephemeral_socket.take());
                 if let Some(ctx) = draw.answer_share {
-                    let had_waiting = if let Some(waiting) = self.turns.waiting_shares.remove(&ctx.request_id) {
+                    let had_waiting = if let Some(waiting) = self.turns.take_waiting_share(&ctx.request_id) {
                         broadcasts.extend(self.record_input_act(
                             &draw.thread_id,
                             draw.turn,

@@ -1,5 +1,7 @@
 //! Active turn state, dispatch, Stop handling, update routing, and activity tracking.
 
+mod share_audit;
+
 use super::coords::CaptureCoords;
 use super::share_audit_state::{PendingShareAudit, ShareActState};
 use super::shares::{AttachedShareImage, AttachedSharePayload, WaitingShare};
@@ -15,7 +17,7 @@ use crate::store::{QueuedRecord, RequestRecord, StreamingPngRedactor, ThreadMeta
 use crowbar_protocol::lever::{
     ActState, ErrorCode, Event as WireEvent, NoteWire, ShareAudit, StoppedAll, TurnOrigin, TurnState,
 };
-use std::collections::{HashMap, HashSet, VecDeque};
+use std::collections::{HashMap, HashSet, VecDeque, hash_map, hash_set};
 use std::time::{Duration, Instant};
 
 pub(super) enum TurnDispatch {
@@ -193,98 +195,518 @@ pub(super) struct PendingDelete {
 
 #[derive(Default)]
 pub(super) struct TurnTracker {
-    pub(super) working_turns: HashMap<String, WorkingTurn>,
+    working_turns: HashMap<String, WorkingTurn>,
     /// Subagents currently working, keyed by Lever's `sub-...` ID.
-    pub(super) working_subagents: HashMap<String, WorkingSubagent>,
+    working_subagents: HashMap<String, WorkingSubagent>,
     /// Requests that wait, by Lever's request ID.
-    pub(super) waiting: HashMap<String, Waiting>,
+    waiting: HashMap<String, Waiting>,
     /// Inline Share requests pausing MCP `read_clipboard`/`read_selection` calls.
-    pub(super) waiting_shares: HashMap<String, WaitingShare>,
+    waiting_shares: HashMap<String, WaitingShare>,
     /// In-memory explicit Share payloads attached at send time to queued
     /// messages (keyed by queued ID). Never persisted to SQLite; cleared on
     /// drain, unqueue, drop, stop, archive, delete, or Lever restart.
-    pub(super) queued_shares: HashMap<String, AttachedSharePayload>,
+    queued_shares: HashMap<String, AttachedSharePayload>,
     /// Maps a newly created `thread_id` to its `"pending:..."` Fulcrum share
     /// key until the shell finishes `bind_share` (or the thread ends).
-    pub(super) pending_share_aliases: HashMap<String, String>,
+    pending_share_aliases: HashMap<String, String>,
     /// Lightweight audit records of recent MCP share reads keyed by
     /// `(thread_id, kind)` so completed act rows show audit metadata without
     /// ever storing raw clipboard text in SQLite.
-    pub(super) share_audits: HashMap<(String, String), VecDeque<PendingShareAudit>>,
+    share_audits: HashMap<(String, String), VecDeque<PendingShareAudit>>,
     /// Maps `(thread_id, scope_id, harness_call_id)` to Share classification
     /// (`scope_id` is `""` for root acts and the subagent ID for child acts),
     /// so late `ToolCallUpdate`s never leak raw output, wipe saved audits, or
     /// collide between root and subagent call IDs.
-    pub(super) share_act_calls: HashMap<(String, String, String), ShareActState>,
+    share_act_calls: HashMap<(String, String, String), ShareActState>,
     /// Acts already seen with a concrete non-share title while no share audit
     /// was pending (keyed by `(thread_id, scope_id, harness_call_id)` -> `turn`),
     /// so follow-up `title: None` updates on unrelated acts keep their detail
     /// even if a share read runs concurrently.
-    pub(super) known_non_share_acts: HashMap<(String, String, String), u64>,
+    known_non_share_acts: HashMap<(String, String, String), u64>,
     /// Bounded in-memory fingerprints of all MCP Share payloads returned during
     /// the current turn on each thread (cleared on `end_turn` and archive/delete),
     /// so even after queued audits are consumed, raw clipboard/selection text
     /// from the same turn cannot leak into SQLite under an arbitrary title.
-    pub(super) turn_share_fingerprints: HashMap<String, Vec<(&'static str, String)>>,
+    turn_share_fingerprints: HashMap<String, Vec<(&'static str, String)>>,
     /// Per-stream chunk-boundary-safe PNG redactors for live harness text
     /// (`(thread_id, "")` for main answers; `(thread_id, "{sub_id}:{role}")`
     /// for subagent messages) so a base64 PNG split across streamed chunks
     /// never reaches SQLite or its WAL.
-    pub(super) text_redactors: HashMap<(String, String), StreamingPngRedactor>,
-    pub(super) pending_deletes: Vec<PendingDelete>,
+    text_redactors: HashMap<(String, String), StreamingPngRedactor>,
+    pending_deletes: Vec<PendingDelete>,
     /// Threads that moved to a new project folder while a turn was in flight,
     /// mapped to the last turn number that ran on the pre-move session. The
     /// old harness session stays mapped while idle so late outliving subagents
     /// or harness continuations still route to the thread, and is detached
     /// before the next turn or session-level control runs.
-    pub(super) pending_session_resets: HashMap<String, Option<u64>>,
+    pending_session_resets: HashMap<String, Option<u64>>,
     /// Messages steered into turns under way, which the harness has yet to
     /// answer, and the number the next one gets.
-    pub(super) pending_steers: Vec<PendingSteer>,
-    pub(super) next_steer: u64,
+    pending_steers: Vec<PendingSteer>,
+    next_steer: u64,
     /// Threads whose next queued message may go as its own turn once the
     /// thread is free: its turn ended done or failed, or the person sent
     /// another message.
-    pub(super) drain_wanted: HashSet<String>,
+    drain_wanted: HashSet<String>,
     /// Last confirmed desktop context snapshot (with its monotonic sequence
     /// number) sent to or pulled via MCP by each active harness session
     /// `(thread_id, harness_session_id)`. Cleared in memory on harness
     /// stop/restart, session detach/reset, failed/stopped turn, or deletion.
-    pub(super) last_sent_desktop_context: HashMap<(String, String), (u64, DesktopContext)>,
+    last_sent_desktop_context: HashMap<(String, String), (u64, DesktopContext)>,
     /// Monotonic sequence counter ordering desktop context snapshots across
     /// turns, steers, MCP pulls, and invalidations.
-    pub(super) desktop_context_seq: u64,
+    desktop_context_seq: u64,
     /// Minimum sequence accepted for a thread after an invalidation so an
     /// older in-flight steer cannot reinstate a forgotten baseline.
-    pub(super) desktop_context_floor: HashMap<String, u64>,
+    desktop_context_floor: HashMap<String, u64>,
     /// Threads whose next queued message Lever could not begin, logged once.
-    pub(super) drain_stuck: HashSet<String>,
+    drain_stuck: HashSet<String>,
     /// Threads that had a subagent in the harness now running: what their
     /// session says after their turn ended is a turn the harness began.
-    pub(super) subagent_threads: HashSet<String>,
+    subagent_threads: HashSet<String>,
     /// Threads whose Stop left nothing of them working, until the person's
     /// next message: a turn the harness begins on one is stopped as it
     /// begins, as what reports to it was.
-    pub(super) held_stops: HashSet<String>,
+    held_stops: HashSet<String>,
     /// The harness session IDs of the subagents heard of per thread since that
     /// thread's harness last started.
-    pub(super) harness_children: HashMap<String, HashSet<String>>,
+    harness_children: HashMap<String, HashSet<String>>,
     /// What `activity` last said: threads working, and threads waiting.
-    pub(super) activity: (Vec<String>, Vec<String>),
+    activity: (Vec<String>, Vec<String>),
     /// Last capture dimensions per `(thread_id, canonical_window_id)` for
     /// mapping capture pixel coordinates to window-local logical coordinates.
-    pub(super) last_window_captures: HashMap<(String, String), CaptureCoords>,
+    last_window_captures: HashMap<(String, String), CaptureCoords>,
     /// Threads whose active turn came from the Agent's surface or interacted
     /// with Fulcrum shares/input and therefore must send `end_turn` to Fulcrum
     /// when the turn finishes (keeping pure terminal turns pull-only).
-    pub(super) fulcrum_turn_active: HashSet<String>,
+    fulcrum_turn_active: HashSet<String>,
     /// Harness `(thread_id, harness_call_id)` pairs for Crowbar input MCP tool
     /// calls whose duplicate ACP `ToolCall`/`ToolCallUpdate` rows are suppressed
     /// because `handle_mcp_input_tool` already records the canonical `input` act.
-    pub(super) suppressed_input_act_calls: HashSet<(String, String)>,
+    suppressed_input_act_calls: HashSet<(String, String)>,
 }
 
 impl TurnTracker {
+    /// The turn a thread works on, if it works on one.
+    pub(super) fn working_turn(&self, thread_id: &str) -> Option<&WorkingTurn> {
+        self.working_turns.get(thread_id)
+    }
+
+    pub(super) fn working_turn_mut(&mut self, thread_id: &str) -> Option<&mut WorkingTurn> {
+        self.working_turns.get_mut(thread_id)
+    }
+
+    pub(super) fn has_working_turn(&self, thread_id: &str) -> bool {
+        self.working_turns.contains_key(thread_id)
+    }
+
+    /// The number of the turn a thread works on.
+    pub(super) fn working_turn_number(&self, thread_id: &str) -> Option<u64> {
+        self.working_turns.get(thread_id).map(|active| active.turn)
+    }
+
+    /// Ends the tracking of a thread's turn, and gives the turn back.
+    pub(super) fn take_working_turn(&mut self, thread_id: &str) -> Option<WorkingTurn> {
+        self.working_turns.remove(thread_id)
+    }
+
+    /// Tracks the turn a thread begins.
+    pub(super) fn begin_working_turn(&mut self, thread_id: String, turn: WorkingTurn) -> Option<WorkingTurn> {
+        self.working_turns.insert(thread_id, turn)
+    }
+
+    /// Every thread that works on a turn, with the turn.
+    pub(super) fn working_turns(&self) -> hash_map::Iter<'_, String, WorkingTurn> {
+        self.working_turns.iter()
+    }
+
+    /// Every thread that works on a turn.
+    pub(super) fn working_thread_ids(&self) -> hash_map::Keys<'_, String, WorkingTurn> {
+        self.working_turns.keys()
+    }
+
+    pub(super) fn any_turn_works(&self) -> bool {
+        !self.working_turns.is_empty()
+    }
+
+    /// Every subagent that works.
+    pub(super) fn working_subagents(&self) -> hash_map::Values<'_, String, WorkingSubagent> {
+        self.working_subagents.values()
+    }
+
+    /// Every subagent that works, with Lever's ID for it.
+    pub(super) fn working_subagents_by_id(&self) -> hash_map::Iter<'_, String, WorkingSubagent> {
+        self.working_subagents.iter()
+    }
+
+    pub(super) fn working_subagent(&self, subagent_id: &str) -> Option<&WorkingSubagent> {
+        self.working_subagents.get(subagent_id)
+    }
+
+    pub(super) fn is_working_subagent(&self, subagent_id: &str) -> bool {
+        self.working_subagents.contains_key(subagent_id)
+    }
+
+    /// Tracks a subagent that works.
+    pub(super) fn hold_working_subagent(
+        &mut self,
+        subagent_id: String,
+        subagent: WorkingSubagent,
+    ) -> Option<WorkingSubagent> {
+        self.working_subagents.insert(subagent_id, subagent)
+    }
+
+    /// Ends the tracking of a subagent, and gives it back.
+    pub(super) fn take_working_subagent(&mut self, subagent_id: &str) -> Option<WorkingSubagent> {
+        self.working_subagents.remove(subagent_id)
+    }
+
+    /// Notes when a thread's working subagents were asked to stop: those of
+    /// `requested_turn`, or all of them when it names none. Gives the
+    /// harness's session of each, asked before or now.
+    pub(super) fn ask_subagents_to_stop(
+        &mut self,
+        thread_id: &str,
+        requested_turn: Option<u64>,
+        now: Instant,
+    ) -> Vec<String> {
+        let mut child_sessions_to_cancel = Vec::new();
+        for sub in self.working_subagents.values_mut() {
+            if sub.thread_id == thread_id && requested_turn.is_none_or(|t| sub.turn == t) {
+                if sub.stop_asked.is_none() {
+                    sub.stop_asked = Some(now);
+                }
+                child_sessions_to_cancel.push(sub.harness_session_id.clone());
+            }
+        }
+        child_sessions_to_cancel
+    }
+
+    /// Whether neither a turn nor a subagent of a thread works.
+    pub(super) fn nothing_works_for(&self, thread_id: &str) -> bool {
+        !self.working_turns.contains_key(thread_id)
+            && !self.working_subagents.values().any(|s| s.thread_id == thread_id)
+    }
+
+    pub(super) fn waiting_request(&self, request_id: &str) -> Option<&Waiting> {
+        self.waiting.get(request_id)
+    }
+
+    /// Every request that waits.
+    pub(super) fn waiting_requests(&self) -> hash_map::Values<'_, String, Waiting> {
+        self.waiting.values()
+    }
+
+    /// Every request that waits, with Lever's ID for it.
+    pub(super) fn waiting_requests_by_id(&self) -> hash_map::Iter<'_, String, Waiting> {
+        self.waiting.iter()
+    }
+
+    /// Holds a request that waits for the person.
+    pub(super) fn hold_request(&mut self, request_id: String, waiting: Waiting) -> Option<Waiting> {
+        self.waiting.insert(request_id, waiting)
+    }
+
+    /// Lets go of a request that waited, and gives it back.
+    pub(super) fn take_waiting_request(&mut self, request_id: &str) -> Option<Waiting> {
+        self.waiting.remove(request_id)
+    }
+
+    pub(super) fn waiting_share(&self, request_id: &str) -> Option<&WaitingShare> {
+        self.waiting_shares.get(request_id)
+    }
+
+    pub(super) fn waiting_share_mut(&mut self, request_id: &str) -> Option<&mut WaitingShare> {
+        self.waiting_shares.get_mut(request_id)
+    }
+
+    /// Every Share request that waits.
+    pub(super) fn waiting_shares(&self) -> hash_map::Values<'_, String, WaitingShare> {
+        self.waiting_shares.values()
+    }
+
+    /// Every Share request that waits, with Lever's ID for it.
+    pub(super) fn waiting_shares_by_id(&self) -> hash_map::Iter<'_, String, WaitingShare> {
+        self.waiting_shares.iter()
+    }
+
+    pub(super) fn any_share_waits(&self) -> bool {
+        !self.waiting_shares.is_empty()
+    }
+
+    /// Holds a Share request that waits for the person.
+    pub(super) fn hold_share_request(&mut self, request_id: String, waiting: WaitingShare) -> Option<WaitingShare> {
+        self.waiting_shares.insert(request_id, waiting)
+    }
+
+    /// Lets go of a Share request that waited, and gives it back.
+    pub(super) fn take_waiting_share(&mut self, request_id: &str) -> Option<WaitingShare> {
+        self.waiting_shares.remove(request_id)
+    }
+
+    /// Keeps the Share a queued message was sent with until the message goes.
+    pub(super) fn keep_queued_share(
+        &mut self,
+        queued_id: String,
+        share: AttachedSharePayload,
+    ) -> Option<AttachedSharePayload> {
+        self.queued_shares.insert(queued_id, share)
+    }
+
+    pub(super) fn take_queued_share(&mut self, queued_id: &str) -> Option<AttachedSharePayload> {
+        self.queued_shares.remove(queued_id)
+    }
+
+    pub(super) fn queued_shares(&self) -> hash_map::Values<'_, String, AttachedSharePayload> {
+        self.queued_shares.values()
+    }
+
+    /// Forgets the Shares of a thread's queued messages.
+    pub(super) fn drop_queued_shares_of(&mut self, thread_id: &str) {
+        self.queued_shares.retain(|_, payload| payload.thread_id != thread_id);
+    }
+
+    /// The pending Fulcrum share key a new thread's Shares were granted under.
+    pub(super) fn pending_share_alias(&self, thread_id: &str) -> Option<&String> {
+        self.pending_share_aliases.get(thread_id)
+    }
+
+    pub(super) fn take_pending_share_alias(&mut self, thread_id: &str) -> Option<String> {
+        self.pending_share_aliases.remove(thread_id)
+    }
+
+    /// Whether a thread already holds this pending share key.
+    pub(super) fn share_alias_in_use(&self, alias: &str) -> bool {
+        self.pending_share_aliases.values().any(|used| used == alias)
+    }
+
+    pub(super) fn share_act_call(&self, call_key: &(String, String, String)) -> Option<&ShareActState> {
+        self.share_act_calls.get(call_key)
+    }
+
+    pub(super) fn forget_share_act_call(&mut self, call_key: &(String, String, String)) -> Option<ShareActState> {
+        self.share_act_calls.remove(call_key)
+    }
+
+    /// What Lever knows of a Share tool's call, which is `state` when it
+    /// knew nothing of the call.
+    pub(super) fn share_act_call_or(
+        &mut self,
+        call_key: (String, String, String),
+        state: ShareActState,
+    ) -> &mut ShareActState {
+        self.share_act_calls.entry(call_key).or_insert(state)
+    }
+
+    pub(super) fn is_known_non_share_act(&self, call_key: &(String, String, String)) -> bool {
+        self.known_non_share_acts.contains_key(call_key)
+    }
+
+    /// The turn an act known to be no Share tool's was seen in.
+    pub(super) fn non_share_act_turn(&self, call_key: &(String, String, String)) -> Option<&u64> {
+        self.known_non_share_acts.get(call_key)
+    }
+
+    pub(super) fn note_non_share_act(&mut self, call_key: (String, String, String), turn: u64) -> Option<u64> {
+        self.known_non_share_acts.insert(call_key, turn)
+    }
+
+    pub(super) fn forget_non_share_act(&mut self, call_key: &(String, String, String)) -> Option<u64> {
+        self.known_non_share_acts.remove(call_key)
+    }
+
+    /// The redactor of one stream of a thread's text, begun when it has none.
+    pub(super) fn text_redactor(&mut self, stream: (String, String)) -> &mut StreamingPngRedactor {
+        self.text_redactors.entry(stream).or_default()
+    }
+
+    pub(super) fn take_text_redactor(&mut self, stream: &(String, String)) -> Option<StreamingPngRedactor> {
+        self.text_redactors.remove(stream)
+    }
+
+    /// Every stream of text that has a redactor: its thread, and which of
+    /// the thread's streams it is.
+    pub(super) fn text_redactor_streams(&self) -> hash_map::Keys<'_, (String, String), StreamingPngRedactor> {
+        self.text_redactors.keys()
+    }
+
+    pub(super) fn push_pending_delete(&mut self, pending: PendingDelete) {
+        self.pending_deletes.push(pending);
+    }
+
+    /// Where the delete of a thread is among those under way.
+    pub(super) fn pending_delete_position(&self, thread_id: &str) -> Option<usize> {
+        self.pending_deletes.iter().position(|p| p.thread == thread_id)
+    }
+
+    /// The delete at a place [`Self::pending_delete_position`] gave.
+    pub(super) fn pending_delete_at(&self, at: usize) -> &PendingDelete {
+        &self.pending_deletes[at]
+    }
+
+    pub(super) fn pending_delete_at_mut(&mut self, at: usize) -> &mut PendingDelete {
+        &mut self.pending_deletes[at]
+    }
+
+    pub(super) fn pending_delete_mut(&mut self, at: usize) -> Option<&mut PendingDelete> {
+        self.pending_deletes.get_mut(at)
+    }
+
+    pub(super) fn pending_deletes_mut(&mut self) -> std::slice::IterMut<'_, PendingDelete> {
+        self.pending_deletes.iter_mut()
+    }
+
+    pub(super) fn remove_pending_delete(&mut self, at: usize) -> PendingDelete {
+        self.pending_deletes.remove(at)
+    }
+
+    pub(super) fn session_reset_pending(&self, thread_id: &str) -> bool {
+        self.pending_session_resets.contains_key(thread_id)
+    }
+
+    /// Has a thread's old session let go once it is idle. `retired_turn` is
+    /// the last turn that ran on it.
+    pub(super) fn mark_session_reset(&mut self, thread_id: String, retired_turn: Option<u64>) -> Option<Option<u64>> {
+        self.pending_session_resets.insert(thread_id, retired_turn)
+    }
+
+    pub(super) fn session_reset_mut(&mut self, thread_id: &str) -> Option<&mut Option<u64>> {
+        self.pending_session_resets.get_mut(thread_id)
+    }
+
+    pub(super) fn take_session_reset(&mut self, thread_id: &str) -> Option<Option<u64>> {
+        self.pending_session_resets.remove(thread_id)
+    }
+
+    /// Every message steered into a turn that the harness has yet to answer.
+    pub(super) fn pending_steers(&self) -> std::slice::Iter<'_, PendingSteer> {
+        self.pending_steers.iter()
+    }
+
+    pub(super) fn push_pending_steer(&mut self, pending: PendingSteer) {
+        self.pending_steers.push(pending);
+    }
+
+    /// The number the next steered message gets.
+    pub(super) fn next_steer_number(&mut self) -> u64 {
+        let steer = self.next_steer;
+        self.next_steer += 1;
+        steer
+    }
+
+    /// Takes the steered message the harness answered out of those that
+    /// wait, by Lever's number for it.
+    pub(super) fn take_pending_steer(&mut self, steer: u64) -> Option<PendingSteer> {
+        let at = self.pending_steers.iter().position(|p| p.steer == steer)?;
+        Some(self.pending_steers.remove(at))
+    }
+
+    /// Takes every steered message that waits, to give some back with
+    /// [`Self::keep_pending_steers`].
+    pub(super) fn take_pending_steers(&mut self) -> Vec<PendingSteer> {
+        std::mem::take(&mut self.pending_steers)
+    }
+
+    pub(super) fn keep_pending_steers(&mut self, remaining: Vec<PendingSteer>) {
+        self.pending_steers = remaining;
+    }
+
+    /// Marks a thread's steered messages as stopped: one the harness did
+    /// not take is dropped, not queued.
+    pub(super) fn stop_pending_steers(&mut self, thread_id: &str) {
+        for pending in &mut self.pending_steers {
+            if pending.thread_id == thread_id {
+                pending.stopped = true;
+            }
+        }
+    }
+
+    /// Forgets the Shares a thread's steered messages were sent with.
+    pub(super) fn clear_pending_steer_shares(&mut self, thread_id: &str) {
+        for steer in &mut self.pending_steers {
+            if steer.thread_id == thread_id {
+                steer.share_prompt = None;
+                steer.share_images.clear();
+                steer.pre_strip_shares.clear();
+            }
+        }
+    }
+
+    /// Has a thread's next queued message go once the thread is free.
+    pub(super) fn want_drain(&mut self, thread_id: String) -> bool {
+        self.drain_wanted.insert(thread_id)
+    }
+
+    pub(super) fn drain_done(&mut self, thread_id: &str) -> bool {
+        self.drain_wanted.remove(thread_id)
+    }
+
+    pub(super) fn threads_wanting_drain(&self) -> hash_set::Iter<'_, String> {
+        self.drain_wanted.iter()
+    }
+
+    /// Notes that a thread's queued message could not begin, and says
+    /// whether that is new.
+    pub(super) fn mark_drain_stuck(&mut self, thread_id: String) -> bool {
+        self.drain_stuck.insert(thread_id)
+    }
+
+    pub(super) fn clear_drain_stuck(&mut self, thread_id: &str) -> bool {
+        self.drain_stuck.remove(thread_id)
+    }
+
+    /// Notes that a thread has had a subagent in the harness now running.
+    pub(super) fn note_subagent_thread(&mut self, thread_id: String) -> bool {
+        self.subagent_threads.insert(thread_id)
+    }
+
+    pub(super) fn had_subagent(&self, thread_id: &str) -> bool {
+        self.subagent_threads.contains(thread_id)
+    }
+
+    pub(super) fn forget_subagent_thread(&mut self, thread_id: &str) -> bool {
+        self.subagent_threads.remove(thread_id)
+    }
+
+    /// Whether a Stop of the thread still holds, so that a turn the harness
+    /// begins on it is stopped as it begins.
+    pub(super) fn stop_held(&self, thread_id: &str) -> bool {
+        self.held_stops.contains(thread_id)
+    }
+
+    pub(super) fn hold_stop(&mut self, thread_id: String) -> bool {
+        self.held_stops.insert(thread_id)
+    }
+
+    pub(super) fn lift_held_stop(&mut self, thread_id: &str) -> bool {
+        self.held_stops.remove(thread_id)
+    }
+
+    /// Notes that a thread's turn must tell Fulcrum when it ends.
+    pub(super) fn mark_fulcrum_turn(&mut self, thread_id: String) -> bool {
+        self.fulcrum_turn_active.insert(thread_id)
+    }
+
+    /// Says whether a thread's turn must tell Fulcrum it ended, and forgets
+    /// that it must.
+    pub(super) fn end_fulcrum_turn(&mut self, thread_id: &str) -> bool {
+        self.fulcrum_turn_active.remove(thread_id)
+    }
+
+    /// Has the harness's own row for an input tool's call left out, since
+    /// Lever records the act itself.
+    pub(super) fn suppress_input_act(&mut self, call: (String, String)) -> bool {
+        self.suppressed_input_act_calls.insert(call)
+    }
+
+    pub(super) fn input_act_suppressed(&self, call: &(String, String)) -> bool {
+        self.suppressed_input_act_calls.contains(call)
+    }
+
+    pub(super) fn forget_suppressed_input_acts(&mut self, thread_id: &str) {
+        self.suppressed_input_act_calls.retain(|(tid, _)| tid != thread_id);
+    }
+
     /// Whether a thread has active work on its current harness session that
     /// prevents detaching or switching sessions right now.
     pub(super) fn has_live_session_work(&self, thread_id: &str) -> bool {
@@ -634,7 +1056,7 @@ impl Service {
     /// asks: until it has, what the harness says the session is at is not
     /// the thread's.
     pub(super) fn settling(&self, thread_id: &str) -> bool {
-        self.turns.working_turns.get(thread_id).is_some_and(|active| {
+        self.turns.working_turn(thread_id).is_some_and(|active| {
             !matches!(
                 active.dispatch,
                 TurnDispatch::PromptInFlight { .. } | TurnDispatch::HarnessStarted { .. }
@@ -650,7 +1072,7 @@ impl Service {
     /// its subagents came from. A turn the harness began itself is taken over
     /// by the next message.
     pub(super) fn thread_busy(&self, thread_id: &str) -> bool {
-        self.turns.working_turns.contains_key(thread_id) || self.session_change_pending(thread_id)
+        self.turns.has_working_turn(thread_id) || self.session_change_pending(thread_id)
     }
 
     /// Whether the harness has yet to answer a change Lever asked of a
@@ -661,8 +1083,8 @@ impl Service {
             || self.catalog.has_pending_set_model(thread_id)
             || self.catalog.has_mode_in_flight(thread_id)
             || self.discovery.is_loading_history(thread_id)
-            || (!self.turns.working_turns.contains_key(thread_id)
-                && self.turns.pending_session_resets.contains_key(thread_id)
+            || (!self.turns.has_working_turn(thread_id)
+                && self.turns.session_reset_pending(thread_id)
                 && self.turns.has_live_session_work(thread_id))
     }
 
@@ -686,8 +1108,7 @@ impl Service {
         self.pending_peer_replies.extend(cancelled_actions);
         let unsaved = self
             .turns
-            .working_turns
-            .remove(thread_id)
+            .take_working_turn(thread_id)
             .is_some_and(|active| active.unsaved);
         if unsaved {
             broadcasts.extend(self.end_turn(thread_id, turn, TurnState::Failed, Some(UNSAVED_MESSAGE), log));
@@ -709,7 +1130,7 @@ impl Service {
     /// ends as stopped, and that thread's harness ends with every process in
     /// its group, leaving other threads running.
     pub(super) fn force_stop(&mut self, thread_id: &str, turn: u64, log: &mut Log) -> Effects {
-        self.turns.working_turns.remove(thread_id);
+        self.turns.take_working_turn(thread_id);
         let mut effects = Effects::default();
         effects
             .broadcasts
@@ -729,12 +1150,11 @@ impl Service {
     pub(super) fn handle_stop_all(&mut self, log: &mut Log) -> RequestOutcome {
         let mut threads: Vec<String> = self
             .turns
-            .working_turns
-            .keys()
+            .working_thread_ids()
             .cloned()
-            .chain(self.turns.working_subagents.values().map(|s| s.thread_id.clone()))
-            .chain(self.turns.waiting.values().map(|w| w.thread_id.clone()))
-            .chain(self.turns.waiting_shares.values().map(|w| w.thread_id.clone()))
+            .chain(self.turns.working_subagents().map(|s| s.thread_id.clone()))
+            .chain(self.turns.waiting_requests().map(|w| w.thread_id.clone()))
+            .chain(self.turns.waiting_shares().map(|w| w.thread_id.clone()))
             .chain(
                 self.terminal_reads
                     .active
@@ -745,9 +1165,9 @@ impl Service {
             .chain(self.terminal_reads.queued.iter().map(|q| q.thread_id.clone()))
             .chain(self.captures.pending_thread_ids())
             .chain(self.waits.active_thread_ids())
-            .chain(self.turns.drain_wanted.iter().cloned())
-            .chain(self.turns.queued_shares.values().map(|s| s.thread_id.clone()))
-            .chain(self.turns.pending_steers.iter().map(|s| s.thread_id.clone()))
+            .chain(self.turns.threads_wanting_drain().cloned())
+            .chain(self.turns.queued_shares().map(|s| s.thread_id.clone()))
+            .chain(self.turns.pending_steers().map(|s| s.thread_id.clone()))
             .chain(self.discovery.pending_sends.iter().map(|s| s.thread_id.clone()))
             .chain(self.root_ask_thread_ids())
             .chain(self.pending_actions.active_thread_ids())
@@ -774,7 +1194,7 @@ impl Service {
         log: &mut Log,
     ) -> RequestOutcome {
         // Skip SQLite lookup when the thread has live work so Stop succeeds even on DB error.
-        let live = self.turns.working_turns.contains_key(thread_id)
+        let live = self.turns.has_working_turn(thread_id)
             || self.turns.has_working_subagent(thread_id)
             || self.turns.has_waiting_request(thread_id)
             || self.terminal_reads.has_work_for_thread(thread_id)
@@ -829,36 +1249,23 @@ impl Service {
 
         broadcasts.extend(self.drop_queued(thread_id, None, log));
         broadcasts.extend(self.hold_waits_for_stop(Some(thread_id), log));
-        for pending in &mut self.turns.pending_steers {
-            if pending.thread_id == thread_id {
-                pending.stopped = true;
-            }
-        }
+        self.turns.stop_pending_steers(thread_id);
         self.discovery.mark_pending_sends_stopped(thread_id);
 
         let now = Instant::now();
-        let mut child_sessions_to_cancel = Vec::new();
-        for sub in self.turns.working_subagents.values_mut() {
-            if sub.thread_id == thread_id && requested_turn.is_none_or(|t| sub.turn == t) {
-                if sub.stop_asked.is_none() {
-                    sub.stop_asked = Some(now);
-                }
-                child_sessions_to_cancel.push(sub.harness_session_id.clone());
-            }
-        }
+        let child_sessions_to_cancel = self.turns.ask_subagents_to_stop(thread_id, requested_turn, now);
         // Hold against post-Stop harness turns (e.g. OpenCode replying to stopped subagents) until user sends next message.
         let leaves_nothing =
             self.turns
-                .working_subagents
-                .values()
+                .working_subagents()
                 .all(|s| s.thread_id != thread_id || s.stop_asked.is_some())
-                && self.turns.working_turns.get(thread_id).is_none_or(|active| {
+                && self.turns.working_turn(thread_id).is_none_or(|active| {
                     active.stop_asked.is_some() || requested_turn.is_none_or(|t| active.turn == t)
                 });
         if leaves_nothing {
-            self.turns.held_stops.insert(thread_id.to_string());
+            self.turns.hold_stop(thread_id.to_string());
         }
-        let has_working_turn = self.turns.working_turns.contains_key(thread_id);
+        let has_working_turn = self.turns.has_working_turn(thread_id);
         if !child_sessions_to_cancel.is_empty()
             && let Some(harness) = self.thread_harness_mut(thread_id)
         {
@@ -870,7 +1277,7 @@ impl Service {
             }
         }
 
-        let Some(active) = self.turns.working_turns.get_mut(thread_id) else {
+        let Some(active) = self.turns.working_turn_mut(thread_id) else {
             return broadcasts;
         };
         if let Some(t) = requested_turn
@@ -894,7 +1301,7 @@ impl Service {
             TurnDispatch::WaitingForMode | TurnDispatch::WaitingForEffort => {
                 // End unprompted turn now, but track modes_in_flight so the thread stays busy until the mode/effort RPC settles.
                 let turn = active.turn;
-                self.turns.working_turns.remove(thread_id);
+                self.turns.take_working_turn(thread_id);
                 self.catalog
                     .modes_in_flight
                     .push((thread_id.to_string(), Instant::now()));
@@ -913,7 +1320,7 @@ impl Service {
                 let waiting_for_model = matches!(active.dispatch, TurnDispatch::WaitingForModel);
                 let desired_model = active.desired_model.clone().unwrap_or_default();
                 let turn = active.turn;
-                self.turns.working_turns.remove(thread_id);
+                self.turns.take_working_turn(thread_id);
                 if waiting_for_model {
                     // Keep the thread locked via pending_set_models until the in-flight set_config_option RPC settles.
                     let instance_id = self
@@ -941,7 +1348,7 @@ impl Service {
     }
 
     pub(super) fn dispatch_turn(&mut self, thread_id: &str, log: &mut Log) -> Vec<Broadcast> {
-        if self.turns.pending_session_resets.contains_key(thread_id) {
+        if self.turns.session_reset_pending(thread_id) {
             let blocked = self.turns.has_working_subagent(thread_id)
                 || self.turns.has_waiting_request(thread_id)
                 || self.turns.has_pending_steer(thread_id);
@@ -950,7 +1357,7 @@ impl Service {
                 "dispatch_turn reached with live work still holding pre-move session on {thread_id}"
             );
             if !blocked {
-                let retired_turn = self.turns.pending_session_resets.remove(thread_id).flatten();
+                let retired_turn = self.turns.take_session_reset(thread_id).flatten();
                 if let Some(harness) = self.thread_harness_mut(thread_id) {
                     harness.detach_session(thread_id, retired_turn);
                 }
@@ -975,7 +1382,7 @@ impl Service {
                 .thread_harness(thread_id)
                 .and_then(|h| h.session_current_model(&session_id))
                 .map(str::to_string);
-            let change = self.turns.working_turns.get(thread_id).and_then(|active| {
+            let change = self.turns.working_turn(thread_id).and_then(|active| {
                 let model = active.desired_model.as_ref()?;
                 (current_model.as_deref() != Some(model.as_str())).then(|| (active.turn, model.clone()))
             });
@@ -983,7 +1390,7 @@ impl Service {
                 if let Some(harness) = self.thread_harness_mut(thread_id) {
                     harness.set_session_model(thread_id, Some(turn), &session_id, &model);
                 }
-                if let Some(active) = self.turns.working_turns.get_mut(thread_id) {
+                if let Some(active) = self.turns.working_turn_mut(thread_id) {
                     active.dispatch = TurnDispatch::WaitingForModel;
                 }
                 Vec::new()
@@ -993,7 +1400,7 @@ impl Service {
         } else {
             let mcp_servers = self.mcp_servers_for_thread(thread_id);
             let (turn, cwd, existing_session_id) = {
-                let Some(active) = self.turns.working_turns.get(thread_id) else {
+                let Some(active) = self.turns.working_turn(thread_id) else {
                     return Vec::new();
                 };
                 (active.turn, active.cwd.clone(), active.existing_session_id.clone())
@@ -1021,7 +1428,7 @@ impl Service {
             if let Some(ids) = sub_ids {
                 harness.remember_subagent_ids(thread_id, ids);
             }
-            if let Some(active) = self.turns.working_turns.get_mut(thread_id) {
+            if let Some(active) = self.turns.working_turn_mut(thread_id) {
                 active.dispatch = TurnDispatch::WaitingForSession;
             }
             if let Some(harness) = self.thread_harness_mut(thread_id) {
@@ -1057,7 +1464,7 @@ impl Service {
             desired_effort,
             mode,
         ) = {
-            let Some(active) = self.turns.working_turns.get(thread_id) else {
+            let Some(active) = self.turns.working_turn(thread_id) else {
                 return Vec::new();
             };
             (
@@ -1081,7 +1488,7 @@ impl Service {
             if let Some(harness) = self.thread_harness_mut(thread_id) {
                 harness.set_session_effort(thread_id, turn, &session_id, effort);
             }
-            if let Some(active) = self.turns.working_turns.get_mut(thread_id) {
+            if let Some(active) = self.turns.working_turn_mut(thread_id) {
                 active.dispatch = TurnDispatch::WaitingForEffort;
             }
             return Vec::new();
@@ -1093,14 +1500,14 @@ impl Service {
             if let Some(harness) = self.thread_harness_mut(thread_id) {
                 harness.set_session_mode(thread_id, Some(turn), &session_id, &mode);
             }
-            if let Some(active) = self.turns.working_turns.get_mut(thread_id) {
+            if let Some(active) = self.turns.working_turn_mut(thread_id) {
                 active.dispatch = TurnDispatch::WaitingForMode;
             }
             return Vec::new();
         }
         if holds_prompt && (in_batch || has_subagent_wait) {
             // Defer prompt during a harness batch (or active subagent wait) until send_held_prompts after the batch.
-            if let Some(active) = self.turns.working_turns.get_mut(thread_id) {
+            if let Some(active) = self.turns.working_turn_mut(thread_id) {
                 active.dispatch = TurnDispatch::WaitingForSubagentAnswer;
             }
             return Vec::new();
@@ -1138,7 +1545,7 @@ impl Service {
                 &message,
             );
         }
-        if let Some(active) = self.turns.working_turns.get_mut(thread_id) {
+        if let Some(active) = self.turns.working_turn_mut(thread_id) {
             active.dispatch = TurnDispatch::PromptInFlight {
                 session_id: session_id.clone(),
             };
@@ -1187,8 +1594,7 @@ impl Service {
     pub(super) fn fail_turn(&mut self, thread_id: &str, turn: u64, message: &str, log: &mut Log) -> Vec<Broadcast> {
         if self
             .turns
-            .working_turns
-            .get(thread_id)
+            .working_turn(thread_id)
             .is_none_or(|active| active.turn != turn)
         {
             return Vec::new();
@@ -1208,7 +1614,7 @@ impl Service {
             self.pending_actions
                 .cancel_for_turn(thread_id, Some(turn), "The turn failed before the action finished.");
         self.pending_peer_replies.extend(cancelled_actions);
-        self.turns.working_turns.remove(thread_id);
+        self.turns.take_working_turn(thread_id);
         self.turns.forget_desktop_context(thread_id);
         self.drop_thread_capture_sessions(thread_id);
         broadcasts.extend(self.end_turn(thread_id, turn, TurnState::Failed, Some(message), log));
@@ -1233,11 +1639,7 @@ impl Service {
         log: &mut Log,
     ) -> Vec<Broadcast> {
         let mut broadcasts = Vec::new();
-        if let Some(mut redactor) = self
-            .turns
-            .text_redactors
-            .remove(&(thread_id.to_string(), String::new()))
-        {
+        if let Some(mut redactor) = self.turns.take_text_redactor(&(thread_id.to_string(), String::new())) {
             let tail = redactor.flush();
             if !tail.is_empty() {
                 match self.store.append_answer(thread_id, turn, &tail, unix_now()) {
@@ -1252,14 +1654,13 @@ impl Service {
         // Flush redactors for non-working subagents so finished entries do not linger in memory.
         let orphan_subs: Vec<String> = self
             .turns
-            .text_redactors
-            .keys()
+            .text_redactor_streams()
             .filter_map(|(tid, stream)| {
                 if tid != thread_id || stream.is_empty() {
                     return None;
                 }
                 let (sub_id, _) = stream.split_once(':')?;
-                (!self.turns.working_subagents.contains_key(sub_id)).then(|| sub_id.to_string())
+                (!self.turns.is_working_subagent(sub_id)).then(|| sub_id.to_string())
             })
             .collect();
         for sub_id in orphan_subs {
@@ -1270,7 +1671,7 @@ impl Service {
         self.end_turn_in_fulcrum(thread_id);
         // Drain queued messages only after done/failed turns; stopped/interrupted turns wait for the user.
         if matches!(state, TurnState::Done | TurnState::Failed) && self.has_queued(thread_id) {
-            self.turns.drain_wanted.insert(thread_id.to_string());
+            self.turns.want_drain(thread_id.to_string());
         }
         if let Err(err) = self.store.finish_turn(thread_id, turn, &state, error, unix_now()) {
             store_failed(log, &err);
@@ -1284,8 +1685,7 @@ impl Service {
     pub(super) fn send_held_prompts(&mut self, log: &mut Log) -> Vec<Broadcast> {
         let ready: Vec<String> = self
             .turns
-            .working_turns
-            .iter()
+            .working_turns()
             .filter(|(tid, active)| {
                 matches!(active.dispatch, TurnDispatch::WaitingForSubagentAnswer)
                     && (!self.holds_prompt_during_subagent_request(tid)
@@ -1308,7 +1708,7 @@ impl Service {
     /// the turn the thread is working on ends as failed, not as done.
     pub(super) fn could_not_save(&mut self, thread_id: &str, err: &str, log: &mut Log) {
         store_failed(log, err);
-        if let Some(active) = self.turns.working_turns.get_mut(thread_id) {
+        if let Some(active) = self.turns.working_turn_mut(thread_id) {
             active.unsaved = true;
         }
     }
@@ -1364,9 +1764,9 @@ impl Service {
     ) -> Option<u64> {
         // If harness starts speaking before a subagent-held prompt dispatches (without prior speech), fail unsent turn so it becomes its own turn.
         if opens
-            && self.turns.subagent_threads.contains(thread_id)
+            && self.turns.had_subagent(thread_id)
             && self.subagent_request_holds_prompt(thread_id)
-            && let Some(active) = self.turns.working_turns.get(thread_id)
+            && let Some(active) = self.turns.working_turn(thread_id)
             && !active.heard_before_prompt
             && !matches!(
                 active.dispatch,
@@ -1374,7 +1774,7 @@ impl Service {
             )
         {
             let turn = active.turn;
-            let active = self.turns.working_turns.remove(thread_id)?;
+            let active = self.turns.take_working_turn(thread_id)?;
             // Hold the thread via modes_in_flight/pending_set_models until in-flight session config RPCs settle.
             match active.dispatch {
                 TurnDispatch::WaitingForMode | TurnDispatch::WaitingForEffort => {
@@ -1402,7 +1802,7 @@ impl Service {
                 message: turn_failed(thread_id, turn, NOT_SENT_MESSAGE),
             });
         }
-        if let Some(active) = self.turns.working_turns.get_mut(thread_id) {
+        if let Some(active) = self.turns.working_turn_mut(thread_id) {
             // Mark pre-prompt harness output so a later subagent wait cannot drop this taken-over turn as unsent.
             if opens
                 && !matches!(
@@ -1427,17 +1827,14 @@ impl Service {
             .map(str::to_string);
         let settled = !self.turns.deleting(thread_id) && !self.journal.has_unsaved_turn_ending(thread_id);
         // Kill the harness under a held Stop when an unsaved ending prevents opening a turn to stop it with.
-        if opens && self.turns.held_stops.contains(thread_id) && self.journal.has_unsaved_turn_ending(thread_id) {
+        if opens && self.turns.stop_held(thread_id) && self.journal.has_unsaved_turn_ending(thread_id) {
             self.request_kill_for_thread(
                 thread_id,
                 "it went on under a Stop while Lever could not record a turn for it",
             );
             return None;
         }
-        let (true, Some(session_id)) = (
-            opens && settled && self.turns.subagent_threads.contains(thread_id),
-            session_id,
-        ) else {
+        let (true, Some(session_id)) = (opens && settled && self.turns.had_subagent(thread_id), session_id) else {
             return self.turn_for_update(thread_id);
         };
         let meta = match self.store.thread_meta(thread_id) {
@@ -1445,7 +1842,7 @@ impl Service {
             Ok(None) => return None,
             Err(err) => {
                 store_failed(log, &err);
-                if self.turns.held_stops.contains(thread_id) {
+                if self.turns.stop_held(thread_id) {
                     self.request_kill_for_thread(
                         thread_id,
                         "it went on under a Stop, and Lever could not read its thread",
@@ -1457,7 +1854,7 @@ impl Service {
         };
         let now = unix_now();
         // Do not reopen a prior done turn when a held Stop catches new harness work; start a separate turn.
-        let held = self.turns.held_stops.contains(thread_id);
+        let held = self.turns.stop_held(thread_id);
         let reopened = match self.store.latest_turn(thread_id) {
             Ok(Some((turn, TurnState::Done, true))) if !held => {
                 match self.store.reopen_harness_turn(thread_id, turn, now) {
@@ -1490,13 +1887,13 @@ impl Service {
             },
         };
         self.clear_idle_since(&HarnessKey::Thread(thread_id.to_string()));
-        if let Some(slot) = self.turns.pending_session_resets.get_mut(thread_id) {
+        if let Some(slot) = self.turns.session_reset_mut(thread_id) {
             *slot = Some(turn);
         }
         if held && let Some(harness) = self.thread_harness_mut(thread_id) {
             harness.cancel_session(&session_id);
         }
-        self.turns.working_turns.insert(
+        self.turns.begin_working_turn(
             thread_id.to_string(),
             WorkingTurn {
                 turn,
@@ -1538,7 +1935,7 @@ impl Service {
     }
 
     pub(super) fn turn_for_update(&self, thread_id: &str) -> Option<u64> {
-        if let Some(active) = self.turns.working_turns.get(thread_id) {
+        if let Some(active) = self.turns.working_turn(thread_id) {
             return Some(active.turn);
         }
         self.store

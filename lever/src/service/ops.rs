@@ -404,7 +404,7 @@ impl Service {
     fn thread_summaries(&self, with_archived: bool) -> Result<Vec<ThreadSummary>, String> {
         let mut threads = self.store.list_threads()?;
         for thread in &mut threads {
-            let has_working_turn = self.turns.working_turns.contains_key(&thread.id);
+            let has_working_turn = self.turns.has_working_turn(&thread.id);
             let has_working_subagent = self.turns.has_working_subagent(&thread.id);
             let has_waiting_request = self.turns.has_waiting_request(&thread.id);
             self.journal
@@ -477,8 +477,7 @@ impl Service {
                         .any(|turn| turn.subagents.iter().any(|sub| sub.state == SubagentState::Working));
                 let mut waiting_shares: Vec<_> = self
                     .turns
-                    .waiting_shares
-                    .values()
+                    .waiting_shares()
                     .filter(|w| w.thread_id == thread_id)
                     .collect();
                 waiting_shares.sort_by(|a, b| a.id.cmp(&b.id));
@@ -638,7 +637,7 @@ impl Service {
             model: parsed.requested_model,
             effort: parsed.requested_effort,
         };
-        let steer_pending = !self.turns.working_turns.contains_key(tid) && self.turns.has_pending_steer(tid);
+        let steer_pending = !self.turns.has_working_turn(tid) && self.turns.has_pending_steer(tid);
         if !from_queue && (self.has_queued(tid) || steer_pending) {
             return Err(self.queue_message(
                 peer_id,
@@ -925,7 +924,7 @@ impl Service {
             now,
         ) {
             Ok(turn) => {
-                self.turns.held_stops.remove(&target.thread_id);
+                self.turns.lift_held_stop(&target.thread_id);
                 turn
             }
             Err(err) => {
@@ -1007,9 +1006,9 @@ impl Service {
         let handoff_pending = handoff_prompt.is_some();
         self.clear_idle_since(&thread_key);
         if !is_person || !attached.audits.is_empty() {
-            self.turns.fulcrum_turn_active.insert(target.thread_id.clone());
+            self.turns.mark_fulcrum_turn(target.thread_id.clone());
         }
-        self.turns.working_turns.insert(
+        self.turns.begin_working_turn(
             target.thread_id.clone(),
             WorkingTurn {
                 turn,

@@ -177,7 +177,7 @@ impl Service {
                 raw_json,
                 plain_text,
             } => {
-                let after_turn = !self.turns.working_turns.contains_key(&thread_id);
+                let after_turn = !self.turns.has_working_turn(&thread_id);
                 Effects {
                     broadcasts: self.record_note(&thread_id, &raw_json, &plain_text, after_turn, log),
                     replies: Vec::new(),
@@ -216,8 +216,7 @@ impl Service {
             HarnessKey::Thread(tid) => {
                 let waiting = self
                     .turns
-                    .working_turns
-                    .get(tid)
+                    .working_turn(tid)
                     .is_some_and(|t| matches!(t.dispatch, TurnDispatch::WaitingForInit));
                 if waiting {
                     effects.broadcasts.extend(self.dispatch_turn(tid, log));
@@ -259,7 +258,7 @@ impl Service {
         let _ = log.write(Event::Error, "the harness could not be initialized");
         let mut effects = Effects::default();
         if let Some(tid) = key.thread_id()
-            && let Some(turn) = self.turns.working_turns.get(tid).map(|t| t.turn)
+            && let Some(turn) = self.turns.working_turn_number(tid)
         {
             effects.broadcasts.extend(self.fail_turn(tid, turn, message, log));
         }
@@ -414,8 +413,7 @@ impl Service {
             }
             let waiting = self
                 .turns
-                .working_turns
-                .get(thread_id)
+                .working_turn(thread_id)
                 .filter(|active| matches!(active.dispatch, TurnDispatch::WaitingForSession))
                 .map(|active| active.turn);
             if let Some(turn) = waiting {
@@ -436,8 +434,7 @@ impl Service {
             }
             let waiting = self
                 .turns
-                .working_turns
-                .get(thread_id)
+                .working_turn(thread_id)
                 .filter(|active| matches!(active.dispatch, TurnDispatch::WaitingForSession))
                 .map(|active| active.turn);
             if let Some(turn) = waiting {
@@ -448,7 +445,7 @@ impl Service {
             return effects;
         }
         if afresh {
-            let after_turn = !self.turns.working_turns.contains_key(thread_id);
+            let after_turn = !self.turns.has_working_turn(thread_id);
             effects.broadcasts.extend(self.record_note(
                 thread_id,
                 NEW_SESSION_SOURCE,
@@ -460,14 +457,12 @@ impl Service {
         // Re-read the waiting turn since the original turn may have been stopped while the session opened.
         let desired_model = self
             .turns
-            .working_turns
-            .get(thread_id)
+            .working_turn(thread_id)
             .filter(|active| matches!(active.dispatch, TurnDispatch::WaitingForSession))
             .and_then(|active| active.desired_model.clone());
         let waiting_turn = self
             .turns
-            .working_turns
-            .get(thread_id)
+            .working_turn(thread_id)
             .filter(|active| matches!(active.dispatch, TurnDispatch::WaitingForSession))
             .map(|active| active.turn);
         if let Some(turn) = waiting_turn
@@ -479,7 +474,7 @@ impl Service {
                 if let Some(harness) = self.thread_harness_mut(thread_id) {
                     harness.set_session_model(thread_id, Some(turn), session_id, &model);
                 }
-                if let Some(active) = self.turns.working_turns.get_mut(thread_id) {
+                if let Some(active) = self.turns.working_turn_mut(thread_id) {
                     active.dispatch = TurnDispatch::WaitingForModel;
                 }
             } else {
@@ -547,8 +542,7 @@ impl Service {
         if let Some(t) = turn {
             let still_waiting = self
                 .turns
-                .working_turns
-                .get(thread_id)
+                .working_turn(thread_id)
                 .is_some_and(|active| active.turn == t && matches!(active.dispatch, TurnDispatch::WaitingForModel));
             if !still_waiting {
                 if let Some(pos) = self
@@ -591,8 +585,7 @@ impl Service {
         if let Some(t) = turn {
             if self
                 .turns
-                .working_turns
-                .get(thread_id)
+                .working_turn(thread_id)
                 .is_some_and(|active| active.turn == t && matches!(active.dispatch, TurnDispatch::WaitingForModel))
             {
                 effects.broadcasts.extend(self.mirror_effort(thread_id, log));
@@ -627,8 +620,7 @@ impl Service {
         if let Some(t) = turn {
             if self
                 .turns
-                .working_turns
-                .get(thread_id)
+                .working_turn(thread_id)
                 .is_some_and(|active| active.turn == t)
             {
                 effects.broadcasts.extend(self.fail_turn(thread_id, t, message, log));
@@ -722,7 +714,7 @@ impl Service {
         }
         // Adopt harness-initiated mode changes only after the turn's prompt has been sent.
         if let Some(mode) = current_mode {
-            let prompt_sent = self.turns.working_turns.get(thread_id).is_none_or(|a| {
+            let prompt_sent = self.turns.working_turn(thread_id).is_none_or(|a| {
                 matches!(
                     a.dispatch,
                     TurnDispatch::PromptInFlight { .. } | TurnDispatch::HarnessStarted { .. }
@@ -731,7 +723,7 @@ impl Service {
             // Ignore mode reports while a Lever-requested mode change is still settling.
             let settling_mode = self.catalog.has_mode_in_flight(thread_id);
             if prompt_sent && !settling_mode {
-                if let Some(active) = self.turns.working_turns.get_mut(thread_id) {
+                if let Some(active) = self.turns.working_turn_mut(thread_id) {
                     active.mode = mode.clone();
                 }
                 if let Err(err) = self.store.set_thread_mode(thread_id, &mode, unix_now()) {
@@ -753,8 +745,7 @@ impl Service {
         if turn.is_some()
             && self
                 .turns
-                .working_turns
-                .get(thread_id)
+                .working_turn(thread_id)
                 .is_some_and(|a| Some(a.turn) == turn && matches!(a.dispatch, TurnDispatch::WaitingForMode))
         {
             return Effects {
@@ -784,8 +775,7 @@ impl Service {
         self.catalog.pending_effort_threads.remove(thread_id);
         if self
             .turns
-            .working_turns
-            .get(thread_id)
+            .working_turn(thread_id)
             .is_some_and(|a| a.turn == turn && matches!(a.dispatch, TurnDispatch::WaitingForEffort))
         {
             return Effects {
@@ -908,8 +898,7 @@ impl Service {
         };
         let id = self
             .turns
-            .waiting
-            .iter()
+            .waiting_requests_by_id()
             .find(|(_, w)| w.thread_id == thread_id && w.handle == handle)
             .map(|(id, _)| id.clone());
         let mut effects = Effects::default();
@@ -937,9 +926,7 @@ impl Service {
         broadcasts.extend(self.flush_subagent_redactors(thread_id, turn, &sub.id, Some(role), log));
         let safe_text = self
             .turns
-            .text_redactors
-            .entry((thread_id.to_string(), format!("{}:{role}", sub.id)))
-            .or_default()
+            .text_redactor((thread_id.to_string(), format!("{}:{role}", sub.id)))
             .push(text);
         if safe_text.is_empty() {
             return Effects {
@@ -990,13 +977,13 @@ impl Service {
         };
         let call_key = (thread_id.to_string(), format!("{}:{harness_call_id}", sub.id));
         if title.is_some_and(crate::fulcrum::is_input_tool_title) {
-            self.turns.suppressed_input_act_calls.insert(call_key);
+            self.turns.suppress_input_act(call_key);
             return Effects {
                 broadcasts,
                 replies: Vec::new(),
             };
         }
-        if self.turns.suppressed_input_act_calls.contains(&call_key) {
+        if self.turns.input_act_suppressed(&call_key) {
             return Effects {
                 broadcasts,
                 replies: Vec::new(),
@@ -1045,9 +1032,7 @@ impl Service {
         self.mark_handoff_delivered(thread_id, log);
         let safe_text = self
             .turns
-            .text_redactors
-            .entry((thread_id.to_string(), String::new()))
-            .or_default()
+            .text_redactor((thread_id.to_string(), String::new()))
             .push(text);
         if safe_text.is_empty() {
             return Effects {
@@ -1095,13 +1080,13 @@ impl Service {
         self.mark_handoff_delivered(thread_id, log);
         let call_key = (thread_id.to_string(), harness_call_id.to_string());
         if title.is_some_and(crate::fulcrum::is_input_tool_title) {
-            self.turns.suppressed_input_act_calls.insert(call_key);
+            self.turns.suppress_input_act(call_key);
             return Effects {
                 broadcasts,
                 replies: Vec::new(),
             };
         }
-        if self.turns.suppressed_input_act_calls.contains(&call_key) {
+        if self.turns.input_act_suppressed(&call_key) {
             return Effects {
                 broadcasts,
                 replies: Vec::new(),
@@ -1178,8 +1163,7 @@ impl Service {
     fn on_prompt_finished(&mut self, thread_id: &str, turn: u64, outcome: TurnOutcome, log: &mut Log) -> Effects {
         if self
             .turns
-            .working_turns
-            .get(thread_id)
+            .working_turn(thread_id)
             .is_none_or(|active| active.turn != turn)
         {
             return Effects::default();
@@ -1189,8 +1173,7 @@ impl Service {
         }
         let unsaved = self
             .turns
-            .working_turns
-            .remove(thread_id)
+            .take_working_turn(thread_id)
             .is_some_and(|active| active.unsaved);
         let outcome = match outcome {
             TurnOutcome::Done if unsaved => TurnOutcome::Failed(UNSAVED_MESSAGE.to_string()),

@@ -215,7 +215,7 @@ impl Service {
     }
 
     fn press_foot_pipe_chord(&mut self, thread_id: &str, window_id: &str, scope: &str) -> Result<(), FulcrumError> {
-        let alias = self.turns.pending_share_aliases.get(thread_id).cloned();
+        let alias = self.turns.pending_share_alias(thread_id).cloned();
         let key = chord_for_scope(scope);
         let timeout = Duration::from_secs(4);
         let op = crate::agent_ops::ThreadInputOp::Key {
@@ -241,7 +241,7 @@ impl Service {
     /// `wait` op so no keystroke is sent; if the person has stepped in on
     /// that window, Fulcrum returns `stepped-in` and the read fails cleanly.
     fn verify_foot_use_share(&mut self, thread_id: &str, window_id: &str) -> Result<(), FulcrumError> {
-        let alias = self.turns.pending_share_aliases.get(thread_id).cloned();
+        let alias = self.turns.pending_share_alias(thread_id).cloned();
         let timeout = Duration::from_secs(4);
         let op = crate::agent_ops::ThreadInputOp::Wait { window_id, wait_ms: 0 };
         match self.with_thread_wayland_socket(thread_id, thread_id, |path| {
@@ -275,7 +275,7 @@ impl Service {
             id: req.window_id,
             scope: req.scope,
         };
-        self.turns.waiting_shares.insert(
+        self.turns.hold_share_request(
             share_id.clone(),
             WaitingShare {
                 id: share_id,
@@ -308,7 +308,7 @@ impl Service {
         window_id: String,
         scope: String,
     ) -> RequestOutcome {
-        self.turns.fulcrum_turn_active.insert(thread_id.to_string());
+        self.turns.mark_fulcrum_turn(thread_id.to_string());
         let win = match self.resolve_foot_window(&window_id) {
             Ok(win) => win,
             Err(msg) => {
@@ -406,7 +406,7 @@ impl Service {
         let win = match self.resolve_foot_window(window_id) {
             Ok(win) => win,
             Err(msg) => {
-                let Some(waiting) = self.turns.waiting_shares.remove(request_id) else {
+                let Some(waiting) = self.turns.take_waiting_share(request_id) else {
                     return error_outcome_for_request(
                         ErrorCode::NoRequest,
                         "That share request no longer waits.",
@@ -438,7 +438,7 @@ impl Service {
             // Verify Fulcrum's grant before answering the share card so unverified answer-share cannot bypass Fulcrum.
             match self.verify_foot_use_share(thread_id, window_id) {
                 Ok(()) => {
-                    let Some(waiting) = self.turns.waiting_shares.remove(request_id) else {
+                    let Some(waiting) = self.turns.take_waiting_share(request_id) else {
                         return error_outcome_for_request(
                             ErrorCode::NoRequest,
                             "That share request no longer waits.",
@@ -487,7 +487,7 @@ impl Service {
                     );
                 }
                 Err(err) => {
-                    let Some(waiting) = self.turns.waiting_shares.remove(request_id) else {
+                    let Some(waiting) = self.turns.take_waiting_share(request_id) else {
                         return error_outcome_for_request(
                             ErrorCode::NoRequest,
                             "That share request no longer waits.",
@@ -519,7 +519,7 @@ impl Service {
 
         match self.press_foot_pipe_chord(thread_id, window_id, scope) {
             Ok(()) => {
-                let Some(waiting) = self.turns.waiting_shares.remove(request_id) else {
+                let Some(waiting) = self.turns.take_waiting_share(request_id) else {
                     return error_outcome_for_request(
                         ErrorCode::NoRequest,
                         "That share request no longer waits.",
@@ -562,7 +562,7 @@ impl Service {
                 request_id,
             ),
             Err(err) => {
-                let Some(waiting) = self.turns.waiting_shares.remove(request_id) else {
+                let Some(waiting) = self.turns.take_waiting_share(request_id) else {
                     return error_outcome_for_request(
                         ErrorCode::NoRequest,
                         "That share request no longer waits.",

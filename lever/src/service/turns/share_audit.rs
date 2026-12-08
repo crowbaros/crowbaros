@@ -1,7 +1,7 @@
 //! In-memory Share audit attribution, turn-wide payload fingerprinting, and FIPS 180-4 SHA-256.
 
-use super::share_audit_state::{PendingShareAudit, ShareAuditMatch};
-use super::turns::TurnTracker;
+use super::super::share_audit_state::{PendingShareAudit, ShareAuditMatch};
+use super::TurnTracker;
 use crowbar_protocol::lever::ShareAudit;
 use serde_json::Value;
 use sha2::{Digest, Sha256};
@@ -18,7 +18,11 @@ fn static_share_kind(kind: &str) -> &'static str {
 }
 
 impl TurnTracker {
-    pub(super) fn insert_pending_share_alias(&mut self, thread_id: String, alias: String) -> Option<String> {
+    pub(in crate::service) fn insert_pending_share_alias(
+        &mut self,
+        thread_id: String,
+        alias: String,
+    ) -> Option<String> {
         let mut evicted = None;
         if self.pending_share_aliases.len() >= 32
             && !self.pending_share_aliases.contains_key(&thread_id)
@@ -35,7 +39,7 @@ impl TurnTracker {
         evicted
     }
 
-    pub(super) fn record_share_audit(
+    pub(in crate::service) fn record_share_audit(
         &mut self,
         thread_id: &str,
         kind: &str,
@@ -81,7 +85,7 @@ impl TurnTracker {
         });
     }
 
-    pub(super) fn has_pending_share_audit(&self, thread_id: &str) -> bool {
+    pub(in crate::service) fn has_pending_share_audit(&self, thread_id: &str) -> bool {
         self.share_audits
             .iter()
             .any(|((tid, _), queue)| tid == thread_id && !queue.is_empty())
@@ -95,7 +99,7 @@ impl TurnTracker {
     /// [`ShareAuditMatch::Ambiguous`] so one capture is never misattributed to
     /// another; ties across identical repeated captures of the same target take
     /// the oldest queued audit.
-    pub(super) fn take_matching_share_audit(
+    pub(in crate::service) fn take_matching_share_audit(
         &mut self,
         thread_id: &str,
         preferred_kind: Option<&str>,
@@ -204,7 +208,11 @@ impl TurnTracker {
     /// so common short words never over-redact unrelated reads for the rest of
     /// the turn). Used strictly to redact raw detail without consuming another
     /// read's queued audit.
-    pub(super) fn matches_turn_share_fingerprint(&self, thread_id: &str, raw_detail: &str) -> Option<&'static str> {
+    pub(in crate::service) fn matches_turn_share_fingerprint(
+        &self,
+        thread_id: &str,
+        raw_detail: &str,
+    ) -> Option<&'static str> {
         let haystack = raw_detail.trim();
         if haystack.is_empty() {
             return None;
@@ -224,7 +232,7 @@ impl TurnTracker {
         best.map(|(_, kind)| kind)
     }
 
-    pub(super) fn record_turn_share_fingerprint(&mut self, thread_id: &str, kind: &str, text: &str) {
+    pub(in crate::service) fn record_turn_share_fingerprint(&mut self, thread_id: &str, kind: &str, text: &str) {
         let trimmed = text.trim();
         if trimmed.is_empty() {
             return;
@@ -241,7 +249,10 @@ impl TurnTracker {
     /// Pops the sole pending image Share audit on `thread_id`. Returns `None`
     /// if zero or multiple image audits are pending so an unattributed image
     /// echo never consumes another capture's audit.
-    pub(super) fn take_pending_image_share_audit(&mut self, thread_id: &str) -> Option<(&'static str, ShareAudit)> {
+    pub(in crate::service) fn take_pending_image_share_audit(
+        &mut self,
+        thread_id: &str,
+    ) -> Option<(&'static str, ShareAudit)> {
         let mut sole: Option<(String, usize)> = None;
         for ((tid, kind), queue) in &self.share_audits {
             if tid != thread_id {
@@ -265,7 +276,7 @@ impl TurnTracker {
         Some((static_share_kind(&kind_key), pending.audit))
     }
 
-    pub(super) fn take_share_audit(&mut self, thread_id: &str, kind: &str) -> Option<ShareAudit> {
+    pub(in crate::service) fn take_share_audit(&mut self, thread_id: &str, kind: &str) -> Option<ShareAudit> {
         let key = (thread_id.to_string(), kind.to_string());
         let pending = self.share_audits.get_mut(&key)?.pop_front()?;
         if self.share_audits.get(&key).is_some_and(VecDeque::is_empty) {
@@ -274,13 +285,13 @@ impl TurnTracker {
         Some(pending.audit)
     }
 
-    pub(super) fn clear_pending_share_audits_for_thread(&mut self, thread_id: &str) {
+    pub(in crate::service) fn clear_pending_share_audits_for_thread(&mut self, thread_id: &str) {
         self.share_audits.retain(|(tid, _), _| tid != thread_id);
         self.known_non_share_acts.retain(|(tid, _, _), _| tid != thread_id);
         self.turn_share_fingerprints.remove(thread_id);
     }
 
-    pub(super) fn clear_share_audits_for_thread(&mut self, thread_id: &str) {
+    pub(in crate::service) fn clear_share_audits_for_thread(&mut self, thread_id: &str) {
         self.share_audits.retain(|(tid, _), _| tid != thread_id);
         self.share_act_calls.retain(|(tid, _, _), _| tid != thread_id);
         self.known_non_share_acts.retain(|(tid, _, _), _| tid != thread_id);
