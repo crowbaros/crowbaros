@@ -5,7 +5,7 @@ use super::wire::{Broadcast, Effects, UNFOLLOWED_MESSAGE, subagent_event, unix_n
 use super::{HarnessKey, Service};
 use crate::log::Log;
 use crate::store::{SubagentPatch, SubagentRecord};
-use crowbar_protocol::lever::{SubagentState, TurnState};
+use crowbar_protocol::lever::SubagentState;
 use std::time::Instant;
 
 pub(super) struct SubagentUpdate<'a> {
@@ -24,9 +24,9 @@ impl Service {
         record: &SubagentRecord,
         stop_asked: Option<Instant>,
     ) -> bool {
-        let is_new = !self.turns.is_working_subagent(&record.id);
+        let is_new = self.recorded().working_subagent(&record.id).is_none();
         let title_changed = self
-            .turns
+            .recorded()
             .working_subagent(&record.id)
             .is_some_and(|existing| existing.title != record.title);
         // Apply Stop to subagents first reported after their parent turn or thread was already stopped.
@@ -42,19 +42,15 @@ impl Service {
             harness.cancel_session(harness_subagent_id);
         }
         self.clear_idle_since(&HarnessKey::Thread(thread_id.to_string()));
-        self.turns.note_subagent_thread(thread_id.to_string());
-        self.turns.hold_working_subagent(
-            record.id.clone(),
-            WorkingSubagent {
-                thread_id: thread_id.to_string(),
-                turn: recorded_turn,
-                subagent_id: record.id.clone(),
-                harness_session_id: harness_subagent_id.to_string(),
-                title: record.title.clone(),
-                started: record.started,
-                stop_asked,
-            },
-        );
+        self.record().subagent_works(WorkingSubagent {
+            thread_id: thread_id.to_string(),
+            turn: recorded_turn,
+            subagent_id: record.id.clone(),
+            harness_session_id: harness_subagent_id.to_string(),
+            title: record.title.clone(),
+            started: record.started,
+            stop_asked,
+        });
         is_new || title_changed
     }
 
@@ -71,16 +67,7 @@ impl Service {
             return launcher.stop_asked;
         }
         // Apply held Stops even to subagents started silently after Stop.
-        if self.turns.stop_held(thread_id) {
-            return Some(Instant::now());
-        }
-        if let Some(active) = self.turns.working_turn(thread_id) {
-            return active.stop_asked.filter(|_| active.turn == recorded_turn);
-        }
-        match self.recorded().latest_turn(thread_id) {
-            Ok(Some((turn, TurnState::Stopped, _))) if turn == recorded_turn => Some(Instant::now()),
-            _ => None,
-        }
+        self.recorded().stop_over_new_subagent(thread_id, recorded_turn)
     }
 
     /// Ensures a subagent row exists in the store for `(thread_id, harness_subagent_id)`.
@@ -94,11 +81,13 @@ impl Service {
         broadcasts: &mut Vec<Broadcast>,
         log: &mut Log,
     ) -> Option<(u64, SubagentRecord)> {
-        if self.turns.deleting(thread_id) || self.subagent_owned_by_other_in_instance(thread_id, harness_subagent_id) {
+        if self.recorded().being_deleted(thread_id)
+            || self.subagent_owned_by_other_in_instance(thread_id, harness_subagent_id)
+        {
             return None;
         }
         let turn = self.turn_for_subagent(thread_id, harness_subagent_id)?;
-        self.turns.insert_harness_child(thread_id, harness_subagent_id);
+        self.record().heard_of_subagent_session(thread_id, harness_subagent_id);
         let patch = SubagentPatch {
             thread_id,
             turn_number: turn,
@@ -118,7 +107,7 @@ impl Service {
         };
         if record.state == SubagentState::Working {
             let prev_stop = self
-                .turns
+                .recorded()
                 .working_subagent(&record.id)
                 .and_then(|existing| existing.stop_asked);
             if self.track_working_subagent(thread_id, recorded_turn, harness_subagent_id, &record, prev_stop) {
@@ -144,21 +133,23 @@ impl Service {
             error,
             from_launcher,
         } = update;
-        if self.turns.deleting(thread_id) || self.subagent_owned_by_other_in_instance(thread_id, harness_subagent_id) {
+        if self.recorded().being_deleted(thread_id)
+            || self.subagent_owned_by_other_in_instance(thread_id, harness_subagent_id)
+        {
             return Effects::default();
         }
         // Snapshot prior DB state so duplicate terminal updates emit no redundant broadcast.
         let before = self
-            .store
+            .recorded()
             .subagent_summary(thread_id, harness_subagent_id)
             .ok()
             .flatten();
         // Mark pre-restart subagents resumed only via launcher as failed (UNFOLLOWED_MESSAGE) since Lever gets no events.
-        let first_heard = self.turns.insert_harness_child(thread_id, harness_subagent_id);
+        let first_heard = self.record().heard_of_subagent_session(thread_id, harness_subagent_id);
         let (state, error) =
             if from_launcher && first_heard && before.is_some() && state == Some(SubagentState::Working) {
                 // Keep thread marked in subagent_threads so a late parent wake from this subagent is still accepted.
-                self.turns.note_subagent_thread(thread_id.to_string());
+                self.record().thread_had_subagent(thread_id);
                 (Some(SubagentState::Failed), Some(UNFOLLOWED_MESSAGE))
             } else {
                 (state, error)
@@ -167,11 +158,14 @@ impl Service {
             return Effects::default();
         };
         let existing_id = self
-            .turns
+            .recorded()
             .working_subagent_of_session(thread_id, harness_subagent_id)
             .map(|s| s.subagent_id.clone());
         // Known subagents keep their own stop_asked so a later turn's Stop does not catch older subagents.
-        let stop_asked = match existing_id.as_deref().and_then(|id| self.turns.working_subagent(id)) {
+        let stop_asked = match existing_id
+            .as_deref()
+            .and_then(|id| self.recorded().working_subagent(id))
+        {
             Some(sub) => sub.stop_asked,
             None => self.stop_for_new_subagent(thread_id, harness_subagent_id, turn),
         };
@@ -215,7 +209,7 @@ impl Service {
                     Some(SubagentState::Failed) => Some(SubagentState::Failed),
                     _ => None,
                 } && let Some(sub_id) = existing_id
-                    && let Some(active) = self.turns.take_working_subagent(&sub_id)
+                    && let Some(active) = self.record().subagent_let_go(&sub_id)
                 {
                     let err_owned = error.map(str::to_string);
                     self.record().keep_subagent_end(
@@ -249,7 +243,7 @@ impl Service {
                         thread_id: thread_id.to_string(),
                         message: subagent_event(thread_id, active.turn, &synthetic),
                     });
-                    if self.turns.nothing_works_for(thread_id) {
+                    if self.recorded().nothing_works_for(thread_id) {
                         self.end_turn_in_fulcrum(thread_id);
                     }
                 }
@@ -268,10 +262,7 @@ impl Service {
         let tracked_changed = if record.state == SubagentState::Working {
             self.track_working_subagent(thread_id, recorded_turn, harness_subagent_id, &record, stop_asked)
         } else {
-            let was_working = self.turns.take_working_subagent(&record.id).is_some();
-            if was_working {
-                self.turns.heard_from(thread_id);
-            }
+            let was_working = self.record().subagent_stopped_working(thread_id, &record.id);
             broadcasts.extend(
                 self.record()
                     .flush_subagent_text(thread_id, recorded_turn, &record.id, None, log),
@@ -280,7 +271,7 @@ impl Service {
                 |w| w.thread_id == thread_id && w.record.subagent.as_deref() == Some(record.id.as_str()),
                 log,
             ));
-            if was_working && self.turns.nothing_works_for(thread_id) {
+            if was_working && self.recorded().nothing_works_for(thread_id) {
                 self.end_turn_in_fulcrum(thread_id);
             }
             was_working
@@ -305,7 +296,7 @@ impl Service {
     /// stopped.
     pub(super) fn stop_untracked_subagent(&mut self, thread_id: &str, harness_subagent_id: &str, turn: u64) {
         let tracked = self
-            .turns
+            .recorded()
             .working_subagent_of_session(thread_id, harness_subagent_id)
             .is_some();
         if !tracked
@@ -327,7 +318,7 @@ impl Service {
     /// The working subagent of a thread that launched a nested one.
     pub(super) fn launcher(&self, thread_id: &str, harness_subagent_id: &str) -> Option<&WorkingSubagent> {
         let launcher_sid = self.thread_harness(thread_id)?.launcher_of(harness_subagent_id)?;
-        self.turns.working_subagent_of_session(thread_id, launcher_sid)
+        self.recorded().working_subagent_of_session(thread_id, launcher_sid)
     }
 
     /// The turn a subagent's update belongs to: a nested subagent's is the
@@ -340,7 +331,7 @@ impl Service {
             .map(|s| s.turn)
             .or_else(|| {
                 let launcher_sid = self.thread_harness(thread_id)?.launcher_of(harness_subagent_id)?;
-                self.store.subagent_turn(thread_id, launcher_sid).ok().flatten()
+                self.recorded().subagent_turn(thread_id, launcher_sid).ok().flatten()
             })
             .or_else(|| {
                 self.thread_harness(thread_id)

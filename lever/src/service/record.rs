@@ -4,7 +4,7 @@
 
 use super::journal::WriteBehindJournal;
 use super::own_act::OwnAct;
-use super::turns::{TurnDispatch, TurnTracker, Waiting};
+use super::turns::{TurnDispatch, TurnTracker, Waiting, WorkingSubagent};
 use super::wire::{
     Broadcast, act_event, request_event, store_failed, subagent_act_event, subagent_text_event, text_event, unix_now,
 };
@@ -15,7 +15,7 @@ use crate::store::{
 };
 use crowbar_protocol::lever::{Event as WireEvent, NoteWire, RequestState, SubagentState, TurnState};
 use std::collections::HashMap;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 /// A thread's record as it is to be read: what the store holds, with the
 /// ends the store has yet to take and what works and waits now.
@@ -186,6 +186,52 @@ impl<'a> Recorded<'a> {
     /// Whether a subagent of a thread works.
     pub(super) fn has_working_subagent(&self, thread_id: &str) -> bool {
         self.turns.has_working_subagent(thread_id)
+    }
+
+    /// A subagent that works, by Lever's ID for it.
+    pub(super) fn working_subagent(&self, subagent_id: &str) -> Option<&'a WorkingSubagent> {
+        self.turns.working_subagent(subagent_id)
+    }
+
+    /// A thread's working subagent that runs in a harness session.
+    pub(super) fn working_subagent_of_session(&self, thread_id: &str, session: &str) -> Option<&'a WorkingSubagent> {
+        self.turns.working_subagent_of_session(thread_id, session)
+    }
+
+    /// Whether neither a turn nor a subagent of a thread works.
+    pub(super) fn nothing_works_for(&self, thread_id: &str) -> bool {
+        self.turns.nothing_works_for(thread_id)
+    }
+
+    /// When a subagent first heard of in `turn` belongs to work the person
+    /// asked to stop: a Stop of its thread holds, the turn works and was
+    /// asked to stop, or the turn ended stopped and is the thread's newest.
+    pub(super) fn stop_over_new_subagent(&self, thread_id: &str, turn: u64) -> Option<Instant> {
+        if self.turns.stop_held(thread_id) {
+            return Some(Instant::now());
+        }
+        if let Some(active) = self.turns.working_turn(thread_id) {
+            return active.stop_asked.filter(|_| active.turn == turn);
+        }
+        match self.latest_turn(thread_id) {
+            Ok(Some((latest, TurnState::Stopped, _))) if latest == turn => Some(Instant::now()),
+            _ => None,
+        }
+    }
+
+    /// What the store holds of the subagent in a harness session: its
+    /// title, how it stands, and its error.
+    pub(super) fn subagent_summary(
+        &self,
+        thread_id: &str,
+        session: &str,
+    ) -> Result<Option<(String, SubagentState, Option<String>)>, String> {
+        self.store.subagent_summary(thread_id, session)
+    }
+
+    /// The turn the store has the subagent in a harness session in.
+    pub(super) fn subagent_turn(&self, thread_id: &str, session: &str) -> Result<Option<u64>, String> {
+        self.store.subagent_turn(thread_id, session)
     }
 
     /// Whether something of a thread still works on its harness session, so
@@ -458,6 +504,43 @@ impl<'a> Recorder<'a> {
         error: Option<String>,
     ) {
         self.journal.push_subagent_ending(thread_id, subagent_id, state, error);
+    }
+
+    /// Notes a harness session heard of as a subagent's of a thread, and
+    /// says whether it is the first heard of it since the thread's harness
+    /// started.
+    pub(super) fn heard_of_subagent_session(&mut self, thread_id: &str, session: &str) -> bool {
+        self.turns.insert_harness_child(thread_id, session)
+    }
+
+    /// Notes that a thread has had a subagent in the harness now running:
+    /// what its session says after its turn ended is a turn the harness
+    /// began.
+    pub(super) fn thread_had_subagent(&mut self, thread_id: &str) {
+        self.turns.note_subagent_thread(thread_id.to_string());
+    }
+
+    /// Tracks a subagent that works, so its thread stays working after the
+    /// turn that began it ends.
+    pub(super) fn subagent_works(&mut self, subagent: WorkingSubagent) {
+        self.turns.note_subagent_thread(subagent.thread_id.clone());
+        self.turns.hold_working_subagent(subagent.subagent_id.clone(), subagent);
+    }
+
+    /// Ends the tracking of a subagent, and gives it back.
+    pub(super) fn subagent_let_go(&mut self, subagent_id: &str) -> Option<WorkingSubagent> {
+        self.turns.take_working_subagent(subagent_id)
+    }
+
+    /// Ends the tracking of a thread's subagent that no longer works, and
+    /// says whether it worked. The quiet a turn the harness began waits
+    /// for counts from now.
+    pub(super) fn subagent_stopped_working(&mut self, thread_id: &str, subagent_id: &str) -> bool {
+        let was_working = self.turns.take_working_subagent(subagent_id).is_some();
+        if was_working {
+            self.turns.heard_from(thread_id);
+        }
+        was_working
     }
 
     /// Writes a subagent's row and reads it back with the end the store has
