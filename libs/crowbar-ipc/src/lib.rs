@@ -24,8 +24,9 @@
 //! helper links none of them.
 //!
 //! All `unsafe` code is isolated to kernel socket syscalls in [`peer`],
-//! non-blocking `connect`/`poll` in [`frames`], and the volatile writes that
-//! zero a secret in [`secret`].
+//! non-blocking `connect`/`poll` in [`frames`], the volatile writes that
+//! zero a secret in [`secret`], and the adoption of the descriptor the shell
+//! is handed in [`shell_control`].
 
 #![deny(unsafe_code)]
 
@@ -38,6 +39,10 @@ pub mod peer;
 pub mod root_helper;
 #[expect(unsafe_code, reason = "volatile secret zeroing uses ptr::write_volatile")]
 pub mod secret;
+#[expect(
+    unsafe_code,
+    reason = "adopting a descriptor by its number and marking it close-on-exec use libc"
+)]
 pub mod shell_control;
 pub mod unlock;
 

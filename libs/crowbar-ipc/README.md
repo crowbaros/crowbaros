@@ -77,8 +77,10 @@ both, [the layers](../../docs/architecture.md)).
   leave out.
 - **`shell_control`**: `FD_ENV`, the name of the environment variable
   (`CROWBAR_SHELL_CONTROL_FD`) in which `crowbar-shell-connect` hands the
-  shell its control channel to Fulcrum. It is here, and not in
-  `crowbar-protocol`, because `crowbar-helpers` sets it.
+  shell its control channel to Fulcrum, and `adopt`, which takes the
+  descriptor that value names as the shell's socket and marks it
+  close-on-exec. It is here, and not in `crowbar-protocol`, because
+  `crowbar-helpers` sets the variable.
 - **`unlock`**: The one line of JSON the shell's lock screen writes on the
   unlock helper's socket and the one line the helper answers (ADR 0032):
   `UnlockRequest`, which the shell writes, `PASSWORD_FIELD`, by which the

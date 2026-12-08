@@ -1,18 +1,8 @@
 // SPDX-License-Identifier: MIT
 use anyhow::{Context, Result, bail};
-use rustix::{
-    event::{PollFd, PollFlags, Timespec, poll},
-    io::{FdFlags, fcntl_setfd},
-};
-use std::{
-    io::Write,
-    os::{
-        fd::{FromRawFd, IntoRawFd, RawFd},
-        unix::net::UnixStream,
-    },
-    sync::Mutex,
-    time::Duration,
-};
+use crowbar_ipc::shell_control::AdoptError;
+use rustix::event::{PollFd, PollFlags, Timespec, poll};
+use std::{io::Write, os::unix::net::UnixStream, sync::Mutex, time::Duration};
 
 use super::protocol::{
     Adapter, CONTROL_VERSION, Event, Frames, SharesGrantRequest, SharesSnapshot, Snapshot, Target,
@@ -91,16 +81,11 @@ impl Compositor {
     /// `CROWBAR_SHELL_CONTROL_FD`. The descriptor is made close-on-exec, so
     /// the programs the shell starts do not inherit it.
     pub(super) fn inherited(descriptor: &str, events: Option<Sender<Event>>) -> Result<Self> {
-        let fd: RawFd = descriptor.parse().context("Invalid compositor control channel")?;
-        if fd < 0 {
-            bail!("Invalid compositor control channel")
-        }
-        // SAFETY: compositor passed this fd for this process and CompositorClient::connect adopts it once.
-        let stream = unsafe { UnixStream::from_raw_fd(fd) };
-        if fcntl_setfd(&stream, FdFlags::CLOEXEC).is_err() {
-            let _unadopted = stream.into_raw_fd();
-            bail!("Invalid compositor control channel")
-        }
+        let stream = match crowbar_ipc::shell_control::adopt(descriptor) {
+            Ok(stream) => stream,
+            Err(AdoptError::NotANumber(error)) => return Err(error).context("Invalid compositor control channel"),
+            Err(AdoptError::Negative | AdoptError::NotOpen(_)) => bail!("Invalid compositor control channel"),
+        };
         Self::new(stream, events)
     }
 
