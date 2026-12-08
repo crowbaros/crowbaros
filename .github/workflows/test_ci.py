@@ -413,8 +413,8 @@ class Changes(unittest.TestCase):
             'boot': 'true', 'rust_packages': '', 'interface_packages': '',
         })
 
-    def test_crowbar_install_recipes_and_readme(self):
-        head = self.commit({'libs/crowbar-vendor-apps/src/bin/crowbar_install.rs': 'fn main() {}\n'})
+    def test_the_installer_the_crowbar_command_and_a_recipe_each_run_what_builds_on_them(self):
+        head = self.commit({'libs/crowbar-vendor-apps/src/lib.rs': '// changed\n'})
         needs = self.needs(base=self.first, head=head)
         self.assertEqual(needs['rust_packages'].split(), ['crowbar-cli', 'crowbar-vendor-apps'])
         self.assertEqual(needs['interface_packages'].split(), ['crowbaros-lever-settings', 'crowbaros-software'])

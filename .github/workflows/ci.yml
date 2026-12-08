@@ -72,7 +72,7 @@ jobs:
           sh -n base/host/rootfs.sh
           sh -n base/host/root-fits.sh
           sh -n base/checks/opencode_stub_check.sh
-          sh -n base/checks/crowbar_install_check.sh
+          sh -n base/checks/vendor_apps_check.sh
           sh -n base/checks/appimage_check.sh
           sh -n base/checks/keyring_check.sh
           sh -n base/checks/lever_sensitive_env_check.sh
