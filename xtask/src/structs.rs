@@ -10,20 +10,23 @@ use std::{
 
 use crate::{
     Ratchet,
+    field_users::FIELD_USERS,
     modules::{ModuleGraph, cycle_text, module_cycles, use_tree_imports},
-    service_fields::SERVICE_FIELD_USERS,
     source::{Token, group_end, module_folder, read_code, read_rust_sources, spells},
     struct_knots::SHARED_STRUCT_KNOTS,
 };
 
-/// The directory and the struct whose fields [`SERVICE_FIELD_USERS`] counts
-/// the users of.
-const FIELD_REACH: (&str, &str) = ("lever/src/service", "Service");
+/// Each directory and struct whose fields [`FIELD_USERS`] counts the users
+/// of: a struct with many fields that the modules directly inside the
+/// directory extend.
+const FIELD_REACH: &[(&str, &str)] = &[("compositor/src", "State"), ("lever/src/service", "Service")];
 
 const KNOTS_FILE: &str = "xtask/src/struct_knots.rs";
-const FIELDS_FILE: &str = "xtask/src/service_fields.rs";
+const FIELDS_FILE: &str = "xtask/src/field_users.rs";
 
-type Rows = BTreeSet<(String, String)>;
+/// A directory, a struct, one of its fields, and a module directly inside
+/// the directory.
+type FieldRows = BTreeSet<(String, String, String, String)>;
 
 /// Source files, each as its path from the repository root and its text.
 type Sources = Vec<(String, String)>;
@@ -39,15 +42,9 @@ pub(crate) fn check_shared_structs(repo_root: &Path, member_manifests: &[PathBuf
                 .flat_map(|(src_dir, files)| shared_types(src_dir, files))
                 .collect();
             errors.extend(struct_knot_errors(&shared, SHARED_STRUCT_KNOTS));
-        }
-        Err(err) => errors.push(err),
-    }
-
-    let (dir, type_name) = FIELD_REACH;
-    match load(repo_root, dir) {
-        Ok(files) => {
-            let users = field_users(dir, type_name, &files);
-            errors.extend(field_reach_errors(dir, type_name, &users, SERVICE_FIELD_USERS));
+            let (users, missing) = field_users(&crates, FIELD_REACH);
+            errors.extend(missing);
+            errors.extend(field_reach_errors(&users, FIELD_USERS));
         }
         Err(err) => errors.push(err),
     }
@@ -99,27 +96,16 @@ pub(crate) fn ratchet_source(
             }
             Ok((KNOTS_FILE, knots_source(&rows)))
         }
-        Ratchet::ServiceFields => {
-            let (dir, type_name) = FIELD_REACH;
-            let mut rows = field_users(dir, type_name, &load(repo_root, dir)?);
+        Ratchet::FieldUsers => {
+            let (mut rows, _) = field_users(&crate_sources(repo_root, member_manifests)?, FIELD_REACH);
             if pruned {
-                rows.retain(|(field, module)| SERVICE_FIELD_USERS.contains(&(field.as_str(), module.as_str())));
+                rows.retain(|(dir, type_name, field, module)| {
+                    FIELD_USERS.contains(&(dir.as_str(), type_name.as_str(), field.as_str(), module.as_str()))
+                });
             }
             Ok((FIELDS_FILE, fields_source(&rows)))
         }
     }
-}
-
-fn rows_source(rows: &Rows) -> String {
-    if rows.is_empty() {
-        return "&[];\n".to_owned();
-    }
-    let mut source = "&[\n".to_owned();
-    for (first, second) in rows {
-        source.push_str(&format!("    (\"{first}\", \"{second}\"),\n"));
-    }
-    source.push_str("];\n");
-    source
 }
 
 fn knots_source(rows: &KnotRows) -> String {
@@ -150,23 +136,32 @@ fn knots_source(rows: &KnotRows) -> String {
     source
 }
 
-fn fields_source(rows: &Rows) -> String {
-    format!(
-        "{}{}",
-        concat!(
-            "// SPDX-License-Identifier: MIT\n",
-            "//! The modules that reach into each field of Lever's `Service`.\n",
-            "//! `cargo run -p xtask -- fields` prints this file from the code.\n",
-            "\n",
-            "/// A field of `Service` and a module directly inside `lever/src/service`\n",
-            "/// whose `impl Service` blocks name it as `self.<field>` outside tests. A\n",
-            "/// module not here for a field may not start naming it, and one that no\n",
-            "/// longer names it must leave, which `cargo run -p xtask -- fields --prune`\n",
-            "/// does.\n",
-            "pub(crate) const SERVICE_FIELD_USERS: &[(&str, &str)] = ",
-        ),
-        rows_source(rows)
+fn fields_source(rows: &FieldRows) -> String {
+    let mut source = concat!(
+        "// SPDX-License-Identifier: MIT\n",
+        "//! The modules that reach into each field of a struct they share.\n",
+        "//! `cargo run -p xtask -- fields` prints this file from the code.\n",
+        "\n",
+        "/// A directory and a struct `FIELD_REACH` names, a field of the struct, and\n",
+        "/// a module directly inside the directory whose `impl` blocks of the struct\n",
+        "/// name the field as `self.<field>` outside tests. A module not here for a\n",
+        "/// field may not start naming it, and one that no longer names it must\n",
+        "/// leave, which `cargo run -p xtask -- fields --prune` does.\n",
+        "pub(crate) const FIELD_USERS: &[(&str, &str, &str, &str)] = ",
     )
+    .to_owned();
+    if rows.is_empty() {
+        source.push_str("&[];\n");
+        return source;
+    }
+    source.push_str("&[\n");
+    for (dir, type_name, field, module) in rows {
+        source.push_str(&format!(
+            "    (\"{dir}\", \"{type_name}\", \"{field}\", \"{module}\"),\n"
+        ));
+    }
+    source.push_str("];\n");
+    source
 }
 
 fn slashed(path: &Path) -> String {
@@ -196,15 +191,6 @@ fn crate_sources(repo_root: &Path, member_manifests: &[PathBuf]) -> Result<Vec<(
         ));
     }
     Ok(crates)
-}
-
-fn load(repo_root: &Path, dir: &str) -> Result<Sources, String> {
-    let mut files = Vec::new();
-    read_rust_sources(repo_root, &repo_root.join(dir), &mut files)?;
-    Ok(files
-        .into_iter()
-        .map(|(path, source)| (slashed(&path), source))
-        .collect())
 }
 
 /// The module directly inside `dir` that the file at `path` is part of.
@@ -600,27 +586,42 @@ fn rows_text(count: usize) -> String {
     }
 }
 
-/// Each field of `type_name`, as the struct in `dir` declares them, with
-/// each module directly inside `dir` whose `impl` blocks of it name the
-/// field as `self.<field>`.
-fn field_users(dir: &str, type_name: &str, files: &[(String, String)]) -> Rows {
-    let fields: BTreeSet<String> = read_code(files)
-        .iter()
-        .filter(|file| !file.test_only)
-        .flat_map(|file| struct_fields(&file.code, type_name))
-        .collect();
-    let mut users = Rows::new();
-    for ((in_dir, named, _), blocks) in impls_by_directory(dir, files) {
-        if in_dir != dir || named != type_name {
-            continue;
-        }
-        for (module, found) in blocks {
-            for field in fields.intersection(&found.names) {
-                users.insert((field.clone(), module.clone()));
+/// For each directory and struct in `reach`, each field the struct declares
+/// with each module directly inside the directory whose `impl` blocks of the
+/// struct name the field as `self.<field>`; and an error for each entry of
+/// `reach` that no module directly inside its directory extends.
+fn field_users(crates: &[(String, Sources)], reach: &[(&str, &str)]) -> (FieldRows, Vec<String>) {
+    let mut users = FieldRows::new();
+    let mut missing = Vec::new();
+    for &(dir, type_name) in reach {
+        let before = users.len();
+        let inside =
+            |src_dir: &str| dir == src_dir || dir.strip_prefix(src_dir).is_some_and(|rest| rest.starts_with('/'));
+        for (src_dir, files) in crates.iter().filter(|(src_dir, _)| inside(src_dir)) {
+            let code = read_code(files);
+            for ((in_dir, named, declared_in), blocks) in impls_by_directory(src_dir, files) {
+                if in_dir != dir || named != type_name {
+                    continue;
+                }
+                let fields: BTreeSet<String> = code
+                    .iter()
+                    .filter(|file| *file.path == declared_in)
+                    .flat_map(|file| struct_fields(&file.code, type_name))
+                    .collect();
+                for (module, found) in blocks {
+                    for field in fields.intersection(&found.names) {
+                        users.insert((dir.to_owned(), type_name.to_owned(), field.clone(), module.clone()));
+                    }
+                }
             }
         }
+        if users.len() == before {
+            missing.push(format!(
+                "FIELD_REACH names `{type_name}` in `{dir}`, but no module directly inside it names a field of a struct of that name: remove the entry"
+            ));
+        }
     }
-    users
+    (users, missing)
 }
 
 fn struct_fields(tokens: &[Token], type_name: &str) -> Vec<String> {
@@ -643,22 +644,22 @@ fn struct_fields(tokens: &[Token], type_name: &str) -> Vec<String> {
     fields
 }
 
-fn field_reach_errors(dir: &str, type_name: &str, users: &Rows, listed: &[(&str, &str)]) -> Vec<String> {
-    let listed: BTreeSet<(&str, &str)> = listed.iter().copied().collect();
-    let users: BTreeSet<(&str, &str)> = users
+fn field_reach_errors(users: &FieldRows, listed: &[(&str, &str, &str, &str)]) -> Vec<String> {
+    let listed: BTreeSet<(&str, &str, &str, &str)> = listed.iter().copied().collect();
+    let users: BTreeSet<(&str, &str, &str, &str)> = users
         .iter()
-        .map(|(field, module)| (field.as_str(), module.as_str()))
+        .map(|(dir, type_name, field, module)| (dir.as_str(), type_name.as_str(), field.as_str(), module.as_str()))
         .collect();
     let mut errors = Vec::new();
-    for (field, module) in users.difference(&listed) {
+    for (dir, type_name, field, module) in users.difference(&listed) {
         errors.push(format!(
-            "{dir}/{module}: names `self.{field}`, and SERVICE_FIELD_USERS has no `(\"{field}\", \"{module}\")`: a module may not start reaching into a field of `{type_name}`; call a method of a module that keeps `{field}`"
+            "{dir}/{module}: names `self.{field}`, and FIELD_USERS has no `(\"{dir}\", \"{type_name}\", \"{field}\", \"{module}\")`: a module may not start reaching into a field of `{type_name}`; call a method of a module that keeps `{field}`"
         ));
     }
     let gone: Vec<_> = listed.difference(&users).collect();
-    for (field, module) in &gone {
+    for (dir, type_name, field, module) in &gone {
         errors.push(format!(
-            "{FIELDS_FILE}: remove `(\"{field}\", \"{module}\"),`: `{dir}/{module}` no longer names `self.{field}`"
+            "{FIELDS_FILE}: remove `(\"{dir}\", \"{type_name}\", \"{field}\", \"{module}\"),`: `{dir}/{module}` no longer names `self.{field}`"
         ));
     }
     if !gone.is_empty() {
@@ -1106,8 +1107,14 @@ mod tests {
     }
 
     fn reach(files: &[(&str, &str)], listed: &[(&str, &str)]) -> Vec<String> {
-        let users = field_users("lever/src/service", "Service", &sources(files));
-        field_reach_errors("lever/src/service", "Service", &users, listed)
+        let listed: Vec<(&str, &str, &str, &str)> = listed
+            .iter()
+            .map(|&(field, module)| ("lever/src/service", "Service", field, module))
+            .collect();
+        let crates = [("lever/src".to_owned(), sources(files))];
+        let (users, missing) = field_users(&crates, &[("lever/src/service", "Service")]);
+        assert_eq!(missing, Vec::<String>::new());
+        field_reach_errors(&users, &listed)
     }
 
     #[test]
@@ -1142,7 +1149,7 @@ mod tests {
         assert_eq!(
             reach(&files, &listed[..2]),
             [
-                "lever/src/service/queue: names `self.wake`, and SERVICE_FIELD_USERS has no `(\"wake\", \"queue\")`: a module may not start reaching into a field of `Service`; call a method of a module that keeps `wake`"
+                "lever/src/service/queue: names `self.wake`, and FIELD_USERS has no `(\"lever/src/service\", \"Service\", \"wake\", \"queue\")`: a module may not start reaching into a field of `Service`; call a method of a module that keeps `wake`"
             ]
         );
     }
@@ -1159,8 +1166,8 @@ mod tests {
         assert_eq!(
             reach(&files, &[("store", "queue"), ("turns", "queue")]),
             [
-                "xtask/src/service_fields.rs: remove `(\"store\", \"queue\"),`: `lever/src/service/queue` no longer names `self.store`",
-                "xtask/src/service_fields.rs: `cargo run -p xtask -- fields --prune` removes the row it no longer needs",
+                "xtask/src/field_users.rs: remove `(\"lever/src/service\", \"Service\", \"store\", \"queue\"),`: `lever/src/service/queue` no longer names `self.store`",
+                "xtask/src/field_users.rs: `cargo run -p xtask -- fields --prune` removes the row it no longer needs",
             ]
         );
         let errors = reach(
@@ -1180,18 +1187,120 @@ mod tests {
     }
 
     #[test]
+    fn each_struct_named_for_its_fields_has_rows_of_its_own() {
+        let crates = [
+            (
+                "lever/src".to_owned(),
+                sources(&[
+                    DECLARED,
+                    (
+                        "lever/src/service/queue.rs",
+                        "impl Service {\n    fn enqueue(&mut self) { self.turns.clear(); }\n}\n",
+                    ),
+                    (
+                        "lever/src/store.rs",
+                        "pub struct Store {\n    turns: u8,\n}\nimpl Store {\n    fn open(&self) { self.turns; }\n}\n",
+                    ),
+                ]),
+            ),
+            (
+                "compositor/src".to_owned(),
+                sources(&[
+                    ("compositor/src/lib.rs", "mod state;\nmod seat;\nmod queue;\n"),
+                    (
+                        "compositor/src/state.rs",
+                        "pub struct State {\n    pub(crate) clients: Clients,\n    turns: u8,\n}\nimpl State {\n    fn new(&self) { self.clients.len(); }\n}\n",
+                    ),
+                    (
+                        "compositor/src/seat/mod.rs",
+                        "mod focus;\nstruct Seat {\n    clients: u8,\n}\nimpl Seat {\n    fn count(&self) { self.clients; }\n}\n",
+                    ),
+                    (
+                        "compositor/src/seat/focus.rs",
+                        "impl State {\n    fn focus(&mut self) { self.turns += 1; self.store; }\n}\n",
+                    ),
+                    (
+                        "compositor/src/queue.rs",
+                        "fn drain(state: &mut State) { state.clients.clear(); }\n",
+                    ),
+                ]),
+            ),
+        ];
+        let reach = [("compositor/src", "State"), ("lever/src/service", "Service")];
+        let (users, missing) = field_users(&crates, &reach);
+        assert_eq!(missing, Vec::<String>::new());
+        let rows = [
+            ("compositor/src", "State", "clients", "state"),
+            ("compositor/src", "State", "turns", "seat"),
+            ("lever/src/service", "Service", "turns", "queue"),
+        ];
+        assert_eq!(field_reach_errors(&users, &rows), Vec::<String>::new());
+
+        assert_eq!(
+            field_reach_errors(
+                &users,
+                &[
+                    rows[0],
+                    rows[2],
+                    ("compositor/src", "State", "turns", "queue"),
+                    ("lever/src/store", "Store", "turns", "store")
+                ]
+            ),
+            [
+                "compositor/src/seat: names `self.turns`, and FIELD_USERS has no `(\"compositor/src\", \"State\", \"turns\", \"seat\")`: a module may not start reaching into a field of `State`; call a method of a module that keeps `turns`",
+                "xtask/src/field_users.rs: remove `(\"compositor/src\", \"State\", \"turns\", \"queue\"),`: `compositor/src/queue` no longer names `self.turns`",
+                "xtask/src/field_users.rs: remove `(\"lever/src/store\", \"Store\", \"turns\", \"store\"),`: `lever/src/store/store` no longer names `self.turns`",
+                "xtask/src/field_users.rs: `cargo run -p xtask -- fields --prune` removes the 2 rows it no longer needs",
+            ]
+        );
+
+        let (users, missing) = field_users(
+            &crates,
+            &[("compositor/src", "Output"), ("lever/src/service", "Service")],
+        );
+        assert_eq!(
+            missing,
+            [
+                "FIELD_REACH names `Output` in `compositor/src`, but no module directly inside it names a field of a struct of that name: remove the entry"
+            ]
+        );
+        assert_eq!(users.len(), 1, "{users:?}");
+    }
+
+    #[test]
     fn a_table_is_printed_as_the_file_that_holds_it() {
-        let rows: Rows = [("turns", "queue"), ("store", "turns")]
-            .iter()
-            .map(|&(first, second)| (first.to_owned(), second.to_owned()))
-            .collect();
+        let rows: FieldRows = [
+            ("lever/src/service", "Service", "turns", "queue"),
+            ("lever/src/service", "Service", "store", "turns"),
+            ("compositor/src", "State", "clients", "seat"),
+        ]
+        .iter()
+        .map(|&(dir, type_name, field, module)| {
+            (
+                dir.to_owned(),
+                type_name.to_owned(),
+                field.to_owned(),
+                module.to_owned(),
+            )
+        })
+        .collect();
         let source = fields_source(&rows);
         assert!(source.starts_with("// SPDX-License-Identifier: MIT\n//! "), "{source}");
         assert!(
-            source.ends_with(
-                "pub(crate) const SERVICE_FIELD_USERS: &[(&str, &str)] = &[\n    (\"store\", \"turns\"),\n    (\"turns\", \"queue\"),\n];\n"
-            ),
+            source.ends_with(concat!(
+                "pub(crate) const FIELD_USERS: &[(&str, &str, &str, &str)] = &[\n",
+                "    (\"compositor/src\", \"State\", \"clients\", \"seat\"),\n",
+                "    (\"lever/src/service\", \"Service\", \"store\", \"turns\"),\n",
+                "    (\"lever/src/service\", \"Service\", \"turns\", \"queue\"),\n",
+                "];\n",
+            )),
             "{source}"
+        );
+        assert!(
+            fields_source(&FieldRows::new())
+                .ends_with("pub(crate) const FIELD_USERS: &[(&str, &str, &str, &str)] = &[];\n"),
+            "{}",
+            fields_source(&FieldRows::new())
         );
         assert!(
             knots_source(&KnotRows::new())

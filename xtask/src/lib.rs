@@ -1,11 +1,11 @@
 // SPDX-License-Identifier: MIT
 //! Workspace layering and hygiene verification across both CrowbarOS Cargo workspaces.
 
+mod field_users;
 mod hygiene;
 mod layers;
 mod manifests;
 mod modules;
-mod service_fields;
 mod source;
 mod struct_knots;
 mod structs;
@@ -68,8 +68,8 @@ pub enum Ratchet {
     /// The modules on a cycle of calls between the `impl` blocks of a type
     /// they share.
     StructKnots,
-    /// The modules that reach into each field of Lever's `Service`.
-    ServiceFields,
+    /// The modules that reach into each field of a struct they share.
+    FieldUsers,
 }
 
 /// The file that holds `ratchet`, from the repository root, and the source

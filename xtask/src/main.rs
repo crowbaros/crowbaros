@@ -19,8 +19,8 @@ fn main() -> ExitCode {
         ["shared"] => shared(&root),
         ["knots"] => ratchet(&root, Ratchet::StructKnots, false),
         ["knots", "--prune"] => ratchet(&root, Ratchet::StructKnots, true),
-        ["fields"] => ratchet(&root, Ratchet::ServiceFields, false),
-        ["fields", "--prune"] => ratchet(&root, Ratchet::ServiceFields, true),
+        ["fields"] => ratchet(&root, Ratchet::FieldUsers, false),
+        ["fields", "--prune"] => ratchet(&root, Ratchet::FieldUsers, true),
         _ => {
             eprintln!("{USAGE}");
             ExitCode::FAILURE
