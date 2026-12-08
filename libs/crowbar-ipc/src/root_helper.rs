@@ -20,14 +20,18 @@
 //!
 //! Each typed OS action has one definition here that both ends use: its name
 //! ([`RootAction`]), the request for it (the constructors of [`RootAct`]),
-//! the keys of its arguments, and the type of its answer.
+//! the keys of its arguments, and the type of its answer. A no at Fulcrum's
+//! ask has one too: [`AskRefusal`] is what the root helper writes, and
+//! [`ask_refusal`] is how a caller reads it.
 
 mod actions;
+mod ask;
 
 pub use actions::{
     ARG_LABEL, ARG_NAME, ARG_PACKAGES, ARG_SYNC, PowerAct, PowerActResult, RootAction, ServiceAct, ServiceActResult,
     Snapshot, SnapshotChange, SnapshotInventory, SoftwareResult, SoftwareUpdateResult,
 };
+pub use ask::{AskRefusal, ask_refusal};
 
 use crate::frames;
 use crate::secret::Secret;
