@@ -3329,6 +3329,164 @@ class CrowbarActionsChecks(unittest.TestCase):
         self.assertEqual(helper_match.group(1).strip(), ask_match.group(1).strip())
 
 
+class StatedInSeveralPlaces(unittest.TestCase):
+    def test_the_persons_user_id_and_each_socket_path_are_the_same_wherever_they_are_stated(self):
+        def said(path, pattern, form='{}'):
+            values = re.findall(pattern, (rootfs.ROOT / path).read_text(), re.MULTILINE)
+            self.assertTrue(values, f'{path} no longer states this as {pattern!r}')
+            return f'{path} ({pattern})', {form.format(value) for value in values}
+
+        def const(path, name, form='{}'):
+            return said(path, rf'const {name}: &str = "([^"]+)";', form)
+
+        def python(name, value):
+            return f'base/boot_checks.py ({name})', {value}
+
+        def in_runtime_dir(path):
+            return path.removeprefix(f'/run/user/{image.PERSON_UID}/')
+
+        compositor_run = 'base/desktop/compositor-run'
+        shell_run = 'base/desktop/shell-run'
+        lever_run = 'base/desktop/lever-run'
+        root_helper_run = 'base/desktop/root-helper-run'
+        launcher_run = 'base/desktop/launcher-run'
+        unlock_rs = 'base/helpers/src/unlock.rs'
+        shell_connect_rs = 'base/helpers/src/shell_connect.rs'
+        root_helper_rs = 'libs/crowbar-ipc/src/root_helper.rs'
+        launcher_rs = 'libs/crowbar-protocol/src/launcher.rs'
+        lever_rs = 'libs/crowbar-protocol/src/lever/desktop.rs'
+        apps_rs = 'base/person/src/app_environment.rs'
+        default_uid = r'^PERSON_UID="\$\{PERSON_UID:-(\d+)\}"$'
+        lever_person_socket = r'^LEVER_PERSON_SOCKET="/run/user/\$PERSON_UID/([^"]+)"$'
+        stated = {
+            "the person's user ID": [
+                ('base/image.py (PERSON_UID)', {str(image.PERSON_UID)}),
+                said('base/person/src/account.rs', r'pub const PERSON_UID: u32 = (\d+);'),
+                *(said(f'base/desktop/{name}', r'^PERSON_UID=(\d+)$')
+                  for name in ('compositor-run', 'launcher-run', 'lever-run', 'pipewire-run', 'root-helper-run')),
+                said(compositor_run, r'--apps-uid (\d+)'),
+                said(shell_run, r'getent passwd (\d+)'),
+                said(shell_run, r'CROWBAR_DISPLAY_UID=(\d+)'),
+                said(shell_run, r'CROWBAR_NOTIFY_UID=(\d+)'),
+                *(said(f'base/checks/{name}', default_uid)
+                  for name in ('keyring_check.sh', 'lever_sensitive_env_check.sh', 'opencode_stub_check.sh')),
+            ],
+            "the shell's Wayland socket": [
+                said(compositor_run, r'--shell-socket (\S+)'),
+                said(shell_run, r'WAYLAND_DISPLAY=(\S+)'),
+                const(shell_connect_rs, 'DIRECTORY', '{}/wayland'),
+            ],
+            "the shell's control socket": [
+                said(compositor_run, r'--shell-control-socket (\S+)'),
+                const(shell_connect_rs, 'DIRECTORY', '{}/control'),
+            ],
+            "the apps' Wayland socket": [
+                said(compositor_run, r'--apps-socket (\S+)'),
+                said(launcher_run, r'^ln -sfn (\S+) '),
+            ],
+            "the apps' Wayland display": [
+                said(launcher_run, r'^ln -sfn \S+ "/run/user/\$PERSON_UID/([^"]+)"$'),
+                const(apps_rs, 'WAYLAND_DISPLAY'),
+            ],
+            "the person's actions socket": [
+                said(compositor_run, r'--person-actions-socket (\S+)'),
+                const('libs/crowbar-actions/src/windows/door.rs', 'DEFAULT_ACTIONS_SOCKET'),
+            ],
+            "the Agent's Wayland socket": [
+                said(compositor_run, r'--agent-wayland-socket (\S+)'),
+                said(lever_run, r'--fulcrum-wayland-socket (\S+)'),
+            ],
+            "the compositor's unlock socket": [
+                said(compositor_run, r'--unlock-socket (\S+)'),
+                const(unlock_rs, 'COMPOSITOR'),
+            ],
+            "the unlock helper's socket": [
+                said(shell_run, r'CROWBAR_UNLOCK_SOCKET=(\S+)'),
+                const(unlock_rs, 'SOCKET'),
+                said('base/checks/keyring_check.sh', r'^s\.connect\("([^"]+)"\)$'),
+                said('base/checks/lever_sensitive_env_check.sh', r'^s\.connect\("([^"]+)"\)$'),
+            ],
+            "the root helper's ask socket": [
+                said(compositor_run, r'--root-helper-socket (\S+)'),
+                said(root_helper_run, r'--fulcrum-socket (\S+)'),
+                const(root_helper_rs, 'DEFAULT_FULCRUM_ASK_SOCKET'),
+            ],
+            "the root helper's socket": [
+                said(root_helper_run, r'(?<!\S)--socket (\S+)'),
+                const(root_helper_rs, 'DEFAULT_SOCKET_PATH'),
+                python('ROOT_HELPER_SOCKET', boot_checks.ROOT_HELPER_SOCKET),
+            ],
+            'the Ctrl+Alt+Del socket': [
+                said(compositor_run, r'--ctrl-alt-del-socket (\S+)'),
+                const('base/helpers/src/ctrl_alt_del.rs', 'SOCKET'),
+            ],
+            "the launcher's socket for the shell": [
+                said(shell_run, r'CROWBAR_LAUNCH_SOCKET=(\S+)'),
+                const(launcher_rs, 'SHELL_SOCKET'),
+                python('LAUNCH_SOCKET', boot_checks.LAUNCH_SOCKET),
+            ],
+            "the launcher's socket for the person, in their runtime directory": [
+                const(launcher_rs, 'PERSON_SOCKET_IN_RUNTIME_DIR'),
+                python('LAUNCHER_PERSON_SOCKET', in_runtime_dir(boot_checks.LAUNCHER_PERSON_SOCKET)),
+            ],
+            'the settings bridge socket': [
+                said(shell_run, r'CROWBAR_DISPLAY_SOCKET=(\S+)'),
+                const('libs/crowbar-actions/src/fulcrum.rs', 'DEFAULT_SOCKET_PATH'),
+                said(apps_rs, r'\("CROWBAR_DISPLAY_SOCKET", "([^"]+)"\.into\(\)\)'),
+            ],
+            'the notification socket': [
+                said(shell_run, r'CROWBAR_NOTIFY_SOCKET=(\S+)'),
+                const('base/notify/src/main.rs', 'SHELL_SOCKET'),
+                python('NOTIFY_DIRECTORY', f'{boot_checks.NOTIFY_DIRECTORY}/socket'),
+            ],
+            "Lever's socket for the shell": [
+                said(lever_run, r'--surface-socket (\S+)'),
+                said(shell_run, r'CROWBAR_LEVER_SOCKET=(\S+)'),
+                python('LEVER_SURFACE_SOCKET', boot_checks.LEVER_SURFACE_SOCKET),
+            ],
+            "Lever's socket for the person, in their runtime directory": [
+                said(lever_run, r'--person-socket "/run/user/\$PERSON_UID/([^"]+)"'),
+                said(lever_rs, r'format!\("/run/user/\{euid\}/([^"]+)"\)'),
+                said(lever_rs, r'PathBuf::from\(dir\)\.join\("([^"]+)"\)'),
+                said('base/checks/lever_sensitive_env_check.sh', lever_person_socket),
+                said('base/checks/opencode_stub_check.sh', lever_person_socket),
+                python('LEVER_PERSON_SOCKET', in_runtime_dir(boot_checks.LEVER_PERSON_SOCKET)),
+            ],
+            "the session bus's socket, in the person's runtime directory": [
+                said(apps_rs, r'format!\("/run/user/\{uid\}/([^"]+)"\)'),
+                said('base/desktop/pipewire-run', r'^BUS="/run/user/\$PERSON_UID/([^"]+)"$'),
+                said('base/desktop/crowbar-session.sh', r'unix:path=/run/user/@PERSON_UID@/([^}]+)\}'),
+                said('base/host/image.sh', r'DBUS_SESSION_BUS_ADDRESS=unix:path=/run/user/%s/(\S+)'),
+                python('BUS_SOCKET', in_runtime_dir(boot_checks.BUS_SOCKET)),
+            ],
+            "the accessibility bus's socket, in the person's runtime directory": [
+                said('base/launcher/src/accessibility_bus.rs', r'format!\("/run/user/\{uid\}/([^"]+)"\)'),
+                python('A11Y_SOCKET', in_runtime_dir(boot_checks.A11Y_SOCKET)),
+            ],
+        }
+        agreed = {}
+        for what, places in stated.items():
+            values = set().union(*(found for _, found in places))
+            self.assertEqual(len(values), 1, f'{what} is not the same everywhere: {dict(places)}')
+            agreed[what] = values.pop()
+
+        made_by = {
+            compositor_run: ["the shell's Wayland socket", "the shell's control socket", "the apps' Wayland socket",
+                             "the person's actions socket", "the Agent's Wayland socket",
+                             "the compositor's unlock socket", "the root helper's ask socket"],
+            shell_run: ['the settings bridge socket', 'the notification socket'],
+            lever_run: ["Lever's socket for the shell"],
+            root_helper_run: ["the root helper's socket"],
+            launcher_run: ["the launcher's socket for the shell"],
+            'base/desktop/unlock-run': ["the unlock helper's socket"],
+            'base/desktop/ctrl-alt-del-run': ['the Ctrl+Alt+Del socket'],
+        }
+        for script, sockets in made_by.items():
+            made = re.findall(r'^install -d .* (/run/\S+)$', (rootfs.ROOT / script).read_text(), re.MULTILINE)
+            for what in sockets:
+                self.assertIn(str(Path(agreed[what]).parent), made, f'{script} does not make the directory of {what}')
+
+
 if __name__ == '__main__':
     unittest.main()
 
