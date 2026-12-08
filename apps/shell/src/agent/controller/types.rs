@@ -628,68 +628,6 @@ pub(crate) struct AgentRenderSnapshot {
     pub(crate) pending_ask: Option<PendingAskSnapshot>,
 }
 
-/// Identifies one scoped Allowance slot in Fulcrum: `(thread, kind, target)`.
-#[derive(Clone, Debug, PartialEq, Eq, Hash)]
-pub(super) struct AllowanceKey {
-    pub(super) thread: String,
-    pub(super) kind: ShareKind,
-    pub(super) target: Option<String>,
-}
-
-impl AllowanceKey {
-    pub(super) fn clipboard(thread: impl Into<String>) -> Self {
-        Self {
-            thread: thread.into(),
-            kind: ShareKind::Clipboard,
-            target: None,
-        }
-    }
-
-    pub(super) fn visual(thread: impl Into<String>, target: &VisualShareTarget) -> Self {
-        Self {
-            thread: thread.into(),
-            kind: target.kind(),
-            target: Some(target.target().to_string()),
-        }
-    }
-
-    pub(super) fn use_target(thread: impl Into<String>, target: &VisualShareTarget) -> Self {
-        Self {
-            thread: thread.into(),
-            kind: target.use_kind(),
-            target: Some(target.target().to_string()),
-        }
-    }
-}
-
-/// Tracks which UI action(s) currently hold or provisionally requested an
-/// Allowance for a specific `(thread, kind, target)` so failed/rejected grants
-/// revoke orphaned Allowances accurately without disturbing any other active
-/// or pending holder.
-#[derive(Clone, Debug, PartialEq, Eq, Hash)]
-pub(super) enum AllowanceHolder {
-    Composer,
-    Card(String),
-}
-
-/// New-thread pending shares waiting for Lever's `Sent { thread }`.
-#[derive(Clone, Debug)]
-pub(super) struct PendingNewThreadShares {
-    pub(super) pending_key: String,
-    /// `(kind, target, is_allowance)` entries granted under `pending_key`.
-    pub(super) grants: Vec<(ShareKind, Option<String>, bool)>,
-}
-
-/// One existing thread's attach-on-next-send flags, kept while its send waits
-/// for Lever.
-#[derive(Debug)]
-pub(super) struct UnsentAttach {
-    pub(super) thread: String,
-    pub(super) clipboard: bool,
-    pub(super) visual: Option<VisualShareTarget>,
-    pub(super) use_target: Option<VisualShareTarget>,
-}
-
 #[cfg(test)]
 mod tests {
     use std::collections::BTreeMap;

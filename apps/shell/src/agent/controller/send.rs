@@ -311,20 +311,23 @@ impl AgentController {
         // Validate staged visual targets before consuming them so workspace switches preserve them for retry.
         let staged_visual_to_attach: Option<VisualShareTarget> = match thread.as_deref() {
             None => self
+                .shares
                 .new_thread_visual
                 .target()
                 .filter(|t| self.desktop.is_visual_target_live(t))
                 .cloned(),
             Some(tid) => self
+                .shares
                 .pending_once_visual
                 .get(tid)
                 .filter(|t| self.desktop.is_visual_target_live(t))
                 .cloned()
                 .or_else(|| {
-                    self.visual_attach_on_next_send
+                    self.shares
+                        .visual_attach_on_next_send
                         .get(tid)
                         .filter(|t| {
-                            let pending_allow = self.pending_visual_allowance.get(tid) == Some(*t);
+                            let pending_allow = self.shares.pending_visual_allowance.get(tid) == Some(*t);
                             let confirmed_allow = self.state.has_allowance(tid, t.kind(), Some(t.target()));
                             (confirmed_allow || pending_allow) && self.desktop.is_visual_target_live(t)
                         })
@@ -339,20 +342,23 @@ impl AgentController {
         }
         let staged_use_to_attach: Option<VisualShareTarget> = match thread.as_deref() {
             None => self
+                .shares
                 .new_thread_use
                 .target()
                 .filter(|t| self.desktop.is_visual_target_live(t))
                 .cloned(),
             Some(tid) => self
+                .shares
                 .pending_once_use
                 .get(tid)
                 .filter(|t| self.desktop.is_visual_target_live(t))
                 .cloned()
                 .or_else(|| {
-                    self.use_attach_on_next_send
+                    self.shares
+                        .use_attach_on_next_send
                         .get(tid)
                         .filter(|t| {
-                            let pending_allow = self.pending_use_allowance.get(tid) == Some(*t);
+                            let pending_allow = self.shares.pending_use_allowance.get(tid) == Some(*t);
                             let confirmed_allow = self.state.has_allowance(tid, t.use_kind(), Some(t.target()));
                             (confirmed_allow || pending_allow) && self.desktop.is_visual_target_live(t)
                         })
@@ -373,7 +379,7 @@ impl AgentController {
         if let Some(tid) = thread.as_deref()
             && self.state.working()
             && (!self.state.steering || has_queued_or_steering)
-            && self.pending_once_use.contains_key(tid)
+            && self.shares.pending_once_use.contains_key(tid)
         {
             self.refuse(
                 "Wait for the current turn to finish before sharing use for the next turn, or allow use for this thread."
@@ -395,18 +401,18 @@ impl AgentController {
         };
         let text = trimmed.to_string();
         let key = thread.clone().unwrap_or_default();
-        self.share_menu = None;
-        self.visual_picker_target = None;
+        self.shares.share_menu = None;
+        self.shares.visual_picker_target = None;
 
         let mut shares = Vec::new();
         let mut grants_before_send: Vec<ShareGrant> = Vec::new();
         let mut route_via_share_worker = false;
-        self.unsent_attach = None;
+        self.shares.unsent_attach = None;
         match thread.as_deref() {
             None => {
-                let clip_mode = self.new_thread_clipboard;
-                let vis_mode = self.new_thread_visual.clone();
-                let use_mode = self.new_thread_use.clone();
+                let clip_mode = self.shares.new_thread_clipboard;
+                let vis_mode = self.shares.new_thread_visual.clone();
+                let use_mode = self.shares.new_thread_use.clone();
                 let vis_active = match &vis_mode {
                     VisualShareMode::Off => None,
                     VisualShareMode::Once(t) if self.desktop.is_visual_target_live(t) => Some((t.clone(), false)),
@@ -419,13 +425,13 @@ impl AgentController {
                     VisualShareMode::Allowance(t) if self.desktop.is_visual_target_live(t) => Some((t.clone(), true)),
                     _ => None,
                 };
-                self.new_thread_clipboard = ClipboardShareMode::Off;
-                self.new_thread_visual = VisualShareMode::Off;
-                self.new_thread_use = VisualShareMode::Off;
+                self.shares.new_thread_clipboard = ClipboardShareMode::Off;
+                self.shares.new_thread_visual = VisualShareMode::Off;
+                self.shares.new_thread_use = VisualShareMode::Off;
 
                 if clip_mode != ClipboardShareMode::Off || vis_active.is_some() || use_active.is_some() {
-                    self.pending_share_seq = self.pending_share_seq.wrapping_add(1);
-                    let pending_key = format!("pending:{:x}-{:x}", std::process::id(), self.pending_share_seq);
+                    self.shares.pending_share_seq = self.shares.pending_share_seq.wrapping_add(1);
+                    let pending_key = format!("pending:{:x}-{:x}", std::process::id(), self.shares.pending_share_seq);
                     let mut pending_grants = Vec::new();
 
                     if clip_mode != ClipboardShareMode::Off {
@@ -498,7 +504,7 @@ impl AgentController {
                             token,
                         });
                     }
-                    self.pending_new_thread_shares = Some(PendingNewThreadShares {
+                    self.shares.pending_new_thread_shares = Some(PendingNewThreadShares {
                         pending_key,
                         grants: pending_grants,
                     });
@@ -506,20 +512,21 @@ impl AgentController {
                 }
             }
             Some(tid) => {
-                self.unsent_attach = Some(UnsentAttach {
+                self.shares.unsent_attach = Some(UnsentAttach {
                     thread: tid.to_string(),
-                    clipboard: self.clipboard_attach_on_next_send.contains(tid),
-                    visual: self.visual_attach_on_next_send.get(tid).cloned(),
-                    use_target: self.use_attach_on_next_send.get(tid).cloned(),
+                    clipboard: self.shares.clipboard_attach_on_next_send.contains(tid),
+                    visual: self.shares.visual_attach_on_next_send.get(tid).cloned(),
+                    use_target: self.shares.use_attach_on_next_send.get(tid).cloned(),
                 });
-                if self.pending_once_clipboard.remove(tid) {
-                    self.pending_share_seq = self.pending_share_seq.wrapping_add(1);
+                if self.shares.pending_once_clipboard.remove(tid) {
+                    self.shares.pending_share_seq = self.shares.pending_share_seq.wrapping_add(1);
                     let token = Some(format!(
                         "tok:{:x}-{:x}:clip",
                         std::process::id(),
-                        self.pending_share_seq
+                        self.shares.pending_share_seq
                     ));
-                    self.pending_once_sends
+                    self.shares
+                        .pending_once_sends
                         .push((AllowanceKey::clipboard(tid), token.clone()));
                     shares.push(SendShare {
                         kind: ShareKind::Clipboard.as_str().to_string(),
@@ -537,9 +544,9 @@ impl AgentController {
                     });
                     route_via_share_worker = true;
                 } else {
-                    let pending_allow = self.pending_clipboard_allowance.contains(tid);
+                    let pending_allow = self.shares.pending_clipboard_allowance.contains(tid);
                     if (self.state.has_clipboard_allowance(tid) || pending_allow)
-                        && self.clipboard_attach_on_next_send.remove(tid)
+                        && self.shares.clipboard_attach_on_next_send.remove(tid)
                     {
                         shares.push(SendShare {
                             kind: ShareKind::Clipboard.as_str().to_string(),
@@ -553,11 +560,16 @@ impl AgentController {
                     }
                 }
 
-                if let Some(target) = self.pending_once_visual.remove(tid) {
+                if let Some(target) = self.shares.pending_once_visual.remove(tid) {
                     if self.desktop.is_visual_target_live(&target) {
-                        self.pending_share_seq = self.pending_share_seq.wrapping_add(1);
-                        let token = Some(format!("tok:{:x}-{:x}:vis", std::process::id(), self.pending_share_seq));
-                        self.pending_once_sends
+                        self.shares.pending_share_seq = self.shares.pending_share_seq.wrapping_add(1);
+                        let token = Some(format!(
+                            "tok:{:x}-{:x}:vis",
+                            std::process::id(),
+                            self.shares.pending_share_seq
+                        ));
+                        self.shares
+                            .pending_once_sends
                             .push((AllowanceKey::visual(tid, &target), token.clone()));
                         shares.push(SendShare {
                             kind: target.kind().as_str().to_string(),
@@ -575,8 +587,8 @@ impl AgentController {
                         });
                         route_via_share_worker = true;
                     }
-                } else if let Some(attach_target) = self.visual_attach_on_next_send.remove(tid) {
-                    let pending_allow = self.pending_visual_allowance.get(tid) == Some(&attach_target);
+                } else if let Some(attach_target) = self.shares.visual_attach_on_next_send.remove(tid) {
+                    let pending_allow = self.shares.pending_visual_allowance.get(tid) == Some(&attach_target);
                     let confirmed_allow =
                         self.state
                             .has_allowance(tid, attach_target.kind(), Some(attach_target.target()));
@@ -592,11 +604,16 @@ impl AgentController {
                     }
                 }
 
-                if let Some(target) = self.pending_once_use.remove(tid) {
+                if let Some(target) = self.shares.pending_once_use.remove(tid) {
                     if self.desktop.is_visual_target_live(&target) {
-                        self.pending_share_seq = self.pending_share_seq.wrapping_add(1);
-                        let token = Some(format!("tok:{:x}-{:x}:use", std::process::id(), self.pending_share_seq));
-                        self.pending_once_sends
+                        self.shares.pending_share_seq = self.shares.pending_share_seq.wrapping_add(1);
+                        let token = Some(format!(
+                            "tok:{:x}-{:x}:use",
+                            std::process::id(),
+                            self.shares.pending_share_seq
+                        ));
+                        self.shares
+                            .pending_once_sends
                             .push((AllowanceKey::use_target(tid, &target), token.clone()));
                         shares.push(SendShare {
                             kind: target.use_kind().as_str().to_string(),
@@ -614,8 +631,8 @@ impl AgentController {
                         });
                         route_via_share_worker = true;
                     }
-                } else if let Some(attach_target) = self.use_attach_on_next_send.remove(tid) {
-                    let pending_allow = self.pending_use_allowance.get(tid) == Some(&attach_target);
+                } else if let Some(attach_target) = self.shares.use_attach_on_next_send.remove(tid) {
+                    let pending_allow = self.shares.pending_use_allowance.get(tid) == Some(&attach_target);
                     let confirmed_allow =
                         self.state
                             .has_allowance(tid, attach_target.use_kind(), Some(attach_target.target()));

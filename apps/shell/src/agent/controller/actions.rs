@@ -48,8 +48,8 @@ impl AgentController {
                 self.kept_unread = None;
                 self.confirm_delete = false;
                 self.delete_target = None;
-                self.share_menu = None;
-                self.visual_picker_target = None;
+                self.shares.share_menu = None;
+                self.shares.visual_picker_target = None;
                 self.project.close();
                 effects.push(AgentEffect::ResetScroll);
                 effects.push(AgentEffect::Focus(FocusTarget::Surface));
@@ -63,15 +63,15 @@ impl AgentController {
                 self.kept_unread = None;
                 self.confirm_delete = false;
                 self.delete_target = None;
-                self.share_menu = None;
-                self.visual_picker_target = None;
+                self.shares.share_menu = None;
+                self.shares.visual_picker_target = None;
                 self.project.close();
                 let thread = match action {
                     ThreadAction::Open(t) => Some(t),
                     _ => {
-                        self.new_thread_clipboard = ClipboardShareMode::Off;
-                        self.new_thread_visual = VisualShareMode::Off;
-                        self.new_thread_use = VisualShareMode::Off;
+                        self.shares.new_thread_clipboard = ClipboardShareMode::Off;
+                        self.shares.new_thread_visual = VisualShareMode::Off;
+                        self.shares.new_thread_use = VisualShareMode::Off;
                         None
                     }
                 };
@@ -204,7 +204,7 @@ impl AgentController {
             }
             ThreadAction::AskDeleteThread(thread) => {
                 self.project.close();
-                self.share_menu = None;
+                self.shares.share_menu = None;
                 self.confirm_delete = true;
                 // Use `delete_target: None` when confirming the open thread to match `AskDelete`.
                 self.delete_target = (self.state.thread.as_deref() != Some(thread.as_str())).then_some(thread);
@@ -357,41 +357,42 @@ impl AgentController {
             }
             ThreadAction::ToggleShareMenu => {
                 if self.state.connected && !self.state.no_harness && !self.state.needs_model_choice() {
-                    self.share_menu = if self.share_menu == Some(ShareMenuKind::Clipboard) {
+                    self.shares.share_menu = if self.shares.share_menu == Some(ShareMenuKind::Clipboard) {
                         None
                     } else {
                         Some(ShareMenuKind::Clipboard)
                     };
-                    self.visual_picker_target = None;
+                    self.shares.visual_picker_target = None;
                     self.state.error = None;
                 }
             }
             ThreadAction::PickClipboardShare(mode) => {
-                self.share_menu = None;
+                self.shares.share_menu = None;
                 self.state.error = None;
                 match (self.state.thread.clone(), mode) {
                     (None, ClipboardShareMode::Off) => {
-                        self.new_thread_clipboard = ClipboardShareMode::Off;
+                        self.shares.new_thread_clipboard = ClipboardShareMode::Off;
                     }
                     (None, ClipboardShareMode::Once) => {
-                        self.new_thread_clipboard = ClipboardShareMode::Once;
+                        self.shares.new_thread_clipboard = ClipboardShareMode::Once;
                     }
                     (None, ClipboardShareMode::Allowance) => {
-                        self.new_thread_clipboard = ClipboardShareMode::Allowance;
+                        self.shares.new_thread_clipboard = ClipboardShareMode::Allowance;
                     }
                     (Some(tid), ClipboardShareMode::Off) => {
                         self.clear_clipboard_share_for_thread(tid, effects);
                     }
                     (Some(tid), ClipboardShareMode::Once) => {
-                        self.pending_once_clipboard.insert(tid);
+                        self.shares.pending_once_clipboard.insert(tid);
                     }
                     (Some(tid), ClipboardShareMode::Allowance) => {
-                        self.pending_once_clipboard.remove(&tid);
-                        self.add_allowance_holder(AllowanceKey::clipboard(tid.clone()), AllowanceHolder::Composer);
+                        self.shares.pending_once_clipboard.remove(&tid);
+                        self.shares
+                            .add_allowance_holder(AllowanceKey::clipboard(tid.clone()), AllowanceHolder::Composer);
                         if !self.state.has_clipboard_allowance(&tid) {
-                            self.pending_clipboard_allowance.insert(tid.clone());
+                            self.shares.pending_clipboard_allowance.insert(tid.clone());
                         }
-                        self.clipboard_attach_on_next_send.insert(tid.clone());
+                        self.shares.clipboard_attach_on_next_send.insert(tid.clone());
                         effects.push(AgentEffect::GrantShare(ShareGrant {
                             thread: tid,
                             kind: ShareKind::Clipboard,
@@ -404,11 +405,11 @@ impl AgentController {
                 effects.push(AgentEffect::Focus(FocusTarget::Composer));
             }
             ThreadAction::ClearClipboardShare => {
-                self.share_menu = None;
+                self.shares.share_menu = None;
                 self.state.error = None;
                 match self.state.thread.clone() {
                     None => {
-                        self.new_thread_clipboard = ClipboardShareMode::Off;
+                        self.shares.new_thread_clipboard = ClipboardShareMode::Off;
                     }
                     Some(tid) => {
                         self.clear_clipboard_share_for_thread(tid, effects);
@@ -418,19 +419,19 @@ impl AgentController {
             }
             ThreadAction::ToggleVisualShareMenu => {
                 if self.state.connected && !self.state.no_harness && !self.state.needs_model_choice() {
-                    if self.share_menu == Some(ShareMenuKind::Visual) {
-                        self.share_menu = None;
-                        self.visual_picker_target = None;
+                    if self.shares.share_menu == Some(ShareMenuKind::Visual) {
+                        self.shares.share_menu = None;
+                        self.shares.visual_picker_target = None;
                     } else {
-                        self.share_menu = Some(ShareMenuKind::Visual);
-                        self.visual_picker_target = self.effective_visual_picker_target();
+                        self.shares.share_menu = Some(ShareMenuKind::Visual);
+                        self.shares.visual_picker_target = self.effective_visual_picker_target();
                     }
                     self.state.error = None;
                 }
             }
             ThreadAction::SelectVisualTarget(target) => match self.desktop.check_visual_target_capturable(&target) {
                 Ok(()) => {
-                    self.visual_picker_target = Some(target);
+                    self.shares.visual_picker_target = Some(target);
                     self.state.error = None;
                 }
                 Err(msg) => {
@@ -438,8 +439,8 @@ impl AgentController {
                 }
             },
             ThreadAction::PickVisualShare { target, scope } => {
-                self.share_menu = None;
-                self.visual_picker_target = None;
+                self.shares.share_menu = None;
+                self.shares.visual_picker_target = None;
                 self.state.error = None;
                 if let Err(msg) = self.desktop.check_visual_target_capturable(&target) {
                     self.state.error = Some(msg);
@@ -447,24 +448,26 @@ impl AgentController {
                 } else {
                     match (self.state.thread.clone(), scope) {
                         (None, ShareScope::Once) => {
-                            self.new_thread_visual = VisualShareMode::Once(target);
+                            self.shares.new_thread_visual = VisualShareMode::Once(target);
                         }
                         (None, ShareScope::Allowance) => {
-                            self.new_thread_visual = VisualShareMode::Allowance(target);
+                            self.shares.new_thread_visual = VisualShareMode::Allowance(target);
                         }
                         (Some(tid), ShareScope::Once) => {
                             self.revoke_visual_allowance_for_thread(&tid, None, effects);
-                            self.pending_once_visual.insert(tid, target);
+                            self.shares.pending_once_visual.insert(tid, target);
                         }
                         (Some(tid), ShareScope::Allowance) => {
-                            self.pending_once_visual.remove(&tid);
+                            self.shares.pending_once_visual.remove(&tid);
                             self.revoke_visual_allowance_for_thread(&tid, Some(&target), effects);
                             let key = AllowanceKey::visual(tid.clone(), &target);
-                            self.add_allowance_holder(key, AllowanceHolder::Composer);
+                            self.shares.add_allowance_holder(key, AllowanceHolder::Composer);
                             if !self.state.has_allowance(&tid, target.kind(), Some(target.target())) {
-                                self.pending_visual_allowance.insert(tid.clone(), target.clone());
+                                self.shares.pending_visual_allowance.insert(tid.clone(), target.clone());
                             }
-                            self.visual_attach_on_next_send.insert(tid.clone(), target.clone());
+                            self.shares
+                                .visual_attach_on_next_send
+                                .insert(tid.clone(), target.clone());
                             effects.push(AgentEffect::GrantShare(ShareGrant {
                                 thread: tid,
                                 kind: target.kind(),
@@ -478,15 +481,15 @@ impl AgentController {
                 }
             }
             ThreadAction::ClearVisualShare => {
-                self.share_menu = None;
-                self.visual_picker_target = None;
+                self.shares.share_menu = None;
+                self.shares.visual_picker_target = None;
                 self.state.error = None;
                 match self.state.thread.clone() {
                     None => {
-                        self.new_thread_visual = VisualShareMode::Off;
+                        self.shares.new_thread_visual = VisualShareMode::Off;
                     }
                     Some(tid) => {
-                        self.pending_once_visual.remove(&tid);
+                        self.shares.pending_once_visual.remove(&tid);
                         self.revoke_visual_allowance_for_thread(&tid, None, effects);
                     }
                 }
@@ -496,19 +499,19 @@ impl AgentController {
                 self.state.error = None;
                 match self.state.thread.clone() {
                     None => {
-                        if self.new_thread_visual.target() == Some(&target) {
-                            self.new_thread_visual = VisualShareMode::Off;
+                        if self.shares.new_thread_visual.target() == Some(&target) {
+                            self.shares.new_thread_visual = VisualShareMode::Off;
                         }
                     }
                     Some(tid) => {
                         let key = AllowanceKey::visual(tid.clone(), &target);
-                        self.allowance_holders.remove(&key);
-                        self.orphaned_allowances.remove(&key);
-                        if self.pending_visual_allowance.get(&tid) == Some(&target) {
-                            self.pending_visual_allowance.remove(&tid);
+                        self.shares.allowance_holders.remove(&key);
+                        self.shares.orphaned_allowances.remove(&key);
+                        if self.shares.pending_visual_allowance.get(&tid) == Some(&target) {
+                            self.shares.pending_visual_allowance.remove(&tid);
                         }
-                        if self.visual_attach_on_next_send.get(&tid) == Some(&target) {
-                            self.visual_attach_on_next_send.remove(&tid);
+                        if self.shares.visual_attach_on_next_send.get(&tid) == Some(&target) {
+                            self.shares.visual_attach_on_next_send.remove(&tid);
                         }
                         effects.push(AgentEffect::RevokeShare {
                             thread: tid,
@@ -521,19 +524,19 @@ impl AgentController {
             }
             ThreadAction::ToggleUseShareMenu => {
                 if self.state.connected && !self.state.no_harness && !self.state.needs_model_choice() {
-                    if self.share_menu == Some(ShareMenuKind::Use) {
-                        self.share_menu = None;
-                        self.visual_picker_target = None;
+                    if self.shares.share_menu == Some(ShareMenuKind::Use) {
+                        self.shares.share_menu = None;
+                        self.shares.visual_picker_target = None;
                     } else {
-                        self.share_menu = Some(ShareMenuKind::Use);
-                        self.visual_picker_target = self.effective_visual_picker_target();
+                        self.shares.share_menu = Some(ShareMenuKind::Use);
+                        self.shares.visual_picker_target = self.effective_visual_picker_target();
                     }
                     self.state.error = None;
                 }
             }
             ThreadAction::PickUseShare { target, scope } => {
-                self.share_menu = None;
-                self.visual_picker_target = None;
+                self.shares.share_menu = None;
+                self.shares.visual_picker_target = None;
                 self.state.error = None;
                 if let Err(msg) = self.desktop.check_visual_target_capturable_for(&target, true) {
                     self.state.error = Some(msg);
@@ -541,24 +544,24 @@ impl AgentController {
                 } else {
                     match (self.state.thread.clone(), scope) {
                         (None, ShareScope::Once) => {
-                            self.new_thread_use = VisualShareMode::Once(target);
+                            self.shares.new_thread_use = VisualShareMode::Once(target);
                         }
                         (None, ShareScope::Allowance) => {
-                            self.new_thread_use = VisualShareMode::Allowance(target);
+                            self.shares.new_thread_use = VisualShareMode::Allowance(target);
                         }
                         (Some(tid), ShareScope::Once) => {
-                            self.pending_once_use.insert(tid, target);
+                            self.shares.pending_once_use.insert(tid, target);
                         }
                         (Some(tid), ShareScope::Allowance) => {
-                            if self.pending_once_use.get(&tid) == Some(&target) {
-                                self.pending_once_use.remove(&tid);
+                            if self.shares.pending_once_use.get(&tid) == Some(&target) {
+                                self.shares.pending_once_use.remove(&tid);
                             }
                             let key = AllowanceKey::use_target(tid.clone(), &target);
-                            self.add_allowance_holder(key, AllowanceHolder::Composer);
+                            self.shares.add_allowance_holder(key, AllowanceHolder::Composer);
                             if !self.state.has_allowance(&tid, target.use_kind(), Some(target.target())) {
-                                self.pending_use_allowance.insert(tid.clone(), target.clone());
+                                self.shares.pending_use_allowance.insert(tid.clone(), target.clone());
                             }
-                            self.use_attach_on_next_send.insert(tid.clone(), target.clone());
+                            self.shares.use_attach_on_next_send.insert(tid.clone(), target.clone());
                             effects.push(AgentEffect::GrantShare(ShareGrant {
                                 thread: tid,
                                 kind: target.use_kind(),
@@ -572,15 +575,15 @@ impl AgentController {
                 }
             }
             ThreadAction::ClearUseShare => {
-                self.share_menu = None;
-                self.visual_picker_target = None;
+                self.shares.share_menu = None;
+                self.shares.visual_picker_target = None;
                 self.state.error = None;
                 match self.state.thread.clone() {
                     None => {
-                        self.new_thread_use = VisualShareMode::Off;
+                        self.shares.new_thread_use = VisualShareMode::Off;
                     }
                     Some(tid) => {
-                        self.pending_once_use.remove(&tid);
+                        self.shares.pending_once_use.remove(&tid);
                         self.revoke_use_shares_for_thread(&tid, effects);
                     }
                 }
@@ -590,28 +593,28 @@ impl AgentController {
                 self.state.error = None;
                 match self.state.thread.clone() {
                     None => {
-                        if self.new_thread_use.target() == Some(&target) {
-                            self.new_thread_use = VisualShareMode::Off;
+                        if self.shares.new_thread_use.target() == Some(&target) {
+                            self.shares.new_thread_use = VisualShareMode::Off;
                         }
                     }
                     Some(tid) => {
-                        let was_staged = if self.pending_once_use.get(&tid) == Some(&target) {
-                            self.pending_once_use.remove(&tid);
+                        let was_staged = if self.shares.pending_once_use.get(&tid) == Some(&target) {
+                            self.shares.pending_once_use.remove(&tid);
                             true
                         } else {
                             false
                         };
                         let key = AllowanceKey::use_target(tid.clone(), &target);
-                        let had_holder = self.allowance_holders.remove(&key).is_some();
-                        self.orphaned_allowances.remove(&key);
-                        let was_pending_allow = if self.pending_use_allowance.get(&tid) == Some(&target) {
-                            self.pending_use_allowance.remove(&tid);
+                        let had_holder = self.shares.allowance_holders.remove(&key).is_some();
+                        self.shares.orphaned_allowances.remove(&key);
+                        let was_pending_allow = if self.shares.pending_use_allowance.get(&tid) == Some(&target) {
+                            self.shares.pending_use_allowance.remove(&tid);
                             true
                         } else {
                             false
                         };
-                        if self.use_attach_on_next_send.get(&tid) == Some(&target) {
-                            self.use_attach_on_next_send.remove(&tid);
+                        if self.shares.use_attach_on_next_send.get(&tid) == Some(&target) {
+                            self.shares.use_attach_on_next_send.remove(&tid);
                         }
                         let is_live_in_fulcrum =
                             self.state.has_allowance(&tid, target.use_kind(), Some(target.target()))
