@@ -4,9 +4,10 @@
 
 /// A module directory of a workspace crate, a type with `impl` blocks in two
 /// or more of the modules directly inside it, and one of those modules
-/// whose `impl` blocks of the type are on a cycle of `self.method(…)` calls
-/// with another module's. A module not here may not join such a cycle, and
-/// one that has left every cycle must leave, which
+/// whose `impl` blocks of the type are on a cycle of calls with another
+/// module's, each spelled `self.method(…)`, `Self::method(…)`, or
+/// `Type::method(…)`. A module not here may not join such a cycle, and one
+/// that has left every cycle must leave, which
 /// `cargo run -p xtask -- knots --prune` does.
 pub(crate) const SHARED_STRUCT_KNOTS: &[(&str, &str, &str)] = &[
     ("compositor/src", "State", "agent"),

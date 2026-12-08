@@ -130,9 +130,10 @@ fn knots_source(rows: &KnotRows) -> String {
         "\n",
         "/// A module directory of a workspace crate, a type with `impl` blocks in two\n",
         "/// or more of the modules directly inside it, and one of those modules\n",
-        "/// whose `impl` blocks of the type are on a cycle of `self.method(…)` calls\n",
-        "/// with another module's. A module not here may not join such a cycle, and\n",
-        "/// one that has left every cycle must leave, which\n",
+        "/// whose `impl` blocks of the type are on a cycle of calls with another\n",
+        "/// module's, each spelled `self.method(…)`, `Self::method(…)`, or\n",
+        "/// `Type::method(…)`. A module not here may not join such a cycle, and one\n",
+        "/// that has left every cycle must leave, which\n",
         "/// `cargo run -p xtask -- knots --prune` does.\n",
         "pub(crate) const SHARED_STRUCT_KNOTS: &[(&str, &str, &str)] = ",
     )
@@ -311,8 +312,10 @@ fn impl_bodies(tokens: &[Token]) -> Vec<(&str, &[Token])> {
     bodies
 }
 
-/// What one `impl` block defines, calls on `self`, and names on `self`.
-fn read_impl_body(body: &[Token], found: &mut ImplBlocks) {
+/// What one `impl` block of `type_name` defines, calls, and names on `self`.
+/// A call is spelled `self.method(…)`, `Self::method(…)`, or
+/// `type_name::method(…)`.
+fn read_impl_body(type_name: &str, body: &[Token], found: &mut ImplBlocks) {
     let mut depth = 0_usize;
     for (index, token) in body.iter().enumerate() {
         match token {
@@ -330,6 +333,11 @@ fn read_impl_body(body: &[Token], found: &mut ImplBlocks) {
                     } else {
                         found.names.insert(name.clone());
                     }
+                }
+            }
+            Token::Ident(word) if word == "Self" || word == type_name => {
+                if let [Token::PathSep, Token::Ident(name), Token::Punct('('), ..] = &body[index + 1..] {
+                    found.calls.insert(name.clone());
                 }
             }
             _ => {}
@@ -467,7 +475,7 @@ fn impls_by_directory(
                     .or_default()
                     .entry(module.to_owned())
                     .or_default();
-                read_impl_body(body, blocks);
+                read_impl_body(type_name, body, blocks);
             }
         }
     }
@@ -476,9 +484,8 @@ fn impls_by_directory(
 
 /// A type with `impl` blocks, its own or a trait's, in two or more of the
 /// modules directly inside one directory. A method one module defines in
-/// such a block and another calls as `self.method(…)` is a dependency
-/// between the two that the check of module cycles cannot see, so it is
-/// found here.
+/// such a block and another calls on the type is a dependency between the
+/// two that the check of module cycles cannot see, so it is found here.
 struct SharedType {
     dir: String,
     type_name: String,
@@ -499,8 +506,8 @@ fn shared_types(src_dir: &str, files: &[(String, String)]) -> Vec<SharedType> {
         .collect()
 }
 
-/// An edge from a module to another whose method it calls as
-/// `self.method(…)`. A name two modules define is no edge.
+/// An edge from a module to another whose method it calls. A name two
+/// modules define is no edge.
 fn struct_call_graph(blocks: &BTreeMap<String, ImplBlocks>) -> ModuleGraph {
     let mut definers: BTreeMap<&str, BTreeSet<&str>> = BTreeMap::new();
     for (module, found) in blocks {
@@ -919,13 +926,77 @@ mod tests {
             (
                 "lever/src/service/turns.rs",
                 concat!(
-                    "impl Service {\n    fn next_turn(&mut self) { other.enqueue(); self.store.enqueue(); Self::enqueue(self); }\n}\n",
+                    "impl Service {\n    fn next_turn(&mut self) { other.enqueue(); self.store.enqueue(); Other::enqueue(self); }\n}\n",
                     "impl Turn {\n    fn end(&mut self) { self.enqueue(); }\n}\n",
                     "fn free(service: &mut Service) { let _ = \"self.enqueue()\"; }\n",
                 ),
             ),
         ];
         assert_eq!(knots(&files, &[]), Vec::<String>::new());
+    }
+
+    #[test]
+    fn a_call_spelled_with_self_as_the_type_is_a_call() {
+        let files = [
+            DECLARED,
+            (
+                "lever/src/service/queue.rs",
+                "impl Service {\n    fn enqueue(&mut self) { self.next_turn(); }\n}\n",
+            ),
+            (
+                "lever/src/service/turns.rs",
+                "impl Service {\n    fn next_turn(&mut self) { Self::enqueue(self); let _ = Self::Idle(1); }\n}\n",
+            ),
+            (
+                "lever/src/service/titles.rs",
+                "impl Service {\n    fn retitle() -> Self { Self::seeded() }\n}\n",
+            ),
+            (
+                "lever/src/service/shares.rs",
+                "impl Default for Service {\n    fn default() -> Self { Self::retitle() }\n}\nimpl Service {\n    fn seeded() -> Self { Self::default() }\n}\n",
+            ),
+        ];
+        assert_eq!(
+            knots(&files, &[]),
+            [
+                "lever/src/service: `queue` may not join a cycle of calls between `impl Service` blocks: queue -> turns -> queue",
+                "lever/src/service: `shares` may not join a cycle of calls between `impl Service` blocks: shares -> titles -> shares",
+                "lever/src/service: `titles` may not join a cycle of calls between `impl Service` blocks: shares -> titles -> shares",
+                "lever/src/service: `turns` may not join a cycle of calls between `impl Service` blocks: queue -> turns -> queue",
+            ]
+        );
+    }
+
+    #[test]
+    fn a_call_spelled_with_the_name_of_the_type_is_a_call() {
+        let files = [
+            DECLARED,
+            (
+                "lever/src/service/queue.rs",
+                "impl Service {\n    fn enqueue(&mut self) { self.next_turn(); }\n}\n",
+            ),
+            (
+                "lever/src/service/turns.rs",
+                concat!(
+                    "impl Service {\n    fn next_turn(&mut self) { super::Service::enqueue(self); }\n}\n",
+                    "impl Turn {\n    fn end(&mut self, service: &mut Service) { Service::retitle(service); }\n}\n",
+                    "fn free(service: &mut Service) { Service::retitle(service); }\n",
+                ),
+            ),
+            (
+                "lever/src/service/titles.rs",
+                "impl Service {\n    fn retitle(&mut self) { Service::next_turn(self); Turn::end(self); }\n}\n",
+            ),
+        ];
+        assert_eq!(
+            knots(&files, &["titles"]),
+            [
+                "lever/src/service: `queue` may not join a cycle of calls between `impl Service` blocks: queue -> turns -> queue",
+                "lever/src/service: `turns` may not join a cycle of calls between `impl Service` blocks: queue -> turns -> queue",
+                "xtask/src/struct_knots.rs: remove `(\"lever/src/service\", \"Service\", \"titles\"),`: the `impl Service` blocks of `lever/src/service/titles` are on no cycle of calls now",
+                "xtask/src/struct_knots.rs: `cargo run -p xtask -- knots --prune` removes the row it no longer needs",
+            ]
+        );
     }
 
     #[test]
