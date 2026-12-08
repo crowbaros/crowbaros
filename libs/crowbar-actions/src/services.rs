@@ -561,7 +561,7 @@ run: /var/service/../etc: (pid 1) 1s
         }
     }
 
-    fn lines() -> [(&'static str, Option<Service>); 46] {
+    fn lines() -> [(&'static str, Option<Service>); service_report::TABLE_LINES.len()] {
         use ServiceState::{Down, Finish, Run};
         [
             (
@@ -708,8 +708,13 @@ run: /var/service/../etc: (pid 1) 1s
 
     #[test]
     fn each_line_of_the_table_yields_what_it_did() {
-        for (line, expected) in lines() {
-            let expected: Vec<Service> = expected.into_iter().collect();
+        let recorded = lines();
+        for line in service_report::TABLE_LINES {
+            let (_, expected) = recorded
+                .iter()
+                .find(|(recorded, _)| *recorded == line)
+                .unwrap_or_else(|| panic!("nothing is recorded for {line:?}"));
+            let expected: Vec<Service> = expected.clone().into_iter().collect();
             assert_eq!(parse_report(&format!("{line}\n")), expected, "{line:?}");
             assert!(parse_report(line).is_empty(), "{line:?} with no newline");
         }

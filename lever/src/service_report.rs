@@ -237,7 +237,7 @@ run: /var/service/../../etc: (pid 1) 1s
 
     type Yield = Option<(&'static str, bool, Option<u32>, bool)>;
 
-    const LINES: [(&str, Yield); 46] = [
+    const LINES: [(&str, Yield); base_report::TABLE_LINES.len()] = [
         (
             "run: /var/service/sshd: (pid 812) 3600s",
             Some(("sshd", true, Some(812), true)),
@@ -358,7 +358,11 @@ run: /var/service/../../etc: (pid 1) 1s
 
     #[test]
     fn each_line_of_the_table_yields_what_it_did() {
-        for (line, expected) in LINES {
+        for line in base_report::TABLE_LINES {
+            let (_, expected) = LINES
+                .into_iter()
+                .find(|(recorded, _)| *recorded == line)
+                .unwrap_or_else(|| panic!("nothing is recorded for {line:?}"));
             let expected: Vec<_> = expected
                 .into_iter()
                 .map(|(name, running, pid, want_up)| (name.to_string(), running, pid, want_up))
