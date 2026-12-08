@@ -41,24 +41,6 @@ impl Store {
             .map_err(|e| format!("could not read thread harness instance: {e}"))?;
         Ok(inst.unwrap_or_else(|| OPENCODE_INSTANCE_ID.to_string()))
     }
-    pub(super) fn create_thread(&self, id: &str, thread: &NewThread<'_>, now: i64) -> Result<(), String> {
-        self.conn
-            .execute(
-                "INSERT INTO threads (id, title, cwd, harness_instance, harness_name, mode, created_at, updated_at) \
-                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?7)",
-                params![
-                    id,
-                    thread.title,
-                    thread.cwd,
-                    thread.harness_instance,
-                    thread.harness_name,
-                    thread.mode,
-                    now
-                ],
-            )
-            .map_err(|e| format!("could not create thread: {e}"))?;
-        Ok(())
-    }
 
     pub fn thread_meta(&self, thread_id: &str) -> Result<Option<ThreadMeta>, String> {
         type Row = (

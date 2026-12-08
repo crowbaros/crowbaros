@@ -26,6 +26,25 @@ pub(crate) struct NewQueuedTurn<'a> {
 }
 
 impl Store {
+    pub(super) fn create_thread(&self, id: &str, thread: &NewThread<'_>, now: i64) -> Result<(), String> {
+        self.conn
+            .execute(
+                "INSERT INTO threads (id, title, cwd, harness_instance, harness_name, mode, created_at, updated_at) \
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?7)",
+                params![
+                    id,
+                    thread.title,
+                    thread.cwd,
+                    thread.harness_instance,
+                    thread.harness_name,
+                    thread.mode,
+                    now
+                ],
+            )
+            .map_err(|e| format!("could not create thread: {e}"))?;
+        Ok(())
+    }
+
     /// Begins a turn with the person's message, in a new thread when
     /// `new_thread` is given. The turn, and the thread from it on, is in
     /// `mode` when one is given. All of it is saved or none of it: a thread is
