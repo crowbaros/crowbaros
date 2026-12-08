@@ -3,6 +3,8 @@
 //!
 //! - [`cgroup`]: Lever's per-thread control group path contract and
 //!   `/proc/<pid>/cgroup` parser (ADR 0050, ADR 0054).
+//! - [`describe`]: the action catalog `crowbar describe` prints and Lever
+//!   reads, and its schema version (ADR 0049).
 //! - [`frames`]: 4-byte big-endian length-prefixed JSON framing, incremental
 //!   decoding, version-1 handshakes, and monotonic deadline I/O.
 //! - [`line`]: bounded newline-delimited JSON RPC over Unix stream sockets.
@@ -22,6 +24,7 @@
 #![deny(unsafe_code)]
 
 pub mod cgroup;
+pub mod describe;
 pub mod frames;
 pub mod line;
 pub mod login;

@@ -186,6 +186,11 @@ conventions:
    }
    ```
 
+   - The document's types, `CatalogDescription` and `ActionDescriptor`, and
+     `DESCRIPTION_SCHEMA_VERSION` are defined once, in
+     `crowbar_ipc::describe`. This crate builds and prints them and offers
+     them again under its own paths. Lever, which does not link this crate,
+     reads the same types.
    - `input_schema` and `output_schema` are standard JSON Schema objects so
      Lever hands `input_schema` directly to MCP `tools/list` without per-action
      code.

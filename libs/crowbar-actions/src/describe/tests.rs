@@ -17,6 +17,15 @@ fn a_field_marked_write_only_is_secret_and_no_other_is() {
 }
 
 #[test]
+fn the_whole_catalog_reads_back_as_it_was_printed() {
+    let catalog = describe();
+    let printed = serde_json::to_string_pretty(&catalog).unwrap();
+    let read: CatalogDescription = serde_json::from_str(&printed).unwrap();
+    assert_eq!(read, catalog);
+    assert_eq!(serde_json::to_string_pretty(&read).unwrap(), printed);
+}
+
+#[test]
 fn every_action_id_is_described_with_valid_two_word_name_and_schemas() {
     let src = include_str!("mod.rs");
     let body = src

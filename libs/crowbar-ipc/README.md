@@ -28,6 +28,14 @@ Shared local IPC primitives for CrowbarOS Rust components (`base/helpers`, `base
   namespace, the contract assumes the reader runs in the initial cgroup
   namespace (as Base's root helper does under runit), so a thread cannot spoof
   its path via `unshare(CLONE_NEWCGROUP)`.
+- **`describe`**: The action catalog `crowbar describe` prints
+  ([ADR 0049](../../docs/adr/0049-every-act-has-a-name-and-the-person-and-the-agent-call-the-same-one.md)):
+  `CatalogDescription`, `ActionDescriptor`, and `DESCRIPTION_SCHEMA_VERSION`.
+  `crowbar-actions` builds and prints these types and Lever reads the same
+  ones back, so a field has one definition. A reader takes an action that
+  leaves out `summary`, `description`, or `output_schema`.
+  `ActionDescriptor::secret_inputs` names the input fields whose schema says
+  `"writeOnly": true`.
 - **`frames`**: 4-byte big-endian length-prefixed JSON framing, incremental
   `FrameDecoder`, version-1 handshakes, and monotonic deadline `FramedStream`
   I/O. (`compositor/src/frames.rs` stays independent and zero-`serde`.)

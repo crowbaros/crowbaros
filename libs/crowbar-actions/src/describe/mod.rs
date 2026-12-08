@@ -8,11 +8,8 @@ mod system;
 mod tests;
 mod vendor_apps;
 
-use serde::{Deserialize, Serialize};
+pub use crowbar_ipc::describe::{ActionDescriptor, CatalogDescription, DESCRIPTION_SCHEMA_VERSION};
 use serde_json::{Value, json};
-
-/// Version of the `crowbar describe` JSON document schema.
-pub const DESCRIPTION_SCHEMA_VERSION: u32 = 1;
 
 /// Exhaustive registry of every OS action offered by `crowbar-actions`.
 ///
@@ -212,43 +209,6 @@ const _: () = {
         i += 1;
     }
 };
-
-/// Description of one OS action, with its two-word name, mutation/privilege
-/// metadata, and JSON Schemas for its typed arguments and typed answer.
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
-pub struct ActionDescriptor {
-    pub thing: String,
-    pub act: String,
-    pub summary: String,
-    pub description: String,
-    pub mutates: bool,
-    pub needs_root: bool,
-    pub input_schema: Value,
-    pub output_schema: Value,
-}
-
-impl ActionDescriptor {
-    /// The input fields that may hold a secret, such as a passphrase: those
-    /// whose schema says `"writeOnly": true`. The person's interface never
-    /// draws them back.
-    pub fn secret_inputs(&self) -> Vec<&str> {
-        self.input_schema
-            .get("properties")
-            .and_then(Value::as_object)
-            .into_iter()
-            .flatten()
-            .filter(|(_, schema)| schema.get("writeOnly").and_then(Value::as_bool) == Some(true))
-            .map(|(name, _)| name.as_str())
-            .collect()
-    }
-}
-
-/// Top-level document printed by `crowbar describe`.
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
-pub struct CatalogDescription {
-    pub schema_version: u32,
-    pub actions: Vec<ActionDescriptor>,
-}
 
 pub(super) fn empty_input_schema() -> Value {
     json!({

@@ -11,7 +11,7 @@ use crate::log::{Event, Log};
 use crate::mcp;
 use crate::sys::{SpawnHarnessError, WorkerChild};
 use crate::watcher::{StoreWatcher, WatchSpec};
-use serde::Deserialize;
+use crowbar_ipc::describe::{CatalogDescription, DESCRIPTION_SCHEMA_VERSION};
 use serde_json::{Value, json};
 use std::collections::HashSet;
 use std::io::{Read, Write};
@@ -38,7 +38,6 @@ pub(crate) const ENV_WAYLAND_DISPLAY: &str = "WAYLAND_DISPLAY";
 /// Default installed location of `crowbar` on Base.
 pub(crate) const DEFAULT_CROWBAR_BIN: &str = "/usr/local/bin/crowbar";
 
-const EXPECTED_SCHEMA_VERSION: u32 = 1;
 const DESCRIBE_TIMEOUT: Duration = Duration::from_secs(4);
 /// Wait cap for one non-root OS action, aligned with [`IN_TURN_ROOT_WAIT`].
 const INVOKE_TIMEOUT: Duration = Duration::from_secs(170);
@@ -92,27 +91,6 @@ impl ActionTool {
     }
 }
 
-#[derive(Debug, Deserialize)]
-struct RawCatalog {
-    schema_version: u32,
-    actions: Vec<RawAction>,
-}
-
-#[derive(Debug, Deserialize)]
-struct RawAction {
-    thing: String,
-    act: String,
-    #[serde(default)]
-    summary: String,
-    #[serde(default)]
-    description: String,
-    mutates: bool,
-    needs_root: bool,
-    input_schema: Value,
-    #[serde(default)]
-    output_schema: Value,
-}
-
 fn is_valid_word(word: &str) -> bool {
     !word.is_empty()
         && word.len() <= 64
@@ -124,11 +102,12 @@ fn is_valid_word(word: &str) -> bool {
 
 /// Parses and validates the JSON output of `crowbar describe`.
 pub(crate) fn parse_description(bytes: &[u8]) -> Result<Vec<ActionTool>, String> {
-    let raw: RawCatalog = serde_json::from_slice(bytes).map_err(|e| format!("Invalid crowbar describe JSON: {e}"))?;
-    if raw.schema_version != EXPECTED_SCHEMA_VERSION {
+    let raw: CatalogDescription =
+        serde_json::from_slice(bytes).map_err(|e| format!("Invalid crowbar describe JSON: {e}"))?;
+    if raw.schema_version != DESCRIPTION_SCHEMA_VERSION {
         return Err(format!(
             "Unsupported crowbar describe schema version {} (expected {}).",
-            raw.schema_version, EXPECTED_SCHEMA_VERSION
+            raw.schema_version, DESCRIPTION_SCHEMA_VERSION
         ));
     }
 
