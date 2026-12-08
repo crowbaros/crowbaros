@@ -3509,6 +3509,45 @@ fn the_rail_has_each_provider_once_in_the_harness_s_order() {
 }
 
 #[test]
+fn a_thread_s_model_keeps_its_name_while_its_harness_s_offer_is_fetched_again() {
+    let mut state = connected_state(true);
+    state.list_view = false;
+    state.thread = Some("t-1".into());
+    state.thread_instance = Some("claude".into());
+    state.model = Some("opus".into());
+    let mut claude = offer();
+    claude.instance = Some("claude".into());
+    claude.models = vec![ModelInfo {
+        id: "opus".into(),
+        name: "Opus 5.5".into(),
+        provider: Some("anthropic".into()),
+        provider_name: Some("Anthropic".into()),
+        starred: false,
+        added: false,
+    }];
+    state.apply(AgentEvent::Offer(claude), true);
+    assert_eq!(state.model_label("opus"), "Opus 5.5");
+
+    // Something clears the drawer's offer, and Lever has not sent it again:
+    // the Model keeps the name it was given, not its ID.
+    state.apply(
+        AgentEvent::FreeModels {
+            enabled: true,
+            models_chosen: None,
+        },
+        true,
+    );
+    assert!(state.models.is_empty());
+    assert_eq!(state.model_label("opus"), "Opus 5.5");
+    // Even where the harness's own cached offer was dropped too, as a change
+    // to the harness's settings or state drops it.
+    state.instance_offers.clear();
+    assert_eq!(state.model_label("opus"), "Opus 5.5");
+    // A Model no harness ever named still shows what its ID has.
+    assert_eq!(state.model_label("gone/model-x"), "model-x");
+}
+
+#[test]
 fn a_new_thread_starts_with_the_model_and_effort_last_picked() {
     let mut state = connected_state(true);
     state.list_view = false;
