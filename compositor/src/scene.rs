@@ -11,7 +11,7 @@ use fulcrum_wire::protocol::wlr_layer_shell_unstable_v1::zwlr_layer_shell_v1;
 pub use crate::model::scene::{FRAME_FOCUSED, FRAME_UNFOCUSED, FRAME_WIDTH};
 use crate::{
     State,
-    geometry::Rect,
+    geometry::{Rect, subtract_rect},
     image::Image,
     model::{
         cursor::Cursor,
@@ -821,6 +821,57 @@ impl State {
     pub fn render_output(&self, number: u64) -> Option<Image> {
         let scene = self.scene(number)?;
         Some(self.draw_scene(&scene))
+    }
+
+    /// Returns `true` when every visible on-screen pixel of `surface` is
+    /// covered by mapped windows stacked above it on the active workspace.
+    pub(crate) fn is_window_fully_covered(&self, surface: SurfaceId) -> bool {
+        let showing: Vec<&crate::model::windows::Window> = self
+            .windows
+            .iter()
+            .filter(|w| self.window_is_shown(w.surface))
+            .collect();
+        let Some(pos) = showing.iter().position(|w| w.surface == surface) else {
+            return true;
+        };
+        let rect = self.window_rect(showing[pos]);
+        if rect.width <= 0 || rect.height <= 0 {
+            return true;
+        }
+        let mut remaining: Vec<Rect> = self
+            .outputs()
+            .iter()
+            .filter_map(|o| {
+                let clipped = rect.intersection(&o.rect());
+                (!clipped.is_empty()).then_some(clipped)
+            })
+            .collect();
+        if remaining.is_empty() {
+            return true;
+        }
+        // Match `logical_scene` paint order: every window after `pos` in `showing` paints above `showing[pos]`.
+        for cover in &showing[pos + 1..] {
+            if !self.surface(cover.surface).is_some_and(|s| s.current.content.is_some()) {
+                continue;
+            }
+            let cover_rect = self.window_rect(cover);
+            if cover_rect.is_empty() {
+                continue;
+            }
+            let mut next = Vec::with_capacity(remaining.len());
+            for piece in remaining {
+                subtract_rect(piece, cover_rect, &mut next);
+            }
+            remaining = next;
+            if remaining.is_empty() {
+                return true;
+            }
+            if remaining.len() > 64 {
+                // Keep rectangle subtraction bounded on pathological stacks.
+                return false;
+            }
+        }
+        remaining.is_empty()
     }
 }
 

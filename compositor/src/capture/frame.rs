@@ -89,7 +89,7 @@ impl State {
             self.cancel_timer(timer);
         }
         if let Some(source) = promoted_source {
-            if let Some(target) = self.capture_source_outline_target(source) {
+            if let Some(target) = source.outline_target(self.outputs()) {
                 self.clear_transient_capture_outline(&target);
             }
             if self.capture_source_outline_visible(source) {
@@ -460,7 +460,7 @@ impl State {
                 self.cancel_timer(idle_timer);
             }
             if !was_stream {
-                if let Some(target) = self.capture_source_outline_target(source) {
+                if let Some(target) = source.outline_target(self.outputs()) {
                     self.clear_transient_capture_outline(&target);
                 }
                 if self.capture_source_outline_visible(source) {
@@ -553,42 +553,6 @@ impl State {
         self.reconcile_capture_topology();
     }
 
-    /// Returns whether `session` currently counts as an active capture stream
-    /// (holding a standing outline and reporting to the shell's Looking mark).
-    ///
-    /// A session becomes a stream when either a frame after frame 1 stays
-    /// parked waiting for a change past [`STREAM_PARK_GRACE`] (100 ms) or a
-    /// subsequent frame completes within [`STREAM_IDLE_TIMEOUT`] (2 s) of the
-    /// previous frame, and clears immediately on session close/stop or after
-    /// [`STREAM_IDLE_TIMEOUT`] idle with no waiting frame.
-    fn session_holds_stream_outline(session: &CaptureSession) -> bool {
-        session.session_alive
-            && !session.stopped
-            && !matches!(session.source, CaptureSourceKind::Closed)
-            && session.is_stream
-    }
-
-    /// Targets that currently have a live, non-stopped capture stream open
-    /// (ADR 0047: a watched window or display keeps its outline while the
-    /// stream is open).
-    pub(crate) fn open_capture_stream_targets(&self) -> Vec<CaptureOutlineTarget> {
-        if self.locked() {
-            return Vec::new();
-        }
-        let mut targets = Vec::new();
-        for session in self.captures.sessions.values() {
-            if !Self::session_holds_stream_outline(session) {
-                continue;
-            }
-            if let Some(target) = self.capture_source_outline_target(session.source)
-                && !targets.contains(&target)
-            {
-                targets.push(target);
-            }
-        }
-        targets
-    }
-
     /// Deterministic JSON array of currently active capture streams for the
     /// shell's control channel (`shares_changed` / `list_shares`).
     pub(crate) fn active_streams_json(&self) -> String {
@@ -597,7 +561,7 @@ impl State {
         }
         let mut entries: Vec<(String, &'static str, String)> = Vec::new();
         for session in self.captures.sessions.values() {
-            if !Self::session_holds_stream_outline(session) {
+            if !session.holds_stream_outline() {
                 continue;
             }
             let Some(thread_id) = self.thread_id_for_socket(session.thread_socket) else {
@@ -643,7 +607,12 @@ impl State {
 
     #[doc(hidden)]
     pub fn has_open_capture_stream(&self) -> bool {
-        !self.locked() && self.captures.sessions.values().any(Self::session_holds_stream_outline)
+        !self.locked()
+            && self
+                .captures
+                .sessions
+                .values()
+                .any(CaptureSession::holds_stream_outline)
     }
 
     /// Capture render counters `(dmabuf_draws, shm_draws, gpu_readbacks)` for tests.

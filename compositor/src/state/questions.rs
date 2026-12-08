@@ -97,6 +97,15 @@ impl State {
         self.shares.outlined_targets()
     }
 
+    /// What the capture streams that are open watch, each of which keeps
+    /// its outline for as long as its stream is open (ADR 0047).
+    pub(crate) fn open_capture_stream_targets(&self) -> Vec<CaptureOutlineTarget> {
+        if self.locked() {
+            return Vec::new();
+        }
+        self.captures.open_stream_targets(self.outputs())
+    }
+
     /// Where the person's pointer is on the desktop.
     pub(crate) fn pointer_at(&self) -> (f64, f64) {
         self.pointer

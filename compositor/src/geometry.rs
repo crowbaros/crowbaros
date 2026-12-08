@@ -123,6 +123,32 @@ pub(crate) fn intersects(a: &Rect, b: &Rect) -> bool {
         && i64::from(b.y) < i64::from(a.y) + i64::from(a.height)
 }
 
+/// Subtracts `cover` from `piece`, appending up to four non-overlapping
+/// remaining sub-rectangles to `out`.
+pub(crate) fn subtract_rect(piece: Rect, cover: Rect, out: &mut Vec<Rect>) {
+    let inter = piece.intersection(&cover);
+    if inter.is_empty() {
+        out.push(piece);
+        return;
+    }
+    let px2 = piece.x.saturating_add(piece.width);
+    let py2 = piece.y.saturating_add(piece.height);
+    let ix2 = inter.x.saturating_add(inter.width);
+    let iy2 = inter.y.saturating_add(inter.height);
+    if inter.y > piece.y {
+        out.push(Rect::new(piece.x, piece.y, piece.width, inter.y - piece.y));
+    }
+    if iy2 < py2 {
+        out.push(Rect::new(piece.x, iy2, piece.width, py2 - iy2));
+    }
+    if inter.x > piece.x {
+        out.push(Rect::new(piece.x, inter.y, inter.x - piece.x, inter.height));
+    }
+    if ix2 < px2 {
+        out.push(Rect::new(ix2, inter.y, px2 - ix2, inter.height));
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -160,5 +186,16 @@ mod tests {
         let union = Rect::new(0, 0, 10, 10).union(&Rect::new(20, 5, 10, 10));
         assert_eq!(union, Rect::new(0, 0, 30, 15));
         assert_eq!(Rect::default().union(&Rect::new(1, 2, 3, 4)), Rect::new(1, 2, 3, 4));
+    }
+
+    #[test]
+    fn subtract_rect_handles_partial_and_full_occlusion() {
+        let win = Rect::new(100, 100, 200, 150);
+        let mut out = Vec::new();
+        subtract_rect(win, Rect::new(0, 0, 1000, 1000), &mut out);
+        assert!(out.is_empty(), "fully covered rect must leave nothing");
+
+        subtract_rect(win, Rect::new(150, 100, 200, 150), &mut out);
+        assert_eq!(out, vec![Rect::new(100, 100, 50, 150)]);
     }
 }

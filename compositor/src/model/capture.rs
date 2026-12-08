@@ -9,6 +9,8 @@ use crate::{
             BufferId, CaptureFrameId, CaptureSessionId, CaptureSourceId, ClientId, CursorSessionId, SurfaceId,
             ToplevelHandleId, ToplevelListId,
         },
+        output::Output,
+        shares::CaptureOutlineTarget,
     },
 };
 
@@ -40,6 +42,21 @@ pub(crate) enum CaptureSourceKind {
     Output(u64),
     Window(SurfaceId),
     Closed,
+}
+
+impl CaptureSourceKind {
+    /// What an outline around the source goes around: the window, or the
+    /// display, by its name among `outputs`.
+    pub(crate) fn outline_target(self, outputs: &[Output]) -> Option<CaptureOutlineTarget> {
+        match self {
+            CaptureSourceKind::Window(surface) => Some(CaptureOutlineTarget::Window(surface)),
+            CaptureSourceKind::Output(number) => outputs
+                .iter()
+                .find(|o| o.number == number)
+                .map(|o| CaptureOutlineTarget::Display(o.name.clone())),
+            CaptureSourceKind::Closed => None,
+        }
+    }
 }
 
 pub(crate) struct CaptureSource {
@@ -96,7 +113,39 @@ pub(crate) struct Captures {
     gpu_readbacks: u64,
 }
 
+impl CaptureSession {
+    /// Returns whether the session currently counts as an active capture stream
+    /// (holding a standing outline and reporting to the shell's Looking mark).
+    ///
+    /// A session becomes a stream when either a frame after frame 1 stays
+    /// parked waiting for a change past `STREAM_PARK_GRACE` (100 ms) or a
+    /// subsequent frame completes within `STREAM_IDLE_TIMEOUT` (2 s) of the
+    /// previous frame, and clears immediately on session close/stop or after
+    /// `STREAM_IDLE_TIMEOUT` idle with no waiting frame.
+    pub(crate) fn holds_stream_outline(&self) -> bool {
+        self.session_alive && !self.stopped && !matches!(self.source, CaptureSourceKind::Closed) && self.is_stream
+    }
+}
+
 impl Captures {
+    /// Targets that currently have a live, non-stopped capture stream open
+    /// (ADR 0047: a watched window or display keeps its outline while the
+    /// stream is open).
+    pub(crate) fn open_stream_targets(&self, outputs: &[Output]) -> Vec<CaptureOutlineTarget> {
+        let mut targets = Vec::new();
+        for session in self.sessions.values() {
+            if !session.holds_stream_outline() {
+                continue;
+            }
+            if let Some(target) = session.source.outline_target(outputs)
+                && !targets.contains(&target)
+            {
+                targets.push(target);
+            }
+        }
+        targets
+    }
+
     /// A foreign toplevel list's object is gone.
     pub(crate) fn forget_toplevel_list(&mut self, list: ToplevelListId) {
         self.toplevel_lists.remove(&list);

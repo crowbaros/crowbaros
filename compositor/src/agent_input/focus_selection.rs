@@ -1,7 +1,6 @@
 use super::*;
 use crate::{
     State,
-    geometry::Rect,
     model::ids::{ClientId, SurfaceId},
 };
 
@@ -71,57 +70,6 @@ impl State {
         self.locked() && !self.thread_owns_window(thread, surface)
     }
 
-    /// Returns `true` when every visible on-screen pixel of `surface` is
-    /// covered by mapped windows stacked above it on the active workspace.
-    pub(crate) fn is_window_fully_covered(&self, surface: SurfaceId) -> bool {
-        let showing: Vec<&crate::model::windows::Window> = self
-            .windows
-            .iter()
-            .filter(|w| self.window_is_shown(w.surface))
-            .collect();
-        let Some(pos) = showing.iter().position(|w| w.surface == surface) else {
-            return true;
-        };
-        let rect = self.window_rect(showing[pos]);
-        if rect.width <= 0 || rect.height <= 0 {
-            return true;
-        }
-        let mut remaining: Vec<Rect> = self
-            .outputs()
-            .iter()
-            .filter_map(|o| {
-                let clipped = rect.intersection(&o.rect());
-                (!clipped.is_empty()).then_some(clipped)
-            })
-            .collect();
-        if remaining.is_empty() {
-            return true;
-        }
-        // Match `logical_scene` paint order: every window after `pos` in `showing` paints above `showing[pos]`.
-        for cover in &showing[pos + 1..] {
-            if !self.surface(cover.surface).is_some_and(|s| s.current.content.is_some()) {
-                continue;
-            }
-            let cover_rect = self.window_rect(cover);
-            if cover_rect.is_empty() {
-                continue;
-            }
-            let mut next = Vec::with_capacity(remaining.len());
-            for piece in remaining {
-                subtract_rect(piece, cover_rect, &mut next);
-            }
-            remaining = next;
-            if remaining.is_empty() {
-                return true;
-            }
-            if remaining.len() > 64 {
-                // Keep rectangle subtraction bounded on pathological stacks.
-                return false;
-            }
-        }
-        remaining.is_empty()
-    }
-
     /// Overrides the human-input hold quiet period (for tests).
     pub fn set_human_hold_duration(&mut self, duration: Duration) {
         self.agent_input.human_hold_duration = duration;
@@ -145,31 +93,5 @@ impl State {
                 client.pid = Some(pid);
             }
         }
-    }
-}
-
-/// Subtracts `cover` from `piece`, appending up to four non-overlapping
-/// remaining sub-rectangles to `out`.
-pub(super) fn subtract_rect(piece: Rect, cover: Rect, out: &mut Vec<Rect>) {
-    let inter = piece.intersection(&cover);
-    if inter.is_empty() {
-        out.push(piece);
-        return;
-    }
-    let px2 = piece.x.saturating_add(piece.width);
-    let py2 = piece.y.saturating_add(piece.height);
-    let ix2 = inter.x.saturating_add(inter.width);
-    let iy2 = inter.y.saturating_add(inter.height);
-    if inter.y > piece.y {
-        out.push(Rect::new(piece.x, piece.y, piece.width, inter.y - piece.y));
-    }
-    if iy2 < py2 {
-        out.push(Rect::new(piece.x, iy2, piece.width, py2 - iy2));
-    }
-    if inter.x > piece.x {
-        out.push(Rect::new(piece.x, inter.y, inter.x - piece.x, inter.height));
-    }
-    if ix2 < px2 {
-        out.push(Rect::new(ix2, inter.y, px2 - ix2, inter.height));
     }
 }

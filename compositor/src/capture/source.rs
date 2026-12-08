@@ -1,10 +1,6 @@
 use crate::{
     State,
-    model::{
-        capture::CaptureSourceKind,
-        ids::SurfaceId,
-        shares::{CaptureOutlineTarget, ShareTarget},
-    },
+    model::{capture::CaptureSourceKind, ids::SurfaceId, shares::ShareTarget},
 };
 
 impl State {
@@ -73,18 +69,6 @@ impl State {
                 }
                 self.window_capture_pixel_size(surface)
             }
-            CaptureSourceKind::Closed => None,
-        }
-    }
-
-    pub(super) fn capture_source_outline_target(&self, source: CaptureSourceKind) -> Option<CaptureOutlineTarget> {
-        match source {
-            CaptureSourceKind::Window(surface) => Some(CaptureOutlineTarget::Window(surface)),
-            CaptureSourceKind::Output(number) => self
-                .outputs()
-                .iter()
-                .find(|o| o.number == number)
-                .map(|o| CaptureOutlineTarget::Display(o.name.clone())),
             CaptureSourceKind::Closed => None,
         }
     }

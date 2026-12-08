@@ -176,7 +176,7 @@ struct AuthorizedWindow {
 
 #[cfg(test)]
 mod tests {
-    use super::{focus_selection::subtract_rect, *};
+    use super::*;
 
     #[test]
     fn glide_points_snaps_short_moves_and_eases_longer_moves() {
@@ -215,16 +215,5 @@ mod tests {
                 "count={count} chunk={chunk} interval={interval:?} total_ms={total_ms} exceeds cap"
             );
         }
-    }
-
-    #[test]
-    fn subtract_rect_handles_partial_and_full_occlusion() {
-        let win = Rect::new(100, 100, 200, 150);
-        let mut out = Vec::new();
-        subtract_rect(win, Rect::new(0, 0, 1000, 1000), &mut out);
-        assert!(out.is_empty(), "fully covered rect must leave nothing");
-
-        subtract_rect(win, Rect::new(150, 100, 200, 150), &mut out);
-        assert_eq!(out, vec![Rect::new(100, 100, 50, 150)]);
     }
 }
