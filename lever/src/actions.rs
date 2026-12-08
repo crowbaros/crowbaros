@@ -10,6 +10,7 @@
 use crate::cgroup;
 use crate::log::{Event, Log};
 use crate::mcp;
+pub(crate) use crate::mcp::ActionPermission;
 use crate::sys::{SpawnHarnessError, WorkerChild};
 use crate::watcher::{StoreWatcher, WatchSpec};
 use crowbar_protocol::describe::{CatalogDescription, DESCRIPTION_SCHEMA_VERSION};
@@ -44,14 +45,6 @@ pub(crate) const IN_TURN_ROOT_WAIT: Duration = Duration::from_secs(170);
 const _: () = assert!(INVOKE_TIMEOUT.as_secs() == IN_TURN_ROOT_WAIT.as_secs());
 const _: () = assert!(INVOKE_TIMEOUT.as_secs() < crate::mcp::BRIDGE_LONG_CALL_TIMEOUT.as_secs());
 const MAX_OUTPUT_BYTES: usize = 256 * 1024;
-
-/// Permission metadata for one OS action discovered from `crowbar describe`.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct ActionPermission {
-    pub tool_name: String,
-    pub mutates: bool,
-    pub needs_root: bool,
-}
 
 /// One OS action discovered from `crowbar describe`.
 #[derive(Clone, Debug, PartialEq)]

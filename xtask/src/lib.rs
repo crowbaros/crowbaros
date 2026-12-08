@@ -140,11 +140,6 @@ struct AllowedModuleCycle {
 const ALLOWED_MODULE_CYCLES: &[AllowedModuleCycle] = &[
     AllowedModuleCycle {
         src_dir: "lever/src",
-        cycle: &["actions", "mcp"],
-        reason: "The MCP server's settings carry the permissions of the OS actions, a type the actions module defines.",
-    },
-    AllowedModuleCycle {
-        src_dir: "lever/src",
         cycle: &["agent_ops", "wayland", "tree"],
         reason: "The Wayland client sends the tree bridge's own messages, and reading a tree is one of the Agent's ops.",
     },

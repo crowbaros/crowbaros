@@ -92,6 +92,14 @@ const BRIDGE_SOCKET_TIMEOUT: Duration = Duration::from_secs(30);
 /// Upper bound for share-gated, wait, root, and dynamic OS action bridge calls.
 pub(crate) const BRIDGE_LONG_CALL_TIMEOUT: Duration = Duration::from_secs(210);
 
+/// Permission metadata for one OS action discovered from `crowbar describe`.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ActionPermission {
+    pub tool_name: String,
+    pub mutates: bool,
+    pub needs_root: bool,
+}
+
 /// Harness-agnostic specification for a stdio MCP server that any harness
 /// adapter translates into its own configuration format.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -102,7 +110,7 @@ pub struct McpServerSpec {
     pub env: Vec<(String, String)>,
     /// Discovered OS action tools served by Lever, used by harness config
     /// builders such as OpenCode's `ask-first` rules.
-    pub action_permissions: Vec<crate::actions::ActionPermission>,
+    pub action_permissions: Vec<ActionPermission>,
 }
 
 impl McpServerSpec {
@@ -124,7 +132,7 @@ impl McpServerSpec {
     }
 
     /// Attaches discovered OS action permission metadata.
-    pub fn with_action_permissions(mut self, permissions: Vec<crate::actions::ActionPermission>) -> Self {
+    pub fn with_action_permissions(mut self, permissions: Vec<ActionPermission>) -> Self {
         self.action_permissions = permissions;
         self
     }
