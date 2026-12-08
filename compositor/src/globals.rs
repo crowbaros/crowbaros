@@ -115,7 +115,7 @@ impl State {
         );
         self.add_global(
             &crowbar_agent_context_v1::INFO,
-            crate::agent_ops::AGENT_CONTEXT_VERSION,
+            crate::agent_context::AGENT_CONTEXT_VERSION,
             GlobalKind::AgentContext,
         );
         self.add_global(

@@ -1,30 +1,19 @@
-//! Wayland ops, desktop context, descriptor clipboard reads, and thread events
-//! for the Agent (`crowbar_agent_v1`, ADR 0047).
+//! Wayland ops, descriptor clipboard reads, and thread events for the Agent
+//! (`crowbar_agent_v1`, ADR 0047). The desktop context is in
+//! `agent_context.rs`.
 //!
-//! - `crowbar_agent_context_v1` is offered on Lever's own Wayland connection
-//!   and on each thread's Wayland socket: it delivers the initial desktop
-//!   context snapshot on bind and incremental change batches thereafter,
-//!   without ever carrying window contents.
-//! - `crowbar_agent_ops_v1` is offered on a thread's Wayland socket alone:
-//!   every input op (`pointer_move`, `pointer_button`, `click`, `drag`,
-//!   `scroll`, `key`, `text`, `wait`) and clipboard/selection read is
-//!   implicitly scoped to that thread, holds every rule around the Agent's
-//!   pointer and shares, passes raw clipboard/selection bytes via OS pipe
-//!   descriptors with zero image decoding in Fulcrum, and pushes thread-scoped
-//!   `share_take`, `hold`, and `stop` events.
+//! `crowbar_agent_ops_v1` is offered on a thread's Wayland socket alone:
+//! every input op (`pointer_move`, `pointer_button`, `click`, `drag`,
+//! `scroll`, `key`, `text`, `wait`) and clipboard/selection read is
+//! implicitly scoped to that thread, holds every rule around the Agent's
+//! pointer and shares, passes raw clipboard/selection bytes via OS pipe
+//! descriptors with zero image decoding in Fulcrum, and pushes thread-scoped
+//! `share_take`, `hold`, and `stop` events.
 
 use fulcrum_wire::protocol::crowbar_agent_v1::{crowbar_agent_op_v1, crowbar_agent_ops_v1};
 
-pub(crate) const AGENT_CONTEXT_VERSION: u32 = 1;
 pub(crate) const AGENT_OPS_VERSION: u32 = 2;
 
-/// Backpressure ceiling for spontaneous `crowbar_agent_context_v1` pushes.
-/// Well below `fulcrum_wire::MAX_BYTES_OUT` (1 MiB) so a momentarily busy
-/// client (such as Lever blocking in a paced op) cannot be disconnected and
-/// lose its active Shares and Allowances from unread title/geometry bursts.
-const CONTEXT_BACKPRESSURE_BYTES: usize = 64 * 1024;
-
-const MAX_CONTEXT_LABEL_BYTES: usize = 1024;
 const MAX_SHARE_TOKEN_BYTES: usize = 128;
 pub(crate) const MAX_PENDING_WAYLAND_OPS_PER_CLIENT: usize = 16;
 
@@ -34,17 +23,6 @@ const BTN_MIDDLE: u32 = 0x112;
 
 const TEXT_MIMES: [&str; 3] = ["text/plain;charset=utf-8", "UTF8_STRING", "text/plain"];
 const PNG_MIME: &str = "image/png";
-
-fn cap_utf8(s: &str, max_bytes: usize) -> String {
-    if s.len() <= max_bytes {
-        return s.to_string();
-    }
-    let mut end = max_bytes;
-    while end > 0 && !s.is_char_boundary(end) {
-        end -= 1;
-    }
-    s[..end].to_string()
-}
 
 pub(crate) fn op_reason_code(code: &str) -> u32 {
     use crowbar_agent_op_v1::reason;
@@ -72,5 +50,5 @@ pub(crate) fn protocol_button_to_evdev(button: u32) -> Result<u32, &'static str>
 }
 
 mod clipboard;
-mod context;
+mod events;
 mod ops;
