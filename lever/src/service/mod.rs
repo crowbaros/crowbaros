@@ -28,6 +28,7 @@ mod share_ledger;
 mod shares;
 mod slots;
 mod socket;
+mod stop;
 mod subagents;
 mod terminal;
 mod titles;

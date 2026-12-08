@@ -3,17 +3,16 @@
 use super::share_ledger::ShareLedger;
 use super::shares::{AttachedShareImage, WaitingShare};
 use super::wire::{
-    ACTIVITY, Broadcast, NOT_SENT_MESSAGE, PeerReply, RequestOutcome, TurnEnd, UNSAVED_MESSAGE, error_outcome,
-    error_reply, ok_reply, refusal_about, share_request_event, store_failed, subagent_event, to_wire, turn_ended,
-    turn_failed, turn_shares_event, unix_now,
+    ACTIVITY, Broadcast, NOT_SENT_MESSAGE, PeerReply, TurnEnd, UNSAVED_MESSAGE, error_reply, refusal_about,
+    share_request_event, store_failed, subagent_event, to_wire, turn_ended, turn_failed, turn_shares_event, unix_now,
 };
 use super::{HarnessKey, Service};
 use crate::fulcrum::{self, DesktopContext};
 use crate::log::Log;
 use crate::store::{QueuedRecord, RequestRecord, StreamingPngRedactor, SubagentRecord, ThreadMeta};
 use crowbar_protocol::lever::{
-    ActState, ErrorCode, Event as WireEvent, RequestState, ShareAudit, ShareRequestState, StoppedAll, SubagentState,
-    TurnOrigin, TurnState,
+    ActState, ErrorCode, Event as WireEvent, RequestState, ShareAudit, ShareRequestState, SubagentState, TurnOrigin,
+    TurnState,
 };
 use std::collections::{HashMap, HashSet, VecDeque, hash_map, hash_set};
 use std::time::{Duration, Instant};
@@ -1082,7 +1081,9 @@ impl Service {
         broadcasts
     }
 
-    pub(super) fn handle_stop_all(&mut self, log: &mut Log) -> RequestOutcome {
+    /// Every thread a Stop of all of them stops: each with something that
+    /// works, waits, or is on its way.
+    pub(super) fn threads_to_stop(&self) -> Vec<String> {
         let mut threads: Vec<String> = self
             .turns
             .working_thread_ids()
@@ -1109,51 +1110,30 @@ impl Service {
             .collect();
         threads.sort();
         threads.dedup();
-        let mut broadcasts = Vec::new();
-        for tid in &threads {
-            broadcasts.extend(self.stop_thread(tid, None, log));
-        }
-        // The global Stop holds every thread's waits, working or not (ADR 0058).
-        broadcasts.extend(self.hold_waits_for_stop(None, log));
-        RequestOutcome {
-            reply: Some(StoppedAll { stopped: threads }.into()),
-            subscribe: None,
-            broadcasts,
-        }
+        threads
     }
 
-    pub(super) fn handle_stop(
-        &mut self,
-        thread_id: &str,
-        requested_turn: Option<u64>,
-        log: &mut Log,
-    ) -> RequestOutcome {
-        // Skip SQLite lookup when the thread has live work so Stop succeeds even on DB error.
-        let live = self.turns.has_working_turn(thread_id)
+    /// Whether something of a thread works, waits, or is on its way, so
+    /// that a Stop of it has something to stop.
+    pub(super) fn has_work_to_stop(&self, thread_id: &str) -> bool {
+        self.turns.has_working_turn(thread_id)
             || self.turns.has_working_subagent(thread_id)
             || self.turns.has_waiting_request(thread_id)
             || self.terminal_reads.has_work_for_thread(thread_id)
             || self.captures.has_work_for_thread(thread_id)
             || self.waits.has_work_for_thread(thread_id)
             || self.has_root_ask(thread_id)
-            || self.pending_actions.has_work_for_thread(thread_id);
-        if !live {
-            match self.recorded().meta(thread_id) {
-                Ok(None) => return error_outcome(ErrorCode::NoThread, &format!("There is no thread {thread_id}.")),
-                Err(err) => return error_outcome(ErrorCode::StorageError, &err),
-                Ok(Some(_)) => {}
-            }
-        }
-
-        let broadcasts = self.stop_thread(thread_id, requested_turn, log);
-        RequestOutcome {
-            reply: Some(ok_reply()),
-            subscribe: None,
-            broadcasts,
-        }
+            || self.pending_actions.has_work_for_thread(thread_id)
     }
 
-    fn stop_thread(&mut self, thread_id: &str, requested_turn: Option<u64>, log: &mut Log) -> Vec<Broadcast> {
+    /// The first part of a Stop of a thread, or of one of its turns: what
+    /// the thread waits on and has on its way is withdrawn.
+    pub(super) fn withdraw_stopped_work(
+        &mut self,
+        thread_id: &str,
+        requested_turn: Option<u64>,
+        log: &mut Log,
+    ) -> Vec<Broadcast> {
         // Withdraw matching requests unconditionally since harnesses can emit requests after turn end.
         let mut broadcasts = self.withdraw_requests(
             |w| w.thread_id == thread_id && requested_turn.is_none_or(|t| w.turn == t),
@@ -1182,8 +1162,14 @@ impl Service {
                 .cancel_for_turn(thread_id, requested_turn, "This turn was stopped.");
         self.reply_later_all(cancelled_actions);
 
-        broadcasts.extend(self.drop_queued(thread_id, None, log));
-        broadcasts.extend(self.hold_waits_for_stop(Some(thread_id), log));
+        broadcasts
+    }
+
+    /// The last part of a Stop of a thread, or of one of its turns: its
+    /// waits are held, its subagents and its turn are asked to stop, and a
+    /// turn whose prompt is not out ends.
+    pub(super) fn stop_turn(&mut self, thread_id: &str, requested_turn: Option<u64>, log: &mut Log) -> Vec<Broadcast> {
+        let mut broadcasts = self.hold_waits_for_stop(Some(thread_id), log);
         self.turns.stop_pending_steers(thread_id);
         self.discovery.mark_pending_sends_stopped(thread_id);
 
