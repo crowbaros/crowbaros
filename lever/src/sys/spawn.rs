@@ -1,6 +1,7 @@
 //! Child process spawning into process groups / cgroups and bounded command execution.
 
 use super::fds::{nonblocking_pipe, poll, set_nonblocking};
+use std::fs::File;
 use std::io;
 use std::os::fd::{AsRawFd, OwnedFd};
 use std::os::unix::process::CommandExt;
@@ -19,15 +20,14 @@ pub enum SpawnHarnessError {
 }
 
 struct PreparedCgroup {
-    procs: std::fs::File,
+    procs: File,
     err_pipe: (OwnedFd, OwnedFd),
 }
 
-fn prepare_cgroup_exec(cgroup_dir: Option<&Path>) -> Result<Option<PreparedCgroup>, SpawnHarnessError> {
-    let Some(dir) = cgroup_dir else {
+fn prepare_cgroup_exec(cgroup_procs: Option<File>) -> Result<Option<PreparedCgroup>, SpawnHarnessError> {
+    let Some(procs) = cgroup_procs else {
         return Ok(None);
     };
-    let procs = crate::cgroup::open_procs_for_exec(dir).map_err(SpawnHarnessError::Cgroup)?;
     let err_pipe = nonblocking_pipe().map_err(SpawnHarnessError::Cgroup)?;
     Ok(Some(PreparedCgroup { procs, err_pipe }))
 }
@@ -116,17 +116,17 @@ fn spawn_command_with_cgroup(mut cmd: Command, cgroup: Option<PreparedCgroup>) -
 }
 
 /// Spawns a harness child with piped stdin/stdout and null stderr, in its own
-/// POSIX process group, optionally placed in `cgroup_dir` before `exec`, and
-/// arranged so the kernel sends `SIGTERM` to the child if Lever dies
-/// unexpectedly.
+/// POSIX process group, optionally placed before `exec` in the control group
+/// whose opened `cgroup.procs` is `cgroup_procs`, and arranged so the kernel
+/// sends `SIGTERM` to the child if Lever dies unexpectedly.
 pub fn spawn_harness_in_cgroup(
     program: &str,
     args: &[String],
     env_set: &[(String, String)],
     env_remove: &[&str],
-    cgroup_dir: Option<&Path>,
+    cgroup_procs: Option<File>,
 ) -> Result<Child, SpawnHarnessError> {
-    spawn_harness_in_cgroup_cwd(program, args, env_set, env_remove, None, cgroup_dir)
+    spawn_harness_in_cgroup_cwd(program, args, env_set, env_remove, None, cgroup_procs)
 }
 
 /// Like [`spawn_harness_in_cgroup`], also setting the child's working
@@ -137,9 +137,9 @@ pub fn spawn_harness_in_cgroup_cwd(
     env_set: &[(String, String)],
     env_remove: &[&str],
     cwd: Option<&Path>,
-    cgroup_dir: Option<&Path>,
+    cgroup_procs: Option<File>,
 ) -> Result<Child, SpawnHarnessError> {
-    let cgroup = prepare_cgroup_exec(cgroup_dir)?;
+    let cgroup = prepare_cgroup_exec(cgroup_procs)?;
     let mut cmd = harness_command(program, args, env_set, env_remove);
     if let Some(dir) = cwd {
         cmd.current_dir(dir);
@@ -206,10 +206,11 @@ impl WorkerChild {
     }
 
     /// Starts `cmd` as a worker's child in its own POSIX process group,
-    /// optionally placed into `cgroup_dir` before `exec`, and arranged so the
-    /// child ends when Lever does.
-    pub fn spawn_in_cgroup(cmd: Command, cgroup_dir: Option<&Path>) -> Result<Self, SpawnHarnessError> {
-        let cgroup = prepare_cgroup_exec(cgroup_dir)?;
+    /// optionally placed before `exec` in the control group whose opened
+    /// `cgroup.procs` is `cgroup_procs`, and arranged so the child ends when
+    /// Lever does.
+    pub fn spawn_in_cgroup(cmd: Command, cgroup_procs: Option<File>) -> Result<Self, SpawnHarnessError> {
+        let cgroup = prepare_cgroup_exec(cgroup_procs)?;
         let mut owned = worker_children();
         let child = spawn_command_with_cgroup(cmd, cgroup)?;
         owned.push(child.id());

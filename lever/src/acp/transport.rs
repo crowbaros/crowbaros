@@ -1,5 +1,6 @@
 //! Non-blocking stdio JSON-RPC 2.0 transport and child-process lifecycle for ACP.
 
+use crate::cgroup;
 use crate::harness::HarnessSpawnError;
 use crate::sys::{self, SpawnHarnessError};
 use agent_client_protocol_schema::v1::{Error as AcpError, JsonRpcMessage, Notification, Request, RequestId, Response};
@@ -50,8 +51,12 @@ impl AcpTransport {
         env_remove: &[&str],
         cgroup_dir: Option<&Path>,
     ) -> Result<Self, HarnessSpawnError> {
+        let cgroup_procs = cgroup_dir
+            .map(cgroup::open_procs_for_exec)
+            .transpose()
+            .map_err(HarnessSpawnError::Cgroup)?;
         let mut child =
-            sys::spawn_harness_in_cgroup(program, args, env_set, env_remove, cgroup_dir).map_err(|e| match e {
+            sys::spawn_harness_in_cgroup(program, args, env_set, env_remove, cgroup_procs).map_err(|e| match e {
                 SpawnHarnessError::Cgroup(err) => HarnessSpawnError::Cgroup(err),
                 SpawnHarnessError::Spawn(err) => {
                     HarnessSpawnError::Harness(format!("could not start harness {name}: {err}"))

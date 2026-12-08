@@ -150,16 +150,6 @@ const ALLOWED_MODULE_CYCLES: &[AllowedModuleCycle] = &[
     },
     AllowedModuleCycle {
         src_dir: "lever/src",
-        cycle: &["cgroup", "log", "sys"],
-        reason: "Spawning opens a control group's procs file through the cgroup module, which logs.",
-    },
-    AllowedModuleCycle {
-        src_dir: "lever/src",
-        cycle: &["cgroup", "sys"],
-        reason: "Spawning opens a control group's procs file through the cgroup module.",
-    },
-    AllowedModuleCycle {
-        src_dir: "lever/src",
         cycle: &["claude", "probe"],
         reason: "The Claude Code adapter reads its oldest supported version and the version parser from the probe.",
     },

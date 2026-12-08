@@ -7,6 +7,7 @@
 //! definition for the `crowbar` server, and supplies read-only vs. mutating
 //! metadata for OpenCode's `ask-first` permission rules.
 
+use crate::cgroup;
 use crate::log::{Event, Log};
 use crate::mcp;
 use crate::sys::{SpawnHarnessError, WorkerChild};
@@ -243,7 +244,12 @@ fn run_bounded_cancellable(
         let mut attempt = 0;
         let mut active_cgroup = ctx.cgroup_dir;
         loop {
-            match WorkerChild::spawn_in_cgroup(build_cmd(), active_cgroup) {
+            let spawned = active_cgroup
+                .map(cgroup::open_procs_for_exec)
+                .transpose()
+                .map_err(SpawnHarnessError::Cgroup)
+                .and_then(|cgroup_procs| WorkerChild::spawn_in_cgroup(build_cmd(), cgroup_procs));
+            match spawned {
                 Ok(child) => break child,
                 Err(SpawnHarnessError::Cgroup(err)) => {
                     if let (Some(log), Some(dir)) = (log.as_deref_mut(), active_cgroup) {

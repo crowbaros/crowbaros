@@ -1,6 +1,7 @@
 //! Non-blocking stdio NDJSON transport, env hygiene, and private `0600` MCP
 //! config management for Claude Code (ADR 0064).
 
+use crate::cgroup;
 use crate::harness::HarnessSpawnError;
 use crate::mcp::{self, McpServerSpec};
 use crate::runtime_dir;
@@ -304,7 +305,11 @@ impl ClaudeTransport {
     ) -> Result<Self, HarnessSpawnError> {
         let mut attempts = 0;
         let (mut child, in_cgroup) = loop {
-            match sys::spawn_harness_in_cgroup_cwd(program, args, env.set, env.remove, cwd, cgroup_dir) {
+            let cgroup_procs = cgroup_dir
+                .map(cgroup::open_procs_for_exec)
+                .transpose()
+                .map_err(HarnessSpawnError::Cgroup)?;
+            match sys::spawn_harness_in_cgroup_cwd(program, args, env.set, env.remove, cwd, cgroup_procs) {
                 Ok(child) => break (child, cgroup_dir.is_some()),
                 Err(SpawnHarnessError::Cgroup(err)) => {
                     return Err(HarnessSpawnError::Cgroup(err));
