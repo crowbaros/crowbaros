@@ -8,6 +8,9 @@ disallowed-methods = [
     { path = "libc::inotify_init1", reason = "watch files through crowbar_fs::inotify, the one inotify wrapper" },
     { path = "libc::inotify_add_watch", reason = "watch files through crowbar_fs::inotify, the one inotify wrapper" },
     { path = "libc::inotify_rm_watch", reason = "watch files through crowbar_fs::inotify, the one inotify wrapper" },
+    { path = "rustix::fs::inotify::init", reason = "watch files through crowbar_fs::inotify, the one inotify wrapper" },
+    { path = "rustix::fs::inotify::add_watch", reason = "watch files through crowbar_fs::inotify, the one inotify wrapper" },
+    { path = "rustix::fs::inotify::remove_watch", reason = "watch files through crowbar_fs::inotify, the one inotify wrapper" },
 ]
 
 disallowed-types = [
