@@ -22,15 +22,11 @@
 //! closed. The shell may hold [`MAX_CONNECTIONS`] at once.
 
 use std::{
-    collections::HashMap,
     fs, io,
     io::{Read, Write},
     os::{
         fd::AsFd,
-        unix::{
-            fs::PermissionsExt,
-            net::{UnixListener, UnixStream},
-        },
+        unix::{fs::PermissionsExt, net::UnixListener},
     },
     path::Path,
     time::Instant,
@@ -39,11 +35,12 @@ use std::{
 use crate::{
     State,
     connections::peer_uid,
-    event_loop::{Readiness, TimerId, TimerKey, Token},
+    event_loop::{Readiness, TimerKey, Token},
     frames::{self, TooLong, Unread},
     json::quote,
     lock::LOCK_SHOWN_WITHIN,
     log,
+    model::control::{ChannelKind, ControlConnection, ControlListener},
 };
 
 pub use crate::model::ids::window_id;
@@ -60,70 +57,6 @@ pub const MAX_FRAME: usize = 4096;
 pub const MAX_PENDING: usize = 1024 * 1024;
 /// How many control connections the shell may hold at once.
 pub const MAX_CONNECTIONS: usize = 4;
-
-pub(crate) struct ControlListener {
-    listener: UnixListener,
-    uid: u32,
-}
-
-/// Which of Fulcrum's own framed channels a connection belongs to.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum ChannelKind {
-    Shell,
-    Authority,
-}
-
-impl ChannelKind {
-    fn label(self) -> &'static str {
-        match self {
-            ChannelKind::Shell => "shell control",
-            ChannelKind::Authority => "unlock authority",
-        }
-    }
-}
-
-pub(crate) struct ControlConnection {
-    /// Which channel this peer connected on.
-    kind: ChannelKind,
-    /// It stated the version. Until it has, it is sent nothing.
-    versioned: bool,
-    stream: UnixStream,
-    input: Unread,
-    output: Vec<u8>,
-    /// The socket is watched for room to write.
-    writing: bool,
-    /// The snapshot it was last sent as an event.
-    told: Option<String>,
-    /// The active allowances, turn uses, active uses, active capture streams JSON,
-    /// and global stop flag last sent as a `shares_changed` event.
-    told_shares: (String, String, String, String, bool),
-    /// The threads whose asks wait, last sent as an `asks` event.
-    told_asks: Option<Vec<String>>,
-    /// YOLO mode and the threads' root allowances, last sent as a `root`
-    /// event.
-    told_root: crate::ask::RootState,
-    /// What it is sent while its `lock` waits for the displays to show the
-    /// session locked, from that `lock`'s reply on, and the timer that ends
-    /// the wait (see `lock.rs`).
-    held: Option<(Vec<u8>, TimerId)>,
-}
-
-impl ControlConnection {
-    /// Whether it is sent events: the shell's, once it has stated the
-    /// version.
-    fn hears_events(&self) -> bool {
-        self.versioned && self.kind == ChannelKind::Shell
-    }
-}
-
-#[derive(Default)]
-pub(crate) struct Controls {
-    listener: Option<ControlListener>,
-    /// The unlock authority's listener, where one is named.
-    authority: Option<ControlListener>,
-    connections: HashMap<u64, ControlConnection>,
-    next: u64,
-}
 
 impl State {
     /// Listens for the shell's control channel at `socket`, from the user ID
@@ -211,7 +144,7 @@ impl State {
                         false,
                     ),
                     told_asks: Some(Vec::new()),
-                    told_root: crate::ask::RootState::default(),
+                    told_root: crate::model::ask::RootState::default(),
                     held: None,
                 },
             );

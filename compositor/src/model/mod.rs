@@ -1,7 +1,9 @@
 pub(crate) mod agent;
 pub(crate) mod agent_workspaces;
+pub(crate) mod ask;
 pub(crate) mod clipboard;
 pub(crate) mod connections;
+pub(crate) mod control;
 pub(crate) mod data_device;
 pub(crate) mod dmabuf;
 pub(crate) mod drag;

@@ -24,13 +24,16 @@
 //! thread's waits again behind it, its half second afresh. A Stop refuses
 //! every thread's waiting ask.
 
-use std::{
-    collections::{HashMap, VecDeque},
-    os::unix::net::{UnixListener, UnixStream},
-    time::{Duration, Instant},
-};
+use std::{collections::VecDeque, time::Duration};
 
-use crate::{event_loop::TimerId, frames::Unread, geometry::Rect, image::Image, json::quote, text::TrustedFonts};
+pub use crate::model::ask::RootState;
+use crate::{
+    geometry::Rect,
+    json::quote,
+    model::ask::{
+        ActiveAsk, AskButton, AskCaller, AskChrome, OwnAsk, PendingAsk, RootHelperConnection, RootHelperListener,
+    },
+};
 
 mod authority;
 mod input;
@@ -133,18 +136,6 @@ pub struct AskTestState {
     pub hint_rect: Rect,
 }
 
-#[derive(Clone, Debug, PartialEq, Eq)]
-enum AskCaller {
-    Person,
-    Thread(String),
-}
-
-impl AskCaller {
-    fn is_thread(&self) -> bool {
-        matches!(self, Self::Thread(_))
-    }
-}
-
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 struct AskOutputInfo {
     number: u64,
@@ -180,30 +171,6 @@ fn is_valid_thread_id(thread: &str) -> bool {
             .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum AskButton {
-    Yes,
-    No,
-    /// On a thread's ask: raise Fulcrum's own ask for that thread's root
-    /// allowance.
-    Allow,
-}
-
-/// An ask of Fulcrum's own, raised from the Agent's surface: what a yes to
-/// it turns on. It draws as the person's own ask does, and its answer goes
-/// to no connection.
-#[derive(Clone, Debug, PartialEq, Eq)]
-enum OwnAsk {
-    YoloMode,
-    /// A root allowance for the thread, asked while Lever's connection
-    /// `session` was the one Fulcrum had. A yes after Lever restarted gives
-    /// nothing.
-    RootAllowance {
-        thread: String,
-        session: u64,
-    },
-}
-
 /// The connection an ask of Fulcrum's own is filed under: never one the
 /// root helper holds, so nothing is sent for it.
 const OWN_ASK_CONN: u64 = u64::MAX;
@@ -232,130 +199,6 @@ It stays on while the desktop is locked."
     )
 }
 
-/// The thread's root allowances and YOLO mode, as the shell is told of them.
-#[doc(hidden)]
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
-pub struct RootState {
-    pub yolo: bool,
-    pub allowances: Vec<String>,
-}
-
-struct RootHelperListener {
-    listener: UnixListener,
-    uid: u32,
-}
-
-struct RootHelperConnection {
-    versioned: bool,
-    stream: UnixStream,
-    input: Unread,
-    output: Vec<u8>,
-    writing: bool,
-}
-
-struct PendingAsk {
-    conn_id: u64,
-    id: String,
-    act: String,
-    caller: AskCaller,
-    own: Option<OwnAsk>,
-}
-
-struct AskChrome {
-    title: crate::text::ShapedText,
-    allow_label: Option<crate::text::ShapedText>,
-    subtitle: crate::text::ShapedText,
-    hint_scroll: crate::text::ShapedText,
-    hint_wait: crate::text::ShapedText,
-    hint_ready: crate::text::ShapedText,
-    no_label: crate::text::ShapedText,
-    yes_scroll: crate::text::ShapedText,
-    yes_wait: crate::text::ShapedText,
-    yes_ready: crate::text::ShapedText,
-}
-
-struct ActiveAsk {
-    conn_id: u64,
-    id: String,
-    act: String,
-    caller: AskCaller,
-    own: Option<OwnAsk>,
-    /// Scroll offset into the canonical act viewport, in logical pixels.
-    scroll_y: i32,
-    /// Maximum scroll offset in logical pixels (`0` when the whole act fits).
-    max_scroll: i32,
-    /// The draw of the ask's display that first holds the card as it is now.
-    /// The wait starts when the display has shown that frame, not when the
-    /// card was drawn into its image.
-    shown_from: Option<u64>,
-    /// When a display first showed the ask unchanged, uncovered, and at its
-    /// end.
-    dwell_started: Option<Instant>,
-    dwell_generation: u64,
-    dwell_timer: Option<TimerId>,
-    progress_timer: Option<TimerId>,
-    ready: bool,
-    hovered: Option<AskButton>,
-    pressed: Option<AskButton>,
-    dragging_scrollbar: bool,
-    output_number: Option<u64>,
-    output_origin: (i32, i32),
-    output_logical_size: (i32, i32),
-    scale_120: u32,
-    /// Where the ask darkens and draws, in output-local logical coordinates.
-    region_local: Rect,
-    /// Card rectangle in output-local logical coordinates.
-    card_rect_local: Rect,
-    /// Card rectangle in desktop logical coordinates.
-    card_rect_desktop: Rect,
-    yes_rect_desktop: Rect,
-    no_rect_desktop: Rect,
-    /// "Allow this thread…", on a thread's ask alone.
-    allow_rect_desktop: Option<Rect>,
-    act_box_desktop: Rect,
-    /// The hint's height in logical pixels, every line of it.
-    hint_height: i32,
-    scrollbar_rect_desktop: Option<Rect>,
-    /// Cached shaped canonical act (rebuilt only on act text or display layout change).
-    shaped_act: Option<crate::text::ShapedText>,
-    /// Cached shaped static chrome labels (rebuilt only on layout/scale change).
-    chrome: Option<AskChrome>,
-    cached_image: Option<Image>,
-    serial: u64,
-}
-
-#[derive(Default)]
-pub(crate) struct Asks {
-    listener: Option<RootHelperListener>,
-    connections: HashMap<u64, RootHelperConnection>,
-    next_conn: u64,
-    next_serial: u64,
-    active: Option<ActiveAsk>,
-    /// The person's asks waiting behind the one shown.
-    queue: VecDeque<PendingAsk>,
-    /// Threads' asks waiting for the Agent's surface to show, or behind the
-    /// one shown.
-    thread_queue: VecDeque<PendingAsk>,
-    /// True while no display shows the ask though the desktop is unlocked:
-    /// another virtual terminal is showing. The wait stops and starts afresh.
-    covered: bool,
-    /// Lazily loaded root-owned system fonts (`TrustedFonts`).
-    fonts: Option<TrustedFonts>,
-    /// The threads that hold a root allowance, in Fulcrum's memory alone.
-    root_allowances: std::collections::BTreeSet<String>,
-}
-
-impl Asks {
-    fn fonts(&mut self) -> &mut TrustedFonts {
-        self.fonts.get_or_insert_with(TrustedFonts::load_system)
-    }
-
-    fn next_serial(&mut self) -> u64 {
-        self.next_serial = self.next_serial.wrapping_add(1).max(1);
-        self.next_serial
-    }
-}
-
 fn rect_contains(rect: Rect, x: i32, y: i32) -> bool {
     x >= rect.x && y >= rect.y && x < rect.x.saturating_add(rect.width) && y < rect.y.saturating_add(rect.height)
 }
@@ -373,6 +216,8 @@ fn decision_reply(id: &str, decision: &str, reason: Option<&str>, act: &str) -> 
 
 #[cfg(test)]
 mod tests {
+    use std::time::Instant;
+
     use super::*;
     use crate::State;
 

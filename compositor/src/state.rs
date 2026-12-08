@@ -114,7 +114,7 @@ pub struct State {
     /// Each thread's Agent's workspace, and the one the person is looking
     /// at (`agent_workspaces.rs`).
     pub(crate) agent_workspaces: crate::model::agent_workspaces::AgentWorkspaces,
-    pub(crate) controls: crate::control::Controls,
+    pub(crate) controls: crate::model::control::Controls,
     pub(crate) theme_colors: [u32; 3],
     pub(crate) explicit_sync: crate::model::explicit_sync::ExplicitSync,
     /// Each monitor's mode, place, and scale, as the person chose them.
@@ -147,7 +147,7 @@ pub struct State {
     pub(crate) trees: crate::trees::Trees,
     pub(crate) data: crate::model::data_device::DataDevices,
     pub(crate) dmabufs: crate::model::dmabuf::Dmabufs,
-    pub(crate) asks: crate::ask::Asks,
+    pub(crate) asks: crate::model::ask::Asks,
     /// Lazy GLES renderer used for offscreen/dma-buf captures when the active
     /// backend (such as `Headless` in GPU tests) does not own one.
     pub(crate) capture_renderer: Option<crate::render::Renderer>,
@@ -206,7 +206,7 @@ impl State {
             agent: crate::model::agent::Agent::default(),
             workspace: 1,
             agent_workspaces: crate::model::agent_workspaces::AgentWorkspaces::default(),
-            controls: crate::control::Controls::default(),
+            controls: crate::model::control::Controls::default(),
             theme_colors: [
                 crate::scene::FRAME_FOCUSED,
                 crate::scene::FRAME_UNFOCUSED,
@@ -235,7 +235,7 @@ impl State {
             trees: Default::default(),
             data: crate::model::data_device::DataDevices::default(),
             dmabufs: crate::model::dmabuf::Dmabufs::default(),
-            asks: crate::ask::Asks::default(),
+            asks: crate::model::ask::Asks::default(),
             capture_renderer: None,
         };
         state.add_table_globals();
@@ -403,8 +403,8 @@ impl State {
                         job(self);
                     }
                 }
-                Token::ControlListener => self.accept_control(crate::control::ChannelKind::Shell),
-                Token::AuthorityListener => self.accept_control(crate::control::ChannelKind::Authority),
+                Token::ControlListener => self.accept_control(crate::model::control::ChannelKind::Shell),
+                Token::AuthorityListener => self.accept_control(crate::model::control::ChannelKind::Authority),
                 Token::Control(id) => self.control_ready(id, readiness),
                 Token::Clipboard => self.clipboard_ready(),
                 Token::ThreadListener(sock_id) => self.accept_thread_socket(sock_id),
