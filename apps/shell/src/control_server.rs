@@ -3,9 +3,11 @@
 //! (`CROWBAR_DISPLAY_SOCKET`) for Studio Settings, and saved preference restore.
 
 use anyhow::{Context, Result, bail};
-use crowbar_actions::input::INPUT_SCHEMA_VERSION;
-use crowbar_actions::power::POWER_SCHEMA_VERSION;
+use crowbar_actions::fulcrum::{configure_input_request, configure_power_request};
+use crowbar_actions::input::{INPUT_SCHEMA_VERSION, InputSettings};
+use crowbar_actions::power::{POWER_SCHEMA_VERSION, PowerSettings};
 use crowbar_ipc::line::read_bounded_line;
+use serde::{Serialize, de::DeserializeOwned};
 use std::{
     fs::{self, File, OpenOptions},
     io::{Read, Write},
@@ -231,38 +233,32 @@ fn restore_preference(kind: &str, saved: serde_json::Value, adapter: &dyn Adapte
     if saved.is_null() {
         return Ok(());
     }
-    let (op, schema_version, fields): (&str, u32, &[&str]) = match kind {
-        "input" => (
-            "configure_input",
-            INPUT_SCHEMA_VERSION,
-            &[
-                "layout",
-                "repeat_rate",
-                "repeat_delay",
-                "pointer_speed",
-                "natural_scroll",
-            ],
-        ),
-        "power" => (
-            "configure_power",
-            POWER_SCHEMA_VERSION,
-            &["lock_after_secs", "suspend_after_secs"],
-        ),
+    let request = match kind {
+        "input" => configure_input_request(&saved_settings::<InputSettings>(kind, saved, INPUT_SCHEMA_VERSION)?),
+        "power" => configure_power_request(&saved_settings::<PowerSettings>(kind, saved, POWER_SCHEMA_VERSION)?),
         _ => bail!("Unknown preference kind"),
     };
-    let mut request = saved.as_object().context("Preferences must be an object")?.clone();
-    if request.remove("schema_version") != Some(serde_json::json!(schema_version))
-        || request.len() != fields.len()
-        || fields.iter().any(|field| !request.contains_key(*field))
-    {
-        bail!("Invalid or unsupported saved {kind} preferences");
-    }
-    request.insert("op".into(), serde_json::json!(op));
     let reply = handle_display_request(&serde_json::to_string(&request)?, adapter);
     if reply["reply"] != "ok" {
         bail!("Saved {kind} preferences were rejected");
     }
     Ok(())
+}
+
+fn saved_settings<T: Default + Serialize + DeserializeOwned>(
+    kind: &str,
+    saved: serde_json::Value,
+    schema_version: u32,
+) -> Result<T> {
+    let fields = saved.as_object().context("Preferences must be an object")?;
+    let written = serde_json::to_value(T::default())?;
+    let has_the_written_fields = written
+        .as_object()
+        .is_some_and(|written| written.len() == fields.len() && written.keys().all(|field| fields.contains_key(field)));
+    if !has_the_written_fields || fields.get("schema_version") != Some(&serde_json::json!(schema_version)) {
+        bail!("Invalid or unsupported saved {kind} preferences");
+    }
+    serde_json::from_value(saved).map_err(|_| anyhow::anyhow!("Saved {kind} preferences were rejected"))
 }
 
 /// The launcher reads the person's private files; the shell alone applies
@@ -419,6 +415,132 @@ mod tests {
         ] {
             assert!(restore_preference("power", saved, &adapter).is_err());
         }
+        peer.join().unwrap();
+    }
+
+    fn as_the_actions_library_saves<T: Serialize>(settings: &T) -> serde_json::Value {
+        serde_json::from_slice(&serde_json::to_vec_pretty(settings).unwrap()).unwrap()
+    }
+
+    #[test]
+    fn settings_as_the_actions_library_saves_them_are_restored_field_for_field() {
+        let (adapter, peer) = scripted(vec![
+            (
+                r#"{"op":"configure_input","layout":"us","repeat_rate":25,"repeat_delay":200,"pointer_speed":0,"natural_scroll":false}"#,
+                &[r#"{"reply":"ok"}"#],
+            ),
+            (
+                r#"{"op":"configure_power","lock_after_secs":300,"suspend_after_secs":0}"#,
+                &[r#"{"reply":"ok"}"#],
+            ),
+        ]);
+        restore_preference(
+            "input",
+            as_the_actions_library_saves(&InputSettings::default()),
+            &adapter,
+        )
+        .unwrap();
+        restore_preference(
+            "power",
+            as_the_actions_library_saves(&PowerSettings::default()),
+            &adapter,
+        )
+        .unwrap();
+        peer.join().unwrap();
+    }
+
+    #[test]
+    fn a_saved_file_is_refused_for_its_shape_and_then_for_its_values_without_reaching_the_compositor() {
+        let (adapter, peer) = scripted(vec![]);
+        let refusal =
+            |kind: &str, saved: serde_json::Value| restore_preference(kind, saved, &adapter).unwrap_err().to_string();
+
+        assert_eq!(
+            refusal("input", serde_json::json!([1, "us", 25, 200, 0, false])),
+            "Preferences must be an object"
+        );
+        assert_eq!(
+            refusal("sound", serde_json::json!({"schema_version": 1})),
+            "Unknown preference kind"
+        );
+
+        for saved in [
+            serde_json::json!({
+                "schema_version": 2, "layout": "us", "repeat_rate": 25,
+                "repeat_delay": 200, "pointer_speed": 0, "natural_scroll": false,
+            }),
+            serde_json::json!({
+                "schema_version": 1.0, "layout": "us", "repeat_rate": 25,
+                "repeat_delay": 200, "pointer_speed": 0, "natural_scroll": false,
+            }),
+            serde_json::json!({
+                "layout": "us", "repeat_rate": 25,
+                "repeat_delay": 200, "pointer_speed": 0, "natural_scroll": false,
+            }),
+            serde_json::json!({
+                "schema_version": 1, "layout": "us", "repeat_rate": 25,
+                "repeat_delay": 200, "pointer_speed": 0,
+            }),
+            serde_json::json!({
+                "schema_version": 1, "layout": "us", "repeat_rate": 25,
+                "repeat_delay": 200, "pointer_speed": 0, "natural_scroll": false, "op": "unlock",
+            }),
+            serde_json::json!({
+                "schema_version": 1, "layout": "us", "repeat_rate": 25,
+                "repeat_delay": 200, "pointer_speed": 0, "scroll": false,
+            }),
+        ] {
+            assert_eq!(
+                refusal("input", saved.clone()),
+                "Invalid or unsupported saved input preferences",
+                "{saved}"
+            );
+        }
+
+        for saved in [
+            serde_json::json!({
+                "schema_version": 1, "layout": "", "repeat_rate": 25,
+                "repeat_delay": 200, "pointer_speed": 0, "natural_scroll": false,
+            }),
+            serde_json::json!({
+                "schema_version": 1, "layout": 7, "repeat_rate": 25,
+                "repeat_delay": 200, "pointer_speed": 0, "natural_scroll": false,
+            }),
+            serde_json::json!({
+                "schema_version": 1, "layout": "us", "repeat_rate": 25.5,
+                "repeat_delay": 200, "pointer_speed": 0, "natural_scroll": false,
+            }),
+            serde_json::json!({
+                "schema_version": 1, "layout": "us", "repeat_rate": 25,
+                "repeat_delay": "200", "pointer_speed": 0, "natural_scroll": false,
+            }),
+            serde_json::json!({
+                "schema_version": 1, "layout": "us", "repeat_rate": 25,
+                "repeat_delay": 200, "pointer_speed": 0, "natural_scroll": "yes",
+            }),
+            serde_json::json!({
+                "schema_version": 1, "layout": "us", "repeat_rate": 25,
+                "repeat_delay": 200, "pointer_speed": 5_000_000_000_i64, "natural_scroll": false,
+            }),
+        ] {
+            assert_eq!(
+                refusal("input", saved.clone()),
+                "Saved input preferences were rejected",
+                "{saved}"
+            );
+        }
+
+        for saved in [
+            serde_json::json!({"schema_version": 1, "lock_after_secs": -5, "suspend_after_secs": 0}),
+            serde_json::json!({"schema_version": 1, "lock_after_secs": 300, "suspend_after_secs": 5_000_000_000_u64}),
+        ] {
+            assert_eq!(
+                refusal("power", saved.clone()),
+                "Saved power preferences were rejected",
+                "{saved}"
+            );
+        }
+
         peer.join().unwrap();
     }
 

@@ -193,6 +193,42 @@ pub fn exchange_at(
     Ok(reply)
 }
 
+/// The settings bridge request that applies every field of `settings` to the
+/// running desktop (`configure_input`).
+pub fn configure_input_request(settings: &InputSettings) -> Value {
+    let InputSettings {
+        schema_version: _,
+        layout,
+        repeat_rate,
+        repeat_delay,
+        pointer_speed,
+        natural_scroll,
+    } = settings;
+    json!({
+        "op": "configure_input",
+        "layout": layout,
+        "repeat_rate": repeat_rate,
+        "repeat_delay": repeat_delay,
+        "pointer_speed": pointer_speed,
+        "natural_scroll": natural_scroll,
+    })
+}
+
+/// The settings bridge request that applies every field of `settings` to the
+/// running desktop (`configure_power`).
+pub fn configure_power_request(settings: &PowerSettings) -> Value {
+    let PowerSettings {
+        schema_version: _,
+        lock_after_secs,
+        suspend_after_secs,
+    } = settings;
+    json!({
+        "op": "configure_power",
+        "lock_after_secs": lock_after_secs,
+        "suspend_after_secs": suspend_after_secs,
+    })
+}
+
 impl FulcrumBridge for SocketFulcrumBridge {
     fn load_input_config(&self) -> Result<InputSettings, FulcrumError> {
         let reply = self.exchange(&json!({ "op": "input_config" }), "Fulcrum rejected input query.")?;
@@ -235,17 +271,7 @@ impl FulcrumBridge for SocketFulcrumBridge {
 
     fn configure_input(&self, settings: &InputSettings) -> Result<(), FulcrumError> {
         settings.validate().map_err(|e| FulcrumError::Rejected(e.message))?;
-        let reply = self.exchange(
-            &json!({
-                "op": "configure_input",
-                "layout": settings.layout,
-                "repeat_rate": settings.repeat_rate,
-                "repeat_delay": settings.repeat_delay,
-                "pointer_speed": settings.pointer_speed,
-                "natural_scroll": settings.natural_scroll,
-            }),
-            "Fulcrum rejected input change.",
-        )?;
+        let reply = self.exchange(&configure_input_request(settings), "Fulcrum rejected input change.")?;
         if reply["reply"].as_str() != Some("ok") {
             return Err(FulcrumError::Failed(
                 "Unexpected reply when updating input settings.".into(),
@@ -282,14 +308,7 @@ impl FulcrumBridge for SocketFulcrumBridge {
 
     fn configure_power(&self, settings: &PowerSettings) -> Result<(), FulcrumError> {
         settings.validate().map_err(|e| FulcrumError::Rejected(e.message))?;
-        let reply = self.exchange(
-            &json!({
-                "op": "configure_power",
-                "lock_after_secs": settings.lock_after_secs,
-                "suspend_after_secs": settings.suspend_after_secs,
-            }),
-            "Fulcrum rejected power change.",
-        )?;
+        let reply = self.exchange(&configure_power_request(settings), "Fulcrum rejected power change.")?;
         if reply["reply"].as_str() != Some("ok") {
             return Err(FulcrumError::Failed(
                 "Unexpected reply when updating power settings.".into(),
