@@ -1,0 +1,31 @@
+{
+  "event": "shares_changed",
+  "allowances": [
+    {
+      "thread": "t-0123456789ab",
+      "kind": "use_window",
+      "target": "0x1"
+    }
+  ],
+  "turn_uses": [
+    {
+      "thread": "t-0123456789ab",
+      "kind": "use_display",
+      "target": "DP-1"
+    }
+  ],
+  "active_uses": [
+    {
+      "thread": "t-0123456789ab",
+      "window": "0x1"
+    }
+  ],
+  "active_streams": [
+    {
+      "thread": "t-0123456789ab",
+      "kind": "window",
+      "target": "0x1"
+    }
+  ],
+  "stopped": false
+}

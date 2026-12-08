@@ -1156,7 +1156,7 @@ pub(super) fn open_drawer(compositor: &Compositor) -> crowbar_probe::Client {
 }
 
 /// The drawer, pinned beside the person's work, without the keyboard.
-fn open_drawer_beside_work(compositor: &Compositor) -> crowbar_probe::Client {
+pub(super) fn open_drawer_beside_work(compositor: &Compositor) -> crowbar_probe::Client {
     use fulcrum_wire::protocol::wlr_layer_shell_unstable_v1::zwlr_layer_surface_v1::{
         anchor::{BOTTOM, RIGHT, TOP},
         keyboard_interactivity::ON_DEMAND,

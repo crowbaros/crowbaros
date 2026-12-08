@@ -1,0 +1,6 @@
+{
+  "event": "share_take",
+  "thread": "t-0123456789ab",
+  "kind": "window",
+  "target": "0x1"
+}

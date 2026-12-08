@@ -1,0 +1,7 @@
+{
+  "reply": "ask",
+  "id": "rh-4242-2",
+  "decision": "yes",
+  "reason": "root-allowance",
+  "act": "action: software install\npackages: ripgrep\ncommand: /usr/bin/xbps-install -y -- ripgrep"
+}

@@ -73,3 +73,89 @@ impl Unread {
         Ok(Some(message))
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    macro_rules! fixture {
+        ($frame:literal) => {
+            include_str!(concat!(
+                env!("CARGO_MANIFEST_DIR"),
+                "/tests/fixtures/frames/",
+                $frame,
+                ".hex"
+            ))
+        };
+    }
+
+    const MESSAGE: &str = r#"{"reply":"error","message":"no op \"café\""}"#;
+    const MAX: usize = 64;
+
+    fn bytes(hex: &str) -> Vec<u8> {
+        hex.split_whitespace()
+            .map(|byte| u8::from_str_radix(byte, 16).unwrap())
+            .collect()
+    }
+
+    fn next(unread: &mut Unread) -> Option<Vec<u8>> {
+        match unread.take(MAX) {
+            Ok(message) => message,
+            Err(TooLong(length)) => panic!("a frame of {length} bytes was refused"),
+        }
+    }
+
+    #[test]
+    fn the_frame_that_states_the_version_is_the_contracts_bytes() {
+        let written = bytes(fixture!("version"));
+
+        assert_eq!(frame(&version(1)), written);
+
+        let mut unread = Unread::default();
+        unread.extend(&written);
+        let message = next(&mut unread).unwrap();
+        assert_eq!(stated_version(&message), Some(1));
+        assert_eq!(unread.len(), 0);
+    }
+
+    #[test]
+    fn a_message_is_framed_as_the_contracts_bytes_and_read_back_from_them() {
+        let written = bytes(fixture!("message"));
+
+        assert_eq!(frame(MESSAGE), written);
+
+        let mut unread = Unread::default();
+        let (last, rest) = written.split_last().unwrap();
+        for byte in rest {
+            unread.extend(&[*byte]);
+            assert_eq!(next(&mut unread), None);
+        }
+        unread.extend(&[*last]);
+        let message = next(&mut unread).unwrap();
+        assert_eq!(message, MESSAGE.as_bytes());
+        assert_eq!(stated_version(&message), None);
+        assert_eq!(unread.len(), 0);
+    }
+
+    #[test]
+    fn a_channel_opens_with_the_version_and_goes_on_with_messages() {
+        let mut unread = Unread::default();
+        unread.extend(&bytes(fixture!("version")));
+        unread.extend(&bytes(fixture!("message")));
+
+        assert_eq!(next(&mut unread).as_deref().and_then(stated_version), Some(1));
+        assert_eq!(next(&mut unread).as_deref(), Some(MESSAGE.as_bytes()));
+        assert_eq!(next(&mut unread), None);
+    }
+
+    #[test]
+    fn the_contract_holds_the_frames_the_tests_read_and_no_other() {
+        let dir = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/fixtures/frames");
+        let mut held: Vec<String> = std::fs::read_dir(dir)
+            .unwrap()
+            .map(|entry| entry.unwrap().file_name().into_string().unwrap())
+            .collect();
+        held.sort();
+        assert_eq!(held, ["README.md", "message.hex", "version.hex"]);
+    }
+}

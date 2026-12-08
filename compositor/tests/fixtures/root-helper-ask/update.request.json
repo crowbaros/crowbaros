@@ -1,0 +1,5 @@
+{
+  "op": "update",
+  "id": "rh-4242-1",
+  "act": "action: software install\npackages: tree ripgrep\ncommand: /usr/bin/xbps-install -y -- tree ripgrep"
+}

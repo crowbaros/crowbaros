@@ -1,0 +1,120 @@
+# The shell's control channel's contract
+
+The shell learns of the desktop, and asks Fulcrum to change it, over its
+control channel
+([ADR 0032](../../../../docs/adr/0032-fulcrum-serves-the-shell-and-the-persons-apps.md)).
+The shell holds a connection to the socket `--shell-control-socket` names,
+both ends state the version ([`frames/`](../frames/README.md)), and then each
+message is one frame: a request from the shell, which gets one reply, or an
+event from Fulcrum, which gets none. These files are every message of that
+channel, written once. Fulcrum owns them: its reader and its reply writers are in
+[`src/control/`](../../../src/control/), and each event is written where it
+happens.
+
+Each file is one JSON document, named `<op>.request.json`, `<op>.reply.json`,
+or `<event>.event.json`.
+
+Six more ops of this channel carry the settings bridge: `outputs`,
+`configure_output`, `input_config`, `configure_input`, `power_config`, and
+`configure_power`. Their messages are in
+[`settings-bridge/`](../settings-bridge/README.md), and are not written
+again here.
+
+## The desk
+
+The replies and events that say what the desktop holds are written for one
+desk:
+
+- One display, `DP-1`, 1280 by 800 at scale 1.
+- The person's window `0x1`, `notes.md`, of the app `org.example.Editor`, 400
+  by 300 on workspace 1, with the keyboard.
+- The thread `t-0123456789ab`, and its window `0x4`, `Example Domain`, of the
+  app `org.example.Page`, in the thread's Agent's workspace, where nobody is
+  looking: workspace 0, on no display.
+
+A request names the window or the thread of the desk it acts on.
+
+## Requests
+
+A request Fulcrum takes is answered `{"reply":"ok"}` unless its reply says
+more. The last column says what such a reply is written for.
+
+| Op | Request | Reply | What it does | Its reply is for |
+| --- | --- | --- | --- | --- |
+| `snapshot` | [`snapshot.request.json`](snapshot.request.json) | [`snapshot.reply.json`](snapshot.reply.json) | Lists the windows, the workspace that shows, and the window with the keyboard | The desk |
+| `prepare_screenshot` | [`prepare_screenshot.request.json`](prepare_screenshot.request.json) | [`prepare_screenshot.reply.json`](prepare_screenshot.reply.json) | Names the display a screenshot is of, with its windows' rectangles | The desk: `notes.md` at 48, 48 on `DP-1` |
+| `focus_workspace` | [`focus_workspace.request.json`](focus_workspace.request.json) | [`focus_workspace.reply.json`](focus_workspace.reply.json) | Shows a workspace |  |
+| `focus_window` | [`focus_window.request.json`](focus_window.request.json) | [`focus_window.reply.json`](focus_window.reply.json) | Shows a window's workspace and gives the window the keyboard |  |
+| `move_window` | [`move_window.request.json`](move_window.request.json) | [`move_window.reply.json`](move_window.reply.json) | Moves a window to one of the person's workspaces |  |
+| `close_window` | [`close_window.request.json`](close_window.request.json) | [`close_window.reply.json`](close_window.reply.json) | Asks a window to close |  |
+| `show_agent_workspace` | [`show_agent_workspace.request.json`](show_agent_workspace.request.json) | [`show_agent_workspace.reply.json`](show_agent_workspace.reply.json) | The person goes to a thread's Agent's workspace |  |
+| `return_window` | [`return_window.request.json`](return_window.request.json) | [`return_window.reply.json`](return_window.reply.json) | Sends a thread's window back to its Agent's workspace |  |
+| `launching` | [`launching.request.json`](launching.request.json) | [`launching.reply.json`](launching.reply.json) | Says the person started an app |  |
+| `set_theme` | [`set_theme.request.json`](set_theme.request.json) | [`set_theme.reply.json`](set_theme.reply.json) | Sets the colours of the frames and the background |  |
+| `lock` | [`lock.request.json`](lock.request.json) | [`lock.reply.json`](lock.reply.json) | Locks the desktop. `locked` comes before the reply |  |
+| `unlock` | [`unlock.request.json`](unlock.request.json) | [`unlock.reply.json`](unlock.reply.json) | Unlocks the desktop, where no unlock authority listens. `unlocked` comes before the reply |  |
+| `focus_agent` | [`focus_agent.request.json`](focus_agent.request.json) | [`focus_agent.reply.json`](focus_agent.reply.json) | Gives the Agent's surface the keyboard |  |
+| `unfocus_agent` | [`unfocus_agent.request.json`](unfocus_agent.request.json) | [`unfocus_agent.reply.json`](unfocus_agent.reply.json) | Gives the keyboard back to the window that had it |  |
+| `clipboard_start` | [`clipboard_start.request.json`](clipboard_start.request.json) | [`clipboard_start.reply.json`](clipboard_start.reply.json) | Starts the clipboard history for this connection |  |
+| `clipboard_history` | [`clipboard_history.request.json`](clipboard_history.request.json) | [`clipboard_history.reply.json`](clipboard_history.reply.json) | Lists the history, newest first | The person copied `earlier text`, and then `copied text` |
+| `clipboard_clear` | [`clipboard_clear.request.json`](clipboard_clear.request.json) | [`clipboard_clear.reply.json`](clipboard_clear.reply.json) | Clears the history |  |
+| `grant_share` | [`grant_share.request.json`](grant_share.request.json) | [`grant_share.reply.json`](grant_share.reply.json) | Gives a thread one share: here an allowance to use `notes.md`. `token`, which it leaves out, goes with `once` alone |  |
+| `grant_shares` | [`grant_shares.request.json`](grant_shares.request.json) | [`grant_shares.reply.json`](grant_shares.reply.json) | Gives a thread a clipboard share, a share to see, and a use share at once, from one press: here each for once, with its token, of the clipboard and of `DP-1` |  |
+| `revoke_share` | [`revoke_share.request.json`](revoke_share.request.json) | [`revoke_share.reply.json`](revoke_share.reply.json) | Ends the one share for once that its token names: here the use share of `DP-1` |  |
+| `bind_share` | [`bind_share.request.json`](bind_share.request.json) | [`bind_share.reply.json`](bind_share.reply.json) | Moves the shares granted for a thread not yet made onto the thread's ID: here from the key `pending:1a2b-1` to a second thread, `t-ba9876543210` |  |
+| `list_shares` | [`list_shares.request.json`](list_shares.request.json) | [`list_shares.reply.json`](list_shares.reply.json) | Lists the allowances, the use shares a turn holds, the windows the Agent's pointer has, the capture streams, and whether the Agent is stopped | The shares both grants above gave, after `stop_agent`. A list that is empty is left out, and `stopped` is left out while false |
+| `stop_agent` | [`stop_agent.request.json`](stop_agent.request.json) | [`stop_agent.reply.json`](stop_agent.reply.json) | Stops the Agent's input in every window |  |
+| `resume_agent` | [`resume_agent.request.json`](resume_agent.request.json) | [`resume_agent.reply.json`](resume_agent.reply.json) | Ends the stop |  |
+| `ask_yolo_mode` | [`ask_yolo_mode.request.json`](ask_yolo_mode.request.json) | [`ask_yolo_mode.reply.json`](ask_yolo_mode.reply.json) | Raises Fulcrum's own ask to turn YOLO mode on |  |
+| `yolo_mode_off` | [`yolo_mode_off.request.json`](yolo_mode_off.request.json) | [`yolo_mode_off.reply.json`](yolo_mode_off.reply.json) | Turns YOLO mode off |  |
+| `ask_root_allowance` | [`ask_root_allowance.request.json`](ask_root_allowance.request.json) | [`ask_root_allowance.reply.json`](ask_root_allowance.reply.json) | Raises Fulcrum's own ask to give a thread a root allowance |  |
+| `end_root_allowance` | [`end_root_allowance.request.json`](end_root_allowance.request.json) | [`end_root_allowance.reply.json`](end_root_allowance.reply.json) | Ends a thread's root allowance |  |
+
+[`error.reply.json`](error.reply.json) is what Fulcrum answers to a request
+it refuses: here, `unlock.request.json` where an unlock authority listens.
+The shell reads `reply`, and takes `message` as why. The text is Fulcrum's to
+word.
+
+## Events
+
+| Event | File | Written for |
+| --- | --- | --- |
+| `snapshot` | [`snapshot.event.json`](snapshot.event.json) | The desk, as a connection is told of it once it has stated the version. It carries what the `snapshot` reply does |
+| `launcher` | [`launcher.event.json`](launcher.event.json) | The person tapped Super alone |
+| `summon` | [`summon.event.json`](summon.event.json) | The person pressed Super+Space with the pointer on `DP-1`, while the Agent's surface does not have the keyboard |
+| `locked` | [`locked.event.json`](locked.event.json) | The desktop locked |
+| `unlocked` | [`unlocked.event.json`](unlocked.event.json) | The desktop unlocked |
+| `screenshot` | [`screenshot.event.json`](screenshot.event.json) | The person pressed Print |
+| `clipboard` | [`clipboard.event.json`](clipboard.event.json) | The person pressed Super+V |
+| `characters` | [`characters.event.json`](characters.event.json) | The person pressed Super+. |
+| `clipboard_changed` | [`clipboard_changed.event.json`](clipboard_changed.event.json) | A copy reached the clipboard history |
+| `volume_up` | [`volume_up.event.json`](volume_up.event.json) | The volume-up key |
+| `volume_down` | [`volume_down.event.json`](volume_down.event.json) | The volume-down key |
+| `volume_mute` | [`volume_mute.event.json`](volume_mute.event.json) | The mute key |
+| `mic_mute` | [`mic_mute.event.json`](mic_mute.event.json) | The microphone-mute key |
+| `brightness_up` | [`brightness_up.event.json`](brightness_up.event.json) | The brightness-up key |
+| `brightness_down` | [`brightness_down.event.json`](brightness_down.event.json) | The brightness-down key |
+| `stop_agent` | [`stop_agent.event.json`](stop_agent.event.json) | The person pressed Super+Escape |
+| `put_agent_away` | [`put_agent_away.event.json`](put_agent_away.event.json) | Lever Settings opened too wide to fit beside the Agent's surface |
+| `outputs` | [`outputs.event.json`](outputs.event.json) | A second display, `HDMI-A-1`, was connected |
+| `shares_changed` | [`shares_changed.event.json`](shares_changed.event.json) | The shares both grants above gave, while the thread's pointer has `notes.md` and the thread watches it in a capture stream. Every list is there, empty or not |
+| `share_take` | [`share_take.event.json`](share_take.event.json) | The thread took a frame of `notes.md` |
+| `asks` | [`asks.event.json`](asks.event.json) | The thread's ask began to wait |
+| `root` | [`root.event.json`](root.event.json) | YOLO mode is on, and the thread holds a root allowance |
+
+## The tests that read them
+
+The channel has two ends, and each end has a test that reads these files. A
+test compares parsed JSON, so the spacing here means nothing.
+
+| End | Where | What its test holds |
+| --- | --- | --- |
+| Fulcrum | `fulcrum_takes_and_answers_every_message_of_the_shells_control_channel`, in [`tests/suite/contract_shell.rs`](../../suite/contract_shell.rs) | On the desk, each request is taken and does what it names, each reply is what Fulcrum sends, and each event is what Fulcrum sends when what it tells of happens |
+| The shell | `Compositor`, in [`apps/shell/src/compositor/fulcrum.rs`](../../../../apps/shell/src/compositor/fulcrum.rs), and `shell_event`, `snapshot_from`, and `parse_shares_message`, in [`apps/shell/src/compositor/protocol.rs`](../../../../apps/shell/src/compositor/protocol.rs) | Each request is what the shell sends, and each reply and event is read as what it says |
+
+An op, an event, or a field renamed at one end fails that end's test. Renamed
+here to match, it fails the test at the other end. Fulcrum's test also fails
+when a file is here that it does not read.
+
+The shell is built in the root Cargo workspace, which does not build Fulcrum,
+so Cargo does not count these files among what its crates depend on.

@@ -1,0 +1,7 @@
+{
+  "op": "ask",
+  "id": "rh-4242-2",
+  "caller": "thread",
+  "thread": "t-0123456789ab",
+  "act": "action: software install\npackages: ripgrep\ncommand: /usr/bin/xbps-install -y -- ripgrep"
+}

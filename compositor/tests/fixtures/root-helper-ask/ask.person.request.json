@@ -1,0 +1,6 @@
+{
+  "op": "ask",
+  "id": "rh-4242-1",
+  "caller": "person",
+  "act": "action: software install\npackages: tree\ncommand: /usr/bin/xbps-install -y -- tree"
+}

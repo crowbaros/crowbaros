@@ -1,0 +1,5 @@
+{
+  "event": "root",
+  "yolo": true,
+  "allowances": ["t-0123456789ab"]
+}

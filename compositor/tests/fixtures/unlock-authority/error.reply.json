@@ -1,0 +1,4 @@
+{
+  "reply": "error",
+  "message": "the unlock authority may lock and unlock, and not \"snapshot\""
+}

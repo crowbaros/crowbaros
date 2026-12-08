@@ -1,0 +1,7 @@
+{
+  "op": "grant_share",
+  "thread": "t-0123456789ab",
+  "kind": "use_window",
+  "scope": "allowance",
+  "target": "0x1"
+}

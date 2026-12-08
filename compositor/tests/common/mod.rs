@@ -8,7 +8,9 @@
 
 pub(crate) mod agent_ops;
 pub(crate) mod capture;
+pub(crate) mod contract;
 pub(crate) mod control;
+pub(crate) mod json;
 pub(crate) mod trees;
 pub(crate) mod windows;
 
