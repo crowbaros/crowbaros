@@ -74,6 +74,41 @@ fn parses_account_auth_and_signed_in_as() {
 }
 
 #[test]
+fn a_claude_model_is_named_with_its_version_where_its_description_gives_one() {
+    let init = json!({
+        "models": [
+            {
+                "value": "default",
+                "displayName": "Default (recommended)",
+                "description": "Use the default model (currently Opus 5.5) · $4/$20 per Mtok"
+            },
+            {
+                "value": "opus",
+                "displayName": "Opus",
+                "description": "Opus 5.5 · Best for everyday, complex tasks · $4/$20 per Mtok"
+            },
+            {
+                "value": "claude-fable-5-2[1m]",
+                "displayName": "Fable",
+                "description": "Fable 5.2 · Most capable for your hardest tasks"
+            },
+            { "value": "sonnet", "displayName": "Sonnet", "description": "Sonnet is the efficient one" },
+            { "value": "haiku", "displayName": "Haiku" }
+        ]
+    });
+    let names: Vec<String> = parse_initialize_catalog(&init)
+        .catalog
+        .models
+        .into_iter()
+        .map(|m| m.name)
+        .collect();
+    assert_eq!(
+        names,
+        ["Default (recommended)", "Opus 5.5", "Fable 5.2", "Sonnet", "Haiku"]
+    );
+}
+
+#[test]
 fn parses_initialize_catalog_models_efforts_and_commands() {
     let init = json!({
         "models": [

@@ -92,6 +92,15 @@ pub(crate) fn effort_label(id: &str) -> String {
     }
 }
 
+/// The name with its version where Claude Code's description of a Model
+/// begins with it, as `Opus 5.5 · Best for…` does for `Opus`.
+fn versioned_name(name: &str, description: &str) -> Option<String> {
+    let lead = description.split('\u{b7}').next()?.trim();
+    let version = lead.strip_prefix(name)?.strip_prefix(' ')?;
+    (version.starts_with(|c: char| c.is_ascii_digit()) && version.len() <= 16 && !version.contains(char::is_whitespace))
+        .then(|| lead.to_string())
+}
+
 /// Extracts Lever's [`ModelCatalog`], per-model [`EffortOption`]s, and alias map
 /// from Claude Code's `initialize` response payload.
 pub(crate) fn parse_initialize_catalog(init: &Value) -> ParsedCatalog {
@@ -119,6 +128,11 @@ pub(crate) fn parse_initialize_catalog(init: &Value) -> ParsedCatalog {
                 .filter(|s| !s.is_empty())
                 .unwrap_or(id)
                 .to_string();
+            let name = item
+                .get("description")
+                .and_then(Value::as_str)
+                .and_then(|desc| versioned_name(&name, desc))
+                .unwrap_or(name);
             let supports_effort = item.get("supportsEffort").and_then(Value::as_bool).unwrap_or(false);
             if supports_effort && let Some(levels) = item.get("supportedEffortLevels").and_then(Value::as_array) {
                 let mut opts = Vec::new();

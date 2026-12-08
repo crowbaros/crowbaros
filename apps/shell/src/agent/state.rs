@@ -47,6 +47,10 @@ pub struct AgentState {
     /// Per-instance Model/mode offers cached for the multi-instance picker.
     #[serde(skip)]
     pub instance_offers: std::collections::BTreeMap<String, Offer>,
+    /// The name each Model was last given in an offer, kept while an offer
+    /// is fetched again, so a thread's Model never shows as its bare ID.
+    #[serde(skip)]
+    model_names: std::collections::BTreeMap<String, String>,
     /// Active default harness instance ID for new threads.
     #[serde(skip)]
     default_instance: Option<String>,
@@ -581,13 +585,27 @@ impl AgentState {
         })
     }
 
-    /// The name of a Model: the one Lever gave, or what its ID has after its
+    /// The name of a Model: the one Lever gave in the drawer's offer, its
+    /// harness's, or the last any offer gave, else what its ID has after its
     /// provider.
     pub fn model_label(&self, id: &str) -> String {
-        if let Some(model) = self.models.iter().find(|m| m.id == id) {
-            return model.label().to_string();
+        let named = |models: &[ModelInfo]| models.iter().find(|m| m.id == id).map(|m| m.label().to_string());
+        named(&self.models)
+            .or_else(|| {
+                self.active_instance()
+                    .and_then(|instance| self.instance_offers.get(instance))
+                    .and_then(|offer| named(&offer.models))
+            })
+            .or_else(|| self.model_names.get(id).cloned())
+            .unwrap_or_else(|| id.split_once('/').map(|(_, rest)| rest).unwrap_or(id).to_string())
+    }
+
+    fn remember_model_names(&mut self, offer: &Offer) {
+        for model in &offer.models {
+            if !model.name.trim().is_empty() {
+                self.model_names.insert(model.id.clone(), model.name.clone());
+            }
         }
-        id.split_once('/').map(|(_, rest)| rest).unwrap_or(id).to_string()
     }
 
     /// The name of an effort level of a Model.
@@ -1775,6 +1793,7 @@ impl AgentState {
                 true
             }
             AgentEvent::Offer(offer) => {
+                self.remember_model_names(&offer);
                 if let Some(ref offer_inst) = offer.instance
                     && let Some(active) = self.active_instance()
                     && offer_inst != active
