@@ -46,7 +46,8 @@ deletes its disk, 12 GB a run; a run that fails keeps it.
 Either check takes `--no-build`, for trying a change to the check itself
 sooner: it boots the image the last build left and builds nothing. That image must
 be one a check built: a person's own `base/void_base.py build` leaves one
-without the lab account, which refuses the checks' login. Such a run
+without the lab account, which refuses the checks' login, and without what
+the checks run inside the guest, `crowbar-probe` among it. Such a run
 says `NOT EVIDENCE` in its log and on its `RESULT` line, and the desktop check
 writes `results-not-evidence.json` in place of `results.json`. A pull request needs a
 run without it.

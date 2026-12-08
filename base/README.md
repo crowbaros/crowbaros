@@ -466,10 +466,14 @@ this repository, so such an image is for the lab alone.
 
 `--lab-account` also adds `python3` and `squashfs-tools` (`lab_packages` in
 [`config.json`](config.json)), the lab's Python stub Model
-(`/usr/local/lib/crowbar-lab/stub-model.py`), and the pinned AppImage runtime
+(`/usr/local/lib/crowbar-lab/stub-model.py`), the pinned AppImage runtime
 (`/usr/local/lib/crowbar-lab/appimage-runtime`, `appimage_runtime_url` and its
-SHA-256 in `config.json`), which the checks use inside the guest. An image
-built without it has none of them: each AppImage brings its own runtime.
+SHA-256 in `config.json`), and Fulcrum's test client
+(`/usr/local/bin/crowbar-probe`, `LAB_PROGRAMS` in `image.py`), which the
+checks use inside the guest. An image built without it has none of them: each
+AppImage brings its own runtime, and nothing in the desktop runs the probe.
+Every build makes the probe, whichever image it is for, and leaves it at
+`.lab/base/target/compositor/release/crowbar-probe`.
 
 The checks write the same image, `.lab/base/base.raw`, that `build` writes. So
 after a check, build again before you write the image to a disk. The build's
