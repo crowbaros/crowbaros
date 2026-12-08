@@ -35,16 +35,10 @@ use fulcrum_wire::protocol::crowbar_agent_v1::{crowbar_agent_tree_update_v1, cro
 
 use crate::{
     limits::{TREE_NAME_BYTES, TREE_NODES, TREE_ROLE_BYTES},
-    model::trees::{Node, Staged, Trees, Watch, WindowTree},
+    model::trees::{Node, Staged, TREE_IDLE, TREE_WAIT, Trees, Watch, WindowTree},
 };
 
 pub(crate) const TREE_BRIDGE_VERSION: u32 = 1;
-/// How long a reader waits for the bridge's first tree of a window before it
-/// is told none came.
-pub(crate) const TREE_WAIT: Duration = Duration::from_secs(5);
-/// How long a window no thread is reading stays watched: long enough that an
-/// Agent reading a window again soon finds its tree held.
-pub(crate) const TREE_IDLE: Duration = Duration::from_secs(30);
 /// What each node costs against [`TREE_BYTES`], besides its text.
 const NODE_OVERHEAD: usize = 64;
 /// The most `node` and `remove` requests one update may stage.

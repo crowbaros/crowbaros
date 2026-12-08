@@ -90,3 +90,11 @@ pub(crate) struct Trees {
     /// watched: [`TREE_WAIT`] and [`TREE_IDLE`], unless a test sets them.
     pub(crate) timeouts: Option<(Duration, Duration)>,
 }
+
+/// How long a reader waits for the bridge's first tree of a window before it
+/// is told none came.
+pub(crate) const TREE_WAIT: Duration = Duration::from_secs(5);
+
+/// How long a window no thread is reading stays watched: long enough that an
+/// Agent reading a window again soon finds its tree held.
+pub(crate) const TREE_IDLE: Duration = Duration::from_secs(30);
