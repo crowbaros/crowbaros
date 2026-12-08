@@ -92,10 +92,6 @@ impl LauncherClient {
         Self { socket: Some(socket) }
     }
 
-    pub(crate) fn is_configured(&self) -> bool {
-        self.socket.is_some()
-    }
-
     fn request<T: DeserializeOwned>(&self, request: &Request) -> Result<T> {
         self.request_bounded(request, MAX_REPLY_BYTES)
     }
@@ -1332,6 +1328,17 @@ mod tests {
             told(LauncherClient::default().launcher_entries()).map(|got| got.entries),
             Err("No launcher service".to_string())
         );
+    }
+
+    #[test]
+    fn with_no_launcher_service_saved_preferences_are_refused() {
+        let client = LauncherClient::default();
+        for kind in ["input", "power"] {
+            assert_eq!(
+                told(client.saved_preferences(kind)),
+                Err("No launcher service".to_string())
+            );
+        }
     }
 
     #[test]

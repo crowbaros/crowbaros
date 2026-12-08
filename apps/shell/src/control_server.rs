@@ -229,9 +229,6 @@ fn saved_settings<T: Default + Serialize + DeserializeOwned>(
 /// them to Fulcrum. This runs before accepting live settings changes, each
 /// time the shell starts (including after the compositor restarts).
 fn restore_saved_preferences(compositor: &CompositorClient, launcher: &LauncherClient) {
-    if !launcher.is_configured() {
-        return;
-    }
     for kind in ["input", "power"] {
         // runit starts launcher and shell independently; retry briefly while the launcher binds.
         let deadline = Instant::now() + Duration::from_secs(5);
