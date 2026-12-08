@@ -196,7 +196,7 @@ impl ClaudeHarness {
             .find(|(k, _)| k == "CLAUDE_CONFIG_DIR")
             .map(|(_, v)| v.trim())
             .filter(|s| !s.is_empty())
-            .map(|dir| crate::settings::expand_tilde(dir).join("plans"))
+            .map(|dir| crowbar_protocol::lever::expand_tilde(dir).join("plans"))
             .unwrap_or_else(|| home.join(".claude").join("plans"));
 
         let is_probe_slot = options.thread_id.is_none();

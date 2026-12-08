@@ -9,7 +9,7 @@ use crate::keyring::{KEYRING_LOCKED_DETAIL, Keyring, KeyringStatus, LockedKeyrin
 use crate::opencode;
 use crate::settings;
 use crate::sys::WakePipe;
-use crowbar_protocol::lever::{HarnessInstanceConfig, HarnessKind, InstanceState};
+use crowbar_protocol::lever::{HarnessInstanceConfig, HarnessKind, InstanceState, expand_tilde};
 use rusqlite::{Connection, OpenFlags};
 use std::collections::HashMap;
 use std::io::{self, Read};
@@ -440,7 +440,7 @@ pub fn min_supported_version(kind: HarnessKind) -> Option<(u64, u64, u64)> {
 /// Resolves `program` (expanding `~/` or searching `PATH`) and returns its
 /// path if it exists as an executable regular file.
 pub fn resolve_executable(program: &str, env: &[(String, String)]) -> Option<PathBuf> {
-    let expanded = settings::expand_tilde(program);
+    let expanded = expand_tilde(program);
     if expanded.components().count() > 1 || expanded.is_absolute() {
         return is_executable_file(&expanded).then_some(expanded);
     }

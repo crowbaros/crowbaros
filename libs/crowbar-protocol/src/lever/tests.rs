@@ -1,11 +1,12 @@
 // SPDX-License-Identifier: MIT
 
 use super::desktop::person_socket_path_from;
+use super::harness::expand_tilde_from;
 use super::*;
 use serde_json::json;
 use std::collections::BTreeMap;
 use std::ffi::OsStr;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 #[test]
 fn desktop_window_carries_the_thread_that_opened_it_and_old_json_still_parses() {
@@ -582,6 +583,141 @@ fn harness_instance_requests_replies_and_events_roundtrip() {
     let ev_json = serde_json::to_value(&ev).unwrap();
     assert_eq!(ev_json["event"], "instances");
     assert_eq!(serde_json::from_value::<ServerMessage>(ev_json).unwrap(), ev);
+}
+
+fn instance_for_env(kind: HarnessKind, config_dir: Option<&str>, env: &[(&str, &str)]) -> HarnessInstanceConfig {
+    HarnessInstanceConfig {
+        id: "work".into(),
+        kind,
+        name: "Work".into(),
+        accent: String::new(),
+        enabled: true,
+        program: "/usr/local/bin/harness".into(),
+        config_dir: config_dir.map(str::to_string),
+        args: Vec::new(),
+        env: env.iter().map(|(k, v)| ((*k).to_string(), (*v).to_string())).collect(),
+        sensitive_env: vec!["OPENAI_API_KEY".into()],
+        free_hosted_models: false,
+        models: InstanceModelsConfig::default(),
+        watch_paths: Vec::new(),
+    }
+}
+
+fn pairs(env: &[(&str, &str)]) -> Vec<(String, String)> {
+    env.iter().map(|(k, v)| ((*k).to_string(), (*v).to_string())).collect()
+}
+
+#[test]
+fn a_harness_instances_environment_follows_its_kind_its_folder_and_its_own_variables() {
+    let home = Some(OsStr::new("/home/alice"));
+    let default_dir = Some(Path::new("/home/alice/.config/opencode"));
+
+    for at_default in [
+        None,
+        Some("   "),
+        Some("/home/alice/.config/opencode"),
+        Some("~/.config/opencode"),
+        Some("  ~/.config/opencode  "),
+    ] {
+        let opencode = instance_for_env(HarnessKind::OpenCode, at_default, &[("FOO", "bar")]);
+        assert_eq!(
+            opencode.effective_env_from(home, default_dir),
+            pairs(&[("FOO", "bar")]),
+            "{at_default:?}"
+        );
+    }
+
+    let custom = instance_for_env(
+        HarnessKind::OpenCode,
+        Some("~/harnesses/work"),
+        &[("ZED", "1"), ("ALPHA", "2")],
+    );
+    assert_eq!(
+        custom.effective_env_from(home, default_dir),
+        pairs(&[
+            ("ALPHA", "2"),
+            ("ZED", "1"),
+            ("OPENCODE_CONFIG_DIR", "/home/alice/harnesses/work"),
+            ("XDG_DATA_HOME", "/home/alice/harnesses/work/data"),
+            ("XDG_STATE_HOME", "/home/alice/harnesses/work/state"),
+            ("XDG_CACHE_HOME", "/home/alice/harnesses/work/cache"),
+        ])
+    );
+    assert_eq!(
+        instance_for_env(HarnessKind::OpenCode, Some("/home/alice/.config/opencode"), &[])
+            .effective_env_from(home, None),
+        pairs(&[
+            ("OPENCODE_CONFIG_DIR", "/home/alice/.config/opencode"),
+            ("XDG_DATA_HOME", "/home/alice/.config/opencode/data"),
+            ("XDG_STATE_HOME", "/home/alice/.config/opencode/state"),
+            ("XDG_CACHE_HOME", "/home/alice/.config/opencode/cache"),
+        ]),
+        "with no default known, every folder is a custom one"
+    );
+
+    let overridden = instance_for_env(
+        HarnessKind::OpenCode,
+        Some("/srv/opencode-work"),
+        &[("XDG_DATA_HOME", "/srv/shared-data"), ("OPENCODE_CONFIG_DIR", "")],
+    );
+    assert_eq!(
+        overridden.effective_env_from(home, default_dir),
+        pairs(&[
+            ("OPENCODE_CONFIG_DIR", ""),
+            ("XDG_DATA_HOME", "/srv/shared-data"),
+            ("XDG_STATE_HOME", "/srv/opencode-work/state"),
+            ("XDG_CACHE_HOME", "/srv/opencode-work/cache"),
+        ])
+    );
+
+    let claude = instance_for_env(HarnessKind::ClaudeCode, Some("~/claude-work"), &[("FOO", "bar")]);
+    assert_eq!(
+        claude.effective_env_from(home, default_dir),
+        pairs(&[("FOO", "bar"), ("CLAUDE_CONFIG_DIR", "/home/alice/claude-work")])
+    );
+    assert_eq!(
+        instance_for_env(HarnessKind::ClaudeCode, None, &[]).effective_env_from(home, default_dir),
+        Vec::new()
+    );
+    assert_eq!(
+        instance_for_env(
+            HarnessKind::ClaudeCode,
+            Some("/srv/claude"),
+            &[("CLAUDE_CONFIG_DIR", "/srv/mine")]
+        )
+        .effective_env_from(home, default_dir),
+        pairs(&[("CLAUDE_CONFIG_DIR", "/srv/mine")])
+    );
+
+    let acp = instance_for_env(HarnessKind::Acp, Some("/srv/acp"), &[("FOO", "bar")]);
+    assert_eq!(acp.effective_env_from(home, default_dir), pairs(&[("FOO", "bar")]));
+
+    let from_the_environment = instance_for_env(HarnessKind::ClaudeCode, Some("/srv/claude"), &[]);
+    assert_eq!(
+        from_the_environment.effective_env(default_dir),
+        pairs(&[("CLAUDE_CONFIG_DIR", "/srv/claude")])
+    );
+}
+
+#[test]
+fn a_tilde_expands_against_home_and_only_at_the_start_of_a_path() {
+    let home = Some(OsStr::new("/home/alice"));
+    assert_eq!(expand_tilde_from("~", home), PathBuf::from("/home/alice"));
+    assert_eq!(
+        expand_tilde_from("  ~/bin/claude ", home),
+        PathBuf::from("/home/alice/bin/claude")
+    );
+    assert_eq!(expand_tilde_from("~alice/bin", home), PathBuf::from("~alice/bin"));
+    assert_eq!(expand_tilde_from("/opt/~/bin", home), PathBuf::from("/opt/~/bin"));
+    assert_eq!(expand_tilde_from(" opencode ", home), PathBuf::from("opencode"));
+    for no_home in [None, Some(OsStr::new(""))] {
+        assert_eq!(expand_tilde_from("~", no_home), PathBuf::from("~"));
+        assert_eq!(expand_tilde_from("~/bin", no_home), PathBuf::from("~/bin"));
+    }
+    assert_eq!(
+        expand_tilde("/usr/local/bin/opencode"),
+        PathBuf::from("/usr/local/bin/opencode")
+    );
 }
 
 #[test]

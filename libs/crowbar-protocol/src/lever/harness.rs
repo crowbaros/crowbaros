@@ -3,6 +3,8 @@
 use super::serde_helpers::{default_true, deserialize_lenient_vec, is_false};
 use serde::{Deserialize, Deserializer, Serialize};
 use std::collections::BTreeMap;
+use std::ffi::OsStr;
+use std::path::{Path, PathBuf};
 
 /// Lever's canonical mode IDs and their human-readable names.
 pub const CANONICAL_MODES: [(&str, &str); 5] = [
@@ -172,6 +174,85 @@ pub struct HarnessInstanceConfig {
     /// (for generic ACP commands and tests).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub watch_paths: Vec<String>,
+}
+
+pub(super) fn expand_tilde_from(raw: &str, home: Option<&OsStr>) -> PathBuf {
+    let trimmed = raw.trim();
+    if let Some(home) = home.filter(|v| !v.is_empty()) {
+        if trimmed == "~" {
+            return PathBuf::from(home);
+        }
+        if let Some(rest) = trimmed.strip_prefix("~/") {
+            return PathBuf::from(home).join(rest);
+        }
+    }
+    PathBuf::from(trimmed)
+}
+
+/// Expands a leading `~` or `~/` in `raw` against `$HOME`, after trimming
+/// surrounding whitespace. Any other path, and every path while `$HOME` is
+/// unset or empty, is returned as trimmed.
+pub fn expand_tilde(raw: &str) -> PathBuf {
+    expand_tilde_from(raw, std::env::var_os("HOME").as_deref())
+}
+
+impl HarnessInstanceConfig {
+    /// The environment variables this instance's harness starts with, for
+    /// the harness itself and for its sign-in alike: the instance's own
+    /// `env`, in name order, followed by what its `config_dir` adds.
+    ///
+    /// `config_dir` is trimmed and expanded with [`expand_tilde`]; unset or
+    /// blank, it adds nothing.
+    ///
+    /// - An OpenCode instance whose directory differs from
+    ///   `default_opencode_config_dir` gets `OPENCODE_CONFIG_DIR` set to the
+    ///   directory, and `XDG_DATA_HOME`, `XDG_STATE_HOME`, and
+    ///   `XDG_CACHE_HOME` set to its `data`, `state`, and `cache`
+    ///   subdirectories. OpenCode 2.4.x keeps its settings in the first, its
+    ///   sign-in and session database under the second, its background
+    ///   server's state under the third, and its caches under the fourth, so
+    ///   the four together keep one instance's sign-in and sessions apart
+    ///   from another's. An instance at the default directory gets none of
+    ///   them. `default_opencode_config_dir` is where OpenCode looks when
+    ///   nothing tells it otherwise, as the caller resolves it; `None` means
+    ///   the caller knows no default, so every directory counts as custom.
+    /// - A Claude Code instance gets `CLAUDE_CONFIG_DIR` set to the directory.
+    /// - An Agent Client Protocol command gets nothing from `config_dir`.
+    ///
+    /// A variable the instance names in `env` is never replaced. Values kept
+    /// in the keyring (`sensitive_env`) are not part of the result.
+    pub fn effective_env(&self, default_opencode_config_dir: Option<&Path>) -> Vec<(String, String)> {
+        self.effective_env_from(std::env::var_os("HOME").as_deref(), default_opencode_config_dir)
+    }
+
+    pub(super) fn effective_env_from(
+        &self,
+        home: Option<&OsStr>,
+        default_opencode_config_dir: Option<&Path>,
+    ) -> Vec<(String, String)> {
+        let mut env: Vec<(String, String)> = self.env.iter().map(|(k, v)| (k.clone(), v.clone())).collect();
+        let Some(raw_dir) = self.config_dir.as_deref().map(str::trim).filter(|s| !s.is_empty()) else {
+            return env;
+        };
+        let dir = expand_tilde_from(raw_dir, home);
+        let derived: Vec<(&str, PathBuf)> = match self.kind {
+            HarnessKind::OpenCode if default_opencode_config_dir == Some(dir.as_path()) => Vec::new(),
+            HarnessKind::OpenCode => vec![
+                ("OPENCODE_CONFIG_DIR", dir.clone()),
+                ("XDG_DATA_HOME", dir.join("data")),
+                ("XDG_STATE_HOME", dir.join("state")),
+                ("XDG_CACHE_HOME", dir.join("cache")),
+            ],
+            HarnessKind::ClaudeCode => vec![("CLAUDE_CONFIG_DIR", dir)],
+            HarnessKind::Acp => Vec::new(),
+        };
+        for (key, value) in derived {
+            if !self.env.contains_key(key) {
+                env.push((key.to_string(), value.to_string_lossy().into_owned()));
+            }
+        }
+        env
+    }
 }
 
 /// A secret string on the person socket whose `Debug` output is always

@@ -6,26 +6,13 @@
 use crate::connection::{Connection, Happening, Typing};
 use crate::render::refused;
 use crate::talk::Ended;
-use crowbar_protocol::lever::{ClientRequest, HarnessInstanceConfig, HarnessKind, InstancesSnapshot, Reply};
+use crowbar_protocol::lever::{
+    ClientRequest, HarnessInstanceConfig, HarnessKind, InstancesSnapshot, Reply, expand_tilde,
+};
 use std::io::{Result, Write, stderr};
 use std::os::unix::process::ExitStatusExt;
 use std::path::PathBuf;
 use std::process::{Command, ExitCode};
-
-fn expand_tilde(raw: &str) -> PathBuf {
-    let trimmed = raw.trim();
-    if trimmed == "~"
-        && let Some(home) = std::env::var_os("HOME").filter(|v| !v.is_empty())
-    {
-        return PathBuf::from(home);
-    }
-    if let Some(rest) = trimmed.strip_prefix("~/")
-        && let Some(home) = std::env::var_os("HOME").filter(|v| !v.is_empty())
-    {
-        return PathBuf::from(home).join(rest);
-    }
-    PathBuf::from(trimmed)
-}
 
 fn default_opencode_config_dir() -> Option<PathBuf> {
     if let Some(xdg) = std::env::var_os("XDG_CONFIG_HOME").filter(|v| !v.is_empty()) {
@@ -37,53 +24,6 @@ fn default_opencode_config_dir() -> Option<PathBuf> {
     std::env::var_os("HOME")
         .filter(|v| !v.is_empty())
         .map(|h| PathBuf::from(h).join(".config").join("opencode"))
-}
-
-fn opencode_effective_env(instance: &HarnessInstanceConfig) -> Vec<(String, String)> {
-    let mut env: Vec<(String, String)> = instance.env.iter().map(|(k, v)| (k.clone(), v.clone())).collect();
-    let has_key = |env: &[(String, String)], key: &str| env.iter().any(|(k, _)| k == key);
-
-    if let Some(raw_dir) = instance.config_dir.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
-        let dir = expand_tilde(raw_dir);
-        let is_default = default_opencode_config_dir().as_deref() == Some(dir.as_path());
-        if !is_default {
-            if !has_key(&env, "OPENCODE_CONFIG_DIR") {
-                env.push(("OPENCODE_CONFIG_DIR".to_string(), dir.to_string_lossy().into_owned()));
-            }
-            if !has_key(&env, "XDG_DATA_HOME") {
-                env.push((
-                    "XDG_DATA_HOME".to_string(),
-                    dir.join("data").to_string_lossy().into_owned(),
-                ));
-            }
-            if !has_key(&env, "XDG_STATE_HOME") {
-                env.push((
-                    "XDG_STATE_HOME".to_string(),
-                    dir.join("state").to_string_lossy().into_owned(),
-                ));
-            }
-            if !has_key(&env, "XDG_CACHE_HOME") {
-                env.push((
-                    "XDG_CACHE_HOME".to_string(),
-                    dir.join("cache").to_string_lossy().into_owned(),
-                ));
-            }
-        }
-    }
-    env
-}
-
-fn claude_effective_env(instance: &HarnessInstanceConfig) -> Vec<(String, String)> {
-    let mut env: Vec<(String, String)> = instance.env.iter().map(|(k, v)| (k.clone(), v.clone())).collect();
-    let has_key = |env: &[(String, String)], key: &str| env.iter().any(|(k, _)| k == key);
-
-    if let Some(raw_dir) = instance.config_dir.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
-        let dir = expand_tilde(raw_dir);
-        if !has_key(&env, "CLAUDE_CONFIG_DIR") {
-            env.push(("CLAUDE_CONFIG_DIR".to_string(), dir.to_string_lossy().into_owned()));
-        }
-    }
-    env
 }
 
 fn resolve_login_instance<'a>(
@@ -151,7 +91,7 @@ fn build_sign_in_command(instance: Option<&HarnessInstanceConfig>) -> std::resul
                     expand_tilde(&inst.program)
                 };
                 let mut c = Command::new(&program);
-                for (k, v) in opencode_effective_env(inst) {
+                for (k, v) in inst.effective_env(default_opencode_config_dir().as_deref()) {
                     c.env(k, v);
                 }
                 c.args(["auth", "login"]);
@@ -164,7 +104,7 @@ fn build_sign_in_command(instance: Option<&HarnessInstanceConfig>) -> std::resul
                     expand_tilde(&inst.program)
                 };
                 let mut c = Command::new(&program);
-                for (k, v) in claude_effective_env(inst) {
+                for (k, v) in inst.effective_env(default_opencode_config_dir().as_deref()) {
                     c.env(k, v);
                 }
                 c.args(["auth", "login"]);

@@ -11,7 +11,7 @@ use crate::harness::{self, HarnessConfig, HarnessDialect};
 use crate::watcher::{StoreWatcher, WatchSpec};
 use crowbar_fs::{ReadError, crowbar_config_path, read_regular_bounded, write_private_atomic, xdg_config_dir};
 use crowbar_protocol::lever::{
-    HarnessInstanceConfig, HarnessKind, InstanceModelsConfig, NewThreadStart, SecretValue, TitleModel,
+    HarnessInstanceConfig, HarnessKind, InstanceModelsConfig, NewThreadStart, SecretValue, TitleModel, expand_tilde,
 };
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, HashSet};
@@ -112,82 +112,17 @@ pub fn default_accent(kind: HarnessKind) -> &'static str {
     }
 }
 
-/// Expands a leading `~` or `~/` against `$HOME`.
-pub fn expand_tilde(raw: &str) -> PathBuf {
-    let trimmed = raw.trim();
-    if trimmed == "~"
-        && let Some(home) = std::env::var_os("HOME").filter(|v| !v.is_empty())
-    {
-        return PathBuf::from(home);
-    }
-    if let Some(rest) = trimmed.strip_prefix("~/")
-        && let Some(home) = std::env::var_os("HOME").filter(|v| !v.is_empty())
-    {
-        return PathBuf::from(home).join(rest);
-    }
-    PathBuf::from(trimmed)
-}
-
 /// OpenCode's default config directory (`$XDG_CONFIG_HOME/opencode` or
 /// `$HOME/.config/opencode`).
 pub fn default_opencode_config_dir() -> Option<PathBuf> {
     xdg_config_dir().ok().map(|d| d.join("opencode"))
 }
 
-/// Builds the effective environment variables for spawning or inspecting
-/// `instance`.
-///
-/// For an OpenCode instance with a custom `config_dir` (different from the
-/// default `~/.config/opencode`), OpenCode 2.4.x stores its settings in
-/// `OPENCODE_CONFIG_DIR`, its sign-in credentials and session SQLite database
-/// (`opencode.db`) under `XDG_DATA_HOME/opencode`, its background server state
-/// (`service.json`) under `XDG_STATE_HOME/opencode`, and caches under
-/// `XDG_CACHE_HOME/opencode`. Setting all four under `config_dir` (unless
-/// explicitly overridden in `instance.env`) keeps each OpenCode instance's
-/// sign-in, sessions, and discovery database completely separate.
+/// The environment variables Lever starts or inspects `instance` with:
+/// [`HarnessInstanceConfig::effective_env`], with OpenCode's default config
+/// directory as [`default_opencode_config_dir`] resolves it.
 pub fn effective_env(instance: &HarnessInstanceConfig) -> Vec<(String, String)> {
-    let mut env: Vec<(String, String)> = instance.env.iter().map(|(k, v)| (k.clone(), v.clone())).collect();
-    let has_key = |env: &[(String, String)], key: &str| env.iter().any(|(k, _)| k == key);
-
-    if let Some(raw_dir) = instance.config_dir.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
-        let dir = expand_tilde(raw_dir);
-        match instance.kind {
-            HarnessKind::OpenCode => {
-                let is_default = default_opencode_config_dir().as_deref() == Some(dir.as_path());
-                if !is_default {
-                    if !has_key(&env, "OPENCODE_CONFIG_DIR") {
-                        env.push(("OPENCODE_CONFIG_DIR".to_string(), dir.to_string_lossy().into_owned()));
-                    }
-                    if !has_key(&env, "XDG_DATA_HOME") {
-                        env.push((
-                            "XDG_DATA_HOME".to_string(),
-                            dir.join("data").to_string_lossy().into_owned(),
-                        ));
-                    }
-                    if !has_key(&env, "XDG_STATE_HOME") {
-                        env.push((
-                            "XDG_STATE_HOME".to_string(),
-                            dir.join("state").to_string_lossy().into_owned(),
-                        ));
-                    }
-                    if !has_key(&env, "XDG_CACHE_HOME") {
-                        env.push((
-                            "XDG_CACHE_HOME".to_string(),
-                            dir.join("cache").to_string_lossy().into_owned(),
-                        ));
-                    }
-                }
-            }
-            HarnessKind::ClaudeCode => {
-                if !has_key(&env, "CLAUDE_CONFIG_DIR") {
-                    env.push(("CLAUDE_CONFIG_DIR".to_string(), dir.to_string_lossy().into_owned()));
-                }
-            }
-            HarnessKind::Acp => {}
-        }
-    }
-
-    env
+    instance.effective_env(default_opencode_config_dir().as_deref())
 }
 
 /// Converts a `HarnessInstanceConfig` into the adapter-level `HarnessConfig`.
