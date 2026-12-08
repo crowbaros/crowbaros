@@ -72,8 +72,12 @@ pub struct WindowsCloseArgs {
 }
 
 /// The workspace Fulcrum gives a window in its thread's Agent's workspace,
-/// which is none of the person's nine.
-pub const AGENT_WORKSPACE: u32 = 0;
+/// which is none of the person's nine: [`crowbar_protocol::lever::AGENT_WORKSPACE`],
+/// as the type [`WindowInfo`] gives a workspace in.
+pub const AGENT_WORKSPACE: u32 = {
+    assert!(crowbar_protocol::lever::AGENT_WORKSPACE >= 0);
+    crowbar_protocol::lever::AGENT_WORKSPACE.cast_unsigned()
+};
 
 /// One window, as the desktop context gives it: never what it holds.
 /// `workspace` is 1 to 9, or [`AGENT_WORKSPACE`].

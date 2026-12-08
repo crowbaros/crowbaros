@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: MIT
 use anyhow::{Result, bail};
+pub(crate) use crowbar_protocol::lever::AGENT_WORKSPACE;
 use serde::{Deserialize, Serialize};
 use std::{io::Read, os::unix::net::UnixStream, time::Duration};
 
@@ -31,10 +32,6 @@ pub(crate) struct Client {
     /// person's own window.
     pub(crate) thread: Option<String>,
 }
-
-/// A window that is in its thread's Agent's workspace is said to be on this
-/// workspace, which is none of the person's.
-pub(crate) const AGENT_WORKSPACE: i32 = 0;
 
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize)]
 pub(crate) struct Snapshot {
