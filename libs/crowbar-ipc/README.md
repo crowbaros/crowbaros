@@ -39,6 +39,19 @@ Shared local IPC primitives for CrowbarOS Rust components (`base/helpers`, `base
 - **`frames`**: 4-byte big-endian length-prefixed JSON framing, incremental
   `FrameDecoder`, version-1 handshakes, and monotonic deadline `FramedStream`
   I/O. (`compositor/src/frames.rs` stays independent and zero-`serde`.)
+- **`launcher`**: The wire contract of Base's launcher service
+  (`base/launcher`), which the service reads and the shell and
+  `crowbar-actions` write: `Request` for the shell's socket and
+  `PersonRequest` for the person's, each one line of JSON named by `op`, with
+  `PowerAction`; where the sockets are (`SHELL_SOCKET`, `person_socket`,
+  `SOCKET_ENV`, `socket_for_caller`); and the limits both ends hold to: the
+  longest request each socket reads (`MAX_SHELL_REQUEST_BYTES`,
+  `MAX_PERSON_REQUEST_BYTES`), the longest replies (`MAX_REPLY_BYTES`,
+  `MAX_THEMES_REPLY_BYTES`, `MAX_ENTRIES_REPLY_BYTES`), the icon square
+  (`ICON_EDGE`), a launch's arguments and time (`MAX_LAUNCH_ARGS`,
+  `MAX_LAUNCH_ARG_BYTES`, `LAUNCH_TIMEOUT`), and the dock's pins
+  (`MAX_DOCK_PINS`). Its tests hold each request to the line its client
+  wrote before the types were shared. Replies stay untyped JSON.
 - **`line`**: Bounded newline-delimited JSON request/reply exchange over Unix
   stream sockets (`line_exchange`, `line_exchange_stream`, `write_json_line`,
   `read_bounded_line`, `read_buffered_bounded_bytes`), with best-effort zeroing of serialized request buffers

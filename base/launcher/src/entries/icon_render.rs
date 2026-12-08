@@ -1,3 +1,4 @@
+use crowbar_ipc::launcher::ICON_EDGE;
 use resvg::{tiny_skia, usvg};
 use std::io;
 
@@ -7,8 +8,6 @@ pub(super) const MAX_PNG_BYTES: u64 = 1 << 20;
 pub(super) const MAX_SVG_BYTES: u64 = 256 << 10;
 /// The largest PNG icon decoded, on either side.
 pub(super) const MAX_ICON_SOURCE_EDGE: u32 = 1024;
-/// Each icon is drawn into a square this many pixels on a side.
-pub(super) const ICON_EDGE: u32 = 48;
 
 /// Draws a PNG or an SVG into the icon square, centred, keeping its shape.
 pub(super) fn draw(bytes: &[u8], svg: bool) -> Option<Vec<u8>> {

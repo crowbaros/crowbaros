@@ -7,6 +7,8 @@
 //!   reads, and its schema version (ADR 0049).
 //! - [`frames`]: 4-byte big-endian length-prefixed JSON framing, incremental
 //!   decoding, version-1 handshakes, and monotonic deadline I/O.
+//! - [`launcher`]: the wire contract of Base's launcher service: its sockets,
+//!   the requests each reads, and the limits both ends hold to.
 //! - [`line`]: bounded newline-delimited JSON RPC over Unix stream sockets.
 //! - [`login`]: whether a peer came from a login, a text console or SSH.
 //! - [`notifications`]: the link between the notification service and the
@@ -28,6 +30,7 @@
 pub mod cgroup;
 pub mod describe;
 pub mod frames;
+pub mod launcher;
 pub mod line;
 pub mod login;
 pub mod notifications;

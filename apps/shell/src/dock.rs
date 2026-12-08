@@ -8,6 +8,8 @@
 
 use std::path::PathBuf;
 
+use crowbar_ipc::launcher::{MAX_DOCK_PINS, MAX_SHELL_REQUEST_BYTES, Request};
+
 use crate::{
     catalog::AppEntry,
     compositor::{Client, Snapshot},
@@ -23,9 +25,7 @@ pub(crate) const BASE_PINS: [&str; 4] = [
 ];
 
 /// The most apps the dock keeps pinned, as the launcher service bounds it.
-pub(crate) const MAX_PINS: usize = 32;
-/// The longest request line the launcher service reads, its newline too.
-const MAX_REQUEST: usize = 4096;
+pub(crate) const MAX_PINS: usize = MAX_DOCK_PINS;
 
 /// A launcher entry's ID the launcher service keeps as a pin: a `.desktop`
 /// file name that does not start with a `.`, of at most 255 bytes, with no
@@ -41,10 +41,8 @@ pub(crate) fn is_desktop_id(id: &str) -> bool {
 /// Whether the launcher service takes these pins in one request.
 fn fits(pins: &[String]) -> bool {
     pins.len() <= MAX_PINS
-        && serde_json::json!({"op": "save_dock_pins", "pins": pins})
-            .to_string()
-            .len()
-            < MAX_REQUEST
+        && serde_json::to_string(&Request::SaveDockPins { pins: pins.to_vec() })
+            .is_ok_and(|line| line.len() < MAX_SHELL_REQUEST_BYTES)
 }
 
 /// What the dock holds.

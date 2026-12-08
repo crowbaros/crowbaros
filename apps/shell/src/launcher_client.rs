@@ -1,12 +1,15 @@
 // SPDX-License-Identifier: MIT
 //! Typed client for Base's launcher service (`CROWBAR_LAUNCH_SOCKET`), which
 //! runs as the person's account and takes requests from the shell's UID alone
-//! (ADR 0032, ADR 0038). Replaces untyped `launcher_request(json!(...))`
-//! scattered across appearance, quick settings, theme switcher, and session.
+//! (ADR 0032, ADR 0038). It writes the requests `crowbar_ipc::launcher`
+//! defines, which the launcher service reads.
 
 use anyhow::{Context, Result, bail};
+use crowbar_ipc::launcher::{
+    MAX_ENTRIES_REPLY_BYTES, MAX_REPLY_BYTES, MAX_THEMES_REPLY_BYTES, PowerAction, Request, SOCKET_ENV,
+};
 use crowbar_ipc::line::{LineError, line_exchange_with_timeouts};
-use serde_json::{Value, json};
+use serde_json::Value;
 use std::{
     collections::HashMap,
     path::{Path, PathBuf},
@@ -29,13 +32,9 @@ pub(crate) const LEVER_SETTINGS_DESKTOP: &str = "/usr/share/applications/com.cro
 /// Base's desktop entry for Theme Studio.
 pub(crate) const THEME_STUDIO_DESKTOP: &str = "/usr/share/applications/com.crowbaros.ThemeStudio.desktop";
 
-const DEFAULT_MAX_REPLY_BYTES: usize = 65537;
-const THEMES_MAX_REPLY_BYTES: usize = 512 * 1024;
-/// The launcher service's `launcher_entries::MAX_REPLY_BYTES`.
-const ENTRIES_MAX_REPLY_BYTES: usize = 4 << 20;
-/// The launcher service's `launcher_entries::ICON_EDGE`: each icon is a
-/// square this many pixels on a side.
-pub(crate) const ICON_EDGE: usize = 48;
+/// Each icon the launcher service draws is a square this many pixels on a
+/// side.
+pub(crate) const ICON_EDGE: usize = crowbar_ipc::launcher::ICON_EDGE as usize;
 
 /// One of the person's launcher entries, as the launcher service read it.
 #[derive(Clone, Debug, Default, PartialEq, serde::Deserialize)]
@@ -104,7 +103,7 @@ pub(crate) struct LauncherClient {
 impl LauncherClient {
     pub(crate) fn from_env() -> Self {
         Self {
-            socket: std::env::var_os("CROWBAR_LAUNCH_SOCKET").map(PathBuf::from),
+            socket: std::env::var_os(SOCKET_ENV).map(PathBuf::from),
         }
     }
 
@@ -117,15 +116,15 @@ impl LauncherClient {
         self.socket.is_some()
     }
 
-    fn request(&self, request: Value) -> Result<Value> {
-        self.request_bounded(request, DEFAULT_MAX_REPLY_BYTES)
+    fn request(&self, request: &Request) -> Result<Value> {
+        self.request_bounded(request, MAX_REPLY_BYTES)
     }
 
-    fn request_bounded(&self, request: Value, max_bytes: usize) -> Result<Value> {
+    fn request_bounded(&self, request: &Request, max_bytes: usize) -> Result<Value> {
         let path = self.socket.as_deref().context("No launcher service")?;
         let reply: Value = line_exchange_with_timeouts(
             path,
-            &request,
+            request,
             max_bytes,
             Duration::from_secs(10),
             Duration::from_secs(2),
@@ -158,15 +157,15 @@ impl LauncherClient {
         let mut socket = UnixStream::connect(path)?;
         socket.set_write_timeout(Some(Duration::from_secs(10)))?;
         socket.set_read_timeout(Some(Duration::from_secs(10)))?;
-        writeln!(
-            socket,
-            "{}",
-            json!({"op":"save_screenshot","stamp":stamp,"bytes":png.len()})
-        )?;
+        let request = Request::SaveScreenshot {
+            stamp,
+            bytes: png.len() as u64,
+        };
+        writeln!(socket, "{}", serde_json::to_string(&request)?)?;
         socket.write_all(png)?;
         let mut line = String::new();
         BufReader::new(socket)
-            .take(DEFAULT_MAX_REPLY_BYTES as u64)
+            .take(MAX_REPLY_BYTES as u64)
             .read_line(&mut line)?;
         let reply: Value = serde_json::from_str(&line)?;
         if reply["ok"] != true {
@@ -184,7 +183,7 @@ impl LauncherClient {
             bail!("Invalid screenshot filename");
         }
         if self.is_configured() {
-            self.request(json!({"op":"open_screenshot","name":name}))?;
+            self.request(&Request::OpenScreenshot { name: name.to_owned() })?;
         } else {
             let home = std::env::var_os("HOME").context("No home directory")?;
             Command::new("gio")
@@ -200,7 +199,7 @@ impl LauncherClient {
     /// in same-user development sessions.
     pub(crate) fn appearance(&self) -> Option<Preferences> {
         if self.is_configured() {
-            let reply = self.request(json!({ "op": "appearance" })).ok()?;
+            let reply = self.request(&Request::Appearance {}).ok()?;
             let prefs: Preferences = serde_json::from_value(reply["preferences"].clone()).ok()?;
             return (prefs.schema_version == 1).then_some(prefs);
         }
@@ -217,18 +216,18 @@ impl LauncherClient {
         if !self.is_configured() {
             return Ok(PersonEntries::default());
         }
-        person_entries(self.request_bounded(json!({ "op": "launcher_entries" }), ENTRIES_MAX_REPLY_BYTES)?)
+        person_entries(self.request_bounded(&Request::LauncherEntries {}, MAX_ENTRIES_REPLY_BYTES)?)
     }
 
     /// Reads the installed theme catalog and active theme through the launcher.
     pub(crate) fn themes(&self) -> Result<ThemeCatalog> {
-        let reply = self.request_bounded(json!({ "op": "themes" }), THEMES_MAX_REPLY_BYTES)?;
+        let reply = self.request_bounded(&Request::Themes {}, MAX_THEMES_REPLY_BYTES)?;
         Ok(serde_json::from_value(reply)?)
     }
 
     /// Reads the person's custom wallpaper header metadata through the launcher.
     pub(crate) fn wallpaper_info(&self) -> Result<Option<crowbar_theme::wallpaper::Info>> {
-        let reply = self.request(json!({ "op": "wallpaper_info" }))?;
+        let reply = self.request(&Request::WallpaperInfo {})?;
         Ok(serde_json::from_value(
             reply.get("wallpaper").context("Missing wallpaper preference")?.clone(),
         )?)
@@ -237,7 +236,9 @@ impl LauncherClient {
     /// Reads the person's base64-encoded custom wallpaper payload for `revision`.
     pub(crate) fn wallpaper_data(&self, revision: &str) -> Result<String> {
         let reply = self.request_bounded(
-            json!({ "op": "wallpaper_data", "revision": revision }),
+            &Request::WallpaperData {
+                revision: revision.to_owned(),
+            },
             crowbar_theme::wallpaper::MAX_DATA_REPLY_BYTES,
         )?;
         Ok(reply["data"].as_str().context("Missing wallpaper pixels")?.to_string())
@@ -245,16 +246,16 @@ impl LauncherClient {
 
     /// Applies an installed theme (and optional named background).
     pub(crate) fn apply_theme(&self, id: &str, background: Option<&str>) -> Result<()> {
-        let req = match background {
-            Some(bg) => json!({ "op": "apply_theme", "id": id, "background": bg }),
-            None => json!({ "op": "apply_theme", "id": id }),
-        };
-        self.request(req).map(drop)
+        self.request(&Request::ApplyTheme {
+            id: id.to_owned(),
+            background: background.map(str::to_owned),
+        })
+        .map(drop)
     }
 
     /// Cycles to the next background of the active theme.
     pub(crate) fn cycle_background(&self) -> Result<()> {
-        self.request(json!({ "op": "cycle_background" })).map(drop)
+        self.request(&Request::CycleBackground {}).map(drop)
     }
 
     /// Launches a `.desktop` entry synchronously through Base's launcher
@@ -268,7 +269,7 @@ impl LauncherClient {
     /// Where the person left the Agent's surface, as the launcher service
     /// has it saved: null when nothing is.
     pub(crate) fn drawer_place(&self) -> Result<Value> {
-        let reply = self.request(json!({ "op": "drawer_place" }))?;
+        let reply = self.request(&Request::DrawerPlace {})?;
         Ok(reply["place"].clone())
     }
 
@@ -276,31 +277,35 @@ impl LauncherClient {
     /// preferences: the drawer's width as a part of its display's, or none
     /// for a third, and whether the surface is a window.
     pub(crate) fn save_drawer_place(&self, fraction: Option<f64>, popped: bool) -> Result<()> {
-        self.request(json!({ "op": "save_drawer_place", "fraction": fraction, "popped": popped }))
-            .map(drop)
+        self.request(&Request::SaveDrawerPlace { fraction, popped }).map(drop)
     }
 
     /// The apps the person keeps in the dock, as the launcher service has
     /// them saved: `{"pins": [...]}`, or none when nothing is.
     pub(crate) fn dock_pins(&self) -> Result<Option<Value>> {
-        let reply = self.request(json!({ "op": "dock_pins" }))?;
+        let reply = self.request(&Request::DockPins {})?;
         Ok(Some(reply["pins"].clone()).filter(|pins| !pins.is_null()))
     }
 
     /// Saves the apps the person keeps in the dock, by launcher entry ID.
     pub(crate) fn save_dock_pins(&self, pins: &[String]) -> Result<()> {
-        self.request(json!({ "op": "save_dock_pins", "pins": pins })).map(drop)
+        self.request(&Request::SaveDockPins { pins: pins.to_vec() }).map(drop)
     }
 
     /// Reads a saved preference document (`"input"` or `"power"`).
     pub(crate) fn saved_preferences(&self, kind: &str) -> Result<Value> {
-        let reply = self.request(json!({ "op": format!("{kind}_preferences") }))?;
+        let request = match kind {
+            "input" => Request::InputPreferences {},
+            "power" => Request::PowerPreferences {},
+            _ => bail!("No saved {kind} preferences"),
+        };
+        let reply = self.request(&request)?;
         Ok(reply["preferences"].clone())
     }
 
     /// Fetches Quick Settings hardware status (defaults to unavailable on error).
     pub(crate) fn quick_status(&self) -> QuickStatus {
-        match self.request(json!({ "op": "quick_status" })) {
+        match self.request(&Request::QuickStatus {}) {
             Ok(reply) => parse_quick_status(&reply),
             Err(_) => QuickStatus::default(),
         }
@@ -309,63 +314,67 @@ impl LauncherClient {
     pub(crate) fn set_volume(&self, percent: u32) -> Result<AudioQuickState, String> {
         let clamped = clamp_volume_percent(percent);
         let reply = self
-            .request(json!({ "op": "set_volume", "percent": clamped }))
+            .request(&Request::SetVolume {
+                percent: u64::from(clamped),
+            })
             .map_err(|e| e.to_string())?;
         Ok(parse_audio(&reply["audio"]))
     }
 
     pub(crate) fn step_volume(&self, delta: i32) -> Result<AudioQuickState, String> {
         let reply = self
-            .request(json!({ "op": "step_volume", "delta": delta }))
+            .request(&Request::StepVolume {
+                delta: i64::from(delta),
+            })
             .map_err(|e| e.to_string())?;
         Ok(parse_audio(&reply["audio"]))
     }
 
     pub(crate) fn toggle_mute(&self) -> Result<AudioQuickState, String> {
-        let reply = self
-            .request(json!({ "op": "toggle_mute" }))
-            .map_err(|e| e.to_string())?;
+        let reply = self.request(&Request::ToggleMute {}).map_err(|e| e.to_string())?;
         Ok(parse_audio(&reply["audio"]))
     }
 
     pub(crate) fn toggle_mic_mute(&self) -> Result<AudioQuickState, String> {
-        let reply = self
-            .request(json!({ "op": "toggle_mic_mute" }))
-            .map_err(|e| e.to_string())?;
+        let reply = self.request(&Request::ToggleMicMute {}).map_err(|e| e.to_string())?;
         Ok(parse_audio(&reply["audio"]))
     }
 
     pub(crate) fn set_brightness(&self, percent: u32) -> Result<BrightnessState, String> {
         let clamped = clamp_brightness_percent(percent);
         let reply = self
-            .request(json!({ "op": "set_brightness", "percent": clamped }))
+            .request(&Request::SetBrightness {
+                percent: u64::from(clamped),
+            })
             .map_err(|e| e.to_string())?;
         Ok(parse_brightness(&reply["brightness"]))
     }
 
     pub(crate) fn step_brightness(&self, delta: i32) -> Result<BrightnessState, String> {
         let reply = self
-            .request(json!({ "op": "step_brightness", "delta": delta }))
+            .request(&Request::StepBrightness {
+                delta: i64::from(delta),
+            })
             .map_err(|e| e.to_string())?;
         Ok(parse_brightness(&reply["brightness"]))
     }
 
     pub(crate) fn set_wifi_power(&self, powered: bool) -> Result<WifiQuickState, String> {
         let reply = self
-            .request(json!({ "op": "set_wifi_power", "powered": powered }))
+            .request(&Request::SetWifiPower { powered })
             .map_err(|e| e.to_string())?;
         Ok(parse_wifi(&reply["wifi"]))
     }
 
     pub(crate) fn set_bluetooth_power(&self, powered: bool) -> Result<BluetoothQuickState, String> {
         let reply = self
-            .request(json!({ "op": "set_bluetooth_power", "powered": powered }))
+            .request(&Request::SetBluetoothPower { powered })
             .map_err(|e| e.to_string())?;
         Ok(parse_bluetooth(&reply["bluetooth"]))
     }
 
-    pub(crate) fn power_action(&self, action: &str) -> Result<(), String> {
-        self.request(json!({ "op": "power", "action": action }))
+    pub(crate) fn power_action(&self, action: PowerAction) -> Result<(), String> {
+        self.request(&Request::Power { action })
             .map(drop)
             .map_err(|e| e.to_string())
     }
@@ -475,6 +484,7 @@ fn launcher_command(path: &Path, args: &[String]) -> Command {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use serde_json::json;
     use std::io::{BufRead, BufReader, Write};
     use std::os::unix::net::UnixListener;
 
@@ -547,7 +557,7 @@ mod tests {
         let audio = client.set_volume(140).unwrap();
         assert_eq!(audio.volume, 100);
         assert_eq!(audio.sink_name, "Speakers");
-        client.power_action("suspend").unwrap();
+        client.power_action(PowerAction::Suspend).unwrap();
 
         peer.join().unwrap();
     }
@@ -595,7 +605,7 @@ mod tests {
                 BufReader::new(stream.try_clone().unwrap())
                     .read_line(&mut line)
                     .unwrap();
-                let huge = vec![b'a'; DEFAULT_MAX_REPLY_BYTES + 64];
+                let huge = vec![b'a'; MAX_REPLY_BYTES + 64];
                 let _ = (&stream).write_all(&huge);
             }
             let _ = std::fs::remove_dir_all(dir);
@@ -606,7 +616,7 @@ mod tests {
         assert!(err.to_string().contains("theme not found"), "{err}");
 
         assert!(client.cycle_background().is_err());
-        let err = client.power_action("reboot").unwrap_err();
+        let err = client.power_action(PowerAction::Reboot).unwrap_err();
         assert!(err.contains("Invalid launcher service response"), "{err}");
 
         peer.join().unwrap();

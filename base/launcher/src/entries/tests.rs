@@ -1,5 +1,5 @@
 use super::icon_cache::{DRAWN, Known, PROBES, icon_candidates};
-use super::icon_render::{ICON_EDGE, MAX_ICON_SOURCE_EDGE, MAX_SVG_BYTES, draw};
+use super::icon_render::{MAX_ICON_SOURCE_EDGE, MAX_SVG_BYTES, draw};
 use super::*;
 use crate::sys;
 use crate::sys::tests::TempDir;
@@ -375,7 +375,7 @@ fn the_reply_holds_at_most_its_number_of_entries_and_icons() {
     let icons = reply["icons"].as_object().unwrap();
     assert_eq!(icons.len(), MAX_ICONS);
     assert!(icons.contains_key("i063") && !icons.contains_key("i064"));
-    assert!(reply.to_string().len() < MAX_REPLY_BYTES);
+    assert!(reply.to_string().len() < MAX_ENTRIES_REPLY_BYTES);
 }
 
 #[test]
@@ -397,7 +397,7 @@ fn the_largest_reply_fits_its_bound() {
     let reply = home.reply();
     assert!(reply["omitted"].as_u64().unwrap() > 0);
     assert!(!reply["icons"].as_object().unwrap().is_empty());
-    assert!(reply.to_string().len() < MAX_REPLY_BYTES);
+    assert!(reply.to_string().len() < MAX_ENTRIES_REPLY_BYTES);
 }
 
 #[test]

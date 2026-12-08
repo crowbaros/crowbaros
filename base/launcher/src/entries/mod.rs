@@ -18,8 +18,9 @@ use crate::sys::Account;
 use base64::Engine;
 use crowbar_actions::apps as actions_apps;
 use crowbar_fs::open_regular_nonblock;
+use crowbar_ipc::launcher::{ICON_EDGE, MAX_ENTRIES_REPLY_BYTES};
 use icon_cache::{DRAW_BUDGET, LATE, Lookup};
-use icon_render::{ICON_EDGE, draw};
+use icon_render::draw;
 use serde_json::{Value, json};
 use std::collections::BTreeSet;
 use std::ffi::OsStr;
@@ -43,8 +44,6 @@ const MAX_ICONS: usize = 128;
 /// How many icon names one request looks up, at most. A name already known
 /// to be in none of the icon folders costs no lookup.
 const MAX_ICON_LOOKUPS: usize = 512;
-/// The longest reply, newline included. The shell reads no more.
-pub(super) const MAX_REPLY_BYTES: usize = 4 << 20;
 /// How many launcher entries of a folder are listed, at most, before sorting.
 const MAX_LISTED: usize = 4096;
 /// The person's folder of launcher entries, in their home.
@@ -143,7 +142,7 @@ impl Places {
 /// value that names each. `omitted` counts the entries left out for the
 /// reply's bounds, and `deferred` the icons left to draw for a later reply.
 pub(super) fn reply(places: &Places, path: &str) -> Value {
-    let mut budget = MAX_REPLY_BYTES - 256;
+    let mut budget = MAX_ENTRIES_REPLY_BYTES - 256;
     let mut omitted = 0;
     let mut entries = Vec::new();
     let mut listed = 0;

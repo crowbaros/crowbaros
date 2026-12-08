@@ -6,8 +6,9 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::time::{Duration, Instant};
 
+use crowbar_ipc::launcher::{self, PersonRequest};
 use crowbar_ipc::line::{LineError, MAX_LAUNCH_REQUEST_BYTES, line_exchange_with_timeouts};
-use serde_json::{Value, json};
+use serde_json::Value;
 
 use super::catalog::{current_locale, discover_personal_and_system, personal_application_dir, system_application_dirs};
 use super::desktop_entry::{is_executable, validate_args_for_desktop_file};
@@ -21,21 +22,20 @@ use crate::windows::{self, WindowOp};
 /// a temporary socket. When unset, callers running as the person's account
 /// connect to `$XDG_RUNTIME_DIR/crowbar-launcher/socket` (or
 /// `/run/user/<euid>/crowbar-launcher/socket`).
-pub const ENV_LAUNCH_SOCKET: &str = "CROWBAR_LAUNCH_SOCKET";
+pub const ENV_LAUNCH_SOCKET: &str = launcher::SOCKET_ENV;
 
 /// Maximum number of file or link arguments accepted by `apps start`.
-pub const MAX_START_ARGS: usize = 64;
+pub const MAX_START_ARGS: usize = launcher::MAX_LAUNCH_ARGS;
 
 /// Maximum byte length of a single file path or link passed to `apps start`.
-pub const MAX_START_ARG_BYTES: usize = 4096;
+pub const MAX_START_ARG_BYTES: usize = launcher::MAX_LAUNCH_ARG_BYTES;
 
-const MAX_LAUNCH_REPLY_BYTES: usize = 65_537;
 /// Where an app's output goes: Base's launcher service sends the person's
 /// apps' there, and `apps start` a thread's. The person owns it on Base.
 pub const APPS_LOG: &str = "/var/log/crowbar-apps.log";
 /// How long `gio launch` may take to start a thread's app, as Base's launcher
 /// service allows for the person's.
-const THREAD_LAUNCH_TIMEOUT: Duration = Duration::from_secs(8);
+const THREAD_LAUNCH_TIMEOUT: Duration = launcher::LAUNCH_TIMEOUT;
 /// Most bytes of the apps' log read back for `gio`'s reason a launch failed.
 const MAX_DIAGNOSTIC_SCAN_BYTES: u64 = 4096;
 /// Longest reason a failed launch reports.
@@ -51,14 +51,11 @@ const _: () = assert!(LAUNCH_READ_TIMEOUT.as_secs() > THREAD_LAUNCH_TIMEOUT.as_s
 /// `$XDG_RUNTIME_DIR/crowbar-launcher/socket`, otherwise
 /// `/run/user/<euid>/crowbar-launcher/socket`.
 pub fn default_launcher_socket_path() -> PathBuf {
-    if let Some(explicit) = env::var_os(ENV_LAUNCH_SOCKET).filter(|v| !v.is_empty()) {
-        return PathBuf::from(explicit);
-    }
-    let runtime = env::var_os("XDG_RUNTIME_DIR")
-        .filter(|v| !v.is_empty())
-        .map(PathBuf::from)
-        .unwrap_or_else(|| PathBuf::from(format!("/run/user/{}", crowbar_ipc::peer::current_euid())));
-    runtime.join("crowbar-launcher/socket")
+    launcher::socket_for_caller(
+        env::var_os(ENV_LAUNCH_SOCKET),
+        env::var_os("XDG_RUNTIME_DIR"),
+        crowbar_ipc::peer::current_euid(),
+    )
 }
 
 /// Returns `true` if `value` is a syntactically valid URI (`scheme:rest` per
@@ -140,10 +137,9 @@ pub fn launch_desktop_at(socket: &Path, desktop: &Path, args: &[String]) -> Resu
     let desktop_str = desktop
         .to_str()
         .ok_or_else(|| ActionError::invalid_input("Desktop entry path is not valid UTF-8."))?;
-    let request = if args.is_empty() {
-        json!({ "op": "launch", "desktop": desktop_str })
-    } else {
-        json!({ "op": "launch", "desktop": desktop_str, "args": args })
+    let request = PersonRequest::Launch {
+        desktop: desktop_str.to_owned(),
+        args: args.to_vec(),
     };
     let encoded_len = serde_json::to_vec(&request)
         .map_err(|e| ActionError::internal(e.to_string()))?
@@ -157,7 +153,7 @@ pub fn launch_desktop_at(socket: &Path, desktop: &Path, args: &[String]) -> Resu
     let reply: Value = line_exchange_with_timeouts(
         socket,
         &request,
-        MAX_LAUNCH_REPLY_BYTES,
+        launcher::MAX_REPLY_BYTES,
         LAUNCH_READ_TIMEOUT,
         LAUNCH_WRITE_TIMEOUT,
     )

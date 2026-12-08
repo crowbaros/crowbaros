@@ -10,28 +10,18 @@ use super::CommandRunner;
 use super::app::person_tool;
 use crate::sys::Account;
 use crowbar_actions::power::PowerAct;
-use serde::Deserialize;
+use crowbar_ipc::launcher::PowerAction;
 use serde_json::{Value, json};
 use std::path::{Path, PathBuf};
 
 pub(super) const BACKLIGHT_ROOT: &str = "/sys/class/backlight";
 
-#[derive(Clone, Copy, Debug, Deserialize, PartialEq, Eq)]
-#[serde(rename_all = "lowercase")]
-pub(super) enum PowerAction {
-    Suspend,
-    Reboot,
-    Poweroff,
-}
-
-impl PowerAction {
-    /// The OS action the shell's word names.
-    pub(super) fn act(self) -> PowerAct {
-        match self {
-            PowerAction::Suspend => PowerAct::Sleep,
-            PowerAction::Reboot => PowerAct::Restart,
-            PowerAction::Poweroff => PowerAct::Off,
-        }
+/// The OS action the shell's word names.
+pub(super) fn power_act(action: PowerAction) -> PowerAct {
+    match action {
+        PowerAction::Suspend => PowerAct::Sleep,
+        PowerAction::Reboot => PowerAct::Restart,
+        PowerAction::Poweroff => PowerAct::Off,
     }
 }
 
@@ -450,7 +440,7 @@ pub(super) fn run_power(action: PowerAction, runner: &mut dyn CommandRunner) -> 
 /// Asks Base's root helper for the power act, as the person, on a thread of
 /// its own, and logs how it ended: a no at the ask, or the act carried out.
 pub(super) fn ask_root_helper(action: PowerAction) -> Result<(), String> {
-    let act = action.act();
+    let act = power_act(action);
     std::thread::Builder::new()
         .name("power-act".into())
         .spawn(move || match crowbar_actions::power::run_act(act) {

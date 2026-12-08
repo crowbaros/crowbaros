@@ -2,19 +2,13 @@
 //! and process launching in a new session.
 
 use crate::sys::{self, Account};
+use crowbar_ipc::launcher::{LAUNCH_TIMEOUT, MAX_LAUNCH_ARG_BYTES, MAX_LAUNCH_ARGS};
 #[cfg(test)]
 pub(super) use crowbar_person::app_environment::app_environment;
 pub(super) use crowbar_person::app_environment::{LOCALE, app_command, app_path, system_locale};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::time::{Duration, Instant};
-
-/// How long `gio launch` may take to start an app.
-const LAUNCH_TIMEOUT: Duration = Duration::from_secs(8);
-/// Most file or link arguments one launch request may pass to `gio launch`.
-pub(super) const MAX_LAUNCH_ARGS: usize = 64;
-/// Longest single file or link argument passed to `gio launch`, in bytes.
-pub(super) const MAX_LAUNCH_ARG_BYTES: usize = 4096;
 
 /// The desktop entry at this full path, if it is a file.
 pub(super) fn desktop_path(value: &str) -> Result<PathBuf, String> {

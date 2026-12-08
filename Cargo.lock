@@ -1500,7 +1500,6 @@ dependencies = [
  "image",
  "libc",
  "resvg",
- "serde",
  "serde_json",
 ]
 

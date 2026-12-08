@@ -26,30 +26,29 @@ mod accessibility_bus;
 mod app;
 mod entries;
 mod person_state;
-mod protocol;
 mod quick_controls;
 mod session_bus;
 #[expect(unsafe_code, reason = "POSIX credential, session, and parent-death syscalls")]
 mod sys;
 
+use crowbar_ipc::launcher::{
+    MAX_DOCK_PINS, MAX_PERSON_REQUEST_BYTES, MAX_SHELL_REQUEST_BYTES, PersonRequest, PowerAction, Request,
+    SHELL_SOCKET, person_socket,
+};
 use crowbar_ipc::request;
 use crowbar_person::account::PERSON_UID;
-use protocol::{PersonRequest, Request};
-use quick_controls::PowerAction;
 use serde_json::{Value, json};
 use std::io::{self, Read, Write};
 use std::os::unix::fs::{DirBuilderExt, PermissionsExt};
 use std::os::unix::net::UnixListener;
 use std::os::unix::process::CommandExt;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::process::{Command, ExitCode};
 use std::time::Duration;
 use sys::Account;
 
-const SOCKET: &str = "/run/crowbar-launch/socket";
 const SHELL: &str = "crowbar-shell";
-/// Longest request line accepted on the person's launch socket, newline included.
-const MAX_PERSON_REQUEST: usize = crowbar_ipc::line::MAX_LAUNCH_REQUEST_BYTES;
+const _: () = assert!(person_state::MAX_PINS == MAX_DOCK_PINS);
 
 /// How long the launcher waits for a bus to answer, how often it asks a
 /// running one whether it still does, and how long it pauses after one ends
@@ -66,12 +65,6 @@ const BUS_TIMING: BusTiming = BusTiming {
     check: Duration::from_secs(2),
     pause: Duration::from_secs(1),
 };
-
-/// Where the person's own programs (such as `crowbar apps start`) reach the
-/// launcher service, inside the person's private runtime directory.
-fn person_socket(uid: u32) -> PathBuf {
-    PathBuf::from(format!("/run/user/{uid}/crowbar-launcher/socket"))
-}
 
 /// Captured result of running a short-lived tool command (`wpctl`, `dbus-send`).
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -212,7 +205,7 @@ fn answer(
             return Err("Only the shell may make a request".to_string());
         }
         let mut reader = std::io::BufReader::new(stream);
-        let line = request::read_buffered_line(&mut reader, request::MAX_REQUEST)?;
+        let line = request::read_buffered_line(&mut reader, MAX_SHELL_REQUEST_BYTES)?;
         let raw: Value = serde_json::from_slice(&line).map_err(|e| e.to_string())?;
         if !raw.is_object() {
             return Err("A request must be a JSON object".to_string());
@@ -230,7 +223,7 @@ fn answer_person(peer: u32, stream: &mut impl Read, person: &Account, runner: &m
         if peer != person.uid {
             return Err("Only the person's account may make a request".to_string());
         }
-        let line = request::read_line(stream, MAX_PERSON_REQUEST)?;
+        let line = request::read_line(stream, MAX_PERSON_REQUEST_BYTES)?;
         let raw: Value = serde_json::from_slice(&line).map_err(|e| e.to_string())?;
         if !raw.is_object() {
             return Err("A request must be a JSON object".to_string());
@@ -313,7 +306,7 @@ fn run(args: &[String]) -> Result<(), String> {
     let shell = sys::require(sys::account_by_name(SHELL), SHELL)?;
     let person = sys::require(sys::account_by_uid(uid), &format!("with user ID {uid}"))?;
     // Bind before dropping root so the person's apps cannot replace or unlink the shell's socket.
-    let listener = sys::listen_as(Path::new(SOCKET), 0, shell.gid).map_err(|e| e.to_string())?;
+    let listener = sys::listen_as(Path::new(SHELL_SOCKET), 0, shell.gid).map_err(|e| e.to_string())?;
     sys::become_account(&person).map_err(|e| format!("The launcher could not become the person: {e}"))?;
     start_session_bus(&person);
     start_accessibility_bus(&person);
@@ -642,7 +635,7 @@ mod tests {
         assert_eq!(reply["ok"], true, "{reply}");
         assert_eq!(reply["entries"][0]["id"], "mine.desktop");
         assert_eq!(reply["entries"][0]["path"], entry.to_str().unwrap());
-        assert!(reply.to_string().len() < entries::MAX_REPLY_BYTES);
+        assert!(reply.to_string().len() < crowbar_ipc::launcher::MAX_ENTRIES_REPLY_BYTES);
         assert!(ran.is_empty());
         for (line, peer) in [
             (json!({"op": "launcher_entries"}), SHELL_UID + 1),
@@ -1383,7 +1376,7 @@ mod tests {
             );
             assert_eq!(reply, json!({"ok": true}), "{action}");
             assert_eq!(runner.powered, [expected], "{action}");
-            assert_eq!(expected.act(), act, "{action}");
+            assert_eq!(quick_controls::power_act(expected), act, "{action}");
             assert!(runner.launched.is_empty() && runner.outputs_ran.is_empty(), "{action}");
         }
 
@@ -1477,8 +1470,10 @@ mod tests {
             assert_eq!(runner.launched.len(), launches, "{arg}");
         }
 
-        let too_many: Vec<String> = (0..=app::MAX_LAUNCH_ARGS).map(|i| format!("/tmp/f{i}")).collect();
-        let oversized = "a".repeat(app::MAX_LAUNCH_ARG_BYTES + 1);
+        let too_many: Vec<String> = (0..=crowbar_ipc::launcher::MAX_LAUNCH_ARGS)
+            .map(|i| format!("/tmp/f{i}"))
+            .collect();
+        let oversized = "a".repeat(crowbar_ipc::launcher::MAX_LAUNCH_ARG_BYTES + 1);
         for bad_args in [json!([""]), json!(["bad\0arg"]), json!(too_many), json!([oversized])] {
             let mut runner = FakeRunner::new();
             let req = format!("{}\n", json!({"op": "launch", "desktop": entry, "args": bad_args}));
