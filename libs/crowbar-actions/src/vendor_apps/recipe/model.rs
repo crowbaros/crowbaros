@@ -2,7 +2,6 @@ use std::collections::BTreeMap;
 
 use crowbar_ipc::root_helper::RootAct;
 use serde::{Deserialize, Serialize};
-use serde_json::json;
 
 use super::validate::{check_root_command, check_root_version_tag, makes_program};
 
@@ -257,11 +256,7 @@ impl RootSteps {
     pub(super) fn install_acts(&self, version: &str) -> Result<Vec<RootAct>, String> {
         let mut acts = Vec::with_capacity(usize::from(!self.packages.is_empty()) + self.install.len());
         if !self.packages.is_empty() {
-            acts.push(RootAct::Action {
-                thing: "software".to_string(),
-                act: "install".to_string(),
-                args: json!({ "packages": self.packages }),
-            });
+            acts.push(RootAct::software_install(&self.packages, None));
         }
         for cmd in &self.install {
             acts.push(cmd.to_root_act(Some(version))?);

@@ -65,7 +65,12 @@ both, [the layers](../../docs/architecture.md)).
   names, snapshot labels, and service names (`is_valid_service_name`), and
   the services Base keeps up (`KEPT_UP_SERVICES`, `service_act_refusal`),
   which `services start` may start and `services stop` and
-  `services restart` refuse.
+  `services restart` refuse. It also holds each named act once, for the
+  helper and its callers alike: `RootAction` (the twelve thing and act
+  pairs), the argument keys, the `RootAct` constructors that build each
+  request, and the result each act answers with (`Snapshot`,
+  `SnapshotInventory`, `SnapshotChange`, `ServiceActResult`,
+  `PowerActResult`, `SoftwareResult`, `SoftwareUpdateResult`).
 - **`secret`**: `Secret`, a buffer for the person's password that has all the
   room it will ever have from the start, never moves, and is zeroed when
   dropped, and `wipe`, which zeroes bytes with writes the compiler may not
