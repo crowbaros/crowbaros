@@ -62,6 +62,7 @@ pub mod render;
 mod scene;
 mod screencopy;
 mod seat;
+mod selection;
 mod shares;
 mod shm;
 mod state;

@@ -29,7 +29,7 @@ use crate::{
     geometry::Rect,
     identity::Identity,
     image::Image,
-    model::{ids::SurfaceId, windows::Window, xdg::XdgRole},
+    model::{ids::SurfaceId, modes::Mode, windows::Window, xdg::XdgRole},
 };
 
 /// How far inside the usable area of an output a new window is put.
@@ -65,27 +65,6 @@ impl State {
             }
             XdgRole::None => None,
         }
-    }
-
-    /// The output a new window opens on: the one the pointer is on, or the
-    /// first.
-    pub(crate) fn output_for_new_window(&self) -> Option<u64> {
-        let (x, y) = (self.pointer.0 as i32, self.pointer.1 as i32);
-        self.outputs
-            .iter()
-            .find(|output| output.rect().contains(x, y))
-            .or_else(|| self.outputs.first())
-            .map(|output| output.number)
-    }
-
-    /// The output a toplevel is on, or will open on: its current output if
-    /// mapped, else its mapped parent's output, else the output the pointer is
-    /// on.
-    pub(crate) fn output_for_toplevel(&self, surface: SurfaceId) -> Option<u64> {
-        if self.windows.iter().any(|window| window.surface == surface) {
-            return self.output_of_window(surface);
-        }
-        self.parent_output(surface).or_else(|| self.output_for_new_window())
     }
 
     /// The rectangle inside an output's usable area that leaves room for a
@@ -284,20 +263,6 @@ impl State {
             (room.height - 2 * frame).max(1),
         );
         Some((room, bounds))
-    }
-
-    /// The output a dialog's mapped parent is centred on, or `None` if it has
-    /// no mapped parent.
-    fn parent_output(&self, surface: SurfaceId) -> Option<u64> {
-        let parent = self.xdg.get(&surface)?.toplevel.parent?;
-        let parent = self.windows.iter().find(|window| window.surface == parent)?;
-        let over = self.window_rect(parent);
-        let (center_x, center_y) = (over.x + over.width / 2, over.y + over.height / 2);
-        self.outputs
-            .iter()
-            .find(|output| output.rect().contains(center_x, center_y))
-            .or_else(|| self.outputs.first())
-            .map(|output| output.number)
     }
 
     /// If a newly mapped floating window is larger than `bounds`, returns the
@@ -761,6 +726,30 @@ impl State {
             XdgRole::None => {}
         }
         client.send(object, xdg_surface::Event::Configure { serial });
+    }
+
+    /// The size a toplevel's configure asks for: its mode's, or the size it
+    /// floated at when it leaves a mode, or else none, which leaves it to
+    /// the client.
+    pub(crate) fn configure_size(&mut self, surface: SurfaceId) -> (i32, i32) {
+        let window = self.windows.iter().find(|window| window.surface == surface);
+        let mode = match window {
+            Some(window) => window.mode,
+            // Before placement, derive initial mode from pre-commit xdg_toplevel requests.
+            None => match self.xdg.get(&surface).map(|xdg| &xdg.toplevel) {
+                Some(requests) if requests.fullscreen => Mode::Fullscreen,
+                Some(requests) if requests.maximized => Mode::Maximized,
+                _ => Mode::Floating,
+            },
+        };
+        if let Some(rect) = self.toplevel_mode_rect(surface, mode) {
+            return (rect.width, rect.height);
+        }
+        self.windows
+            .iter_mut()
+            .find(|window| window.surface == surface)
+            .and_then(|window| window.requested.or_else(|| window.restore.take()))
+            .unwrap_or((0, 0))
     }
 }
 

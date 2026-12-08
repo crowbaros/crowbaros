@@ -15,10 +15,13 @@ use crate::{
     identity::Identity,
     model::{
         agent::{AGENT_APP_ID, AGENT_NAMESPACE},
+        capture::WindowVisMeta,
+        grabs::Grab,
         ids::{ClientId, SurfaceId},
         layer::LayerSurface,
         lock::LOCK_NAMESPACE,
         modes::Mode,
+        shares::ShareTarget,
         surface::{MAX_SUBSURFACE_DEPTH, Role, Surface},
         windows::Window,
         xdg::{XdgRole, XdgSurface},
@@ -364,5 +367,25 @@ impl State {
     /// little while ago that it was starting an app.
     pub(crate) fn holds_keyboard_for_a_starting_app(&self) -> bool {
         self.window_actions.an_app_is_starting() && self.person_is_typing()
+    }
+
+    /// Whether a window is being resized, for its configure's states.
+    pub(crate) fn resizing(&self, window: SurfaceId) -> bool {
+        matches!(self.grab, Some(Grab::Resize { window: grabbed, .. }) if grabbed == window)
+    }
+
+    pub(crate) fn thread_can_see_meta(&self, thread: &str, meta: &WindowVisMeta) -> bool {
+        if self.thread_owns_window(thread, meta.surface) {
+            return true;
+        }
+        if self.locked() {
+            return false;
+        }
+        self.shares.is_capture_authorized_wayland(
+            thread,
+            &ShareTarget::Window(meta.surface),
+            meta.disp_ws.as_ref().map(|(d, ws)| (d.as_str(), *ws)),
+            self.workspace,
+        )
     }
 }

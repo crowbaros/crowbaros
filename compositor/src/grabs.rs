@@ -215,9 +215,4 @@ impl State {
         self.refresh_pointer_focus();
         true
     }
-
-    /// Whether a window is being resized, for its configure's states.
-    pub(crate) fn resizing(&self, window: SurfaceId) -> bool {
-        matches!(self.grab, Some(Grab::Resize { window: grabbed, .. }) if grabbed == window)
-    }
 }

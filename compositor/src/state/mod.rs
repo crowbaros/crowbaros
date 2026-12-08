@@ -22,6 +22,7 @@ use crate::{
 };
 
 mod events;
+mod placement;
 mod questions;
 
 /// What became of one request to draw an output.

@@ -57,6 +57,7 @@ use crate::{
     model::ids::{BufferId, ClientId, PoolId, PositionerId, RegionId, SurfaceId},
 };
 
+mod agent_ops;
 mod registry;
 mod turn;
 

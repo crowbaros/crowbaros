@@ -19,7 +19,7 @@
 use std::time::Duration;
 
 use crate::model::ids::{
-    CaptureFrameId, CaptureSessionId, CaptureSourceId, CursorSessionId, SurfaceId, ToplevelHandleId, ToplevelListId,
+    CaptureFrameId, CaptureSessionId, CaptureSourceId, CursorSessionId, ToplevelHandleId, ToplevelListId,
 };
 
 pub(crate) const FOREIGN_TOPLEVEL_LIST_VERSION: u32 = 1;
@@ -37,12 +37,7 @@ pub(crate) const STREAM_IDLE_TIMEOUT: Duration = Duration::from_secs(2);
 /// Maximum per-frame `damage_buffer` rectangles kept before collapsing to one.
 const MAX_CLIENT_BUFFER_DAMAGE_RECTS: usize = 64;
 
-pub(crate) struct WindowVisMeta {
-    pub(crate) surface: SurfaceId,
-    disp_ws: Option<(String, u32)>,
-    pub(crate) app_id: String,
-    pub(crate) title: String,
-}
+pub(crate) use crate::model::capture::WindowVisMeta;
 
 pub(crate) fn monotonic_timestamp() -> (u32, u32, u32) {
     let ts = rustix::time::clock_gettime(rustix::time::ClockId::Monotonic);

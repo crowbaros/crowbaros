@@ -62,7 +62,7 @@ pub(crate) fn op_reason_code(code: &str) -> u32 {
     }
 }
 
-fn protocol_button_to_evdev(button: u32) -> Result<u32, &'static str> {
+pub(crate) fn protocol_button_to_evdev(button: u32) -> Result<u32, &'static str> {
     match button {
         crowbar_agent_ops_v1::button::LEFT => Ok(BTN_LEFT),
         crowbar_agent_ops_v1::button::RIGHT => Ok(BTN_RIGHT),

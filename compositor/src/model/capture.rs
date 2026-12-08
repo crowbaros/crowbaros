@@ -95,3 +95,10 @@ pub(crate) struct Captures {
     pub shm_draws: u64,
     pub gpu_readbacks: u64,
 }
+
+pub(crate) struct WindowVisMeta {
+    pub(crate) surface: SurfaceId,
+    pub(crate) disp_ws: Option<(String, u32)>,
+    pub(crate) app_id: String,
+    pub(crate) title: String,
+}

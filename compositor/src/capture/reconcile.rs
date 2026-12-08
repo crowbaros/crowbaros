@@ -20,7 +20,6 @@ use crate::{
     model::{
         capture::{CaptureSourceKind, ForeignToplevelHandle},
         ids::{BufferId, ClientId, SurfaceId, window_id},
-        shares::ShareTarget,
     },
 };
 
@@ -163,21 +162,6 @@ impl State {
                 }
             })
             .collect()
-    }
-
-    pub(crate) fn thread_can_see_meta(&self, thread: &str, meta: &WindowVisMeta) -> bool {
-        if self.thread_owns_window(thread, meta.surface) {
-            return true;
-        }
-        if self.locked() {
-            return false;
-        }
-        self.shares.is_capture_authorized_wayland(
-            thread,
-            &ShareTarget::Window(meta.surface),
-            meta.disp_ws.as_ref().map(|(d, ws)| (d.as_str(), *ws)),
-            self.workspace,
-        )
     }
 
     /// Reconciles every active `ext_foreign_toplevel_list_v1`, orphaned

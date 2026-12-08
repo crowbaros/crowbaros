@@ -11,7 +11,7 @@ use super::{MAX_SHARE_TOKEN_BYTES, PNG_MIME, TEXT_MIMES};
 use crate::{State, model::ids::ClientId};
 
 impl State {
-    pub(super) fn send_clipboard_refused(&mut self, client_id: ClientId, object_id: u32, reason: u32, message: &str) {
+    pub(crate) fn send_clipboard_refused(&mut self, client_id: ClientId, object_id: u32, reason: u32, message: &str) {
         if let Some(client) = self.clients.get_mut(&client_id)
             && client.objects.contains_key(&object_id)
         {
@@ -62,7 +62,7 @@ impl State {
         Some((source.client, source.object, mime.to_string()))
     }
 
-    pub(super) fn handle_wayland_read_clipboard(
+    pub(crate) fn handle_wayland_read_clipboard(
         &mut self,
         client_id: ClientId,
         read_obj: u32,

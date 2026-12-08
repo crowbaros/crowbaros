@@ -20,7 +20,7 @@ use fulcrum_wire::{
 use crate::{
     State,
     client::{ObjectKind, ProtocolError},
-    data_device::{CLIENT_MIME_BYTES, CLIENT_OFFERS, SOURCE_MIME_TYPES},
+    data_device::{CLIENT_MIME_BYTES, SOURCE_MIME_TYPES},
     model::{
         ids::{ClientId, PrimaryOfferId, PrimarySourceId},
         primary_selection::PrimarySource,
@@ -197,95 +197,6 @@ impl State {
         Ok(())
     }
 
-    /// Offers a client the person's primary selection, or none, on each of its
-    /// primary selection devices.
-    pub(crate) fn offer_primary_selection(&mut self, client_id: ClientId) {
-        let source = self
-            .primary
-            .selection
-            .filter(|source| self.primary.sources.contains_key(source));
-        self.offer_primary_source_to_client(client_id, source);
-    }
-
-    /// Offers `source` (or `None` to clear) on each of `client_id`'s primary
-    /// selection devices.
-    pub(crate) fn offer_primary_source_to_client(&mut self, client_id: ClientId, source: Option<PrimarySourceId>) {
-        let source = source.filter(|source| self.primary.sources.contains_key(source));
-        let devices: Vec<u32> = self.clients.get(&client_id).map_or(Vec::new(), |client| {
-            client
-                .objects
-                .iter()
-                .filter(|(_, object)| matches!(object.kind, ObjectKind::PrimaryDevice))
-                .map(|(id, _)| *id)
-                .collect()
-        });
-        for device in devices {
-            self.offer_specific_primary_on(client_id, device, source);
-        }
-    }
-
-    fn offer_primary_on(&mut self, client_id: ClientId, device: u32) {
-        let source = self
-            .primary
-            .selection
-            .filter(|source| self.primary.sources.contains_key(source));
-        self.offer_specific_primary_on(client_id, device, source);
-    }
-
-    fn offer_specific_primary_on(&mut self, client_id: ClientId, device: u32, source: Option<PrimarySourceId>) {
-        let held = self
-            .primary
-            .offers
-            .values()
-            .filter(|(client, _)| *client == client_id)
-            .count();
-        let offer = match source {
-            Some(source) if held < CLIENT_OFFERS => self.make_primary_offer(client_id, device, source),
-            _ => None,
-        };
-        if let Some(client) = self.clients.get_mut(&client_id) {
-            client.send(
-                device,
-                zwp_primary_selection_device_v1::Event::Selection {
-                    id: offer.map(ObjectId),
-                },
-            );
-        }
-    }
-
-    fn make_primary_offer(&mut self, client_id: ClientId, device: u32, source: PrimarySourceId) -> Option<u32> {
-        let mime_types = self.primary.sources.get(&source)?.mime_types.clone();
-        let client = self.clients.get_mut(&client_id)?;
-        self.primary.next += 1;
-        let offer = self.primary.next;
-        let id = client
-            .create_server_object(
-                Cow::Borrowed(zwp_primary_selection_offer_v1::NAME),
-                Some(&zwp_primary_selection_offer_v1::INFO),
-                1,
-                ObjectKind::PrimaryOffer(offer),
-            )
-            .ok()?;
-        client.send(
-            device,
-            zwp_primary_selection_device_v1::Event::DataOffer { offer: NewId(id) },
-        );
-        for mime_type in mime_types {
-            client.send(id, zwp_primary_selection_offer_v1::Event::Offer { mime_type });
-        }
-        self.primary.offers.insert(offer, (client_id, source));
-        Some(id)
-    }
-
-    pub(crate) fn cancel_primary_source(&mut self, source: PrimarySourceId) {
-        let Some(data) = self.primary.sources.get(&source) else {
-            return;
-        };
-        if let Some(client) = self.clients.get_mut(&data.client) {
-            client.send(data.object, zwp_primary_selection_source_v1::Event::Cancelled);
-        }
-    }
-
     /// Lets go of a source, when it is destroyed or its client is gone. If
     /// it was the primary selection there is none, and the client with the
     /// keyboard hears so.
@@ -309,16 +220,5 @@ impl State {
 
     pub(crate) fn forget_primary_offer(&mut self, offer: PrimaryOfferId) {
         self.primary.offers.remove(&offer);
-    }
-
-    /// The bytes of MIME types a client's primary selection sources hold,
-    /// counted with its data sources' against one budget.
-    pub(crate) fn primary_mime_bytes_held(&self, client_id: ClientId) -> usize {
-        self.primary
-            .sources
-            .values()
-            .filter(|source| source.client == client_id)
-            .flat_map(|source| source.mime_types.iter().map(String::len))
-            .sum()
     }
 }

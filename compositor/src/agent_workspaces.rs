@@ -22,30 +22,20 @@
 //! [`WORKSPACES`], so the machinery of hidden workspaces serves it too.
 //! Outside, a window in one is on workspace 0, with its thread named.
 
+pub(crate) use crate::model::agent_workspaces::{AGENT_WORKSPACE_SIZE, is_agent_workspace};
 use crate::{
     State,
     geometry::Rect,
-    identity::Identity,
     log,
     model::{
         agent_workspaces::{AgentWorkspace, Visit},
         ids::SurfaceId,
-        workspaces::WORKSPACES,
     },
 };
-
-/// The size of an Agent's workspace, in logical units. It is its own and not
-/// a display's (ADR 0053).
-pub(crate) const AGENT_WORKSPACE_SIZE: (i32, i32) = (1280, 800);
 
 /// The number a window in an Agent's workspace is said to be on, outside
 /// Fulcrum.
 pub(crate) const AGENT_WORKSPACE_WIRE: u32 = 0;
-
-/// Whether a workspace number inside Fulcrum is an Agent's workspace.
-pub(crate) fn is_agent_workspace(workspace: u32) -> bool {
-    workspace > WORKSPACES
-}
 
 /// The workspace number a window is said to be on outside Fulcrum.
 pub(crate) fn wire_workspace(workspace: u32) -> u32 {
@@ -57,16 +47,6 @@ pub(crate) fn wire_workspace(workspace: u32) -> u32 {
 }
 
 impl State {
-    /// The thread a surface's client belongs to, if it connected on a
-    /// thread's Wayland socket.
-    pub(crate) fn thread_of_surface_client(&self, surface: SurfaceId) -> Option<String> {
-        let client = self.surfaces.get(&surface)?.client;
-        let Identity::Thread(socket) = self.clients.get(&client)?.identity else {
-            return None;
-        };
-        self.thread_id_for_socket(socket).map(str::to_string)
-    }
-
     /// The display a window is said to be on: its output, or for a window
     /// in an Agent's workspace, the display the person looks at it on, and
     /// none while nobody does.
@@ -82,36 +62,11 @@ impl State {
         self.output_of_window(surface)
     }
 
-    /// The Agent's workspace of a thread, if it has one.
-    pub(crate) fn agent_workspace_of(&self, thread: &str) -> Option<u32> {
-        self.agent_workspaces
-            .list
-            .iter()
-            .find(|workspace| workspace.thread == thread)
-            .map(|workspace| workspace.id)
-    }
-
-    fn agent_workspace(&self, id: u32) -> Option<&AgentWorkspace> {
-        self.agent_workspaces.list.iter().find(|workspace| workspace.id == id)
-    }
-
     /// The thread whose Agent's workspace the person is looking at.
     pub(crate) fn visiting_thread(&self) -> Option<&str> {
         let visit = self.agent_workspaces.visit?;
         self.agent_workspace(visit.workspace)
             .map(|workspace| workspace.thread.as_str())
-    }
-
-    /// The rectangle an Agent's workspace covers on the desktop.
-    pub(crate) fn agent_workspace_rect(&self, id: u32) -> Option<Rect> {
-        self.agent_workspace(id).map(|workspace| {
-            Rect::new(
-                workspace.origin.0,
-                workspace.origin.1,
-                workspace.size.0,
-                workspace.size.1,
-            )
-        })
     }
 
     /// The Agent's workspace of `thread`, made if it has none.
@@ -131,21 +86,6 @@ impl State {
         });
         log::debug!("agent workspace made thread={thread} workspace={id}");
         id
-    }
-
-    /// Where an Agent's workspace's corner goes: centred in the usable area
-    /// of the display it shows on, or, unseen, where it would show on the
-    /// first display, or the origin with none. One larger than the room keeps
-    /// its top-left corner in view.
-    fn agent_workspace_anchor(&self, output: Option<u64>, size: (i32, i32)) -> (i32, i32) {
-        let Some(output) = output.or_else(|| self.outputs.first().map(|output| output.number)) else {
-            return (0, 0);
-        };
-        let area = self.usable_area(output);
-        (
-            area.x + ((area.width - size.0) / 2).max(0),
-            area.y + ((area.height - size.1) / 2).max(0),
-        )
     }
 
     /// Moves an Agent's workspace, and its windows with it, to where it
@@ -302,35 +242,6 @@ impl State {
         let id = self.ensure_agent_workspace(&thread);
         self.move_to_workspace(surface, id);
         Ok(())
-    }
-
-    /// The Agent's workspace a toplevel is in, or will open in: a thread's
-    /// window with no parent opens in its thread's.
-    pub(crate) fn agent_workspace_of_toplevel(&self, surface: SurfaceId) -> Option<u32> {
-        if let Some(window) = self.windows.iter().find(|window| window.surface == surface) {
-            return is_agent_workspace(window.workspace).then_some(window.workspace);
-        }
-        if self.xdg.get(&surface)?.toplevel.parent.is_some() {
-            return None;
-        }
-        let thread = self.thread_of_surface_client(surface)?;
-        self.agent_workspace_of(&thread)
-    }
-
-    /// The rectangle a toplevel's Agent's workspace covers, for a thread's
-    /// window that is there or will open there.
-    pub(crate) fn agent_area_of_toplevel(&self, surface: SurfaceId) -> Option<Rect> {
-        if let Some(id) = self.agent_workspace_of_toplevel(surface) {
-            return self.agent_workspace_rect(id);
-        }
-        let unplaced = !self.windows.iter().any(|window| window.surface == surface)
-            && self.xdg.get(&surface)?.toplevel.parent.is_none()
-            && self.thread_of_surface_client(surface).is_some();
-        unplaced.then(|| {
-            let size = AGENT_WORKSPACE_SIZE;
-            let origin = self.agent_workspace_anchor(None, size);
-            Rect::new(origin.0, origin.1, size.0, size.1)
-        })
     }
 
     /// The room an Agent's workspace leaves a floating window's frame.

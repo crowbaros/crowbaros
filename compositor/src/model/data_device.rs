@@ -35,3 +35,7 @@ pub(crate) struct DataDevices {
     pub(crate) next_offer: u64,
     pub drag: Option<Drag>,
 }
+
+/// Offers one client may hold at once. Past them it is offered nothing more
+/// until it destroys some: a client that never does holds only its own.
+pub const CLIENT_OFFERS: usize = 256;
