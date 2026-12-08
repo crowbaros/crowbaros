@@ -91,9 +91,56 @@ pub(crate) struct Captures {
     pub cursor_sessions: HashMap<CursorSessionId, CursorSession>,
     pub last_fingerprint: Option<u64>,
     pub force_reconcile: bool,
-    pub dmabuf_draws: u64,
-    pub shm_draws: u64,
-    pub gpu_readbacks: u64,
+    dmabuf_draws: u64,
+    shm_draws: u64,
+    gpu_readbacks: u64,
+}
+
+impl Captures {
+    /// A foreign toplevel list's object is gone.
+    pub(crate) fn forget_toplevel_list(&mut self, list: ToplevelListId) {
+        self.toplevel_lists.remove(&list);
+    }
+
+    /// A capture source's object is gone.
+    pub(crate) fn forget_source(&mut self, source: CaptureSourceId) {
+        self.sources.remove(&source);
+    }
+
+    /// A cursor session's object is gone.
+    pub(crate) fn forget_cursor_session(&mut self, session: CursorSessionId) {
+        self.cursor_sessions.remove(&session);
+    }
+
+    /// A capture was drawn into shared memory.
+    pub(crate) fn drew_to_shm(&mut self) {
+        self.shm_draws += 1;
+    }
+
+    /// A capture was drawn on the GPU and read back.
+    pub(crate) fn read_back_from_gpu(&mut self) {
+        self.gpu_readbacks += 1;
+    }
+
+    /// A capture was drawn straight into a client's dma-buf.
+    pub(crate) fn drew_to_dmabuf(&mut self) {
+        self.dmabuf_draws += 1;
+    }
+
+    /// How many captures were drawn into shared memory.
+    pub(crate) fn shm_draws(&self) -> u64 {
+        self.shm_draws
+    }
+
+    /// How many captures were drawn on the GPU and read back.
+    pub(crate) fn gpu_readbacks(&self) -> u64 {
+        self.gpu_readbacks
+    }
+
+    /// How many captures were drawn straight into a client's dma-buf.
+    pub(crate) fn dmabuf_draws(&self) -> u64 {
+        self.dmabuf_draws
+    }
 }
 
 pub(crate) struct WindowVisMeta {

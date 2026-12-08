@@ -256,8 +256,8 @@ impl State {
             let gpu = backend.capture_scene_gpu(self, scene);
             self.backend = Some(backend);
             if let Some(image) = gpu {
-                self.captures.shm_draws += 1;
-                self.captures.gpu_readbacks += 1;
+                self.captures.drew_to_shm();
+                self.captures.read_back_from_gpu();
                 return Ok(image);
             }
         }
@@ -269,15 +269,15 @@ impl State {
             let rendered = renderer.draw_to_image(self, scene);
             self.capture_renderer = Some(renderer);
             if let Ok(image) = rendered {
-                self.captures.shm_draws += 1;
-                self.captures.gpu_readbacks += 1;
+                self.captures.drew_to_shm();
+                self.captures.read_back_from_gpu();
                 return Ok(image);
             }
         }
         if self.scene_has_gpu_content(scene) {
             return Err("GPU capture failed for a hardware-rendered surface");
         }
-        self.captures.shm_draws += 1;
+        self.captures.drew_to_shm();
         Ok(self.draw_scene(scene))
     }
 
@@ -306,7 +306,7 @@ impl State {
         if !drew {
             return Err("no GPU renderer available for dma-buf capture");
         }
-        self.captures.dmabuf_draws += 1;
+        self.captures.drew_to_dmabuf();
         Ok(())
     }
 

@@ -715,9 +715,9 @@ impl State {
     #[doc(hidden)]
     pub fn capture_draw_counts(&self) -> (u64, u64, u64) {
         (
-            self.captures.dmabuf_draws,
-            self.captures.shm_draws,
-            self.captures.gpu_readbacks,
+            self.captures.dmabuf_draws(),
+            self.captures.shm_draws(),
+            self.captures.gpu_readbacks(),
         )
     }
 }

@@ -250,7 +250,7 @@ impl State {
             ObjectKind::Imported(import) => self.forget_import(*import),
             ObjectKind::ThreadSocket(Some(sock_id)) => self.close_thread_socket(*sock_id, false),
             ObjectKind::ForeignToplevelList(list_id) => {
-                self.captures.toplevel_lists.remove(list_id);
+                self.captures.forget_toplevel_list(*list_id);
             }
             ObjectKind::ForeignToplevelHandle(handle_id) => self.forget_toplevel_handle(*handle_id),
             ObjectKind::VirtualKeyboard(device) => self.forget_virtual_keyboard(*device),
@@ -258,12 +258,12 @@ impl State {
             ObjectKind::WlrToplevelManager(manager) => self.forget_wlr_toplevel_manager(*manager),
             ObjectKind::WlrToplevelHandle(handle) => self.forget_wlr_toplevel_handle(*handle),
             ObjectKind::CaptureSource(source_id) => {
-                self.captures.sources.remove(source_id);
+                self.captures.forget_source(*source_id);
             }
             ObjectKind::CaptureSession(session_id) => self.forget_capture_session_object(*session_id),
             ObjectKind::CaptureFrame(frame_id) => self.forget_capture_frame(*frame_id),
             ObjectKind::CaptureCursorSession(cursor_id) => {
-                self.captures.cursor_sessions.remove(cursor_id);
+                self.captures.forget_cursor_session(*cursor_id);
             }
             _ => {}
         }
