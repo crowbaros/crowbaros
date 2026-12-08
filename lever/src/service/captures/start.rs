@@ -276,7 +276,7 @@ impl Service {
             (Err(msg), _) => {
                 if let Some(ctx) = answer_share {
                     if let Some(waiting) = self.turns.take_waiting_share(&ctx.request_id) {
-                        self.pending_peer_replies.push(PeerReply {
+                        self.reply_later(PeerReply {
                             peer_id: waiting.peer_id,
                             message: mcp_result(false, msg, None),
                             subscribe: None,
@@ -341,7 +341,7 @@ impl Service {
             );
             if let Some(ctx) = answer_share {
                 if let Some(waiting) = self.turns.take_waiting_share(&ctx.request_id) {
-                    self.pending_peer_replies.push(PeerReply {
+                    self.reply_later(PeerReply {
                         peer_id: waiting.peer_id,
                         message: mcp_result(false, msg, None),
                         subscribe: None,
@@ -429,7 +429,7 @@ impl Service {
         let msg = format_input_refusal(&err, "window", true);
         if let Some(ctx) = answer_share {
             if let Some(waiting) = self.turns.take_waiting_share(&ctx.request_id) {
-                self.pending_peer_replies.push(PeerReply {
+                self.reply_later(PeerReply {
                     peer_id: waiting.peer_id,
                     message: mcp_result(false, msg, None),
                     subscribe: None,
@@ -563,7 +563,7 @@ impl Service {
         );
         if let Some(ctx) = answer_share {
             if let Some(waiting) = self.turns.take_waiting_share(&ctx.request_id) {
-                self.pending_peer_replies.push(PeerReply {
+                self.reply_later(PeerReply {
                     peer_id: waiting.peer_id,
                     message: mcp_result(ok, text, image),
                     subscribe: None,

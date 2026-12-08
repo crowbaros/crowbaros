@@ -414,7 +414,7 @@ impl Service {
                     );
                 };
                 let turn = waiting.turn;
-                self.pending_peer_replies.push(PeerReply {
+                self.reply_later(PeerReply {
                     peer_id: waiting.peer_id,
                     message: mcp_result(false, msg, None),
                     subscribe: None,
@@ -447,7 +447,7 @@ impl Service {
                     };
                     let turn = waiting.turn;
                     if self.terminal_reads.queued.len() >= MAX_QUEUED_TERMINAL_READS {
-                        self.pending_peer_replies.push(PeerReply {
+                        self.reply_later(PeerReply {
                             peer_id: waiting.peer_id,
                             message: mcp_result(
                                 false,
@@ -496,7 +496,7 @@ impl Service {
                     };
                     let turn = waiting.turn;
                     let msg = format_input_refusal(&err, "use_window", true);
-                    self.pending_peer_replies.push(PeerReply {
+                    self.reply_later(PeerReply {
                         peer_id: waiting.peer_id,
                         message: mcp_result(false, msg, None),
                         subscribe: None,
@@ -571,7 +571,7 @@ impl Service {
                 };
                 let turn = waiting.turn;
                 let msg = format_input_refusal(&err, "use_window", true);
-                self.pending_peer_replies.push(PeerReply {
+                self.reply_later(PeerReply {
                     peer_id: waiting.peer_id,
                     message: mcp_result(false, msg, None),
                     subscribe: None,
@@ -657,7 +657,7 @@ impl Service {
         self.turns
             .record_share_audit(&active.req.thread_id, "terminal", audit, Some(&fenced), None);
         self.turns.heard_from(&active.req.thread_id);
-        self.pending_peer_replies.push(PeerReply {
+        self.reply_later(PeerReply {
             peer_id: active.req.peer_id,
             message: mcp_result(true, fenced, None),
             subscribe: None,
@@ -685,7 +685,7 @@ impl Service {
         if !active.abandoned {
             let msg = timeout_error(&active.req.window_id, &active.req.scope);
             self.turns.heard_from(&active.req.thread_id);
-            self.pending_peer_replies.push(PeerReply {
+            self.reply_later(PeerReply {
                 peer_id: active.req.peer_id,
                 message: mcp_result(false, msg, None),
                 subscribe: None,
@@ -714,7 +714,7 @@ impl Service {
             if which(&req) {
                 if notify_peers {
                     self.turns.heard_from(&req.thread_id);
-                    self.pending_peer_replies.push(PeerReply {
+                    self.reply_later(PeerReply {
                         peer_id: req.peer_id,
                         message: mcp_result(false, reason.to_string(), None),
                         subscribe: None,
@@ -736,8 +736,9 @@ impl Service {
             active.deadline = active.deadline.min(elapsed.saturating_add(drain));
             if notify_peers {
                 self.turns.heard_from(&active.req.thread_id);
-                self.pending_peer_replies.push(PeerReply {
-                    peer_id: active.req.peer_id,
+                let peer_id = active.req.peer_id;
+                self.reply_later(PeerReply {
+                    peer_id,
                     message: mcp_result(false, reason.to_string(), None),
                     subscribe: None,
                 });
@@ -755,7 +756,7 @@ impl Service {
                 Ok(win) => win,
                 Err(msg) => {
                     self.turns.heard_from(&req.thread_id);
-                    self.pending_peer_replies.push(PeerReply {
+                    self.reply_later(PeerReply {
                         peer_id: req.peer_id,
                         message: mcp_result(false, msg, None),
                         subscribe: None,
@@ -779,7 +780,7 @@ impl Service {
                     if self.surface_peers.is_empty() {
                         let msg = format_input_refusal(&FulcrumError::NotShared, "use_window", false);
                         self.turns.heard_from(&req.thread_id);
-                        self.pending_peer_replies.push(PeerReply {
+                        self.reply_later(PeerReply {
                             peer_id: req.peer_id,
                             message: mcp_result(false, msg, None),
                             subscribe: None,
@@ -791,7 +792,7 @@ impl Service {
                 Err(err) => {
                     let msg = format_input_refusal(&err, "use_window", true);
                     self.turns.heard_from(&req.thread_id);
-                    self.pending_peer_replies.push(PeerReply {
+                    self.reply_later(PeerReply {
                         peer_id: req.peer_id,
                         message: mcp_result(false, msg, None),
                         subscribe: None,

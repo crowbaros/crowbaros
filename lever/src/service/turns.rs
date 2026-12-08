@@ -1157,7 +1157,7 @@ impl Service {
         let cancelled_actions =
             self.pending_actions
                 .cancel_for_turn(thread_id, Some(turn), "The turn ended before the action finished.");
-        self.pending_peer_replies.extend(cancelled_actions);
+        self.reply_later_all(cancelled_actions);
         let unsaved = self
             .turns
             .take_working_turn(thread_id)
@@ -1297,7 +1297,7 @@ impl Service {
         let cancelled_actions =
             self.pending_actions
                 .cancel_for_turn(thread_id, requested_turn, "This turn was stopped.");
-        self.pending_peer_replies.extend(cancelled_actions);
+        self.reply_later_all(cancelled_actions);
 
         broadcasts.extend(self.drop_queued(thread_id, None, log));
         broadcasts.extend(self.hold_waits_for_stop(Some(thread_id), log));
@@ -1665,7 +1665,7 @@ impl Service {
         let cancelled_actions =
             self.pending_actions
                 .cancel_for_turn(thread_id, Some(turn), "The turn failed before the action finished.");
-        self.pending_peer_replies.extend(cancelled_actions);
+        self.reply_later_all(cancelled_actions);
         self.turns.take_working_turn(thread_id);
         self.turns.forget_desktop_context(thread_id);
         self.drop_thread_capture_sessions(thread_id);

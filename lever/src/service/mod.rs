@@ -687,6 +687,17 @@ impl Service {
         self.later.hold_for_stop(&self.store, thread_id, log)
     }
 
+    /// Keeps a reply for a peer other than the one whose request is in hand,
+    /// to go once that request is answered or Lever next wakes.
+    fn reply_later(&mut self, reply: wire::PeerReply) {
+        self.pending_peer_replies.push(reply);
+    }
+
+    /// As [`Self::reply_later`], for each of `replies`.
+    fn reply_later_all(&mut self, replies: impl IntoIterator<Item = wire::PeerReply>) {
+        self.pending_peer_replies.extend(replies);
+    }
+
     /// A thread's record as it is to be read.
     fn recorded(&self) -> Recorded<'_> {
         Recorded::new(&self.store, &self.journal, &self.turns)

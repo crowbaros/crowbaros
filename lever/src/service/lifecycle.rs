@@ -61,13 +61,13 @@ impl Service {
                 broadcasts.extend(self.end_thread_waits(thread, log));
                 self.withdraw_root_asks(thread, "This thread was archived.", log);
                 let cancelled_actions = self.pending_actions.cancel_thread(thread, "This thread was archived.");
-                self.pending_peer_replies.extend(cancelled_actions);
+                self.reply_later_all(cancelled_actions);
                 self.captures.cancel_for_thread(thread, "This thread was archived.");
                 self.cleanup_thread_shares(thread);
                 // End the harness and every process in the thread's cgroup/process group (ADR 0050).
                 let ended = self.end_thread_processes(thread, "on thread archive", log);
                 broadcasts.extend(ended.broadcasts);
-                self.pending_peer_replies.extend(ended.replies);
+                self.reply_later_all(ended.replies);
             }
             broadcasts.push(Broadcast {
                 thread_id: thread.into(),
@@ -212,7 +212,7 @@ impl Service {
         self.waits.drop_thread(thread);
         self.withdraw_root_asks(thread, "This thread was deleted.", log);
         let cancelled_actions = self.pending_actions.cancel_thread(thread, "This thread was deleted.");
-        self.pending_peer_replies.extend(cancelled_actions);
+        self.reply_later_all(cancelled_actions);
         self.cleanup_thread_shares(thread);
         self.mcp.forget_thread(thread);
         if let Some(h) = self.thread_harness_mut(thread) {
@@ -220,7 +220,7 @@ impl Service {
         }
         // End the harness and every process in the thread's cgroup/process group (ADR 0050).
         let ended = self.end_thread_processes(thread, "on thread delete", log);
-        self.pending_peer_replies.extend(ended.replies);
+        self.reply_later_all(ended.replies);
         self.remove_thread_files(thread, log);
         self.catalog.thread_commands.remove(thread);
         let mut broadcasts = ended_waits;

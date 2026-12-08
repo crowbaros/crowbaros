@@ -182,7 +182,7 @@ impl Service {
         if !stored_keys.is_empty() {
             self.apply_unlocked_secret_probe(&id, &stored_keys, None);
         }
-        self.pending_peer_replies.extend(effects.replies);
+        self.reply_later_all(effects.replies);
         let Some(cfg) = self.instance_config(&id) else {
             return error_outcome(ErrorCode::NoInstance, &format!("There is no harness instance '{id}'."));
         };
@@ -226,7 +226,7 @@ impl Service {
         }
         let _ = log.write(Event::Harness, &format!("updated harness instance '{id}'"));
         let effects = self.apply_settings_diff(&prev, false, log);
-        self.pending_peer_replies.extend(effects.replies);
+        self.reply_later_all(effects.replies);
         let Some(cfg) = self.instance_config(&id) else {
             return error_outcome(ErrorCode::NoInstance, &format!("There is no harness instance '{id}'."));
         };
@@ -274,7 +274,7 @@ impl Service {
         }
         let _ = log.write(Event::Harness, &format!("removed harness instance '{id}'"));
         let effects = self.apply_settings_diff(&prev, false, log);
-        self.pending_peer_replies.extend(effects.replies);
+        self.reply_later_all(effects.replies);
         RequestOutcome {
             reply: Some(ok_reply()),
             subscribe: None,
@@ -313,7 +313,7 @@ impl Service {
         }
         let _ = log.write(Event::Harness, &format!("reset built-in harness instance '{id}'"));
         let effects = self.apply_settings_diff(&prev, false, log);
-        self.pending_peer_replies.extend(effects.replies);
+        self.reply_later_all(effects.replies);
         let Some(cfg) = self.instance_config(id) else {
             return error_outcome(ErrorCode::NoInstance, &format!("There is no harness instance '{id}'."));
         };
@@ -372,7 +372,7 @@ impl Service {
         self.mark_instance_slots_stale(instance_id, log);
         self.catalog.clear_instance_catalog(instance_id);
         self.apply_unlocked_secret_probe(instance_id, &[name.to_string()], None);
-        self.pending_peer_replies.extend(effects.replies);
+        self.reply_later_all(effects.replies);
         effects.broadcasts = vec![self.instances_broadcast()];
         let Some(cfg) = self.instance_config(instance_id) else {
             return error_outcome(
@@ -428,7 +428,7 @@ impl Service {
         self.mark_instance_slots_stale(instance_id, log);
         self.catalog.clear_instance_catalog(instance_id);
         self.apply_unlocked_secret_probe(instance_id, &[], Some(name));
-        self.pending_peer_replies.extend(effects.replies);
+        self.reply_later_all(effects.replies);
         let Some(cfg) = self.instance_config(instance_id) else {
             return error_outcome(
                 ErrorCode::NoInstance,

@@ -297,7 +297,7 @@ impl Service {
         let err_ref = (!ok).then_some(text.as_str());
         let mut broadcasts = self.record_input_act(thread_id, turn, subagent_id.as_deref(), &op, ok, err_ref);
         if let Some(waiting) = self.turns.take_waiting_share(&ctx.request_id) {
-            self.pending_peer_replies.push(PeerReply {
+            self.reply_later(PeerReply {
                 peer_id: waiting.peer_id,
                 message: mcp_result(ok, text, None),
                 subscribe: None,
@@ -311,7 +311,7 @@ impl Service {
                 message: share_request_event(thread_id, turn, &record),
             });
         } else {
-            self.pending_peer_replies.push(PeerReply {
+            self.reply_later(PeerReply {
                 peer_id,
                 message: mcp_result(ok, text, None),
                 subscribe: None,

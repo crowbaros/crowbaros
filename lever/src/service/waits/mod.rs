@@ -834,7 +834,7 @@ impl Service {
             if pred(&wait.thread_id, wait.turn, wait.peer_id) {
                 broadcasts.extend(self.record_wait_ended(&wait, false, reason));
                 if reply_to_peer(wait.peer_id) {
-                    self.pending_peer_replies.push(PeerReply {
+                    self.reply_later(PeerReply {
                         peer_id: wait.peer_id,
                         message: mcp_result(false, reason.to_string(), None),
                         subscribe: None,
@@ -875,7 +875,7 @@ impl Service {
                         false
                     };
                     if reply_to_peer(ctx.shell_peer_id) {
-                        self.pending_peer_replies.push(PeerReply {
+                        self.reply_later(PeerReply {
                             peer_id: ctx.shell_peer_id,
                             message: if had_waiting {
                                 ok_reply()
@@ -886,7 +886,7 @@ impl Service {
                         });
                     }
                     if had_waiting && reply_to_peer(draw.peer_id) {
-                        self.pending_peer_replies.push(PeerReply {
+                        self.reply_later(PeerReply {
                             peer_id: draw.peer_id,
                             message: mcp_result(false, reason.to_string(), None),
                             subscribe: None,
@@ -902,7 +902,7 @@ impl Service {
                         Some(reason),
                     ));
                     if reply_to_peer(draw.peer_id) {
-                        self.pending_peer_replies.push(PeerReply {
+                        self.reply_later(PeerReply {
                             peer_id: draw.peer_id,
                             message: mcp_result(false, reason.to_string(), None),
                             subscribe: None,

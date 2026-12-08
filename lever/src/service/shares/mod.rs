@@ -197,7 +197,7 @@ impl Service {
                     Some(&refusal),
                 ));
             }
-            self.pending_peer_replies.push(PeerReply {
+            self.reply_later(PeerReply {
                 peer_id: waiting.peer_id,
                 message: mcp_result(false, refusal, None),
                 subscribe: None,
@@ -284,7 +284,7 @@ impl Service {
                     let text = describe_input_done(&op, done.drawn);
                     let mut broadcasts =
                         self.record_input_act(thread_id, turn, subagent_id.as_deref(), &op, true, None);
-                    self.pending_peer_replies.push(PeerReply {
+                    self.reply_later(PeerReply {
                         peer_id: waiting.peer_id,
                         message: mcp_result(true, text, None),
                         subscribe: None,
@@ -319,7 +319,7 @@ impl Service {
                     let msg = format_input_refusal(&err, &kind, true);
                     let mut broadcasts =
                         self.record_input_act(thread_id, turn, subagent_id.as_deref(), &op, false, Some(&msg));
-                    self.pending_peer_replies.push(PeerReply {
+                    self.reply_later(PeerReply {
                         peer_id: waiting.peer_id,
                         message: mcp_result(false, msg, None),
                         subscribe: None,
@@ -395,7 +395,7 @@ impl Service {
                 let extra_payload = image.as_ref().map(|img| img.data.as_str());
                 self.turns
                     .record_share_audit(thread_id, &kind, audit, payload_hint, extra_payload);
-                self.pending_peer_replies.push(PeerReply {
+                self.reply_later(PeerReply {
                     peer_id: waiting.peer_id,
                     message: mcp_result(true, text, image),
                     subscribe: None,
@@ -462,7 +462,7 @@ impl Service {
                         Some(reason),
                     ));
                 }
-                self.pending_peer_replies.push(PeerReply {
+                self.reply_later(PeerReply {
                     peer_id: waiting.peer_id,
                     message: mcp_result(false, reason.to_string(), None),
                     subscribe: None,
