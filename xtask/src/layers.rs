@@ -60,8 +60,6 @@ const COMMAND: &str = "crowbar-cli";
 /// whole workspace is built, as Base builds it: all the code the process
 /// that acts as root is built from, with the features other crates turn on.
 const ROOT_HELPER_CLOSURE: &[&str] = &[
-    "allocator-api2",
-    "autocfg",
     "crowbar-helpers",
     "crowbar-ipc",
     "crowbar-person",
@@ -350,8 +348,14 @@ struct RawResolveDepKind {
     kind: Option<String>,
 }
 
-/// Each resolved crate's name and the names of what it links outside tests.
-pub(crate) type ResolvedGraph = BTreeMap<String, BTreeSet<String>>;
+/// What Cargo resolves: each package by its ID, with its name and the IDs
+/// of the packages it links outside tests. Two versions of one crate are
+/// two packages, each with what it alone links.
+#[derive(Debug, Clone, Default)]
+pub(crate) struct ResolvedGraph {
+    names: BTreeMap<String, String>,
+    linked: BTreeMap<String, BTreeSet<String>>,
+}
 
 /// What Cargo resolves for the workspace at `manifest_path`: with each
 /// crate's default features, as Base builds it, or with every feature of
@@ -378,40 +382,46 @@ pub(crate) fn load_resolved_graph(manifest_path: &Path, all_features: bool) -> R
     }
     let metadata: RawResolvedMetadata = serde_json::from_slice(&output.stdout)
         .map_err(|err| format!("invalid cargo metadata JSON for {}: {err}", manifest_path.display()))?;
-    let names: HashMap<&str, &str> = metadata
-        .packages
-        .iter()
-        .map(|pkg| (pkg.id.as_str(), pkg.name.as_str()))
-        .collect();
-    let mut graph = ResolvedGraph::new();
-    for node in &metadata.resolve.nodes {
-        let Some(&name) = names.get(node.id.as_str()) else {
-            continue;
-        };
-        let linked = graph.entry(name.to_owned()).or_default();
-        for dep in &node.deps {
-            let outside_tests = dep.dep_kinds.iter().any(|kind| kind.kind.as_deref() != Some("dev"));
-            if let (true, Some(&dep_name)) = (outside_tests, names.get(dep.pkg.as_str())) {
-                linked.insert(dep_name.to_owned());
-            }
-        }
+    let mut graph = ResolvedGraph {
+        names: metadata.packages.into_iter().map(|pkg| (pkg.id, pkg.name)).collect(),
+        linked: BTreeMap::new(),
+    };
+    for node in metadata.resolve.nodes {
+        let linked = node
+            .deps
+            .into_iter()
+            .filter(|dep| dep.dep_kinds.iter().any(|kind| kind.kind.as_deref() != Some("dev")))
+            .map(|dep| dep.pkg)
+            .collect();
+        graph.linked.insert(node.id, linked);
     }
     Ok(graph)
 }
 
-/// Every crate Cargo resolves into `root` outside tests, `root` included.
-fn resolved_closure<'a>(resolved: &'a ResolvedGraph, root: &'a str) -> BTreeSet<&'a str> {
-    let mut closure = BTreeSet::new();
-    let mut queue = vec![root];
-    while let Some(name) = queue.pop() {
-        if !closure.insert(name) {
+/// The name of every crate Cargo resolves into the crate named `root`
+/// outside tests, `root` included. The packages are followed by their IDs,
+/// so a crate one version of a dependency links is not counted for a
+/// program that links another version.
+fn resolved_closure<'a>(resolved: &'a ResolvedGraph, root: &str) -> BTreeSet<&'a str> {
+    let mut reached = BTreeSet::new();
+    let mut queue: Vec<&str> = resolved
+        .names
+        .iter()
+        .filter(|(_, name)| *name == root)
+        .map(|(id, _)| id.as_str())
+        .collect();
+    while let Some(id) = queue.pop() {
+        if !reached.insert(id) {
             continue;
         }
-        if let Some(linked) = resolved.get(name) {
+        if let Some(linked) = resolved.linked.get(id) {
             queue.extend(linked.iter().map(String::as_str));
         }
     }
-    closure
+    reached
+        .into_iter()
+        .filter_map(|id| resolved.names.get(id).map(String::as_str))
+        .collect()
 }
 
 /// Finds each root workspace crate that resolves one of
@@ -895,11 +905,24 @@ mod tests {
         validate_graph(&graph).unwrap();
     }
 
+    fn link(graph: &mut ResolvedGraph, id: &str, linked: &str) {
+        for id in [id, linked] {
+            let name = id.split(' ').next().unwrap_or(id);
+            graph.names.insert(id.to_owned(), name.to_owned());
+        }
+        graph.linked.entry(id.to_owned()).or_default().insert(linked.to_owned());
+    }
+
+    /// A resolved graph from each package's ID and the IDs it links, where
+    /// an ID is the crate's name, or its name, a space, and its version.
     fn resolved(edges: &[(&str, &[&str])]) -> ResolvedGraph {
-        edges
-            .iter()
-            .map(|&(name, linked)| (name.to_owned(), linked.iter().map(|&dep| dep.to_owned()).collect()))
-            .collect()
+        let mut graph = ResolvedGraph::default();
+        for &(id, linked) in edges {
+            for dep in linked {
+                link(&mut graph, id, dep);
+            }
+        }
+        graph
     }
 
     #[test]
@@ -917,10 +940,7 @@ mod tests {
         assert_eq!(root_helper_closure_errors(&listed), Vec::<String>::new());
 
         let mut grown = listed.clone();
-        grown
-            .entry("serde_json".to_owned())
-            .or_default()
-            .insert("ureq".to_owned());
+        link(&mut grown, "serde_json", "ureq");
         let errors = root_helper_closure_errors(&grown);
         assert!(
             errors.iter().any(|msg| msg.contains("`ureq` is now linked")),
@@ -928,11 +948,46 @@ mod tests {
         );
 
         let mut shrunk = listed;
-        shrunk.entry("serde_json".to_owned()).or_default().remove("indexmap");
+        shrunk.linked.get_mut("serde_json").unwrap().remove("indexmap");
         let errors = root_helper_closure_errors(&shrunk);
         assert!(
             errors.iter().any(|msg| msg.contains("`indexmap` is no longer linked")),
             "{errors:?}"
+        );
+    }
+
+    #[test]
+    fn a_crate_only_another_version_of_a_dependency_links_is_not_in_the_root_helper() {
+        let through_serde_json: Vec<&str> = ROOT_HELPER_CLOSURE
+            .iter()
+            .copied()
+            .filter(|&name| !matches!(name, "crowbar-helpers" | "serde_json"))
+            .collect();
+        let mut two_versions = resolved(&[
+            ("crowbar-helpers", &["serde_json"]),
+            ("serde_json", &through_serde_json),
+            ("indexmap", &["hashbrown", "equivalent"]),
+            ("hashbrown", &["foldhash"]),
+            (
+                "crowbaros-viewer",
+                &["indexmap 1.9.3", "hashbrown 0.16.1", "serde_json"],
+            ),
+            ("indexmap 1.9.3", &["autocfg", "hashbrown 0.12.3"]),
+            ("hashbrown 0.16.1", &["allocator-api2", "foldhash"]),
+        ]);
+        assert_eq!(root_helper_closure_errors(&two_versions), Vec::<String>::new());
+        let viewer = resolved_closure(&two_versions, "crowbaros-viewer");
+        assert!(
+            viewer.contains("autocfg") && viewer.contains("allocator-api2"),
+            "{viewer:?}"
+        );
+        let both: Vec<&str> = resolved_closure(&two_versions, "indexmap").into_iter().collect();
+        assert_eq!(both, ["autocfg", "equivalent", "foldhash", "hashbrown", "indexmap"]);
+
+        link(&mut two_versions, "serde_json", "indexmap 1.9.3");
+        assert_eq!(
+            root_helper_closure_errors(&two_versions),
+            ["`autocfg` is now linked into the root helper: remove it, or add it to ROOT_HELPER_CLOSURE on purpose"]
         );
     }
 
@@ -957,10 +1012,7 @@ mod tests {
         assert_eq!(installer_reach_errors(&clean, &members), Vec::<String>::new());
 
         let mut leaked = clean;
-        leaked
-            .entry("crowbar-actions".to_owned())
-            .or_default()
-            .insert("ruzstd".to_owned());
+        link(&mut leaked, "crowbar-actions", "ruzstd");
         let errors = installer_reach_errors(&leaked, &members);
         assert!(
             errors
