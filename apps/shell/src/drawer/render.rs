@@ -5536,10 +5536,11 @@ enum View {
     Form,
 }
 
-/// Whether the header carries its own New thread button: over a thread, and
-/// the list's while it is not beside it, as a split layout has it.
+/// Whether the header carries the New thread button: over the list and over
+/// a thread, unless the list is beside the thread, as a split layout has it,
+/// and carries it at its own head.
 fn bar_offers_new_thread(view: View, layout: Layout) -> bool {
-    view == View::Thread && layout != Layout::Split
+    matches!(view, View::List | View::Thread) && layout != Layout::Split
 }
 
 impl AgentSurface {
@@ -5564,38 +5565,10 @@ impl AgentSurface {
             .child(tracked(&self.frame, "filter".into(), false))
     }
 
-    /// The control that starts a thread, where the list of threads is.
-    fn new_thread_button(&self, labelled: bool, enabled: bool, p: Palette, cx: &mut Context<Self>) -> Stateful<Div> {
-        let button = if labelled {
-            div()
-                .id("new-agent-thread")
-                .relative()
-                .flex_none()
-                .h(px(style::CONTROL))
-                .pl(px(8.))
-                .pr(px(12.))
-                .rounded(px(style::RADIUS_S))
-                .flex()
-                .items_center()
-                .gap(px(4.))
-                .tab_index(0)
-                .bg(rgb(p.accent))
-                .border_1()
-                .border_color(rgb(p.accent))
-                .focus(move |s| s.border_color(rgb(p.text)))
-                .text_size(px(style::UI))
-                .font_weight(FontWeight::SEMIBOLD)
-                .text_color(rgb(p.on_accent))
-                .when(enabled, |s| s.cursor_pointer().hover(|s| s.opacity(0.9)))
-                .when(!enabled, |s| s.opacity(0.5))
-                .child(icon("plus", p.on_accent, 14.))
-                .child("New thread")
-        } else {
-            style::icon_button("new-agent-thread", "plus", "New thread (Ctrl+N)", enabled, p)
-                .bg(rgb(style::hover_fill(p)))
-                .border_color(rgb(style::hairline(p)))
-        };
-        button
+    /// The control that starts a thread: in the header, and at the head of
+    /// the list where it is beside a thread.
+    fn new_thread_button(&self, enabled: bool, p: Palette, cx: &mut Context<Self>) -> Stateful<Div> {
+        style::icon_button("new-agent-thread", "new-thread", "New thread (Ctrl+N)", enabled, p)
             .child(tracked(&self.frame, "new-thread".into(), false))
             .on_click(cx.listener(move |this, _, w, cx| {
                 if enabled {
@@ -5795,20 +5768,9 @@ impl AgentSurface {
         } else {
             let name = if view == View::List { "Threads" } else { "Agent" };
             bar = bar.child(self.brand(name, state, mark, p));
-            if view == View::List {
-                bar = bar.child(self.new_thread_button(true, free, p, cx).mr(px(4.)));
-            }
         }
         if bar_offers_new_thread(view, layout) {
-            bar = bar.child(
-                style::icon_button("agent-new-thread", "new-thread", "New thread (Ctrl+N)", free, p)
-                    .child(tracked(&self.frame, "new-thread".into(), false))
-                    .on_click(cx.listener(move |this, _, w, cx| {
-                        if free {
-                            this.action(ThreadAction::New, w, cx);
-                        }
-                    })),
-            );
+            bar = bar.child(self.new_thread_button(free, p, cx));
         }
         // A thread with a window has an Agent's workspace the person can go
         // to and watch.
@@ -6114,7 +6076,7 @@ impl AgentSurface {
                     .border_b_1()
                     .border_color(rgb(style::hairline(p)))
                     .child(self.brand("Threads", state, mark, p))
-                    .child(self.new_thread_button(false, free, p, cx)),
+                    .child(self.new_thread_button(free, p, cx)),
             )
             .child(
                 div()
@@ -8427,11 +8389,12 @@ mod tests {
     use crate::drawer::style::Layout;
 
     #[test]
-    fn a_thread_offers_a_new_one_from_its_header_unless_the_list_is_beside_it() {
+    fn the_list_and_a_thread_offer_a_new_one_from_the_header_unless_the_list_is_beside_it() {
         assert!(bar_offers_new_thread(View::Thread, Layout::Single));
+        assert!(bar_offers_new_thread(View::List, Layout::Single));
         assert!(!bar_offers_new_thread(View::Thread, Layout::Split));
+        assert!(!bar_offers_new_thread(View::List, Layout::Split));
         assert!(!bar_offers_new_thread(View::Form, Layout::Single));
-        assert!(!bar_offers_new_thread(View::List, Layout::Single));
         assert!(!bar_offers_new_thread(View::Choice, Layout::Single));
     }
 
