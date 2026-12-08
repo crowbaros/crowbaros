@@ -638,3 +638,182 @@ fn asks_event_names_the_threads_whose_asks_wait() {
         other => panic!("expected Event::AsksWaiting, got {other:?}"),
     }
 }
+
+fn every_request_as_text(ask: impl FnOnce(&Compositor)) -> Vec<String> {
+    let (ours, mut theirs) = UnixStream::pair().unwrap();
+    theirs.set_read_timeout(Some(Duration::from_millis(300))).unwrap();
+    let peer = std::thread::spawn(move || {
+        exchange_versions(&mut theirs);
+        let mut sent = Vec::new();
+        loop {
+            let mut length = [0u8; 4];
+            if theirs.read_exact(&mut length).is_err() {
+                return sent;
+            }
+            let mut request = vec![0u8; u32::from_be_bytes(length) as usize];
+            theirs.read_exact(&mut request).unwrap();
+            sent.push(String::from_utf8(request).unwrap());
+            theirs.write_all(&framed(r#"{"reply":"ok"}"#)).unwrap();
+        }
+    });
+    let compositor = Compositor::new(ours, None).unwrap();
+    ask(&compositor);
+    drop(compositor);
+    peer.join().unwrap()
+}
+
+#[test]
+fn each_request_is_written_with_its_op_first_and_its_fields_in_the_contracts_order() {
+    let sent = every_request_as_text(|compositor| {
+        let _ = compositor.snapshot();
+        let _ = compositor.prepare_screenshot();
+        compositor.focus_workspace(2).unwrap();
+        compositor.focus_window("0x1").unwrap();
+        compositor.move_window("0x1", 3).unwrap();
+        compositor.close_window("0x1").unwrap();
+        compositor.show_agent_workspace("t-1").unwrap();
+        compositor.return_window("0x4").unwrap();
+        compositor.launching().unwrap();
+        compositor
+            .set_theme(&crowbar_theme::ThemeColors {
+                focus: 0x49d7e8,
+                line: 0x3b4a58,
+                canvas: 0x11161c,
+                ..crowbar_theme::ThemeColors::studio_neutral()
+            })
+            .unwrap();
+        compositor.lock(true).unwrap();
+        compositor.lock(false).unwrap();
+        compositor.agent_keyboard(true).unwrap();
+        compositor.agent_keyboard(false).unwrap();
+        compositor.clipboard_start().unwrap();
+        let _ = compositor.clipboard_history(false);
+        let _ = compositor.clipboard_history(true);
+        compositor
+            .grant_share("t-1", "clipboard", None, "allowance", None)
+            .unwrap();
+        compositor
+            .grant_share("t-1", "use_window", Some("0x1"), "allowance", None)
+            .unwrap();
+        compositor
+            .grant_share("t-1", "clipboard", None, "once", Some("tok:1"))
+            .unwrap();
+        compositor
+            .grant_share("t-1", "display", Some("DP-1"), "once", Some("tok:2"))
+            .unwrap();
+        compositor.grant_shares("t-1", &SharesGrantRequest::default()).unwrap();
+        compositor
+            .grant_shares(
+                "t-1",
+                &SharesGrantRequest {
+                    clipboard_scope: Some("once"),
+                    clipboard_token: Some("tok:c"),
+                    visual_kind: Some("display"),
+                    visual_target: Some("DP-1"),
+                    visual_scope: Some("once"),
+                    visual_token: Some("tok:v"),
+                    use_kind: Some("use_display"),
+                    use_target: Some("DP-1"),
+                    use_scope: Some("once"),
+                    use_token: Some("tok:u"),
+                },
+            )
+            .unwrap();
+        compositor
+            .grant_shares(
+                "t-1",
+                &SharesGrantRequest {
+                    clipboard_scope: Some("allowance"),
+                    use_kind: Some("use_window"),
+                    use_target: Some("0x1"),
+                    use_scope: Some("allowance"),
+                    ..SharesGrantRequest::default()
+                },
+            )
+            .unwrap();
+        compositor.revoke_share("t-1", None, None, None).unwrap();
+        compositor
+            .revoke_share("t-1", Some("use_display"), Some("DP-1"), Some("tok:u"))
+            .unwrap();
+        compositor.revoke_share("t-1", Some("clipboard"), None, None).unwrap();
+        compositor.revoke_share("t-1", None, None, Some("tok:c")).unwrap();
+        compositor.bind_share("pending:1a2b-1", "t-2").unwrap();
+        let _ = compositor.list_shares();
+        compositor.stop_agent().unwrap();
+        compositor.resume_agent().unwrap();
+        compositor.ask_yolo_mode().unwrap();
+        compositor.yolo_mode_off().unwrap();
+        compositor.ask_root_allowance("t-1").unwrap();
+        compositor.end_root_allowance("t-1").unwrap();
+        compositor.outputs().unwrap();
+        compositor.input_config().unwrap();
+        compositor.power_config().unwrap();
+        compositor
+            .configure_output(serde_json::from_str(r#"{"scale":180,"op":"configure_output","name":"DP-1"}"#).unwrap())
+            .unwrap();
+        compositor
+            .configure_input(
+                serde_json::from_str(r#"{"op":"configure_input","natural_scroll":true,"layout":"gb"}"#).unwrap(),
+            )
+            .unwrap();
+        compositor
+            .configure_power(serde_json::from_str(r#"{"op":"configure_power","lock_after_secs":600}"#).unwrap())
+            .unwrap();
+    });
+
+    assert_eq!(
+        sent,
+        [
+            r#"{"op":"snapshot"}"#,
+            r#"{"op":"prepare_screenshot"}"#,
+            r#"{"op":"focus_workspace","id":2}"#,
+            r#"{"op":"focus_window","id":"0x1"}"#,
+            r#"{"op":"move_window","id":"0x1","workspace":3}"#,
+            r#"{"op":"close_window","id":"0x1"}"#,
+            r#"{"op":"show_agent_workspace","thread":"t-1"}"#,
+            r#"{"op":"return_window","id":"0x4"}"#,
+            r#"{"op":"launching"}"#,
+            r##"{"op":"set_theme","focused":"#49d7e8","unfocused":"#3b4a58","background":"#11161c"}"##,
+            r#"{"op":"lock"}"#,
+            r#"{"op":"unlock"}"#,
+            r#"{"op":"focus_agent"}"#,
+            r#"{"op":"unfocus_agent"}"#,
+            r#"{"op":"clipboard_start"}"#,
+            r#"{"op":"clipboard_history"}"#,
+            r#"{"op":"clipboard_clear"}"#,
+            r#"{"op":"clipboard_history"}"#,
+            r#"{"op":"grant_share","thread":"t-1","kind":"clipboard","scope":"allowance"}"#,
+            r#"{"op":"grant_share","thread":"t-1","kind":"use_window","scope":"allowance","target":"0x1"}"#,
+            r#"{"op":"grant_share","thread":"t-1","kind":"clipboard","scope":"once","token":"tok:1"}"#,
+            r#"{"op":"grant_share","thread":"t-1","kind":"display","scope":"once","target":"DP-1","token":"tok:2"}"#,
+            r#"{"op":"grant_shares","thread":"t-1"}"#,
+            concat!(
+                r#"{"op":"grant_shares","thread":"t-1","clipboard_scope":"once","clipboard_token":"tok:c","#,
+                r#""visual_kind":"display","visual_target":"DP-1","visual_scope":"once","visual_token":"tok:v","#,
+                r#""use_kind":"use_display","use_target":"DP-1","use_scope":"once","use_token":"tok:u"}"#,
+            ),
+            concat!(
+                r#"{"op":"grant_shares","thread":"t-1","clipboard_scope":"allowance","#,
+                r#""use_kind":"use_window","use_target":"0x1","use_scope":"allowance"}"#,
+            ),
+            r#"{"op":"revoke_share","thread":"t-1"}"#,
+            r#"{"op":"revoke_share","thread":"t-1","kind":"use_display","target":"DP-1","token":"tok:u"}"#,
+            r#"{"op":"revoke_share","thread":"t-1","kind":"clipboard"}"#,
+            r#"{"op":"revoke_share","thread":"t-1","token":"tok:c"}"#,
+            r#"{"op":"bind_share","from":"pending:1a2b-1","thread":"t-2"}"#,
+            r#"{"op":"list_shares"}"#,
+            r#"{"op":"stop_agent"}"#,
+            r#"{"op":"resume_agent"}"#,
+            r#"{"op":"ask_yolo_mode"}"#,
+            r#"{"op":"yolo_mode_off"}"#,
+            r#"{"op":"ask_root_allowance","thread":"t-1"}"#,
+            r#"{"op":"end_root_allowance","thread":"t-1"}"#,
+            r#"{"op":"outputs"}"#,
+            r#"{"op":"input_config"}"#,
+            r#"{"op":"power_config"}"#,
+            r#"{"scale":180,"op":"configure_output","name":"DP-1"}"#,
+            r#"{"op":"configure_input","natural_scroll":true,"layout":"gb"}"#,
+            r#"{"op":"configure_power","lock_after_secs":600}"#,
+        ]
+    );
+}
