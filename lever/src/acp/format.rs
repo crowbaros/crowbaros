@@ -14,14 +14,14 @@ use std::path::Path;
 
 /// A session's mode selector, as Lever reads it from its configuration options.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub(super) struct ModeSelector {
-    pub(super) config_id: String,
+pub(crate) struct ModeSelector {
+    pub(crate) config_id: String,
     /// Lever's modes the harness offers, in Lever's order.
-    pub(super) modes: Vec<String>,
+    pub(crate) modes: Vec<String>,
     /// The session's mode, when it is one of Lever's.
-    pub(super) current: Option<String>,
+    pub(crate) current: Option<String>,
     /// The harness's value for the session's mode, whatever it is.
-    pub(super) current_value: String,
+    pub(crate) current_value: String,
 }
 
 /// A prompt's content: desktop context and shared content, for the Model's eyes
@@ -46,7 +46,7 @@ pub(super) fn prompt_blocks(context: Option<&str>, images: &[PromptImage], text:
 
 /// Reads a session's mode selector: the configuration option of category
 /// `mode`, or with the ID `mode`.
-pub(super) fn extract_modes(options: &[SessionConfigOption], dialect: &dyn AcpDialect) -> Option<ModeSelector> {
+pub(crate) fn extract_modes(options: &[SessionConfigOption], dialect: &dyn AcpDialect) -> Option<ModeSelector> {
     let opt = options
         .iter()
         .find(|o| o.category == Some(SessionConfigOptionCategory::Mode))
@@ -224,7 +224,7 @@ fn ungrouped_model(id: &str, name: &str, dialect: &dyn AcpDialect) -> ModelOptio
 
 /// Extracts the Model selector and its ACP configuration option ID from
 /// session configuration options.
-pub(super) fn extract_model_catalog(
+pub(crate) fn extract_model_catalog(
     options: &[SessionConfigOption],
     dialect: &dyn AcpDialect,
 ) -> Option<(ModelCatalog, String)> {

@@ -23,12 +23,15 @@ mod updates;
 #[cfg(test)]
 mod tests;
 
-#[cfg(test)]
-pub(crate) use discovery::discoverer_for_harness;
-pub(crate) use discovery::discoverer_for_harness_with_keyring;
+pub(crate) use dialect::{AcpDialect, ChildUpdateBody, ChildUpdateEnvelope, GenericAcpDialect};
+pub(crate) use discovery::AcpSessionDiscoverer;
 
 #[cfg(test)]
-use crate::harness::HarnessFactory;
+pub(crate) mod testing {
+    pub(crate) use super::format::{extract_model_catalog, extract_modes};
+    pub(crate) use super::history::HistoryBuilder;
+}
+
 use crate::harness::{
     EffortSelector, ExternalSession, Harness, HarnessCapabilities, HarnessConfig, HarnessEvent, HarnessLaunchOptions,
     HarnessSpawnError,
@@ -42,7 +45,6 @@ use agent_client_protocol_schema::v1::{
     RequestId, RequestPermissionOutcome, RequestPermissionResponse, SelectedPermissionOutcome, SessionConfigId,
     SessionConfigOption, SessionId, SetSessionConfigOptionRequest, SubagentCapabilities,
 };
-use dialect::{AcpDialect, dialect_for_config};
 use format::{ModeSelector, extract_effort, extract_modes, model_option, prompt_blocks, to_acp_mcp_servers};
 use history::HistoryBuilder;
 use serde_json::json;
@@ -50,22 +52,6 @@ use std::collections::{HashMap, HashSet, VecDeque};
 use std::os::fd::RawFd;
 use std::path::PathBuf;
 use transport::AcpTransport;
-
-/// Factory that spawns [`AcpHarness`] instances behind the [`HarnessFactory`] port.
-#[cfg(test)]
-#[derive(Debug, Default, Clone, Copy)]
-pub(crate) struct AcpHarnessFactory;
-
-#[cfg(test)]
-impl HarnessFactory for AcpHarnessFactory {
-    fn spawn(
-        &mut self,
-        config: &HarnessConfig,
-        options: HarnessLaunchOptions,
-    ) -> Result<Box<dyn Harness>, HarnessSpawnError> {
-        Ok(Box::new(AcpHarness::spawn_with_options(config, options)?))
-    }
-}
 
 pub(super) struct LoadSessionContext {
     pub(super) thread_id: String,
@@ -253,16 +239,9 @@ pub(crate) struct AcpHarness {
 }
 
 impl AcpHarness {
-    /// Spawns the configured ACP harness child with explicit [`HarnessLaunchOptions`].
-    pub(crate) fn spawn_with_options(
-        config: &HarnessConfig,
-        options: HarnessLaunchOptions,
-    ) -> Result<Self, HarnessSpawnError> {
-        let dialect = dialect_for_config(config);
-        Self::spawn_with_dialect(config, options, dialect)
-    }
-
-    fn spawn_with_dialect(
+    /// Spawns the configured ACP harness child with explicit
+    /// [`HarnessLaunchOptions`], speaking the `dialect` it is handed.
+    pub(crate) fn spawn_with_dialect(
         config: &HarnessConfig,
         options: HarnessLaunchOptions,
         dialect: Box<dyn AcpDialect>,
@@ -462,7 +441,7 @@ impl AcpHarness {
         let _ = self.transport.on_writable();
     }
 
-    fn bind_session(&mut self, thread_id: &str, session_id: &str) -> bool {
+    pub(crate) fn bind_session(&mut self, thread_id: &str, session_id: &str) -> bool {
         if self.loading_sessions.contains(session_id)
             || self.history_loads.contains_key(session_id)
             || self

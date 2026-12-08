@@ -1,13 +1,9 @@
-//! One-shot ACP v1 session discovery (`initialize` + `session/list`) and
-//! discoverer selection for ACP/OpenCode harnesses.
+//! One-shot ACP v1 session discovery (`initialize` + `session/list`).
 
-use super::dialect::dialect_for_config;
-use crate::discovery::{
-    Listing, SessionDiscoverer, meta_indicates_subagent, parse_rfc3339_unix, spec_has_data, watch_specs_from_paths,
-};
-use crate::harness::{ExternalSession, HarnessConfig, HarnessDialect};
+use super::dialect::AcpDialect;
+use crate::discovery::{Listing, SessionDiscoverer, meta_indicates_subagent, parse_rfc3339_unix, spec_has_data};
+use crate::harness::{ExternalSession, HarnessConfig};
 use crate::keyring::Keyring;
-use crate::opencode;
 use crate::sys;
 use crate::version::LEVER_VERSION;
 use crate::watcher::{StoreWatcher, WatchSpec};
@@ -68,15 +64,17 @@ pub(crate) fn session_info_to_external(info: &SessionInfo) -> Option<ExternalSes
 pub(crate) struct AcpSessionDiscoverer {
     config: HarnessConfig,
     watch_specs: Vec<WatchSpec>,
+    dialect: Box<dyn AcpDialect>,
     keyring: Option<Arc<dyn Keyring>>,
     sensitive_env: Vec<String>,
 }
 
 impl AcpSessionDiscoverer {
-    pub(crate) fn new(config: HarnessConfig, watch_specs: Vec<WatchSpec>) -> Self {
+    pub(crate) fn new(config: HarnessConfig, watch_specs: Vec<WatchSpec>, dialect: Box<dyn AcpDialect>) -> Self {
         Self {
             config,
             watch_specs,
+            dialect,
             keyring: None,
             sensitive_env: Vec::new(),
         }
@@ -85,12 +83,14 @@ impl AcpSessionDiscoverer {
     pub(crate) fn with_keyring(
         config: HarnessConfig,
         watch_specs: Vec<WatchSpec>,
+        dialect: Box<dyn AcpDialect>,
         keyring: Arc<dyn Keyring>,
         sensitive_env: Vec<String>,
     ) -> Self {
         Self {
             config,
             watch_specs,
+            dialect,
             keyring: Some(keyring),
             sensitive_env,
         }
@@ -113,7 +113,7 @@ impl AcpSessionDiscoverer {
                 config.env.push((k, v.as_str().to_string()));
             }
         }
-        let (mut env_set, mut env_remove) = dialect_for_config(&config).prepare_discovery_env(&config);
+        let (mut env_set, mut env_remove) = self.dialect.prepare_discovery_env(&config);
         env_set.retain(|(k, _)| k != crate::actions::ENV_THREAD_ID);
         if !env_remove.contains(&crate::actions::ENV_THREAD_ID) {
             env_remove.push(crate::actions::ENV_THREAD_ID);
@@ -247,62 +247,6 @@ impl SessionDiscoverer for AcpSessionDiscoverer {
     fn list_sessions(&self) -> Result<Listing, String> {
         self.list_via_acp()
     }
-}
-
-/// Selects the right [`SessionDiscoverer`] for a configured ACP/OpenCode harness.
-///
-/// A harness with its own store or subagent rules plugs in here behind the
-/// single [`SessionDiscoverer`] contract, as OpenCode does. Any other ACP
-/// harness configured with `--harness-watch` gets the generic
-/// [`AcpSessionDiscoverer`].
-#[cfg(test)]
-pub(crate) fn discoverer_for_harness(config: &HarnessConfig) -> Option<Box<dyn SessionDiscoverer>> {
-    discoverer_for_harness_inner(config, None, Vec::new())
-}
-
-/// Selects a [`SessionDiscoverer`] for `config`, supplying a [`Keyring`] and
-/// `sensitive_env` variable names so one-shot discovery reads sensitive values
-/// right before spawning the child process on the background discovery thread.
-pub(crate) fn discoverer_for_harness_with_keyring(
-    config: &HarnessConfig,
-    keyring: Arc<dyn Keyring>,
-    sensitive_env: Vec<String>,
-) -> Option<Box<dyn SessionDiscoverer>> {
-    discoverer_for_harness_inner(config, Some(keyring), sensitive_env)
-}
-
-fn discoverer_for_harness_inner(
-    config: &HarnessConfig,
-    keyring: Option<Arc<dyn Keyring>>,
-    sensitive_env: Vec<String>,
-) -> Option<Box<dyn SessionDiscoverer>> {
-    let make_acp = |specs: Vec<WatchSpec>| -> AcpSessionDiscoverer {
-        match keyring.as_ref() {
-            Some(kr) if !sensitive_env.is_empty() => {
-                AcpSessionDiscoverer::with_keyring(config.clone(), specs, Arc::clone(kr), sensitive_env.clone())
-            }
-            _ => AcpSessionDiscoverer::new(config.clone(), specs),
-        }
-    };
-    let explicit_watch = watch_specs_from_paths(&config.watch_paths);
-    if !explicit_watch.is_empty() {
-        return Some(Box::new(make_acp(explicit_watch)));
-    }
-    let use_opencode = match config.dialect {
-        Some(HarnessDialect::OpenCodeAcp) => true,
-        Some(HarnessDialect::GenericAcp | HarnessDialect::ClaudeCode) => false,
-        None => opencode::is_opencode_config(config),
-    };
-    if use_opencode {
-        let specs = opencode::watch_specs_for(config);
-        let lister = Box::new(make_acp(specs.clone()));
-        return Some(Box::new(opencode::OpenCodeSessionDiscoverer::new(
-            config.clone(),
-            specs,
-            lister,
-        )));
-    }
-    None
 }
 
 fn send_acp_request<P: serde::Serialize>(

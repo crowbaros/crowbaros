@@ -1,9 +1,12 @@
 use super::*;
+use crate::acp::testing::{HistoryBuilder, extract_model_catalog, extract_modes};
+use crate::acp::{AcpDialect, AcpHarness, ChildUpdateBody, GenericAcpDialect};
 use crate::discovery::{KnownSessions, Listing, SessionDiscoverer};
-use crate::harness::{ExternalSession, HarnessConfig};
+use crate::harness::{ExternalSession, Harness, HarnessConfig, HarnessDialect, HarnessLaunchOptions, ModelOption};
 use crate::mcp::McpServerSpec;
 use crate::sys;
 use crate::watcher::WatchSpec;
+use agent_client_protocol_schema::v1::{SessionConfigOption, ToolKind};
 use serde_json::{Value, json};
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
@@ -1056,4 +1059,569 @@ fn ask_first_permission_classifies_every_builtin_mcp_tool() {
         };
         assert_eq!(obj.get(&key), Some(&json!({ "*": expected })), "tool {key}");
     }
+}
+
+#[test]
+fn opencode_config_content_disables_self_update_adds_ask_first_and_preserves_other_keys() {
+    let default_cfg: Value = serde_json::from_str(&opencode_config_content(None, &[])).unwrap();
+    assert_eq!(default_cfg["update"], json!("disable"));
+    assert_eq!(default_cfg["default_agent"], json!(ASK_FIRST_AGENT));
+    assert_eq!(default_cfg["agent"][ASK_FIRST_AGENT]["mode"], json!("primary"));
+    assert_eq!(
+        default_cfg["agent"][ASK_FIRST_AGENT]["permission"]["bash"],
+        json!({ "*": "ask" })
+    );
+    assert_eq!(
+        default_cfg["agent"][ASK_FIRST_AGENT]["permission"]["edit"],
+        json!({ "*": "ask" })
+    );
+    assert_eq!(
+        default_cfg["agent"][ASK_FIRST_AGENT]["permission"]["crowbar_*"],
+        json!({ "*": "ask" })
+    );
+    assert_eq!(
+        default_cfg["agent"][ASK_FIRST_AGENT]["permission"]["crowbar_make_project"],
+        json!({ "*": "ask" })
+    );
+    assert_eq!(
+        default_cfg["agent"][ASK_FIRST_AGENT]["permission"]["crowbar_desktop_context"],
+        json!({ "*": "allow" })
+    );
+    assert_eq!(
+        default_cfg["agent"][ASK_FIRST_AGENT]["permission"]["subagent"],
+        json!({
+            "*": "ask",
+            "general": "deny",
+            "explore": "deny",
+            "crowbar-ask-first-general": "allow",
+            "crowbar-ask-first-explore": "allow"
+        })
+    );
+    assert_eq!(
+        default_cfg["agent"]["crowbar-ask-first-general"]["mode"],
+        json!("subagent")
+    );
+    assert_eq!(
+        default_cfg["agent"]["crowbar-ask-first-general"]["permission"]["bash"],
+        json!({ "*": "ask" })
+    );
+    assert_eq!(
+        default_cfg["agent"]["crowbar-ask-first-general"]["permission"]["edit"],
+        json!({ "*": "ask" })
+    );
+    assert_eq!(
+        default_cfg["agent"]["crowbar-ask-first-explore"]["mode"],
+        json!("subagent")
+    );
+    assert_eq!(
+        default_cfg["agent"]["crowbar-ask-first-explore"]["permission"]["bash"],
+        json!({ "*": "ask" })
+    );
+    assert_eq!(
+        default_cfg["agent"]["build"]["permission"]["subagent"]["crowbar-ask-first-*"],
+        json!("deny")
+    );
+    assert_eq!(
+        default_cfg["agent"]["plan"]["permission"]["subagent"]["crowbar-ask-first-*"],
+        json!("deny")
+    );
+
+    let merged: Value = serde_json::from_str(&opencode_config_content(
+        Some(r#"{"model":"stub/stub-1","update":"auto","agent":{"mine":{"mode":"primary"}}}"#),
+        &[],
+    ))
+    .unwrap();
+    assert_eq!(merged["model"], json!("stub/stub-1"));
+    assert_eq!(merged["update"], json!("disable"));
+    assert_eq!(merged["default_agent"], json!(ASK_FIRST_AGENT));
+    assert_eq!(merged["agent"]["mine"], json!({ "mode": "primary" }));
+    assert_eq!(merged["agent"][ASK_FIRST_AGENT]["mode"], json!("primary"));
+
+    assert_eq!(
+        serde_json::from_str::<Value>(&opencode_config_content(Some("not-json"), &[])).unwrap()["update"],
+        json!("disable")
+    );
+}
+
+#[test]
+fn harness_env_toggles_free_hosted_models_without_losing_extra_env() {
+    let (default_off, _) = build_harness_env(&[], None, &[], false);
+    assert!(default_off.contains(&("OPENCODE_DISABLE_FREE_MODELS".into(), "1".into())));
+    assert!(default_off.contains(&("OPENCODE_DISABLE_MODELS_FETCH".into(), "1".into())));
+
+    let (default_on, rm_default_on) = build_harness_env(&[], None, &[], true);
+    assert!(!default_on.iter().any(|(k, _)| k == "OPENCODE_DISABLE_FREE_MODELS"));
+    assert!(!default_on.iter().any(|(k, _)| k == "OPENCODE_DISABLE_MODELS_FETCH"));
+    assert_eq!(rm_default_on, vec!["OPENCODE_DISABLE_FREE_MODELS"]);
+
+    let override_zero = vec![("OPENCODE_DISABLE_MODELS_FETCH".to_string(), "0".to_string())];
+    let (forced_off, _) = build_harness_env(&override_zero, None, &[], false);
+    assert!(forced_off.contains(&("OPENCODE_DISABLE_MODELS_FETCH".into(), "1".into())));
+    assert!(!forced_off.contains(&("OPENCODE_DISABLE_MODELS_FETCH".into(), "0".into())));
+
+    let extra = vec![("OPENCODE_DISABLE_MODELS_FETCH".to_string(), "1".to_string())];
+    let (set_off, rm_off) = build_harness_env(&extra, None, &[], false);
+    assert_eq!(
+        set_off
+            .iter()
+            .filter(|(k, _)| k == "OPENCODE_DISABLE_MODELS_FETCH")
+            .count(),
+        1
+    );
+    assert!(set_off.contains(&("OPENCODE_DISABLE_FREE_MODELS".into(), "1".into())));
+    assert!(
+        set_off
+            .iter()
+            .any(|(k, v)| k == "OPENCODE_CONFIG_CONTENT" && v.contains("disable"))
+    );
+    assert!(rm_off.is_empty());
+
+    let (set_on, rm_on) = build_harness_env(&extra, None, &[], true);
+    assert!(set_on.contains(&("OPENCODE_DISABLE_MODELS_FETCH".into(), "1".into())));
+    assert!(!set_on.iter().any(|(k, _)| k == "OPENCODE_DISABLE_FREE_MODELS"));
+    assert_eq!(rm_on, vec!["OPENCODE_DISABLE_FREE_MODELS"]);
+}
+
+#[test]
+fn no_models_error_is_recognized_by_error_name_or_message() {
+    let oc = OpenCodeAcpDialect::default();
+    assert!(oc.is_no_models_error(
+        &json!({ "code": -32603, "message": "Internal error", "data": { "errorName": "CatalogNotReady" } }),
+        "Internal error"
+    ));
+    assert!(oc.is_no_models_error(
+        &json!({ "code": -32603, "message": "Internal error: No models are available" }),
+        "Internal error: No models are available"
+    ));
+    assert!(!oc.is_no_models_error(&json!({ "code": -32603, "message": "Timeout" }), "Timeout"));
+    assert!(!oc.is_no_models_error(
+        &json!({ "code": -32603, "message": "Model catalog request timed out" }),
+        "Model catalog request timed out"
+    ));
+
+    let generic = GenericAcpDialect;
+    assert!(!generic.is_no_models_error(
+        &json!({ "code": -32603, "message": "Internal error", "data": { "errorName": "CatalogNotReady" } }),
+        "Internal error"
+    ));
+    assert!(!generic.is_no_models_error(
+        &json!({ "code": -32603, "message": "Model catalog request timed out" }),
+        "Model catalog request timed out"
+    ));
+    assert!(generic.is_no_models_error(
+        &json!({ "code": -32603, "message": "No models are available" }),
+        "No models are available"
+    ));
+}
+
+#[test]
+fn a_models_provider_is_its_group_or_what_its_id_says() {
+    let oc = OpenCodeAcpDialect::default();
+    let ungrouped: Vec<SessionConfigOption> = serde_json::from_value(json!([
+        { "id": "model", "name": "Model", "category": "model", "type": "select",
+          "currentValue": "opencode/big-pickle",
+          "options": [
+              { "value": "opencode/big-pickle", "name": "opencode/Big Pickle" },
+              { "value": "openrouter/meta/llama", "name": "openrouter/Llama" },
+              { "value": "acme/one", "name": "One of Acme's" },
+              { "value": "plain", "name": "Plain" }
+          ] }
+    ]))
+    .unwrap();
+    let (catalog, cid) = extract_model_catalog(&ungrouped, &oc).unwrap();
+    assert_eq!(cid, "model");
+    let model = |id: &str, name: &str, provider: Option<(&str, &str)>| ModelOption {
+        id: id.into(),
+        name: name.into(),
+        provider: provider.map(|(id, name)| (id.into(), name.into())),
+    };
+    assert_eq!(
+        catalog.models,
+        [
+            model("opencode/big-pickle", "Big Pickle", Some(("opencode", "OpenCode"))),
+            model("openrouter/meta/llama", "Llama", Some(("openrouter", "OpenRouter"))),
+            model("acme/one", "One of Acme's", Some(("acme", "acme"))),
+            model("plain", "Plain", None),
+        ]
+    );
+    assert_eq!(catalog.default_model.as_deref(), Some("opencode/big-pickle"));
+
+    let grouped: Vec<SessionConfigOption> = serde_json::from_value(json!([
+        { "id": "model", "name": "Model", "category": "model", "type": "select",
+          "currentValue": "m-1",
+          "options": [
+              { "group": "acme", "name": "Acme AI", "options": [{ "value": "m-1", "name": "One" }] },
+              { "group": "other", "name": "Other", "options": [{ "value": "o/2", "name": "Two" }] }
+          ] }
+    ]))
+    .unwrap();
+    let (catalog, _) = extract_model_catalog(&grouped, &oc).unwrap();
+    assert_eq!(
+        catalog.models,
+        [
+            ModelOption {
+                id: "m-1".into(),
+                name: "One".into(),
+                provider: Some(("acme".into(), "Acme AI".into())),
+            },
+            ModelOption {
+                id: "o/2".into(),
+                name: "Two".into(),
+                provider: Some(("other".into(), "Other".into())),
+            },
+        ]
+    );
+}
+
+#[test]
+fn modes_are_lever_s_own_and_only_those_the_harness_reports() {
+    let oc = OpenCodeAcpDialect::default();
+    let options: Vec<SessionConfigOption> = serde_json::from_value(json!([
+        { "id": "model", "name": "Model", "category": "model", "type": "select", "currentValue": "m",
+          "options": [{ "value": "m", "name": "M" }] },
+        { "id": "mode", "name": "Session Mode", "category": "mode", "type": "select",
+          "currentValue": "crowbar-ask-first",
+          "options": [
+            { "value": "crowbar-ask-first", "name": "crowbar-ask-first" },
+            { "value": "build", "name": "Build" },
+            { "value": "plan", "name": "Plan" },
+            { "value": "persons-own", "name": "Theirs" }
+          ] }
+    ]))
+    .unwrap();
+    let selector = extract_modes(&options, &oc).unwrap();
+    assert_eq!(selector.config_id, "mode");
+    assert_eq!(selector.modes, vec!["ask-first", "full-access", "plan"]);
+    assert_eq!(selector.current.as_deref(), Some("ask-first"));
+
+    let build_only: Vec<SessionConfigOption> = serde_json::from_value(json!([
+        { "id": "mode", "name": "Mode", "category": "mode", "type": "select", "currentValue": "persons-own",
+          "options": [{ "value": "build", "name": "Build" }, { "value": "persons-own", "name": "Theirs" }] }
+    ]))
+    .unwrap();
+    let selector = extract_modes(&build_only, &oc).unwrap();
+    assert_eq!(selector.modes, vec!["full-access"]);
+    assert_eq!(selector.current, None);
+
+    let others: Vec<SessionConfigOption> = serde_json::from_value(json!([
+        { "id": "mode", "name": "Mode", "category": "mode", "type": "select", "currentValue": "default",
+          "options": [{ "value": "default", "name": "Default" }, { "value": "yolo", "name": "Yolo" }] }
+    ]))
+    .unwrap();
+    assert_eq!(extract_modes(&others, &oc), None);
+}
+
+#[test]
+fn transport_retry_failure_triggers_only_for_repeated_transport_errors() {
+    let oc = OpenCodeAcpDialect::default();
+    let early = json!({
+        "sessionUpdate": "session_info_update",
+        "_meta": {
+            "opencode/retry": {
+                "attempt": 2,
+                "error": { "type": "provider.transport", "message": "ECONNREFUSED: Unable to connect." }
+            }
+        }
+    });
+    assert_eq!(oc.extract_transport_retry_failure(&early), None);
+
+    let rate_limit = json!({
+        "sessionUpdate": "session_info_update",
+        "_meta": {
+            "opencode/retry": {
+                "attempt": 4,
+                "error": { "type": "provider.rate_limit", "message": "429 Too Many Requests" }
+            }
+        }
+    });
+    assert_eq!(oc.extract_transport_retry_failure(&rate_limit), None);
+
+    let unreachable = json!({
+        "sessionUpdate": "session_info_update",
+        "_meta": {
+            "opencode/retry": {
+                "attempt": 3,
+                "error": { "type": "provider.transport", "message": "ECONNREFUSED: Unable to connect." }
+            }
+        }
+    });
+    assert_eq!(
+        oc.extract_transport_retry_failure(&unreachable).as_deref(),
+        Some("ECONNREFUSED: Unable to connect.")
+    );
+}
+
+#[test]
+fn child_title_prefix_and_opencode_subagent_metadata_are_normalized() {
+    let oc = OpenCodeAcpDialect::default();
+    let mut oc_initialized = OpenCodeAcpDialect::default();
+    oc_initialized.on_initialize(Some("opencode"));
+    assert_eq!(
+        oc.strip_child_title_prefix("Inspect files: Read .env", Some("Inspect files")),
+        "Read .env"
+    );
+    assert_eq!(
+        oc.strip_child_title_prefix("Read .env", Some("Inspect files")),
+        "Read .env"
+    );
+    assert_eq!(
+        oc.strip_child_title_prefix("Inspect files: ", Some("Inspect files")),
+        "Inspect files: "
+    );
+
+    let meta_val = json!({
+        "_meta": {
+            "opencode/child-session": {
+                "id": "ses_child_1",
+                "parentID": "ses_root_1",
+                "depth": 1,
+                "title": "Inspect files"
+            }
+        }
+    });
+    assert_eq!(
+        oc.extract_child_meta(&meta_val),
+        Some(("ses_child_1".to_string(), Some("Inspect files".to_string())))
+    );
+
+    let input = json!({
+        "description": "Inspect files",
+        "prompt": "Read .env and report",
+        "agent": "general"
+    });
+    let output = json!({
+        "metadata": {
+            "sessionID": "ses_child_1",
+            "status": "running"
+        }
+    });
+    assert!(oc.is_subagent_tool("subagent", ToolKind::Think, Some(&input), &json!({})));
+    assert!(oc_initialized.is_subagent_tool("task", ToolKind::Think, None, &json!({})));
+    assert!(!oc.is_subagent_tool("Task", ToolKind::Think, None, &json!({})));
+    assert!(!oc.is_subagent_tool(
+        "task",
+        ToolKind::Think,
+        Some(&input),
+        &json!({ "_meta": { "toolName": "task" } }),
+    ));
+    assert_eq!(
+        oc.extract_subagent_call_fields(Some(&input), Some(&output)),
+        (
+            Some("Inspect files".to_string()),
+            Some("Read .env and report".to_string()),
+            Some("ses_child_1".to_string()),
+        )
+    );
+    let status_payload = json!({
+        "childSessionId": "ses_child_1",
+        "type": "status",
+        "status": "failed",
+        "error": { "message": "boom" }
+    });
+    let parsed = oc.parse_child_update(&status_payload).unwrap();
+    match parsed.body {
+        ChildUpdateBody::Status { state, error } => {
+            assert_eq!(state.as_deref(), Some("failed"));
+            assert_eq!(error.as_deref(), Some("boom"));
+        }
+        _ => panic!("expected status body"),
+    }
+}
+
+#[test]
+fn history_builder_reconstructs_multi_turn_replay_with_acts_and_subagents() {
+    let mut oc = OpenCodeAcpDialect::default();
+    oc.on_initialize(Some("opencode"));
+    let mut b = HistoryBuilder::new();
+    b.push_update(
+        &json!({ "sessionUpdate": "user_message_chunk", "content": { "type": "text", "text": "Hello " } }),
+        &oc,
+    );
+    b.push_update(
+        &json!({ "sessionUpdate": "user_message_chunk", "content": { "type": "text", "text": "world" } }),
+        &oc,
+    );
+    b.push_update(
+        &json!({
+            "sessionUpdate": "tool_call",
+            "toolCallId": "call_1",
+            "title": "echo hi",
+            "kind": "execute",
+            "status": "pending",
+            "rawInput": { "command": "echo hi" }
+        }),
+        &oc,
+    );
+    b.push_update(
+        &json!({
+            "sessionUpdate": "tool_call_update",
+            "toolCallId": "call_1",
+            "status": "completed",
+            "content": [{ "type": "content", "content": { "type": "text", "text": "hi\n" } }]
+        }),
+        &oc,
+    );
+    b.push_update(
+        &json!({ "sessionUpdate": "agent_message_chunk", "messageId": "m1", "content": { "type": "text", "text": "Done: hi" } }),
+        &oc,
+    );
+    b.push_update(
+        &json!({ "sessionUpdate": "user_message_chunk", "content": { "type": "text", "text": "Spawn helper" } }),
+        &oc,
+    );
+    b.push_update(
+        &json!({
+            "sessionUpdate": "tool_call",
+            "toolCallId": "call_sub",
+            "name": "subagent",
+            "title": "subagent",
+            "kind": "think",
+            "status": "pending",
+            "rawInput": { "description": "Child helper", "prompt": "Check logs" }
+        }),
+        &oc,
+    );
+    b.push_update(
+        &json!({
+            "sessionUpdate": "tool_call_update",
+            "toolCallId": "call_sub",
+            "status": "completed",
+            "content": [{ "type": "content", "content": { "type": "text", "text": "Working (sessionID: ses_child_1)" } }]
+        }),
+        &oc,
+    );
+    b.push_update(
+        &json!({ "sessionUpdate": "agent_message_chunk", "messageId": "m2", "content": { "type": "text", "text": "Helper finished." } }),
+        &oc,
+    );
+    b.push_update(
+        &json!({ "sessionUpdate": "session_info_update", "title": "Terminal session" }),
+        &oc,
+    );
+
+    let (history, tool_ids, sub_ids) = b.finish(Some("stub/stub-1".into()), Some("default".into()));
+    assert_eq!(history.title.as_deref(), Some("Terminal session"));
+    assert_eq!(history.model.as_deref(), Some("stub/stub-1"));
+    assert_eq!(history.turns.len(), 2);
+    assert_eq!(history.turns[0].message, "Hello world");
+    assert_eq!(history.turns[0].answer, "Done: hi");
+    assert_eq!(history.turns[0].acts.len(), 1);
+    assert_eq!(history.turns[0].acts[0].title, "echo hi");
+    assert_eq!(history.turns[0].acts[0].state, "done");
+    assert_eq!(history.turns[0].acts[0].detail.as_deref(), Some("hi\n"));
+    assert_eq!(history.turns[1].message, "Spawn helper");
+    assert_eq!(history.turns[1].answer, "Helper finished.");
+    assert!(history.turns[1].acts.is_empty(), "subagent launcher is not a raw act");
+    assert_eq!(history.turns[1].subagents.len(), 1);
+    assert_eq!(history.turns[1].subagents[0].harness_session_id, "ses_child_1");
+    assert_eq!(history.turns[1].subagents[0].title, "Child helper");
+    assert_eq!(history.turns[1].subagents[0].prompt.as_deref(), Some("Check logs"));
+    assert!(tool_ids.contains(&"call_1".to_string()));
+    assert_eq!(sub_ids, vec!["ses_child_1".to_string()]);
+}
+
+#[test]
+fn late_update_for_known_child_does_not_stamp_retired_turn() {
+    let cfg = HarnessConfig {
+        id: "cat-test".into(),
+        name: "cat-test".into(),
+        program: "/bin/cat".into(),
+        args: Vec::new(),
+        env: Vec::new(),
+        watch_paths: Vec::new(),
+        dialect: Some(HarnessDialect::OpenCodeAcp),
+    };
+    let mut harness = AcpHarness::spawn_with_dialect(
+        &cfg,
+        HarnessLaunchOptions::default(),
+        Box::new(OpenCodeAcpDialect::default()),
+    )
+    .unwrap();
+    assert!(harness.bind_session("t1", "ses-root-1"));
+
+    let mut events = Vec::new();
+    harness.handle_child_update_notification(
+        Some(&json!({
+            "childSessionId": "ses-child-t1",
+            "rootSessionId": "ses-root-1",
+            "parentSessionId": "ses-root-1",
+            "title": "Earlier child",
+            "type": "status",
+            "status": "completed"
+        })),
+        &mut events,
+    );
+    assert_eq!(harness.retired_turn_of("ses-child-t1"), None);
+
+    harness.detach_session("t1", Some(2));
+
+    harness.handle_child_update_notification(
+        Some(&json!({
+            "childSessionId": "ses-child-t1",
+            "rootSessionId": "ses-root-1",
+            "parentSessionId": "ses-root-1",
+            "title": "Earlier child",
+            "type": "status",
+            "status": "completed"
+        })),
+        &mut events,
+    );
+    assert_eq!(harness.retired_turn_of("ses-child-t1"), None);
+
+    harness.handle_child_update_notification(
+        Some(&json!({
+            "childSessionId": "ses-child-t2",
+            "rootSessionId": "ses-root-1",
+            "parentSessionId": "ses-root-1",
+            "title": "Delayed child",
+            "type": "status",
+            "status": "running"
+        })),
+        &mut events,
+    );
+    assert_eq!(harness.retired_turn_of("ses-child-t2"), Some(2));
+
+    Box::new(harness).kill_tree(&[]);
+}
+
+#[test]
+fn child_update_with_unknown_type_still_registers_child_and_retired_turn() {
+    let cfg = HarnessConfig {
+        id: "cat-test".into(),
+        name: "cat-test".into(),
+        program: "/bin/cat".into(),
+        args: Vec::new(),
+        env: Vec::new(),
+        watch_paths: Vec::new(),
+        dialect: Some(HarnessDialect::OpenCodeAcp),
+    };
+    let mut harness = AcpHarness::spawn_with_dialect(
+        &cfg,
+        HarnessLaunchOptions::default(),
+        Box::new(OpenCodeAcpDialect::default()),
+    )
+    .unwrap();
+    assert!(harness.bind_session("t1", "ses-root-1"));
+    harness.detach_session("t1", Some(3));
+
+    let mut events = Vec::new();
+    harness.handle_child_update_notification(
+        Some(&json!({
+            "childSessionId": "ses-child-unknown",
+            "rootSessionId": "ses-root-1",
+            "parentSessionId": "ses-root-1",
+            "title": "Background helper",
+            "type": "future_kind"
+        })),
+        &mut events,
+    );
+    assert!(events.is_empty());
+    assert!(harness.is_subagent_session("ses-child-unknown"));
+    assert_eq!(harness.retired_turn_of("ses-child-unknown"), Some(3));
+    assert_eq!(
+        harness.redact_for_thread(Some("t1"), "failed in ses-child-unknown"),
+        "failed in [redacted]"
+    );
+
+    Box::new(harness).kill_tree(&[]);
 }

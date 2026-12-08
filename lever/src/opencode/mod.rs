@@ -1,12 +1,14 @@
 //! What Lever reads of the person's own OpenCode settings: their rules for
 //! commands and edits, so the Ask first agent Lever adds keeps them.
 
+mod dialect;
 mod discoverer;
 mod jsonc;
 mod permissions;
 #[cfg(test)]
 mod tests;
 
+pub(crate) use dialect::OpenCodeAcpDialect;
 #[cfg(test)]
 use discoverer::{ExportSummary, parse_cli_session_export};
 pub(crate) use discoverer::{

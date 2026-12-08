@@ -399,7 +399,7 @@ impl AcpHarness {
         true
     }
 
-    pub(super) fn handle_child_update_notification(&mut self, params: Option<&Value>, events: &mut Vec<HarnessEvent>) {
+    pub(crate) fn handle_child_update_notification(&mut self, params: Option<&Value>, events: &mut Vec<HarnessEvent>) {
         let Some(envelope) = params.and_then(|p| self.dialect.parse_child_update(p)) else {
             return;
         };
@@ -983,7 +983,7 @@ impl AcpHarness {
         ids
     }
 
-    pub(super) fn redact_for_thread(&self, thread_id: Option<&str>, input: &str) -> String {
+    pub(crate) fn redact_for_thread(&self, thread_id: Option<&str>, input: &str) -> String {
         redact_ids(input, self.known_ids(thread_id))
     }
 

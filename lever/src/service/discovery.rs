@@ -4,8 +4,8 @@
 
 use super::wire::{Broadcast, Effects, PeerReply, error_json, initial_title, store_failed, unix_now};
 use super::{HarnessKey, Service};
-use crate::acp;
 use crate::discovery::{self, DiscoveryRunner, DiscoverySchedule, KnownSessions, PassEnd, SessionDiscoverer};
+use crate::factory;
 use crate::harness::{ExternalSession, ModelCatalog, SessionHistory};
 use crate::log::{Event, Log};
 use crate::settings;
@@ -284,7 +284,7 @@ impl Service {
                 continue;
             }
             let hcfg = settings::to_harness_config(&inst);
-            let disc = acp::discoverer_for_harness_with_keyring(
+            let disc = factory::discoverer_for_harness_with_keyring(
                 &hcfg,
                 std::sync::Arc::clone(&self.instances.keyring),
                 inst.sensitive_env.clone(),
