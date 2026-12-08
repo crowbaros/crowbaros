@@ -162,7 +162,7 @@ impl AgentController {
 
     /// Whether a composer Share popover is currently open.
     pub(crate) fn share_menu_open(&self) -> bool {
-        self.shares.share_menu.is_some()
+        self.shares.share_menu_open()
     }
 
     /// Current structured Q&A ask snapshot without cloning full `AgentState`.
@@ -184,168 +184,37 @@ impl AgentController {
         self.project.making && self.state.thread.is_some() && !self.state.list_view
     }
 
-    /// Active clipboard share mode for the currently open thread (or new thread).
     pub(crate) fn current_clipboard_share(&self) -> ClipboardShareMode {
-        match self.state.thread.as_deref() {
-            Some(tid) => {
-                if self.state.has_clipboard_allowance(tid) || self.shares.pending_clipboard_allowance.contains(tid) {
-                    ClipboardShareMode::Allowance
-                } else if self.shares.pending_once_clipboard.contains(tid) {
-                    ClipboardShareMode::Once
-                } else {
-                    ClipboardShareMode::Off
-                }
-            }
-            None => self.shares.new_thread_clipboard,
-        }
+        self.shares.current_clipboard_share(&self.state)
     }
 
-    /// Active visual (Window or Display) share mode for the currently open thread (or new thread).
     pub(crate) fn current_visual_share(&self) -> VisualShareMode {
-        match self.state.thread.as_deref() {
-            Some(tid) => {
-                if let Some(target) = self.shares.pending_visual_allowance.get(tid) {
-                    VisualShareMode::Allowance(target.clone())
-                } else if let Some((kind, target)) = self.state.visual_allowance(tid)
-                    && let Some(parsed) = VisualShareTarget::from_kind_target(&kind, target)
-                {
-                    VisualShareMode::Allowance(parsed)
-                } else if let Some(target) = self.shares.pending_once_visual.get(tid) {
-                    VisualShareMode::Once(target.clone())
-                } else {
-                    VisualShareMode::Off
-                }
-            }
-            None => self.shares.new_thread_visual.clone(),
-        }
+        self.shares.current_visual_share(&self.state)
     }
 
-    /// All live (or in-flight) visual Allowances on the currently open thread.
     pub(crate) fn active_visual_allowances(&self) -> Vec<VisualShareTarget> {
-        match self.state.thread.as_deref() {
-            Some(tid) => {
-                let mut out: Vec<VisualShareTarget> = self
-                    .state
-                    .visual_allowances(tid)
-                    .into_iter()
-                    .filter_map(|(k, t)| VisualShareTarget::from_kind_target(&k, t))
-                    .collect();
-                if let Some(pending) = self.shares.pending_visual_allowance.get(tid)
-                    && !out.contains(pending)
-                {
-                    out.insert(0, pending.clone());
-                }
-                out
-            }
-            None => match &self.shares.new_thread_visual {
-                VisualShareMode::Allowance(target) => vec![target.clone()],
-                _ => Vec::new(),
-            },
-        }
+        self.shares.active_visual_allowances(&self.state)
     }
 
-    /// Staged or active use share mode for the currently open thread (or new thread).
     pub(crate) fn current_use_share(&self) -> VisualShareMode {
-        match self.state.thread.as_deref() {
-            Some(tid) => {
-                if let Some(target) = self.shares.pending_use_allowance.get(tid) {
-                    VisualShareMode::Allowance(target.clone())
-                } else if let Some((kind, target)) = self.state.use_allowances(tid).into_iter().next()
-                    && let Some(parsed) = VisualShareTarget::from_use_kind_target(&kind, target)
-                {
-                    VisualShareMode::Allowance(parsed)
-                } else if let Some(target) = self.shares.pending_once_use.get(tid) {
-                    VisualShareMode::Once(target.clone())
-                } else if let Some((kind, target)) = self.state.turn_uses(tid).into_iter().next()
-                    && let Some(parsed) = VisualShareTarget::from_use_kind_target(&kind, target)
-                {
-                    VisualShareMode::Once(parsed)
-                } else {
-                    VisualShareMode::Off
-                }
-            }
-            None => self.shares.new_thread_use.clone(),
-        }
+        self.shares.current_use_share(&self.state)
     }
 
-    /// All live (or in-flight) use Allowances on the currently open thread.
     pub(crate) fn active_use_allowances(&self) -> Vec<VisualShareTarget> {
-        match self.state.thread.as_deref() {
-            Some(tid) => {
-                let mut out: Vec<VisualShareTarget> = self
-                    .state
-                    .use_allowances(tid)
-                    .into_iter()
-                    .filter_map(|(k, t)| VisualShareTarget::from_use_kind_target(&k, t))
-                    .collect();
-                if let Some(pending) = self.shares.pending_use_allowance.get(tid)
-                    && !out.contains(pending)
-                {
-                    out.insert(0, pending.clone());
-                }
-                out
-            }
-            None => match &self.shares.new_thread_use {
-                VisualShareMode::Allowance(target) => vec![target.clone()],
-                _ => Vec::new(),
-            },
-        }
+        self.shares.active_use_allowances(&self.state)
     }
 
-    /// All live turn-scoped (`once`) use shares confirmed in Fulcrum for the open thread.
     pub(crate) fn active_live_turn_uses(&self) -> Vec<VisualShareTarget> {
-        let Some(tid) = self.state.thread.as_deref() else {
-            return Vec::new();
-        };
-        let allowances = self.active_use_allowances();
-        self.state
-            .turn_uses(tid)
-            .into_iter()
-            .filter_map(|(k, t)| VisualShareTarget::from_use_kind_target(&k, t))
-            .filter(|t| !allowances.contains(t))
-            .collect()
+        self.shares.active_live_turn_uses(&self.state)
     }
 
-    /// Unsent staged `Once` use share for the current thread (or new thread),
-    /// kept independent of `current_use_share()` so it stays visible and
-    /// clearable even when the thread already holds a use Allowance.
     pub(crate) fn staged_once_use(&self) -> Option<VisualShareTarget> {
-        match self.state.thread.as_deref() {
-            Some(tid) => self.shares.pending_once_use.get(tid).cloned(),
-            None => match &self.shares.new_thread_use {
-                VisualShareMode::Once(target) => Some(target.clone()),
-                _ => None,
-            },
-        }
+        self.shares.staged_once_use(&self.state)
     }
 
+    #[cfg(test)]
     pub(crate) fn default_visual_target(&self) -> Option<VisualShareTarget> {
         self.desktop.default_visual_target()
-    }
-
-    fn effective_visual_picker_target(&self) -> Option<VisualShareTarget> {
-        if let Some(target) = self.shares.visual_picker_target.as_ref()
-            && self.desktop.check_visual_target_capturable(target).is_ok()
-        {
-            return Some(target.clone());
-        }
-        if self.shares.share_menu == Some(ShareMenuKind::Use) {
-            if let Some(staged) = self.staged_once_use()
-                && self.desktop.check_visual_target_capturable(&staged).is_ok()
-            {
-                return Some(staged);
-            }
-            if let Some(active) = self.current_use_share().target().cloned()
-                && self.desktop.check_visual_target_capturable(&active).is_ok()
-            {
-                return Some(active);
-            }
-        } else if let Some(active) = self.current_visual_share().target().cloned()
-            && self.desktop.check_visual_target_capturable(&active).is_ok()
-        {
-            return Some(active);
-        }
-        self.default_visual_target()
     }
 
     /// Builds a narrow read-only snapshot for a single `AgentSurface::render`
@@ -379,7 +248,7 @@ impl AgentController {
             live_turn_uses: self.active_live_turn_uses(),
             staged_once_use: self.staged_once_use(),
             share_menu: self.shares.share_menu,
-            visual_picker_target: self.effective_visual_picker_target(),
+            visual_picker_target: self.shares.effective_visual_picker_target(&self.state, &self.desktop),
             shareable_windows: self.desktop.shareable_windows().to_vec(),
             shareable_displays: self.desktop.shareable_displays().to_vec(),
             active_window_id: self.desktop.last_active_window().cloned(),
@@ -463,8 +332,7 @@ impl AgentController {
         self.asked_efforts.clear();
         self.asked_commands = None;
         self.picker_open = false;
-        self.shares.share_menu = None;
-        self.shares.visual_picker_target = None;
+        self.shares.close_share_menu();
         self.was_choosing = self.state.needs_first_run_card();
     }
 
@@ -949,9 +817,8 @@ impl AgentController {
                 effects.push(AgentEffect::NotifyDrawer);
             }
             AgentIntent::Dismiss => {
-                if self.shares.share_menu.is_some() {
-                    self.shares.share_menu = None;
-                    self.shares.visual_picker_target = None;
+                if self.shares.share_menu_open() {
+                    self.shares.close_share_menu();
                     effects.push(AgentEffect::SyncAgentView);
                     effects.push(AgentEffect::NotifyDrawer);
                 } else if self.confirm_delete {
@@ -1243,8 +1110,7 @@ impl AgentController {
             }
             AgentIntent::PickerOpened => {
                 self.picker_open = true;
-                self.shares.share_menu = None;
-                self.shares.visual_picker_target = None;
+                self.shares.close_share_menu();
                 self.ask_for_picker(&mut effects);
                 effects.push(AgentEffect::NotifyDrawer);
             }
