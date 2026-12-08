@@ -136,11 +136,6 @@ fn constant_time_eq(a: &[u8], b: &[u8]) -> bool {
 }
 
 impl Service {
-    pub(super) fn mcp_servers_for_thread(&mut self, thread_id: &str) -> Vec<McpServerSpec> {
-        let perms = self.actions.permission_specs();
-        self.mcp.servers_for_thread(thread_id, perms)
-    }
-
     /// Handles `op: "mcp-list-tools"` from `crowbar-lever mcp-bridge` over
     /// Lever's private tool Unix socket, returning all dynamic OS action tools
     /// discovered from `crowbar describe`.
@@ -821,26 +816,6 @@ impl Service {
             },
         )];
         Ok((target_str, created, broadcasts))
-    }
-
-    /// Detaches a moved thread's pre-move harness session once no live work
-    /// remains on it. Returns `true` when no pre-move session remains attached
-    /// (either none was pending or it was just detached).
-    pub(super) fn flush_pending_session_reset(&mut self, thread_id: &str) -> bool {
-        if !self.turns.session_reset_pending(thread_id) {
-            return true;
-        }
-        if self.turns.has_live_session_work(thread_id) {
-            return false;
-        }
-        let retired_turn = self.turns.take_session_reset(thread_id).flatten();
-        if let Some(harness) = self.thread_harness_mut(thread_id) {
-            harness.detach_session(thread_id, retired_turn);
-        }
-        self.turns.forget_desktop_context(thread_id);
-        self.drop_thread_capture_sessions(thread_id);
-        self.mcp.forget_thread(thread_id);
-        true
     }
 
     /// Clears `needs_handoff` in SQLite once the harness acknowledges or

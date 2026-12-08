@@ -105,28 +105,6 @@ impl Service {
         }
     }
 
-    /// Withdraws the requests that wait and match, answering each
-    /// `cancelled` to a harness that still runs.
-    pub(super) fn withdraw_requests(&mut self, which: impl Fn(&Waiting) -> bool, log: &mut Log) -> Vec<Broadcast> {
-        let mut ids: Vec<String> = self
-            .turns
-            .waiting_requests_by_id()
-            .filter(|(_, w)| which(w))
-            .map(|(id, _)| id.clone())
-            .collect();
-        ids.sort();
-        let mut broadcasts = Vec::new();
-        for id in ids {
-            if let Some((tid, handle)) = self.turns.waiting_request(&id).map(|w| (w.thread_id.clone(), w.handle))
-                && let Some(harness) = self.thread_harness_mut(&tid)
-            {
-                harness.answer_permission(handle, None);
-            }
-            broadcasts.extend(self.record().request_ended(&id, RequestState::Withdrawn, None, log));
-        }
-        broadcasts
-    }
-
     /// Keeps a request the harness asked, and tells who watches its thread.
     /// A request the database does not take is answered `cancelled`: what the
     /// record cannot hold, nobody could answer after a restart either.

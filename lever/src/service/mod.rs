@@ -59,6 +59,7 @@ use crate::fulcrum;
 use crate::harness::{Harness, HarnessConfig, HarnessDialect, HarnessEvent, HarnessFactory};
 use crate::keyring::{Keyring, LockedKeyring};
 use crate::log::{Event, Log};
+use crate::mcp::McpServerSpec;
 use crate::probe::InstanceProber;
 use crate::settings::{self, LeverSettings, SettingsManager};
 use crate::store::Store;
@@ -426,6 +427,12 @@ impl Service {
             trees: trees::TreeBridgeState::default(),
             titles: titles::TitleCoordinator::default(),
         }
+    }
+
+    /// The tool servers Lever hands a thread's harness.
+    fn mcp_servers_for_thread(&mut self, thread_id: &str) -> Vec<McpServerSpec> {
+        let perms = self.actions.permission_specs();
+        self.mcp.servers_for_thread(thread_id, perms)
     }
 
     /// A thread's record as it is to be read.

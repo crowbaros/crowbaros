@@ -13,7 +13,9 @@ use super::{HarnessKey, Service};
 use crate::fulcrum::DesktopContext;
 use crate::log::Log;
 use crate::store::{QueuedRecord, RequestRecord, StreamingPngRedactor, ThreadMeta};
-use crowbar_protocol::lever::{ActState, ErrorCode, Event as WireEvent, ShareAudit, StoppedAll, TurnOrigin, TurnState};
+use crowbar_protocol::lever::{
+    ActState, ErrorCode, Event as WireEvent, RequestState, ShareAudit, StoppedAll, TurnOrigin, TurnState,
+};
 use std::collections::{HashMap, HashSet, VecDeque, hash_map, hash_set};
 use std::time::{Duration, Instant};
 
@@ -1889,6 +1891,48 @@ impl Service {
             .into(),
         });
         Some(turn)
+    }
+
+    /// Withdraws the requests that wait and match, answering each
+    /// `cancelled` to a harness that still runs.
+    pub(super) fn withdraw_requests(&mut self, which: impl Fn(&Waiting) -> bool, log: &mut Log) -> Vec<Broadcast> {
+        let mut ids: Vec<String> = self
+            .turns
+            .waiting_requests_by_id()
+            .filter(|(_, w)| which(w))
+            .map(|(id, _)| id.clone())
+            .collect();
+        ids.sort();
+        let mut broadcasts = Vec::new();
+        for id in ids {
+            if let Some((tid, handle)) = self.turns.waiting_request(&id).map(|w| (w.thread_id.clone(), w.handle))
+                && let Some(harness) = self.thread_harness_mut(&tid)
+            {
+                harness.answer_permission(handle, None);
+            }
+            broadcasts.extend(self.record().request_ended(&id, RequestState::Withdrawn, None, log));
+        }
+        broadcasts
+    }
+
+    /// Detaches a moved thread's pre-move harness session once no live work
+    /// remains on it. Returns `true` when no pre-move session remains attached
+    /// (either none was pending or it was just detached).
+    pub(super) fn flush_pending_session_reset(&mut self, thread_id: &str) -> bool {
+        if !self.turns.session_reset_pending(thread_id) {
+            return true;
+        }
+        if self.turns.has_live_session_work(thread_id) {
+            return false;
+        }
+        let retired_turn = self.turns.take_session_reset(thread_id).flatten();
+        if let Some(harness) = self.thread_harness_mut(thread_id) {
+            harness.detach_session(thread_id, retired_turn);
+        }
+        self.turns.forget_desktop_context(thread_id);
+        self.drop_thread_capture_sessions(thread_id);
+        self.mcp.forget_thread(thread_id);
+        true
     }
 
     pub(super) fn turn_for_update(&self, thread_id: &str) -> Option<u64> {
