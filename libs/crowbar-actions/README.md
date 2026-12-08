@@ -608,10 +608,8 @@ leave `studio` and `reduced_motion` as they are, and do not take
 `appearance.lock`. Base's launcher calls them for the shell's theme switcher.
 
 Fulcrum has no window or workspace animations and exposes no reduced-motion
-IPC. The `crowbar` command uses `NoAnimations` so it works identically on the
-desktop, at a console, and over SSH; Studio Settings passes its `Session`
-adapter so legacy non-CrowbarOS development sessions keep working while Base
-uses `NoAnimations`.
+IPC. The `crowbar` command and Studio Settings both use `NoAnimations`, so a
+save works identically on the desktop, at a console, and over SSH.
 
 ## Build and test
 
