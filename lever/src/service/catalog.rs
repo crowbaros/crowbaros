@@ -677,6 +677,37 @@ impl Service {
         Some(selector)
     }
 
+    /// The Model a message goes to: the one it asks for, or its thread's,
+    /// or the default of the instance's catalogue.
+    pub(super) fn model_for_message(
+        &self,
+        instance_id: &str,
+        asked: Option<&str>,
+        of_thread: Option<String>,
+    ) -> Option<String> {
+        asked.map(str::to_string).or(of_thread).or_else(|| {
+            self.catalog
+                .instance(instance_id)
+                .and_then(|c| c.model_catalog.as_ref())
+                .and_then(|c| c.default_model.clone())
+        })
+    }
+
+    /// Whether an instance's harness offers a choice of Model and has none
+    /// to choose, the ones the person added counted.
+    pub(super) fn offers_no_model(&self, instance_id: &str) -> bool {
+        self.catalog
+            .instance(instance_id)
+            .and_then(|c| c.model_catalog.as_ref())
+            .is_some_and(|c| {
+                c.supported
+                    && c.models.is_empty()
+                    && self
+                        .instance_config(instance_id)
+                        .is_none_or(|i| i.models.added.is_empty())
+            })
+    }
+
     /// Keeps what the harness says of a thread's session: the effort levels
     /// of its Model, and the effort it is at.
     pub(super) fn mirror_effort(&mut self, thread_id: &str, log: &mut Log) -> Vec<Broadcast> {

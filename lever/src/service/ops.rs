@@ -711,12 +711,7 @@ impl Service {
         let effort_changed = parsed
             .requested_effort
             .is_some_and(|e| meta.effort.as_deref() != Some(e));
-        let model = parsed.requested_model.map(str::to_string).or(meta.model).or_else(|| {
-            self.catalog
-                .instance(&instance_id)
-                .and_then(|c| c.model_catalog.as_ref())
-                .and_then(|c| c.default_model.clone())
-        });
+        let model = self.model_for_message(&instance_id, parsed.requested_model, meta.model);
         let effort = parsed.requested_effort.map(str::to_string).or(meta.effort);
         let mode = parsed.requested_mode.map(str::to_string).unwrap_or(meta.mode);
         Ok(SendTarget {
@@ -809,18 +804,7 @@ impl Service {
                 "Lever is restarting the harness after its settings changed; try again when active turns finish.",
             );
         }
-        if self
-            .catalog
-            .instance(&target.instance_id)
-            .and_then(|c| c.model_catalog.as_ref())
-            .is_some_and(|c| {
-                c.supported
-                    && c.models.is_empty()
-                    && self
-                        .instance_config(&target.instance_id)
-                        .is_none_or(|i| i.models.added.is_empty())
-            })
-        {
+        if self.offers_no_model(&target.instance_id) {
             return error_outcome(ErrorCode::NoModel, NO_MODEL_MESSAGE);
         }
         if let Some(effort) = parsed.requested_effort
