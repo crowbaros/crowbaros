@@ -83,7 +83,16 @@ const ROOT_HELPER_DEPENDENCIES: &[(&str, &[&str])] = &[
 ];
 
 /// Crates whose `deny.toml` `wrappers` must list exactly their dependents in the root workspace.
-const DENY_WRAPPED_CRATES: &[&str] = &["gpui-pre", "crowbar-ui", "crowbar-actions", "fulcrum-wire"];
+const DENY_WRAPPED_CRATES: &[&str] = &[
+    "gpui-pre",
+    "crowbar-ui",
+    "crowbar-actions",
+    "fulcrum-wire",
+    "ureq",
+    "backhand",
+    "liblzma",
+    "ruzstd",
+];
 
 /// Resolves the repository root from the `xtask` manifest directory.
 pub fn repo_root() -> Option<PathBuf> {

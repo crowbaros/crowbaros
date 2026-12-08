@@ -93,6 +93,10 @@ deny = [
         "crowbar-actions",
         "crowbar-lever",
     ], reason = "fulcrum-wire crosses into root only via crowbar-actions and crowbar-lever" },
+    { crate = "ureq", wrappers = ["crowbar-actions"], reason = "only the vendor-app installer in crowbar-actions fetches over HTTP" },
+    { crate = "backhand", wrappers = ["crowbar-actions"], reason = "only the vendor-app installer in crowbar-actions reads SquashFS" },
+    { crate = "liblzma", wrappers = ["backhand", "crowbar-actions"], reason = "only the vendor-app installer in crowbar-actions unpacks xz" },
+    { crate = "ruzstd", wrappers = ["crowbar-actions"], reason = "only the vendor-app installer in crowbar-actions unpacks zstd" },
 ]
 skip = [
     { crate = "bit-set@0.8.0", reason = "pulled by fancy-regex/syntect while wgpu/proptest use newer semver majors" },
