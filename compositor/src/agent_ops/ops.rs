@@ -4,12 +4,12 @@ use fulcrum_wire::protocol::crowbar_agent_v1::{
     crowbar_agent_clipboard_read_v1, crowbar_agent_op_v1, crowbar_agent_ops_v1,
 };
 
-use super::{AgentOpReplyTarget, MAX_PENDING_WAYLAND_OPS_PER_CLIENT, op_reason_code, protocol_button_to_evdev};
+use super::{MAX_PENDING_WAYLAND_OPS_PER_CLIENT, op_reason_code, protocol_button_to_evdev};
 use crate::{
     State,
     agent_input::AgentWindowOp,
     client::{ObjectKind, ProtocolError},
-    model::ids::ClientId,
+    model::{agent_ops::AgentOpReplyTarget, ids::ClientId},
 };
 
 impl State {

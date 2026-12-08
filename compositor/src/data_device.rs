@@ -82,7 +82,7 @@ impl State {
                     self.offer_selection_on(client_id, id.0);
                     self.agent_input
                         .client_selection_holder
-                        .insert(client_id, crate::agent_input::FocusHolder::Human);
+                        .insert(client_id, crate::model::agent_input::FocusHolder::Human);
                 }
             }
             // A destructor, from a version Fulcrum does not offer.
@@ -316,7 +316,7 @@ impl State {
             self.offer_selection(client_id);
             self.agent_input
                 .client_selection_holder
-                .insert(client_id, crate::agent_input::FocusHolder::Human);
+                .insert(client_id, crate::model::agent_input::FocusHolder::Human);
         }
     }
 

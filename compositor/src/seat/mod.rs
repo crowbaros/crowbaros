@@ -15,7 +15,6 @@
 
 use std::borrow::Cow;
 
-use fulcrum_sys::xkb::{Keyboard, KeymapNames, Modifiers};
 use fulcrum_wire::{
     ObjectId,
     protocol::wayland::{wl_display, wl_keyboard, wl_pointer, wl_seat},
@@ -24,7 +23,6 @@ use fulcrum_wire::{
 use crate::{
     State,
     client::{ObjectKind, ProtocolError},
-    log,
     model::{
         ids::{ClientId, SurfaceId},
         surface::Role,
@@ -33,9 +31,6 @@ use crate::{
 
 /// The `wl_seat` version Fulcrum offers.
 pub(crate) const SEAT_VERSION: u32 = 7;
-/// Key repeat: keys a second, and the wait before the first repeat in
-/// milliseconds.
-pub(crate) const REPEAT: (i32, i32) = (25, 200);
 
 /// The keyboard and pointer, and who has them.
 /// The Super keys, as evdev codes: left and right.
@@ -72,98 +67,12 @@ const KEY_MICMUTE: u32 = 248;
 const BTN_LEFT: u32 = 0x110;
 const BTN_RIGHT: u32 = 0x111;
 
-/// Runtime-configurable input preferences applied without restarting Fulcrum.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub(crate) struct InputConfig {
-    pub layout: String,
-    pub repeat_rate: i32,
-    pub repeat_delay: i32,
-    pub pointer_speed: i32,
-    pub natural_scroll: bool,
-}
-
-impl Default for InputConfig {
-    fn default() -> Self {
-        Self {
-            layout: "us".into(),
-            repeat_rate: REPEAT.0,
-            repeat_delay: REPEAT.1,
-            pointer_speed: 0,
-            natural_scroll: false,
-        }
-    }
-}
-
 pub(crate) fn pointer_speed_multiplier(speed: i32) -> f64 {
     let clamped = speed.clamp(-10, 10) as f64;
     if clamped >= 0.0 {
         1.0 + clamped * 0.1
     } else {
         1.0 + clamped * 0.06
-    }
-}
-
-pub(crate) struct Seat {
-    pub(crate) keyboard: Option<Keyboard>,
-    pub input: InputConfig,
-    pub keyboard_focus: Option<SurfaceId>,
-    /// The desktop's focus underneath a lock screen or an exclusive layer.
-    pub desktop_keyboard_focus: Option<SurfaceId>,
-    /// Windows that have held the desktop keyboard, oldest to most recent.
-    pub(crate) keyboard_history: Vec<SurfaceId>,
-    /// The surface under the pointer, and where its corner is on the
-    /// desktop.
-    pub pointer_focus: Option<(SurfaceId, (f64, f64))>,
-    /// Keys held, as evdev codes.
-    keys: Vec<u32>,
-    /// Buttons held. While any is, the pointer stays with its surface.
-    pub(crate) buttons: Vec<u32>,
-    /// The first press of the current implicit grab, as sent to the client.
-    pub(crate) drag_press: Option<(SurfaceId, u32)>,
-    /// Keys the compositor took: pressed with Super held. Their releases are
-    /// taken too, and no client ever hears of them.
-    withheld: Vec<u32>,
-    /// Buttons that went down while an ask had the pointer. Their releases
-    /// are taken too, and no client ever hears of them.
-    withheld_buttons: Vec<u32>,
-    /// Super is held, and nothing else was pressed since it went down.
-    super_alone: bool,
-    /// The image a client set, if it has the pointer and set one.
-    pub(crate) cursor: Option<crate::cursor::Cursor>,
-}
-
-impl Seat {
-    pub(crate) fn new() -> Self {
-        let keyboard = match Keyboard::new(&KeymapNames::default()) {
-            Ok(keyboard) => Some(keyboard),
-            Err(error) => {
-                log::error!("no keymap: {error}; no client will get a keyboard");
-                None
-            }
-        };
-        Seat {
-            keyboard,
-            input: InputConfig::default(),
-            keyboard_focus: None,
-            desktop_keyboard_focus: None,
-            keyboard_history: Vec::new(),
-            pointer_focus: None,
-            keys: Vec::new(),
-            withheld: Vec::new(),
-            withheld_buttons: Vec::new(),
-            super_alone: false,
-            cursor: None,
-            buttons: Vec::new(),
-            drag_press: None,
-        }
-    }
-
-    pub(crate) fn modifiers(&self) -> Modifiers {
-        self.keyboard.as_ref().map(Keyboard::modifiers).unwrap_or_default()
-    }
-
-    fn keys_array(&self) -> Vec<u8> {
-        self.keys.iter().flat_map(|key| key.to_ne_bytes()).collect()
     }
 }
 
@@ -212,7 +121,7 @@ impl State {
                 // Send the owning agent's virtual keymap while it holds client focus; otherwise send the human keymap.
                 let agent_has_keys = matches!(
                     self.agent_input.client_keyboard_focus.get(&client_id),
-                    Some((_, crate::agent_input::FocusHolder::Agent(_)))
+                    Some((_, crate::model::agent_input::FocusHolder::Agent(_)))
                 );
                 let virtual_keymap = self
                     .agent_input
@@ -253,7 +162,7 @@ impl State {
                     );
                 }
                 // Skip sending human keyboard focus on creation if an agent already holds wire keyboard focus on this client.
-                if let Some((agent_surface, crate::agent_input::FocusHolder::Agent(thread))) =
+                if let Some((agent_surface, crate::model::agent_input::FocusHolder::Agent(thread))) =
                     self.agent_input.client_keyboard_focus.get(&client_id).cloned()
                 {
                     self.send_agent_keyboard_enter_on(&thread, client_id, id.0, agent_surface);
@@ -268,7 +177,7 @@ impl State {
                     self.send_keyboard_enter(client_id, id.0, focus, serial);
                     self.agent_input
                         .client_keyboard_focus
-                        .insert(client_id, (focus, crate::agent_input::FocusHolder::Human));
+                        .insert(client_id, (focus, crate::model::agent_input::FocusHolder::Human));
                 }
                 Ok(())
             }
@@ -313,7 +222,7 @@ impl State {
             return Ok(());
         }
         let cursor = match surface {
-            None => crate::cursor::Cursor::Hidden,
+            None => crate::model::cursor::Cursor::Hidden,
             Some(surface) => {
                 let id = self.checked_surface(client_id, surface);
                 let role = self.surfaces[&id].role;
@@ -327,7 +236,7 @@ impl State {
                 if let Some(state) = self.surfaces.get_mut(&id) {
                     state.role = Role::Cursor;
                 }
-                crate::cursor::Cursor::Surface {
+                crate::model::cursor::Cursor::Surface {
                     surface: id,
                     hotspot: (hotspot_x, hotspot_y),
                 }
@@ -411,6 +320,7 @@ fn media_key_event(key: u32) -> Option<&'static str> {
 #[cfg(test)]
 mod media_key_tests {
     use super::*;
+    use crate::model::seat::InputConfig;
 
     #[test]
     fn maps_standard_evdev_media_and_brightness_keys() {

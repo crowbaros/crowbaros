@@ -4,7 +4,10 @@ use super::{
     ALT, CTRL, ENTER, KEY_0, KEY_1, KEY_9, KEY_DOWN, KEY_ESC, KEY_F, KEY_L, KEY_LEFT, KEY_PRINT, KEY_RIGHT, KEY_S,
     KEY_SPACE, KEY_UP, KEY_W, MODIFIERS, SHIFT, SUPER, media_key_event,
 };
-use crate::{State, agent_input::HumanInput, model::ids::SurfaceId, shares::InputSource};
+use crate::{
+    State,
+    model::{agent_input::HumanInput, ids::SurfaceId, shares::InputSource},
+};
 
 impl State {
     /// The surface that has the keyboard.
@@ -91,7 +94,7 @@ impl State {
             && let Some(client_id) = self.surfaces.get(&old).map(|s| s.client)
             && matches!(
                 self.agent_input.client_keyboard_focus.get(&client_id),
-                Some((entered, crate::agent_input::FocusHolder::Human)) if *entered == old
+                Some((entered, crate::model::agent_input::FocusHolder::Human)) if *entered == old
             )
         {
             self.leave_client_keyboard(client_id);

@@ -12,15 +12,14 @@
 //! restarts. Reads on the Agent socket are always refused while locked, even
 //! when YOLO mode is enabled.
 
-use std::{
-    collections::HashMap,
-    time::{Duration, Instant},
-};
+use std::time::{Duration, Instant};
 
 use crate::{
-    event_loop::TimerId,
     json::quote,
-    model::ids::{SurfaceId, window_id},
+    model::{
+        ids::SurfaceId,
+        shares::{ShareTarget, Shares, UseAuthorization},
+    },
 };
 
 /// How long after a real human press on the Agent's surface Fulcrum accepts
@@ -33,112 +32,6 @@ pub(crate) const CAPTURE_OUTLINE_DURATION: Duration = Duration::from_millis(1500
 const MAX_THREAD_ID_BYTES: usize = 128;
 /// Maximum length of an optional single-use share token.
 const MAX_SHARE_TOKEN_BYTES: usize = 128;
-
-/// Origin of a pointer or keyboard event entering the seat.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum InputSource {
-    /// Physical human input device (libinput / nested host window).
-    Human,
-    /// Synthetic input injected by an Agent pointer or keyboard.
-    Agent,
-    /// Input from a source that is not a physical device. Nothing makes it
-    /// yet: Fulcrum serves no virtual keyboard or pointer protocol. It is
-    /// here so the seat already refuses such input wherever only the person's
-    /// own hand may act, as on an ask.
-    Virtual,
-}
-
-/// Target unlocked by a Share or Allowance.
-#[derive(Clone, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
-pub(crate) enum ShareTarget {
-    /// Unlocks both the clipboard and the primary selection.
-    Clipboard,
-    /// Pinned to one mapped window for read-only captures.
-    Window(SurfaceId),
-    /// Pinned to one connected display by name for read-only captures.
-    Display(String),
-    /// Pinned to one mapped window for Agent input (also satisfies captures).
-    UseWindow(SurfaceId),
-    /// Pinned to one connected display by name for Agent input on every app window there (also satisfies captures).
-    UseDisplay(String),
-}
-
-impl ShareTarget {
-    pub(crate) fn kind_str(&self) -> &'static str {
-        match self {
-            ShareTarget::Clipboard => "clipboard",
-            ShareTarget::Window(_) => "window",
-            ShareTarget::Display(_) => "display",
-            ShareTarget::UseWindow(_) => "use_window",
-            ShareTarget::UseDisplay(_) => "use_display",
-        }
-    }
-
-    pub(crate) fn is_use(&self) -> bool {
-        matches!(self, ShareTarget::UseWindow(_) | ShareTarget::UseDisplay(_))
-    }
-
-    fn target_json(&self) -> String {
-        match self {
-            ShareTarget::Clipboard => "null".to_string(),
-            ShareTarget::Window(surface) | ShareTarget::UseWindow(surface) => quote(&window_id(*surface)),
-            ShareTarget::Display(name) | ShareTarget::UseDisplay(name) => quote(name),
-        }
-    }
-}
-
-/// How an Agent input op on a window was authorized.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub(crate) enum UseAuthorization {
-    Denied,
-    /// The thread opened the window, and uses it with no share.
-    Owned,
-    Yolo,
-    Window,
-    Display(String),
-}
-
-/// Duration of a Share grant.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum ShareScope {
-    Once,
-    Allowance,
-}
-
-/// What a transient capture outline highlights on screen (ADR 0044).
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub(crate) enum CaptureOutlineTarget {
-    Window(SurfaceId),
-    Display(String),
-}
-
-/// One active ~1.5s capture outline drawn by Fulcrum after a take.
-pub(crate) struct CaptureOutline {
-    pub(crate) id: u64,
-    pub(crate) target: CaptureOutlineTarget,
-    pub(crate) timer: TimerId,
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-struct ShareGrant {
-    session_id: u64,
-    /// Workspace that was showing when this grant was made (pins `use_display`
-    /// shares to the workspace the person was looking at).
-    workspace: u32,
-}
-
-#[derive(Default)]
-pub(crate) struct Shares {
-    once: HashMap<(String, ShareTarget, Option<String>), ShareGrant>,
-    allowances: HashMap<(String, ShareTarget), ShareGrant>,
-    last_human_input: Option<Instant>,
-    pub(crate) yolo_mode: bool,
-    /// Monotonic generation identifying the currently connected Agent (Lever)
-    /// over `--agent-wayland-socket`.
-    pub(crate) agent_session: u64,
-    next_outline: u64,
-    pub(crate) capture_outlines: Vec<CaptureOutline>,
-}
 
 impl Shares {
     pub(crate) fn note_human_input_on_agent(&mut self) {
@@ -468,6 +361,7 @@ mod outlines;
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::model::shares::ShareGrant;
 
     #[test]
     fn share_once_is_consumed_while_allowance_persists_and_respects_consumer() {

@@ -3,7 +3,15 @@ use std::time::{Duration, Instant};
 use fulcrum_sys::xkb::KeyStroke;
 
 use super::*;
-use crate::{State, agent_ops::AgentOpReplyTarget, event_loop::TimerKey, model::ids::SurfaceId};
+use crate::{
+    State,
+    event_loop::TimerKey,
+    model::{
+        agent_input::{GlideFinish, PacedAction, PacedTarget, PendingInputWait, PendingPacedOp},
+        agent_ops::AgentOpReplyTarget,
+        ids::SurfaceId,
+    },
+};
 
 impl State {
     /// Finishes an input op: either returns immediately or defers the reply

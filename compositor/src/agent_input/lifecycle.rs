@@ -3,8 +3,11 @@ use std::time::Instant;
 use super::*;
 use crate::{
     State,
-    model::ids::{ClientId, SurfaceId},
-    shares::UseAuthorization,
+    model::{
+        agent_input::{FocusHolder, HumanInput, ProcessKey},
+        ids::{ClientId, SurfaceId},
+        shares::UseAuthorization,
+    },
 };
 
 impl State {

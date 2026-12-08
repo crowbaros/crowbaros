@@ -27,8 +27,10 @@ use crate::{
     damage::DamageTracker,
     geometry::Rect,
     limits::{CLIENT_CAPTURE_SESSIONS, CLIENT_CAPTURE_SOURCES, CLIENT_TOPLEVEL_LISTS},
-    model::ids::{ClientId, SurfaceId},
-    shares::ShareTarget,
+    model::{
+        ids::{ClientId, SurfaceId},
+        shares::ShareTarget,
+    },
 };
 
 impl State {

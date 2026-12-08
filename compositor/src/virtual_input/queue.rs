@@ -1,15 +1,16 @@
 use std::{collections::VecDeque, time::Instant};
 
-use super::{
-    BUTTONS, MAX_QUEUED_VIRTUAL_EVENTS, PointerAt, Queue, Ran, VIRTUAL_KEY_PACE, VirtualDeviceId, VirtualEvent,
-};
+use super::{BUTTONS, MAX_QUEUED_VIRTUAL_EVENTS, Ran, VIRTUAL_KEY_PACE, VirtualDeviceId};
 use crate::{
     State,
     agent_input::AgentWindowOp,
-    agent_ops::AgentOpReplyTarget,
     event_loop::TimerKey,
     log,
-    model::ids::{SurfaceId, window_id},
+    model::{
+        agent_ops::AgentOpReplyTarget,
+        ids::{SurfaceId, window_id},
+        virtual_input::{PointerAt, Queue, VirtualEvent},
+    },
 };
 
 impl State {
@@ -492,7 +493,7 @@ impl State {
             .is_some_and(|(surface, holder)| {
                 let root = self.root_of(*surface);
                 self.toplevel_of(root).unwrap_or(root) == from
-                    && matches!(holder, crate::agent_input::FocusHolder::Agent(t) if t == thread)
+                    && matches!(holder, crate::model::agent_input::FocusHolder::Agent(t) if t == thread)
             });
         if held_by_thread {
             self.leave_client_pointer(client_id);

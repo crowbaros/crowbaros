@@ -25,19 +25,7 @@
 //!   came, one op at a time: a glide finishes before the click after it, and
 //!   in a window on screen keys are spaced at the `text` op's rate.
 
-use std::{
-    collections::{HashMap, VecDeque},
-    sync::Arc,
-};
-
-use fulcrum_sys::xkb::Modifiers;
-
-use crate::{
-    agent_input::{SealedKeymap, VIRTUAL_KEY_PACE, VirtualKey},
-    agent_ops::AgentOpReplyTarget,
-    event_loop::TimerId,
-    model::ids::VirtualDeviceId,
-};
+use crate::{agent_input::VIRTUAL_KEY_PACE, model::ids::VirtualDeviceId};
 
 pub(crate) const VIRTUAL_KEYBOARD_MANAGER_VERSION: u32 = 1;
 pub(crate) const VIRTUAL_POINTER_MANAGER_VERSION: u32 = 2;
@@ -52,116 +40,6 @@ const AXIS_STEP: f64 = 15.0;
 const KEY_MAX: u32 = 0x2ff;
 /// The pointer buttons a virtual pointer may press: `BTN_LEFT` to `BTN_TASK`.
 const BUTTONS: std::ops::RangeInclusive<u32> = 0x110..=0x117;
-
-/// Where a virtual pointer is, by how it maps its motion.
-#[derive(Clone, Copy, Debug, PartialEq)]
-enum PointerAt {
-    /// On the desktop, for a pointer made with an output.
-    Desktop(f64, f64),
-    /// Moved by this much within the window with the thread's Agent's
-    /// keyboard, for a pointer made with none.
-    WindowBy(f64, f64),
-    /// At this fraction of that window's width and height.
-    WindowAt(f64, f64),
-}
-
-impl PointerAt {
-    /// The one motion that does what `self` and then `next` do, where there
-    /// is one: a motion still waiting is passed by the next.
-    fn then(self, next: PointerAt) -> Option<PointerAt> {
-        match (self, next) {
-            (PointerAt::Desktop(..), PointerAt::Desktop(..)) => Some(next),
-            (PointerAt::WindowBy(..) | PointerAt::WindowAt(..), PointerAt::WindowAt(..)) => Some(next),
-            (PointerAt::WindowBy(ax, ay), PointerAt::WindowBy(bx, by)) => Some(PointerAt::WindowBy(ax + bx, ay + by)),
-            _ => None,
-        }
-    }
-}
-
-struct VirtualKeyboard {
-    thread_socket: u64,
-    keymap: Option<Arc<SealedKeymap>>,
-    modifiers: Modifiers,
-    /// Keys this device holds down, released if it goes.
-    pressed: Vec<u32>,
-}
-
-struct VirtualPointer {
-    thread_socket: u64,
-    /// The output a pointer made with one maps onto.
-    output: Option<u64>,
-    at: Option<PointerAt>,
-    /// Wheel motion since the last frame, vertical then horizontal.
-    axis: [f64; 2],
-    discrete: [i32; 2],
-    has_discrete: [bool; 2],
-    /// Buttons this device holds down, released if it goes.
-    pressed: Vec<u32>,
-}
-
-enum VirtualEvent {
-    /// `give_keyboard` or a wlr handle's `activate`, in order with the
-    /// thread's keys, answered on `reply` where it can be.
-    GiveKeyboard {
-        window: String,
-        reply: Option<AgentOpReplyTarget>,
-    },
-    Key(VirtualKey),
-    Motion(PointerAt),
-    Button {
-        button: u32,
-        pressed: bool,
-    },
-    Scroll {
-        dx: i32,
-        dy: i32,
-    },
-}
-
-impl VirtualEvent {
-    /// A key or button let go. It is never dropped for the queue's bound or a
-    /// paced op in flight, so no app is left holding what it was given.
-    fn is_release(&self) -> bool {
-        matches!(
-            self,
-            VirtualEvent::Key(VirtualKey {
-                key: Some((_, false)),
-                ..
-            }) | VirtualEvent::Button { pressed: false, .. }
-        )
-    }
-}
-
-struct Queue {
-    thread: String,
-    events: VecDeque<VirtualEvent>,
-    /// An op is in flight, or the pace holds the next key.
-    waiting: bool,
-    /// The op in flight is a motion's glide.
-    gliding: bool,
-    /// A motion was dropped at the bound: where the pointer is is unknown
-    /// until the next motion to a place is queued, so presses and scrolls
-    /// are dropped till then.
-    pointer_lost: bool,
-    timer: Option<TimerId>,
-}
-
-#[derive(Default)]
-pub(crate) struct VirtualInput {
-    keyboards: HashMap<VirtualDeviceId, VirtualKeyboard>,
-    pointers: HashMap<VirtualDeviceId, VirtualPointer>,
-    queues: HashMap<u64, Queue>,
-    next_id: u64,
-    /// Events dropped, refused or past the queue's bound, for the tests.
-    pub(crate) dropped: u64,
-}
-
-impl VirtualInput {
-    fn next(&mut self) -> u64 {
-        self.next_id += 1;
-        self.next_id
-    }
-}
 
 /// What running one event did.
 enum Ran {

@@ -20,8 +20,10 @@ use crate::{
     State,
     client::ObjectKind,
     event_loop::TimerKey,
-    model::ids::{BufferId, ClientId, SurfaceId, window_id},
-    shares::ShareTarget,
+    model::{
+        ids::{BufferId, ClientId, SurfaceId, window_id},
+        shares::ShareTarget,
+    },
 };
 
 impl State {

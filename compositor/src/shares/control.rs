@@ -1,11 +1,14 @@
 use std::{collections::BTreeMap, time::Instant};
 
-use super::{MAX_SHARE_TOKEN_BYTES, MAX_THREAD_ID_BYTES, ShareGrant, ShareScope, ShareTarget};
+use super::{MAX_SHARE_TOKEN_BYTES, MAX_THREAD_ID_BYTES};
 use crate::{
     State,
     json::{Value, quote},
     log,
-    model::ids::parse_window_id,
+    model::{
+        ids::parse_window_id,
+        shares::{ShareGrant, ShareScope, ShareTarget},
+    },
 };
 
 impl State {

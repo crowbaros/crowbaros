@@ -7,8 +7,11 @@ use fulcrum_wire::{
 use super::*;
 use crate::{
     State,
-    model::ids::{ClientId, SurfaceId, parse_window_id},
-    shares::UseAuthorization,
+    model::{
+        agent_input::FocusHolder,
+        ids::{ClientId, SurfaceId, parse_window_id},
+        shares::UseAuthorization,
+    },
 };
 
 impl State {

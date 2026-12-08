@@ -5,7 +5,10 @@ use super::*;
 use crate::{
     State,
     geometry::Rect,
-    model::ids::{ClientId, PrimarySourceId, SourceId, SurfaceId},
+    model::{
+        agent_input::{FocusHolder, SealedKeymap},
+        ids::{ClientId, PrimarySourceId, SourceId, SurfaceId},
+    },
 };
 
 impl State {

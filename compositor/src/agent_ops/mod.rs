@@ -13,14 +13,7 @@
 //!   descriptors with zero image decoding in Fulcrum, and pushes thread-scoped
 //!   `share_take`, `hold`, and `stop` events.
 
-use std::collections::{BTreeMap, HashMap, HashSet};
-
 use fulcrum_wire::protocol::crowbar_agent_v1::{crowbar_agent_op_v1, crowbar_agent_ops_v1};
-
-use crate::{
-    event_loop::TimerId,
-    model::ids::{ClientId, SurfaceId},
-};
 
 pub(crate) const AGENT_CONTEXT_VERSION: u32 = 1;
 pub(crate) const AGENT_OPS_VERSION: u32 = 2;
@@ -41,70 +34,6 @@ const BTN_MIDDLE: u32 = 0x112;
 
 const TEXT_MIMES: [&str; 3] = ["text/plain;charset=utf-8", "UTF8_STRING", "text/plain"];
 const PNG_MIME: &str = "image/png";
-
-/// Where an Agent input/wait op sends its asynchronous completion or refusal.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum AgentOpReplyTarget {
-    /// Wayland `crowbar_agent_op_v1` object on a thread's socket.
-    Wayland { client_id: ClientId, object_id: u32 },
-    /// An event from a thread's virtual keyboard or pointer, in the queue
-    /// with this number (`virtual_input.rs`). It cannot be refused aloud: the
-    /// answer only lets the queue go on.
-    Virtual { queue: u64 },
-}
-
-#[derive(Clone, Debug, PartialEq, Eq)]
-struct ContextStateSnapshot {
-    workspace: u32,
-    active_window: Option<String>,
-    locked: bool,
-    pointer_display: Option<String>,
-}
-
-#[derive(Clone, Debug, PartialEq, Eq)]
-struct ContextDisplaySnapshot {
-    width: i32,
-    height: i32,
-    x: i32,
-    y: i32,
-    scale: u32,
-}
-
-#[derive(Clone, Debug, PartialEq, Eq)]
-struct ContextWindowSnapshot {
-    app_id: String,
-    title: String,
-    workspace: u32,
-    display: Option<String>,
-    mode: u32,
-    x: i32,
-    y: i32,
-    width: i32,
-    height: i32,
-    attention: bool,
-    thread: Option<String>,
-}
-
-#[derive(Clone, Debug, PartialEq, Eq)]
-struct ContextSnapshot {
-    state: ContextStateSnapshot,
-    displays: BTreeMap<String, ContextDisplaySnapshot>,
-    windows: BTreeMap<String, ContextWindowSnapshot>,
-}
-
-#[derive(Default)]
-pub(crate) struct AgentOpsState {
-    /// Bound `crowbar_agent_context_v1` watchers -> last snapshot sent.
-    context_watchers: HashMap<(ClientId, u32), ContextSnapshot>,
-    /// Bound `crowbar_agent_ops_v1` watchers -> thread ID of their socket.
-    ops_watchers: HashMap<(ClientId, u32), String>,
-    /// Which `(client, ops_obj, window_surface)` pairs currently have an
-    /// active `hold(window_id, 1)` reported, so `hold(window_id, 0)` is sent
-    /// once when the hold ends or the window closes.
-    reported_holds: HashSet<(ClientId, u32, SurfaceId)>,
-    /// Single earliest-deadline timer for expiring human step-in holds.
-    hold_timer: Option<TimerId>,
-}
 
 fn cap_utf8(s: &str, max_bytes: usize) -> String {
     if s.len() <= max_bytes {

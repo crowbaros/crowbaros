@@ -7,17 +7,15 @@ use fulcrum_wire::protocol::{
     wlr_virtual_pointer_unstable_v1::{zwlr_virtual_pointer_manager_v1, zwlr_virtual_pointer_v1},
 };
 
-use super::{
-    AXIS_STEP, BUTTONS, KEY_MAX, PointerAt, Queue, VirtualDeviceId, VirtualEvent, VirtualKeyboard, VirtualPointer,
-    queue::clamp_into, read_keymap,
-};
+use super::{AXIS_STEP, BUTTONS, KEY_MAX, VirtualDeviceId, queue::clamp_into, read_keymap};
 use crate::{
     State,
-    agent_input::{SealedKeymap, VirtualKey},
     client::{ObjectKind, ProtocolError},
     model::{
+        agent_input::{SealedKeymap, VirtualKey},
         ids::{ClientId, SurfaceId},
         output::Output,
+        virtual_input::{PointerAt, Queue, VirtualEvent, VirtualKeyboard, VirtualPointer},
     },
 };
 

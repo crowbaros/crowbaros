@@ -1,5 +1,11 @@
 use super::*;
-use crate::{State, agent_ops::AgentOpReplyTarget};
+use crate::{
+    State,
+    model::{
+        agent_input::{FocusHolder, GlideFinish, PacedAction, PacedTarget, VirtualKey},
+        agent_ops::AgentOpReplyTarget,
+    },
+};
 
 impl State {
     pub(crate) fn agent_input_pointer_move_op(

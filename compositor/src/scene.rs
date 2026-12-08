@@ -196,7 +196,7 @@ impl State {
             }
         }
         // Draw capture outlines above OVERLAY layers and popups so drawers cannot hide active takes (ADR 0047).
-        let mut outline_targets: Vec<crate::shares::CaptureOutlineTarget> =
+        let mut outline_targets: Vec<crate::model::shares::CaptureOutlineTarget> =
             self.shares.capture_outlines.iter().map(|o| o.target.clone()).collect();
         for target in self.open_capture_stream_targets() {
             if !outline_targets.contains(&target) {
@@ -205,7 +205,7 @@ impl State {
         }
         for target in &outline_targets {
             match target {
-                crate::shares::CaptureOutlineTarget::Window(surface) => {
+                crate::model::shares::CaptureOutlineTarget::Window(surface) => {
                     if let Some(window) = showing.iter().find(|w| w.surface == *surface) {
                         let rect = self.window_rect(window);
                         let (x, y) = to_output((rect.x, rect.y));
@@ -226,10 +226,10 @@ impl State {
                         }
                     }
                 }
-                crate::shares::CaptureOutlineTarget::Display(name) if name == &output.name => {
+                crate::model::shares::CaptureOutlineTarget::Display(name) if name == &output.name => {
                     push_capture_outline(output_bounds, self.theme_colors[0], &mut elements);
                 }
-                crate::shares::CaptureOutlineTarget::Display(_) => {}
+                crate::model::shares::CaptureOutlineTarget::Display(_) => {}
             }
         }
         // Draw trusted asks last above everything except the human cursor, and exclude them from captures (ADR 0054).

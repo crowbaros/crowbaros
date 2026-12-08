@@ -14,8 +14,7 @@ use fulcrum_wire::protocol::cursor_shape_v1::{wp_cursor_shape_device_v1, wp_curs
 use crate::{
     State,
     client::{ObjectKind, ProtocolError},
-    cursor::Cursor,
-    model::ids::ClientId,
+    model::{cursor::Cursor, ids::ClientId},
 };
 
 /// The `wp_cursor_shape_manager_v1` version Fulcrum offers.

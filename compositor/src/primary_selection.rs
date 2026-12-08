@@ -72,7 +72,7 @@ impl State {
                     self.offer_primary_on(client_id, id.0);
                     self.agent_input
                         .client_selection_holder
-                        .insert(client_id, crate::agent_input::FocusHolder::Human);
+                        .insert(client_id, crate::model::agent_input::FocusHolder::Human);
                 }
             }
             zwp_primary_selection_device_manager_v1::Request::Destroy => {}
@@ -154,7 +154,7 @@ impl State {
             self.offer_primary_selection(client_id);
             self.agent_input
                 .client_selection_holder
-                .insert(client_id, crate::agent_input::FocusHolder::Human);
+                .insert(client_id, crate::model::agent_input::FocusHolder::Human);
         }
     }
 
@@ -302,7 +302,7 @@ impl State {
                 self.offer_primary_selection(client_id);
                 self.agent_input
                     .client_selection_holder
-                    .insert(client_id, crate::agent_input::FocusHolder::Human);
+                    .insert(client_id, crate::model::agent_input::FocusHolder::Human);
             }
         }
     }

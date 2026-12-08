@@ -525,7 +525,7 @@ mod tests {
         State,
         backend::headless::Headless,
         json::{Value, parse_object},
-        seat::InputConfig,
+        model::seat::InputConfig,
     };
 
     macro_rules! fixture {

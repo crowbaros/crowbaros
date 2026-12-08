@@ -84,7 +84,7 @@ pub struct State {
     pub(crate) layers: Vec<LayerSurface>,
     /// Each output's usable area, after its layers reserved their room.
     pub(crate) usable: HashMap<u64, crate::geometry::Rect>,
-    pub(crate) seat: crate::seat::Seat,
+    pub(crate) seat: crate::model::seat::Seat,
     /// Output reserved for the shell's next screenshot overlay.
     pub(crate) screenshot_output: Option<u64>,
     /// What is kept for the Agent's surface (see `agent.rs`).
@@ -115,13 +115,13 @@ pub struct State {
     /// When the workspaces last changed, and the layers that drew since.
     pub(crate) workspaces_changed: Option<crate::model::evidence::WorkspacesChanged>,
     pub(crate) clipboard: crate::model::clipboard::Clipboard,
-    pub(crate) shares: crate::shares::Shares,
-    pub(crate) agent_input: crate::agent_input::AgentInput,
-    pub(crate) agent_ops: crate::agent_ops::AgentOpsState,
+    pub(crate) shares: crate::model::shares::Shares,
+    pub(crate) agent_input: crate::model::agent_input::AgentInput,
+    pub(crate) agent_ops: crate::model::agent_ops::AgentOpsState,
     pub(crate) window_actions: crate::model::window_actions::WindowActionsState,
     pub(crate) thread_sockets: crate::model::thread_sockets::ThreadSockets,
     pub(crate) captures: crate::capture::Captures,
-    pub(crate) virtual_input: crate::virtual_input::VirtualInput,
+    pub(crate) virtual_input: crate::model::virtual_input::VirtualInput,
     pub(crate) wlr_toplevels: crate::model::wlr_toplevels::WlrToplevels,
     /// Each watched window's tree of controls, its readers, and Lever's bridge (#530).
     pub(crate) trees: crate::trees::Trees,
@@ -181,7 +181,7 @@ impl State {
             start_time: std::time::Instant::now(),
             layers: Vec::new(),
             usable: HashMap::new(),
-            seat: crate::seat::Seat::new(),
+            seat: crate::model::seat::Seat::new(),
             screenshot_output: None,
             agent: crate::model::agent::Agent::default(),
             workspace: 1,

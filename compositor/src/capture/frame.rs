@@ -19,9 +19,9 @@ use crate::{
     log,
     model::{
         ids::{BufferId, ClientId, window_id},
+        shares::{CaptureOutlineTarget, ShareTarget},
         shm::CaptureBufferKind,
     },
-    shares::{CaptureOutlineTarget, ShareTarget},
 };
 
 impl State {

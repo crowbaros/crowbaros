@@ -18,8 +18,10 @@ use crate::{
     event_loop::TimerKey,
     limits::CLIENT_TREE_READS,
     log,
-    model::ids::{ClientId, SurfaceId, parse_window_id, window_id},
-    shares::{CaptureOutlineTarget, ShareTarget},
+    model::{
+        ids::{ClientId, SurfaceId, parse_window_id, window_id},
+        shares::{CaptureOutlineTarget, ShareTarget},
+    },
 };
 
 impl State {

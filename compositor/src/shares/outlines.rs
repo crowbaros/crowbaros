@@ -1,9 +1,14 @@
 use std::time::Instant;
 
-use super::{
-    CAPTURE_OUTLINE_DURATION, CaptureOutline, CaptureOutlineTarget, InputSource, ShareTarget, UseAuthorization,
+use super::CAPTURE_OUTLINE_DURATION;
+use crate::{
+    State,
+    event_loop::TimerKey,
+    model::{
+        ids::SurfaceId,
+        shares::{CaptureOutline, CaptureOutlineTarget, InputSource, ShareTarget, UseAuthorization},
+    },
 };
-use crate::{State, event_loop::TimerKey, model::ids::SurfaceId};
 
 impl State {
     /// Sets machine-wide YOLO mode in Fulcrum's memory (for Ask/YOLO wiring and tests).

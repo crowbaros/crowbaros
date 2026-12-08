@@ -5,19 +5,17 @@ use std::{
 
 use fulcrum_wire::protocol::crowbar_agent_v1::{crowbar_agent_context_v1, crowbar_agent_ops_v1};
 
-use super::{
-    CONTEXT_BACKPRESSURE_BYTES, ContextDisplaySnapshot, ContextSnapshot, ContextStateSnapshot, ContextWindowSnapshot,
-    MAX_CONTEXT_LABEL_BYTES, cap_utf8,
-};
+use super::{CONTEXT_BACKPRESSURE_BYTES, MAX_CONTEXT_LABEL_BYTES, cap_utf8};
 use crate::{
     State,
     event_loop::TimerKey,
     identity::Identity,
     model::{
+        agent_ops::{ContextDisplaySnapshot, ContextSnapshot, ContextStateSnapshot, ContextWindowSnapshot},
         ids::{ClientId, SurfaceId, window_id},
         modes::Mode,
+        shares::UseAuthorization,
     },
-    shares::UseAuthorization,
 };
 
 impl State {
@@ -412,7 +410,7 @@ impl State {
             return;
         }
         let now = Instant::now();
-        let held_pkeys: HashSet<crate::agent_input::ProcessKey> = self.agent_input.active_human_hold_keys(now);
+        let held_pkeys: HashSet<crate::model::agent_input::ProcessKey> = self.agent_input.active_human_hold_keys(now);
 
         let mut desired: HashSet<(ClientId, u32, SurfaceId)> = HashSet::new();
         if !held_pkeys.is_empty() && !self.agent_ops.ops_watchers.is_empty() {

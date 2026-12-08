@@ -4,16 +4,17 @@ use fulcrum_wire::{
     protocol::wayland::{wl_keyboard, wl_pointer},
 };
 
-use super::{BTN_LEFT, BTN_RIGHT, InputConfig, SUPER, pointer_speed_multiplier};
+use super::{BTN_LEFT, BTN_RIGHT, SUPER, pointer_speed_multiplier};
 use crate::{
     State,
-    agent_input::HumanInput,
     model::{
+        agent_input::HumanInput,
         ids::{ClientId, SurfaceId},
         layer::LayerSurface,
         output::Output,
+        seat::InputConfig,
+        shares::InputSource,
     },
-    shares::InputSource,
 };
 
 impl State {
@@ -66,7 +67,7 @@ impl State {
             && let Some(client_id) = self.surfaces.get(&surface).map(|s| s.client)
             && matches!(
                 self.agent_input.client_pointer_focus.get(&client_id),
-                Some((entered, crate::agent_input::FocusHolder::Human)) if *entered == surface
+                Some((entered, crate::model::agent_input::FocusHolder::Human)) if *entered == surface
             )
         {
             self.leave_client_pointer(client_id);
@@ -84,7 +85,7 @@ impl State {
         };
         if matches!(
             self.agent_input.client_pointer_focus.get(&client_id),
-            Some((entered, crate::agent_input::FocusHolder::Human)) if *entered == surface
+            Some((entered, crate::model::agent_input::FocusHolder::Human)) if *entered == surface
         ) {
             return;
         }
@@ -99,7 +100,7 @@ impl State {
         });
         self.agent_input
             .client_pointer_focus
-            .insert(client_id, (surface, crate::agent_input::FocusHolder::Human));
+            .insert(client_id, (surface, crate::model::agent_input::FocusHolder::Human));
     }
 
     /// Looks again at what is under the pointer, as after what is shown
@@ -242,7 +243,7 @@ impl State {
                 && let Some(client_id) = self.surfaces.get(&old_surface).map(|s| s.client)
                 && matches!(
                     self.agent_input.client_pointer_focus.get(&client_id),
-                    Some((entered, crate::agent_input::FocusHolder::Human)) if *entered == old_surface
+                    Some((entered, crate::model::agent_input::FocusHolder::Human)) if *entered == old_surface
                 )
             {
                 self.leave_client_pointer(client_id);
@@ -253,7 +254,7 @@ impl State {
                     self.leave_client_pointer(client_id);
                     self.agent_input
                         .client_pointer_focus
-                        .insert(client_id, (surface, crate::agent_input::FocusHolder::Human));
+                        .insert(client_id, (surface, crate::model::agent_input::FocusHolder::Human));
                 }
                 let (sx, sy) = (Fixed::from_f64(x - origin.0), Fixed::from_f64(y - origin.1));
                 self.send_pointer(surface, |serial, surface| wl_pointer::Event::Enter {
@@ -268,12 +269,12 @@ impl State {
             let (sx, sy) = (Fixed::from_f64(x - origin.0), Fixed::from_f64(y - origin.1));
             if let Some(client_id) = self.surfaces.get(&surface).map(|s| s.client)
                 && self.agent_input.client_pointer_focus.get(&client_id)
-                    != Some(&(surface, crate::agent_input::FocusHolder::Human))
+                    != Some(&(surface, crate::model::agent_input::FocusHolder::Human))
             {
                 self.leave_client_pointer(client_id);
                 self.agent_input
                     .client_pointer_focus
-                    .insert(client_id, (surface, crate::agent_input::FocusHolder::Human));
+                    .insert(client_id, (surface, crate::model::agent_input::FocusHolder::Human));
                 self.send_pointer(surface, |serial, surface| wl_pointer::Event::Enter {
                     serial,
                     surface,
