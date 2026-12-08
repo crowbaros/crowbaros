@@ -22,7 +22,7 @@
 //! at most [`MAX_DIRS`]. A whole project does not go into `.git`; a scope set
 //! on `.git` itself does.
 
-use crate::inotify::Inotify;
+use crowbar_fs::inotify::Inotify;
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::ffi::OsStr;
 use std::io;

@@ -15,7 +15,7 @@
 //!
 //! A service taken down on purpose (`sv down`) neither starts nor fails.
 
-use crate::inotify::Inotify;
+use crowbar_fs::inotify::Inotify;
 use std::collections::BTreeMap;
 use std::io::Read;
 use std::path::{Path, PathBuf};

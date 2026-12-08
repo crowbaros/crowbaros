@@ -16,7 +16,6 @@ pub(crate) mod format;
 pub(crate) mod fulcrum;
 pub(crate) mod handoff;
 pub mod harness;
-pub(crate) use crowbar_fs::inotify;
 pub mod keyring;
 pub mod log;
 pub mod mcp;
