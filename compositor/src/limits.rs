@@ -240,7 +240,7 @@ impl State {
             .keyboards
             .values()
             .filter_map(|k| k.keymap.as_ref().map(|keymap| keymap.id))
-            .chain(self.agent_input.client_keymap.values().map(|keymap| keymap.id))
+            .chain(self.agent_client_keymap_ids())
             .chain(self.virtual_input.queues.values().flat_map(|q| {
                 q.events.iter().filter_map(|event| match event {
                     VirtualEvent::Key(key) => Some(key.keymap.id),

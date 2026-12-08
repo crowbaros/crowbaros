@@ -22,6 +22,7 @@ use crate::{
     },
 };
 
+mod agent_input;
 mod events;
 mod placement;
 mod questions;

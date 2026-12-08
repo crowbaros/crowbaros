@@ -210,7 +210,7 @@ impl State {
                     return Some(error_reply("an ask with that id is already open"));
                 }
                 // Global stop overrides YOLO mode and root allowances so stopped threads cannot ask or pass.
-                if caller.is_thread() && self.agent_input.global_stop {
+                if caller.is_thread() && self.agent_input_stopped() {
                     return Some(decision_reply(&id, "no", Some("stopped"), &act));
                 }
                 if let Some(reason) = self.root_passes(&caller) {

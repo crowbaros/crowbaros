@@ -66,13 +66,11 @@ impl State {
                     ObjectKind::PrimaryDevice,
                 )?;
                 if let Some(agent_thread) = self.agent_selection_holder_for_client(client_id) {
-                    let src = self.agent_input.threads.get(&agent_thread).and_then(|t| t.primary);
+                    let src = self.agent_thread(&agent_thread).and_then(|t| t.primary);
                     self.offer_specific_primary_on(client_id, id.0, src);
                 } else if self.keyboard_client() == Some(client_id) {
                     self.offer_primary_on(client_id, id.0);
-                    self.agent_input
-                        .client_selection_holder
-                        .insert(client_id, crate::model::agent_input::FocusHolder::Human);
+                    self.person_holds_selection_for(client_id);
                 }
             }
             zwp_primary_selection_device_manager_v1::Request::Destroy => {}
@@ -152,9 +150,7 @@ impl State {
             && self.agent_selection_holder_for_client(client_id).is_none()
         {
             self.offer_primary_selection(client_id);
-            self.agent_input
-                .client_selection_holder
-                .insert(client_id, crate::model::agent_input::FocusHolder::Human);
+            self.person_holds_selection_for(client_id);
         }
     }
 
@@ -211,9 +207,7 @@ impl State {
                 && self.agent_selection_holder_for_client(client_id).is_none()
             {
                 self.offer_primary_selection(client_id);
-                self.agent_input
-                    .client_selection_holder
-                    .insert(client_id, crate::model::agent_input::FocusHolder::Human);
+                self.person_holds_selection_for(client_id);
             }
         }
     }

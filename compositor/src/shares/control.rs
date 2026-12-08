@@ -219,7 +219,7 @@ impl State {
     pub(crate) fn control_list_shares_reply(&self) -> String {
         let allowances = self.shares.allowances_json();
         let turn_uses = self.shares.turn_uses_json();
-        let active_uses = self.agent_input.active_uses_json();
+        let active_uses = self.agent_active_uses_json();
         let active_streams = self.active_streams_json();
         let mut out = format!(r#"{{"reply":"shares","allowances":{allowances}"#);
         if turn_uses != "[]" {
@@ -231,7 +231,7 @@ impl State {
         if active_streams != "[]" {
             out.push_str(&format!(r#","active_streams":{active_streams}"#));
         }
-        if self.agent_input.global_stop {
+        if self.agent_input_stopped() {
             out.push_str(r#","stopped":true"#);
         }
         out.push('}');

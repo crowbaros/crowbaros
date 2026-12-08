@@ -182,7 +182,7 @@ impl State {
         };
         let serial = self.next_serial();
         if source == InputSource::Human {
-            self.agent_input.record_human_serial(serial);
+            self.record_human_serial(serial);
         }
         let modifiers = self.seat.modifiers();
         let state = if pressed {

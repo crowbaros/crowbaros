@@ -197,16 +197,10 @@ impl State {
         if self.window_thread(surface).is_some() {
             return self.locked() || self.outputs_showing(surface).is_empty();
         }
-        if self.locked() || self.agent_input.global_stop || self.window_is_shown(surface) {
+        if self.locked() || self.agent_input_stopped() || self.window_is_shown(surface) {
             return false;
         }
-        self.agent_input.window_owner.contains_key(&surface)
-            || self.agent_input.pending_waits.values().any(|p| p.surface == surface)
-            || self
-                .agent_input
-                .pending_paced
-                .values()
-                .any(|p| p.target.surface == surface)
+        self.window_owner(surface).is_some() || self.agent_op_pending_on(surface)
     }
 
     /// The outputs a surface should consider itself entered on: the visible
@@ -263,9 +257,7 @@ impl State {
     /// presentation feedback waiting to be answered.
     pub(crate) fn has_pending_window_callbacks(&self, surface: SurfaceId) -> bool {
         let drag_icon = self
-            .agent_input
-            .window_owner
-            .get(&surface)
+            .window_owner(surface)
             .and_then(|thread| self.agent_drag_icon(thread));
         self.surfaces_of_window(surface)
             .into_iter()

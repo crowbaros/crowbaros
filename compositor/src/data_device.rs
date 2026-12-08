@@ -70,13 +70,11 @@ impl State {
                 self.create_data_object(client_id, id, wl_data_device::NAME, version, ObjectKind::DataDevice)?;
                 // Deliver matching selection on creation without exposing human clipboard while an agent holds selection or wire focus.
                 if let Some(agent_thread) = self.agent_selection_holder_for_client(client_id) {
-                    let src = self.agent_input.threads.get(&agent_thread).and_then(|t| t.clipboard);
+                    let src = self.agent_thread(&agent_thread).and_then(|t| t.clipboard);
                     self.offer_specific_source_on(client_id, id.0, src);
                 } else if self.keyboard_client() == Some(client_id) {
                     self.offer_selection_on(client_id, id.0);
-                    self.agent_input
-                        .client_selection_holder
-                        .insert(client_id, crate::model::agent_input::FocusHolder::Human);
+                    self.person_holds_selection_for(client_id);
                 }
             }
             // A destructor, from a version Fulcrum does not offer.
@@ -241,9 +239,7 @@ impl State {
             && self.agent_selection_holder_for_client(client_id).is_none()
         {
             self.offer_selection(client_id);
-            self.agent_input
-                .client_selection_holder
-                .insert(client_id, crate::model::agent_input::FocusHolder::Human);
+            self.person_holds_selection_for(client_id);
         }
     }
 

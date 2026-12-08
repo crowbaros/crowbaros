@@ -240,9 +240,9 @@ impl State {
         let shares_key = (
             self.shares.allowances_json(),
             self.shares.turn_uses_json(),
-            self.agent_input.active_uses_json(),
+            self.agent_active_uses_json(),
             self.active_streams_json(),
-            self.agent_input.global_stop,
+            self.agent_input_stopped(),
         );
         let share_ids = self
             .controls

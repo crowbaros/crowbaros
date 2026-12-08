@@ -138,13 +138,13 @@ impl State {
         // Draw active agent pointers/drag icons above sibling windows per band, skipping covered ones and staying below overlays.
         let push_agent_pointers = |band: &[&Window], elements: &mut Vec<Element>| {
             for window in band {
-                let Some(owner) = self.agent_input.window_owner.get(&window.surface) else {
+                let Some(owner) = self.window_owner(window.surface) else {
                     continue;
                 };
                 if self.is_window_fully_covered(window.surface) {
                     continue;
                 }
-                let Some(thread_state) = self.agent_input.threads.get(owner) else {
+                let Some(thread_state) = self.agent_thread(owner) else {
                     continue;
                 };
                 if thread_state.pointer_window != Some(window.surface) {
@@ -537,7 +537,7 @@ impl State {
         let rect = Rect::new(x, y, rect.width, rect.height);
         let fullscreen = window.mode == Mode::Fullscreen;
         let agent_owner = include_agent_overlays
-            .then(|| self.agent_input.window_owner.get(&window.surface))
+            .then(|| self.window_owner(window.surface))
             .flatten();
         if !fullscreen {
             for side in frame_outside(rect) {

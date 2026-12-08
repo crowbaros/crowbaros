@@ -176,7 +176,7 @@ impl State {
         let Some(thread) = self.thread_id_for_socket(thread_socket).map(str::to_string) else {
             return;
         };
-        let keyboard_window = self.agent_input.threads.get(&thread).and_then(|st| st.keyboard_window);
+        let keyboard_window = self.agent_thread(&thread).and_then(|st| st.keyboard_window);
         let visible: Vec<&WindowVisMeta> = meta.iter().filter(|m| self.thread_can_see_meta(&thread, m)).collect();
 
         let gone: Vec<(SurfaceId, Option<WlrHandleId>)> = self.wlr_toplevels.managers[&manager_id]
