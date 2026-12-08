@@ -23,7 +23,9 @@
 
 mod actions;
 
-pub use actions::{PowerActResult, ServiceActResult, Snapshot, SnapshotChange, SnapshotInventory};
+pub use actions::{
+    PowerActResult, ServiceActResult, Snapshot, SnapshotChange, SnapshotInventory, SoftwareResult, SoftwareUpdateResult,
+};
 
 use crate::frames;
 use crate::secret::Secret;

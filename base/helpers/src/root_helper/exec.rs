@@ -1,7 +1,9 @@
 use super::Backend;
 use super::acts::{PowerAct, ResolvedAct, ResolvedPlan, SoftwareAct};
 use crate::sys;
-use crowbar_ipc::root_helper::{OutputStream, PowerActResult, RootErrorCode, RootReply, ServiceActResult};
+use crowbar_ipc::root_helper::{
+    OutputStream, PowerActResult, RootErrorCode, RootReply, ServiceActResult, SoftwareResult, SoftwareUpdateResult,
+};
 use serde::Serialize;
 use serde_json::{Value, json};
 use std::io::{self, Read};
@@ -330,13 +332,20 @@ pub(super) fn run_root_act_within(
 /// with success.
 pub(super) fn ran_result(act: &ResolvedAct) -> Result<Value, (RootErrorCode, String)> {
     match act {
-        ResolvedAct::Software(SoftwareAct::Install { packages, .. }) => {
-            Ok(json!({ "action": "install", "packages": packages, "exit_code": 0 }))
-        }
-        ResolvedAct::Software(SoftwareAct::Remove { packages }) => {
-            Ok(json!({ "action": "remove", "packages": packages, "exit_code": 0 }))
-        }
-        ResolvedAct::Software(SoftwareAct::Update) => Ok(json!({ "action": "update", "exit_code": 0 })),
+        ResolvedAct::Software(SoftwareAct::Install { packages, .. }) => result_value(&SoftwareResult {
+            action: "install".into(),
+            packages: packages.clone(),
+            exit_code: 0,
+        }),
+        ResolvedAct::Software(SoftwareAct::Remove { packages }) => result_value(&SoftwareResult {
+            action: "remove".into(),
+            packages: packages.clone(),
+            exit_code: 0,
+        }),
+        ResolvedAct::Software(SoftwareAct::Update) => result_value(&SoftwareUpdateResult {
+            action: "update".into(),
+            exit_code: 0,
+        }),
         ResolvedAct::Power(act) => result_value(&PowerActResult {
             action: match act {
                 PowerAct::Restart => "restart".into(),

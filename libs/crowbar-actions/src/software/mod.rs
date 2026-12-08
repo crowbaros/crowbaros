@@ -14,6 +14,7 @@ pub use xbps::{
 
 use crate::error::ActionError;
 use crate::settings_store::deserialize_some;
+pub use crowbar_ipc::root_helper::SoftwareResult;
 use crowbar_ipc::root_helper::{MAX_PACKAGES_PER_ACT, is_valid_xbps_package_name};
 use serde::{Deserialize, Serialize};
 
@@ -123,15 +124,6 @@ pub struct SoftwareRemoveArgs {
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct SoftwareUpdateArgs {}
-
-/// Result returned after a Void package transaction succeeds.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub struct SoftwareResult {
-    pub action: String,
-    #[serde(default)]
-    pub packages: Vec<String>,
-    pub exit_code: i32,
-}
 
 pub(super) fn validate_packages(packages: &[String], action: &str) -> Result<(), ActionError> {
     if packages.is_empty() || packages.len() > MAX_PACKAGES_PER_ACT {

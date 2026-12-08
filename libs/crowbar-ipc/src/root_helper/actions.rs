@@ -48,6 +48,24 @@ pub struct PowerActResult {
     pub exit_code: i32,
 }
 
+/// Result returned after a Void package transaction succeeds.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SoftwareResult {
+    pub action: String,
+    #[serde(default)]
+    pub packages: Vec<String>,
+    pub exit_code: i32,
+}
+
+/// What the root helper writes after `software update`, which names no
+/// package: a [`SoftwareResult`] with no `packages` at all. A caller reads it
+/// as a [`SoftwareResult`], whose `packages` are then empty.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SoftwareUpdateResult {
+    pub action: String,
+    pub exit_code: i32,
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -153,5 +171,48 @@ mod tests {
             assert_eq!(serde_json::from_str::<PowerActResult>(&written).unwrap(), result);
         }
         assert!(serde_json::from_str::<PowerActResult>(r#"{"action":"off","exit_code":0,"packages":[]}"#).is_err());
+    }
+
+    #[test]
+    fn a_package_transactions_answer_is_written_as_the_root_helper_sends_it() {
+        for (action, packages, written) in [
+            (
+                "install",
+                vec!["ripgrep".to_string()],
+                r#"{"action":"install","packages":["ripgrep"],"exit_code":0}"#,
+            ),
+            (
+                "remove",
+                vec!["tree".to_string(), "jq".to_string()],
+                r#"{"action":"remove","packages":["tree","jq"],"exit_code":0}"#,
+            ),
+        ] {
+            let result = SoftwareResult {
+                action: action.into(),
+                packages,
+                exit_code: 0,
+            };
+            assert_eq!(serde_json::to_string(&result).unwrap(), written);
+            assert_eq!(serde_json::from_str::<SoftwareResult>(written).unwrap(), result);
+        }
+    }
+
+    #[test]
+    fn an_updates_answer_names_no_packages_and_reads_as_a_package_transactions() {
+        let written = r#"{"action":"update","exit_code":0}"#;
+        let update = SoftwareUpdateResult {
+            action: "update".into(),
+            exit_code: 0,
+        };
+        assert_eq!(serde_json::to_string(&update).unwrap(), written);
+        assert_eq!(serde_json::from_str::<SoftwareUpdateResult>(written).unwrap(), update);
+        assert_eq!(
+            serde_json::from_str::<SoftwareResult>(written).unwrap(),
+            SoftwareResult {
+                action: "update".into(),
+                packages: Vec::new(),
+                exit_code: 0,
+            }
+        );
     }
 }

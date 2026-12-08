@@ -1,4 +1,4 @@
-use super::super::acts::{PowerAct, ResolvedAct, ServiceVerb, SnapshotAct};
+use super::super::acts::{PowerAct, ResolvedAct, ServiceVerb, SnapshotAct, SoftwareAct};
 use super::super::exec::ran_result;
 use serde_json::Value;
 
@@ -55,5 +55,27 @@ fn a_power_act_answers_with_its_word_and_its_commands_exit_code() {
         (PowerAct::Sleep, r#"{"action":"sleep","exit_code":0}"#),
     ] {
         assert_eq!(ran_result(&ResolvedAct::Power(act)).unwrap(), written(text));
+    }
+}
+
+#[test]
+fn a_package_transaction_answers_with_its_word_its_packages_and_xbps_exit_code() {
+    for (act, text) in [
+        (
+            SoftwareAct::Install {
+                packages: vec!["ripgrep".into()],
+                sync: true,
+            },
+            r#"{"action":"install","packages":["ripgrep"],"exit_code":0}"#,
+        ),
+        (
+            SoftwareAct::Remove {
+                packages: vec!["tree".into(), "jq".into()],
+            },
+            r#"{"action":"remove","packages":["tree","jq"],"exit_code":0}"#,
+        ),
+        (SoftwareAct::Update, r#"{"action":"update","exit_code":0}"#),
+    ] {
+        assert_eq!(ran_result(&ResolvedAct::Software(act)).unwrap(), written(text));
     }
 }
