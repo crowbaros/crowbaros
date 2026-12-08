@@ -5,14 +5,14 @@ all-features = true
 [advisories]
 yanked = "deny"
 ignore = [
-    { id = "RUSTSEC-2026-0344", reason = "ruzstd 0.8.3 OOM fixed in 0.9.1; major bump tracked separately to keep this cleanup behavior-neutral" },
+    { id = "RUSTSEC-2026-0344", reason = "ruzstd 0.8.3 decompression bomb OOM fixed in 0.9.1; upgrade requires a semver-breaking bump in crowbar-actions" },
     { id = "RUSTSEC-2026-0367", reason = "zip 3.0.0 ZipArchive::extract SUID preservation; apps/files uses manual by_index extraction and masks mode to 0o600 | (mode & 0o100)" },
     { id = "RUSTSEC-2026-0368", reason = "zip 3.0.0 ZipArchive::extract symlink traversal; apps/files uses manual by_index extraction and rejects non-regular/non-dir entries" },
     { id = "RUSTSEC-2026-0369", reason = "zip 3.0.0 ZipStreamReader symlink traversal; apps/files never uses ZipStreamReader and rejects links" },
     { id = "RUSTSEC-2026-0429", reason = "zip 3.0.0 ZipArchive::extract symlink abort; apps/files uses manual by_index extraction and rejects symlinks" },
     { id = "RUSTSEC-2026-0545", reason = "zip 3.0.0 AES HMAC truncation; apps/files disables aes-crypto via default-features = false" },
     { id = "RUSTSEC-2026-0548", reason = "zip 3.0.0 ZipStreamReader header mismatch; apps/files never uses ZipStreamReader" },
-    { id = "RUSTSEC-2026-0459", reason = "libsqlite3-sys 0.38.2 WAL page-size mismatch CVE-2026-119375; lever opens only its private user-owned SQLite store and rusqlite 0.41 bump is tracked separately" },
+    { id = "RUSTSEC-2026-0459", reason = "libsqlite3-sys 0.38.2 WAL page-size mismatch CVE-2026-119375; lever opens only its private user-owned SQLite store until rusqlite 0.41 upgrade" },
     { id = "RUSTSEC-2026-0370", reason = "zvariant 5.15.1 unmaintained notice; pulled transitively by gpui-pre-linux (ashpd, accesskit_unix, oo7) and zbus 5" },
     { id = "RUSTSEC-2026-0543", reason = "chrono 0.4.45 unmaintained notice; pulled transitively by gpui-pre and gpui-component" },
 ]
