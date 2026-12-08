@@ -3,10 +3,11 @@
 //! so that each thing recorded is written the same way wherever it happens.
 
 use super::journal::WriteBehindJournal;
+use super::own_act::OwnAct;
 use super::turns::TurnTracker;
-use super::wire::{Broadcast, request_event, store_failed, unix_now};
+use super::wire::{Broadcast, act_event, request_event, store_failed, subagent_act_event, unix_now};
 use crate::log::Log;
-use crate::store::{Store, SubagentPatch, SubagentRecord, ThreadRecord, ThreadSummary};
+use crate::store::{ActPatch, Store, SubagentActPatch, SubagentPatch, SubagentRecord, ThreadRecord, ThreadSummary};
 use crowbar_protocol::lever::{RequestState, SubagentState, TurnState};
 use std::time::Duration;
 
@@ -181,5 +182,61 @@ impl<'a> Recorder<'a> {
             thread_id: thread_id.clone(),
             message: request_event(&thread_id, turn, &record),
         }]
+    }
+
+    /// Records an act Lever made itself, in the turn or in the subagent it
+    /// was made for, and tells who watches the thread. An act the store
+    /// does not take is told to no one.
+    pub(super) fn own_act(
+        &mut self,
+        thread_id: &str,
+        turn: u64,
+        subagent_id: Option<&str>,
+        act: OwnAct<'_>,
+    ) -> Vec<Broadcast> {
+        let OwnAct {
+            call_id,
+            kind,
+            title,
+            state,
+            detail,
+        } = act;
+        if let Some(sub_id) = subagent_id {
+            let patch = SubagentActPatch {
+                subagent_id: sub_id,
+                thread_id,
+                harness_call_id: call_id,
+                kind: Some(kind),
+                title: Some(title),
+                state: Some(state),
+                detail,
+                replace_detail: true,
+            };
+            return match self.store.upsert_subagent_act(&patch, unix_now()) {
+                Ok(record) => vec![Broadcast {
+                    thread_id: thread_id.to_string(),
+                    message: subagent_act_event(thread_id, turn, sub_id, &record),
+                }],
+                Err(_) => Vec::new(),
+            };
+        }
+        let patch = ActPatch {
+            thread_id,
+            turn_number: turn,
+            harness_call_id: call_id,
+            is_new: true,
+            kind: Some(kind),
+            title: Some(title),
+            state: Some(state),
+            detail,
+            replace_detail: true,
+        };
+        match self.store.upsert_act(&patch, unix_now()) {
+            Ok((actual_turn, record)) => vec![Broadcast {
+                thread_id: thread_id.to_string(),
+                message: act_event(thread_id, actual_turn, &record),
+            }],
+            Err(_) => Vec::new(),
+        }
     }
 }

@@ -1,15 +1,13 @@
 use super::super::Service;
 use super::super::coords::map_capture_point;
-use super::super::wire::{
-    Broadcast, RequestOutcome, act_event, mcp_result, share_request_event, subagent_act_event, unix_now,
-};
+use super::super::own_act::OwnAct;
+use super::super::wire::{Broadcast, RequestOutcome, mcp_result, share_request_event, unix_now};
 use super::{
     CaptureSite, InputOpCall, PostInputOutcome, VisualCaptureRequest, WaitingShare, ZoomRegion, share_kind_noun,
     share_locked_message, share_unavailable_message,
 };
 use crate::fulcrum::{self, CapturePayload, ClipboardPayload, FulcrumError, InputDonePayload, SelectionPayload};
 use crate::mcp;
-use crate::store::{ActPatch, SubagentActPatch};
 use crate::sys;
 use crate::wayland::UnchangedCapture;
 use crowbar_protocol::lever::{ActState, McpImageBlock, ShareAudit, ShareRequestState, ShareRequestWire};
@@ -727,43 +725,18 @@ impl Service {
         let (title, detail) = format_input_act_record(op, &win_label, error_text);
         let call_id = format!("input-{}", sys::random_hex(6));
         let state = if ok { ActState::Done } else { ActState::Failed };
-        if let Some(sub_id) = subagent_id {
-            let patch = SubagentActPatch {
-                subagent_id: sub_id,
-                thread_id,
-                harness_call_id: &call_id,
-                kind: Some("input"),
-                title: Some(&title),
-                state: Some(&state),
-                detail: detail.as_deref(),
-                replace_detail: true,
-            };
-            return match self.store.upsert_subagent_act(&patch, unix_now()) {
-                Ok(record) => vec![Broadcast {
-                    thread_id: thread_id.to_string(),
-                    message: subagent_act_event(thread_id, turn, sub_id, &record),
-                }],
-                Err(_) => Vec::new(),
-            };
-        }
-        let patch = ActPatch {
+        self.record().own_act(
             thread_id,
-            turn_number: turn,
-            harness_call_id: &call_id,
-            is_new: true,
-            kind: Some("input"),
-            title: Some(&title),
-            state: Some(&state),
-            detail: detail.as_deref(),
-            replace_detail: true,
-        };
-        match self.store.upsert_act(&patch, unix_now()) {
-            Ok((actual_turn, record)) => vec![Broadcast {
-                thread_id: thread_id.to_string(),
-                message: act_event(thread_id, actual_turn, &record),
-            }],
-            Err(_) => Vec::new(),
-        }
+            turn,
+            subagent_id,
+            OwnAct {
+                call_id: &call_id,
+                kind: "input",
+                title: &title,
+                state: &state,
+                detail: detail.as_deref(),
+            },
+        )
     }
 
     /// Records a failed input tool call whose arguments were rejected before
@@ -778,43 +751,18 @@ impl Service {
     ) -> Vec<Broadcast> {
         let title = format!("Input {tool} failed");
         let call_id = format!("input-{}", sys::random_hex(6));
-        if let Some(sub_id) = subagent_id {
-            let patch = SubagentActPatch {
-                subagent_id: sub_id,
-                thread_id,
-                harness_call_id: &call_id,
-                kind: Some("input"),
-                title: Some(&title),
-                state: Some(&ActState::Failed),
-                detail: Some(error_text),
-                replace_detail: true,
-            };
-            return match self.store.upsert_subagent_act(&patch, unix_now()) {
-                Ok(record) => vec![Broadcast {
-                    thread_id: thread_id.to_string(),
-                    message: subagent_act_event(thread_id, turn, sub_id, &record),
-                }],
-                Err(_) => Vec::new(),
-            };
-        }
-        let patch = ActPatch {
+        self.record().own_act(
             thread_id,
-            turn_number: turn,
-            harness_call_id: &call_id,
-            is_new: true,
-            kind: Some("input"),
-            title: Some(&title),
-            state: Some(&ActState::Failed),
-            detail: Some(error_text),
-            replace_detail: true,
-        };
-        match self.store.upsert_act(&patch, unix_now()) {
-            Ok((actual_turn, record)) => vec![Broadcast {
-                thread_id: thread_id.to_string(),
-                message: act_event(thread_id, actual_turn, &record),
-            }],
-            Err(_) => Vec::new(),
-        }
+            turn,
+            subagent_id,
+            OwnAct {
+                call_id: &call_id,
+                kind: "input",
+                title: &title,
+                state: &ActState::Failed,
+                detail: Some(error_text),
+            },
+        )
     }
 
     /// Handles MCP `click`, `double_click`, `drag`, `scroll`, `type`, `key`,

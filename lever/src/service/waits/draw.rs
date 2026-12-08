@@ -1,11 +1,11 @@
 use super::super::Service;
+use super::super::own_act::OwnAct;
 use super::super::shares::{
     AnswerShareCtx, CaptureSite, InputOpCall, PendingInputOp, PostInputOutcome, describe_input_done,
     format_input_refusal,
 };
 use super::super::wire::{
-    Broadcast, PeerReply, RequestOutcome, act_event, error_outcome_for_request, mcp_result, ok_reply,
-    share_request_event, subagent_act_event, unix_now,
+    Broadcast, PeerReply, RequestOutcome, error_outcome_for_request, mcp_result, ok_reply, share_request_event,
 };
 use super::coordinator::{ActiveDrawWait, ActiveWait};
 use super::spec::{
@@ -15,7 +15,6 @@ use super::spec::{
 use crate::agent_ops::PendingDrawWait;
 use crate::fulcrum::{FulcrumError, InputDonePayload};
 use crate::mcp;
-use crate::store::{ActPatch, SubagentActPatch};
 use crate::sys;
 use crowbar_protocol::lever::{ActState, ErrorCode, ShareRequestState};
 use serde_json::Value;
@@ -403,42 +402,17 @@ impl Service {
             state,
             detail,
         } = update;
-        if let Some(sub_id) = subagent_id {
-            let patch = SubagentActPatch {
-                subagent_id: sub_id,
-                thread_id,
-                harness_call_id: call_id,
-                kind: Some("wait"),
-                title: Some(title),
-                state: Some(&state),
-                detail,
-                replace_detail: true,
-            };
-            return match self.store.upsert_subagent_act(&patch, unix_now()) {
-                Ok(record) => vec![Broadcast {
-                    thread_id: thread_id.to_string(),
-                    message: subagent_act_event(thread_id, turn, sub_id, &record),
-                }],
-                Err(_) => Vec::new(),
-            };
-        }
-        let patch = ActPatch {
+        self.record().own_act(
             thread_id,
-            turn_number: turn,
-            harness_call_id: call_id,
-            is_new: true,
-            kind: Some("wait"),
-            title: Some(title),
-            state: Some(&state),
-            detail,
-            replace_detail: true,
-        };
-        match self.store.upsert_act(&patch, unix_now()) {
-            Ok((actual_turn, record)) => vec![Broadcast {
-                thread_id: thread_id.to_string(),
-                message: act_event(thread_id, actual_turn, &record),
-            }],
-            Err(_) => Vec::new(),
-        }
+            turn,
+            subagent_id,
+            OwnAct {
+                call_id,
+                kind: "wait",
+                title,
+                state: &state,
+                detail,
+            },
+        )
     }
 }
