@@ -82,7 +82,9 @@ CrowbarOS organizes its Rust crates into two Cargo workspaces:
 
 - **Workspace lints** (`[workspace.lints]` in `Cargo.toml` and
   `compositor/Cargo.toml`, kept identical, and opted into via
-  `[lints] workspace = true` by every member): deny `unreachable_pub`,
+  `[lints] workspace = true` by every member): deny `unsafe_code`, so a
+  module, a function, or a test that needs it carries
+  `#[expect(unsafe_code, reason = "...")]`; deny `unreachable_pub`,
   `unsafe_op_in_unsafe_fn`, `unused_must_use`, `unused_lifetimes`,
   `unused_macro_rules`, `clippy::all`, `clippy::dbg_macro`, `clippy::todo`,
   `clippy::unimplemented`, `clippy::unwrap_used`, `clippy::expect_used`,
@@ -154,7 +156,9 @@ CrowbarOS organizes its Rust crates into two Cargo workspaces:
   cycle must leave the list. It also lists, for each field of `Service`,
   the modules that reach into it, and that list may only shrink. The
   same test holds every crate of both workspaces to no `unsafe` code outside
-  tests, except in the files `UNSAFE_FILES` names with the reason each must.
+  tests, except in the files `UNSAFE_FILES` names with the reason each must:
+  the compiler refuses `unsafe` code that no `expect` declares, and this
+  register is the one place that shows every file that declares it.
   A file is test code when the module that declares it is under
   `#[cfg(test)]`, whatever it is called, and every source check decides it
   that way. A runtime path under `/run/crowbar` or an environment name that
