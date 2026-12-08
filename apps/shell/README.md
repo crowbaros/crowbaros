@@ -662,7 +662,8 @@ not established yet.
 
 ## Licensing
 
-Native source is MIT. Manrope and IBM Plex Mono retain their OFL notices.
+Native source is MIT. Manrope and IBM Plex Mono retain their OFL notices in
+[`libs/crowbar-ui/fonts/`](../../libs/crowbar-ui/fonts/).
 syntect, which colours code, is MIT, and the Sublime Text grammars it carries
 keep their own permissive notices in its source.
 The adapted GPUI input example and our GPUI patches retain Apache-2.0 terms.

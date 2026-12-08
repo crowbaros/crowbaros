@@ -120,4 +120,4 @@ Owned source is MIT, and the GPUI/probe notices remain with the app in
 [`licenses/`](licenses/). The app draws with the Manrope and IBM Plex Mono
 faces `crowbar-ui` embeds, which keep their OFL notices in
 [`libs/crowbar-ui/fonts/`](../../libs/crowbar-ui/fonts/). See
-[font provenance](../shell/fonts/README.md).
+[font provenance](../../libs/crowbar-ui/fonts/README.md).

@@ -135,7 +135,7 @@ for theme in "$R"/usr/share/crowbaros/themes/*; do
     install -m 644 "$REPO_ROOT/apps/shell/assets/wallpaper.png" "$theme/backgrounds/signal-feather.png"
     install -m 644 "$REPO_ROOT/apps/shell/assets/nightwatch.png" "$REPO_ROOT/apps/shell/assets/quiet-signal.png" "$theme/backgrounds/"
 done
-install -m 644 "$REPO_ROOT/apps/shell/fonts/IBMPlexMono-Regular.ttf" "$REPO_ROOT"/apps/shell/fonts/Manrope-*.ttf "$R/usr/share/fonts/crowbaros/"
+install -m 644 "$REPO_ROOT/libs/crowbar-ui/fonts/IBMPlexMono-Regular.ttf" "$REPO_ROOT"/libs/crowbar-ui/fonts/Manrope-*.ttf "$R/usr/share/fonts/crowbaros/"
 chroot "$R" fc-cache -f
 # Void ships libc-locales commented out; uncomment and generate LANG from locale.conf so glibc apps do not warn.
 LOCALE=$(sed -n 's/^LANG=//p' "$R/etc/locale.conf" | tr -d '"')
