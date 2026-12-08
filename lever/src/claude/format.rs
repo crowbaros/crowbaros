@@ -209,7 +209,7 @@ pub(crate) fn parse_initialize_commands(init: &Value) -> Vec<HarnessCommand> {
 }
 
 /// Extracts the bare CrowbarOS MCP tool name when `raw` names a tool on
-/// Lever's registered `crowbar` MCP server (`mcp__crowbar__<name>`).
+/// Lever's registered MCP server ([`MCP_TOOL_PREFIX`], then the name).
 pub(crate) fn crowbar_mcp_tool_name(raw: &str) -> Option<&str> {
     raw.strip_prefix(MCP_TOOL_PREFIX).filter(|s| !s.is_empty())
 }
@@ -226,7 +226,7 @@ pub(crate) fn normalize_tool_name(raw: &str) -> String {
     raw.to_string()
 }
 
-/// Returns `true` when `mcp__crowbar__<tool>` is read-only or guarded by
+/// Returns `true` when Lever's MCP tool `tool` is read-only or guarded by
 /// Fulcrum / root elevation so Claude Code should never prompt a second time.
 pub(crate) fn should_auto_allow_crowbar_mcp(tool: &str, action_permissions: &[ActionPermission]) -> bool {
     if matches!(
@@ -779,7 +779,7 @@ pub(crate) fn format_exit_plan_mode(
     ("Approve this plan?".to_string(), body)
 }
 
-/// Scrubs Claude Code internal IDs and `mcp__crowbar__` prefixes from text
+/// Scrubs Claude Code internal IDs and [`MCP_TOOL_PREFIX`] prefixes from text
 /// shown to the person or persisted in Lever's store.
 pub(crate) fn redact_claude_text(input: &str, known_ids: Vec<&str>) -> String {
     let mut out = crate::format::redact_ids(input, known_ids);
