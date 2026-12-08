@@ -33,6 +33,13 @@ def crate(name, files):
     return archive.getvalue()
 
 
+class Patches(unittest.TestCase):
+    def test_every_patch_file_is_applied_and_every_applied_patch_is_a_file(self):
+        files = sorted(path.name for path in (prepare_gpui.ROOT / "patches").glob("*.patch"))
+        self.assertEqual(sorted(prepare_gpui.PATCHES), files)
+        self.assertEqual(len(set(prepare_gpui.PATCHES)), len(prepare_gpui.PATCHES))
+
+
 class Prepare(unittest.TestCase):
     def setUp(self):
         temporary = tempfile.TemporaryDirectory()

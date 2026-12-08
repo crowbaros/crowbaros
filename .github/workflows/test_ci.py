@@ -200,6 +200,8 @@ class Changes(unittest.TestCase):
         dir_to_pkg, rev_deps, _ = mod.load_workspace_graph(REPO_ROOT)
         members = sorted(dir_to_pkg, key=len, reverse=True)
         embed = re.compile(r'include_(?:str|bytes)!\(\s*"([^"]+)"')
+        embed_from_manifest = re.compile(
+            r'include_(?:str|bytes)!\(\s*concat!\(\s*env!\(\s*"CARGO_MANIFEST_DIR"\s*\)\s*,\s*"([^"]+)"')
         embedded = {}
         unreached = []
         for member in members:
@@ -209,8 +211,11 @@ class Changes(unittest.TestCase):
                     continue
                 if next(m for m in members if relative.startswith(f'{m}/')) != member:
                     continue
-                for path in embed.findall(source.read_text()):
-                    target = os.path.normpath(os.path.join(os.path.dirname(relative), path))
+                text = source.read_text()
+                targets = [os.path.normpath(os.path.join(os.path.dirname(relative), path))
+                           for path in embed.findall(text)]
+                targets += [os.path.normpath(member + path) for path in embed_from_manifest.findall(text)]
+                for target in targets:
                     owner = next((m for m in members if target.startswith(f'{m}/')), None)
                     if owner is not None:
                         runs_with_owner = mod.transitive_dependents({dir_to_pkg[owner]}, rev_deps)
