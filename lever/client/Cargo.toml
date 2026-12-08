@@ -6,6 +6,10 @@ license = "MIT"
 publish = false
 description = "The person's way to the Agent from any terminal: a client of Lever's person socket. Part of CrowbarOS."
 
+[lib]
+name = "crowbar_agent"
+path = "src/lib.rs"
+
 [[bin]]
 name = "crowbar-agent"
 path = "src/main.rs"

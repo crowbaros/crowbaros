@@ -188,7 +188,8 @@ person socket, and verifies every message documented in `lever/README.md`.
 
 | Path | Contents |
 | --- | --- |
-| `src/main.rs` | The command line |
+| `src/lib.rs` | The command line, as the library's one function, `run` |
+| `src/main.rs` | The `crowbar-agent` program, which calls `run` |
 | `src/connection.rs` | The connection, and waiting on Lever, the terminal, and Ctrl-C at once |
 | `src/talk.rs` | Interactive session driver: turns, resuming, watching live events, and the REPL |
 | `src/render.rs` | Terminal output formatting and shared thread/subagent event rendering |
