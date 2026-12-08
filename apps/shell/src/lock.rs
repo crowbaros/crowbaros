@@ -82,10 +82,7 @@ fn gecos_display_name(gecos: &str) -> Option<String> {
     (!first.is_empty()).then(|| first.to_string())
 }
 
-fn person_label_from(env_person: Option<&str>, env_user: Option<&str>, passwd: Option<&str>) -> String {
-    if let Some(name) = env_person.map(str::trim).filter(|s| !s.is_empty()) {
-        return name.to_string();
-    }
+fn person_label_from(env_user: Option<&str>, passwd: Option<&str>) -> String {
     let entries: Vec<(&str, u32, &str)> = passwd
         .unwrap_or("")
         .lines()
@@ -117,10 +114,9 @@ fn person_label_from(env_person: Option<&str>, env_user: Option<&str>, passwd: O
 }
 
 pub(crate) fn person_label() -> String {
-    let env_person = std::env::var("CROWBAR_PERSON").ok();
     let env_user = std::env::var("USER").or_else(|_| std::env::var("LOGNAME")).ok();
     let passwd = std::fs::read_to_string("/etc/passwd").ok();
-    person_label_from(env_person.as_deref(), env_user.as_deref(), passwd.as_deref())
+    person_label_from(env_user.as_deref(), passwd.as_deref())
 }
 
 /// The lock screen: shown while the compositor has the session locked, and
@@ -585,31 +581,21 @@ mod tests {
     }
 
     #[test]
-    fn person_label_prefers_explicit_env_then_human_account_then_fallback() {
+    fn person_label_prefers_the_human_account_then_the_fallback() {
         let passwd = concat!(
             "root:x:0:0:root:/root:/bin/sh\n",
             "crowbar-compositor:x:1000:1000::/home/crowbar-compositor:/bin/sh\n",
             "crowbar-shell:x:1001:1001::/home/crowbar-shell:/bin/sh\n",
         );
-        assert_eq!(
-            person_label_from(Some("Alex"), Some("crowbar-shell"), Some(passwd)),
-            "Alex"
-        );
-        assert_eq!(person_label_from(None, Some("crowbar-shell"), Some(passwd)), "Person");
+        assert_eq!(person_label_from(Some("crowbar-shell"), Some(passwd)), "Person");
         let with_lab = format!("{passwd}crowbar:x:1003:1003::/home/crowbar:/bin/bash\n");
-        assert_eq!(
-            person_label_from(None, Some("crowbar-shell"), Some(&with_lab)),
-            "crowbar"
-        );
+        assert_eq!(person_label_from(Some("crowbar-shell"), Some(&with_lab)), "crowbar");
         let with_human = format!("{passwd}jason:x:1003:1003:Jason Alexander,,,:/home/jason:/bin/bash\n");
         assert_eq!(
-            person_label_from(None, Some("crowbar-shell"), Some(&with_human)),
+            person_label_from(Some("crowbar-shell"), Some(&with_human)),
             "Jason Alexander"
         );
-        assert_eq!(
-            person_label_from(None, Some("jason"), Some(&with_human)),
-            "Jason Alexander"
-        );
+        assert_eq!(person_label_from(Some("jason"), Some(&with_human)), "Jason Alexander");
     }
 
     #[test]
