@@ -78,7 +78,9 @@ The desktop runs the [compositor](../../compositor/README.md), Fulcrum.
 
 For a same-user rendering experiment inside an existing **development** Wayland
 session, run Fulcrum's nested backend and start an app at its socket for apps.
-This does not exercise the desktop's separate accounts or its launcher:
+This does not exercise the desktop's separate accounts or its launcher, and
+it runs no shell: the shell needs Base's launcher service, and started without
+one it starts no app and keeps nothing the person changes.
 
 ```sh
 # From the repository root:

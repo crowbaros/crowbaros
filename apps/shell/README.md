@@ -69,7 +69,8 @@ compositor's shell socket and control channel, which take the shell's user ID
 alone ([ADR 0032](../../docs/adr/0032-fulcrum-serves-the-shell-and-the-persons-apps.md)).
 The [development guide](../../docs/development/local-vms.md) also describes a
 nested, same-user rendering experiment, which runs no launcher service and has
-no separate accounts.
+no separate accounts. The shell needs Base's launcher service, so that
+experiment starts an app and not the shell.
 
 The [Void NVIDIA record](../../docs/research/compositor-nvidia-2026-11-15.md)
 shows rendering, resize, and suspend/resume for the tested setup. The earlier
@@ -104,8 +105,9 @@ historical behavior evidence, not a current Fedora workflow.
   at most 32 launcher entry IDs that fit one request; a full dock offers no
   Keep in Dock. Base's pins (Files, Chromium, the terminal,
   Settings) are the dock's until the person changes them, and a pin whose app
-  is not installed is kept but not shown. In a same-user session with no
-  launcher service the shell keeps them in its runtime directory.
+  is not installed is kept but not shown. A shell that starts while the
+  launcher service does not answer has Base's pins, and a change made while
+  it does not answer is not kept.
 - Clicking the top-right Quick Settings control opens a floating layer popover
   with Wi-Fi (`iwd`), Bluetooth (`BlueZ`), PipeWire volume and microphone mute,
   display brightness (when `/sys/class/backlight/*` exists), Lock/Suspend/Reboot/Power
@@ -139,9 +141,8 @@ historical behavior evidence, not a current Fedora workflow.
   with no icon it can draw gets the generic one, as does one whose icon the
   service has not had time to draw yet, until a later opening. Base's own
   apps are known by their exact IDs, so no other app's entry takes their
-  icons by its name. In a same-user session with
-  no launcher service, the catalog reads that account's own entries, and they
-  get the generic icon.
+  icons by its name. While the launcher service does not answer, the list
+  stays as it was last read.
 - Workspace and window focus requests go over the compositor's control
   channel, and the compositor tells the shell of each change to the windows
   and workspaces as it happens, so the bar shows it at once.
@@ -196,8 +197,9 @@ historical behavior evidence, not a current Fedora workflow.
   with the person's other preferences, in `~/.config/crowbaros/drawer.json`,
   which Base's launcher service writes and reads for the shell
   (`save_drawer_place`, `drawer_place`), so they outlast a restart of the
-  machine. In a same-user session with no launcher service the shell keeps
-  them in its runtime directory. Summoned again, the surface
+  machine. The launcher service is the one writer of that file: while it
+  does not answer, where the person leaves the surface is not kept.
+  Summoned again, the surface
   comes up as it was left: the drawer at that width, or the window. From 760
   pixels wide, in either, the list of threads shows beside the thread. The compositor tells the shell of
   each gesture, with the display and whether the keyboard is in the drawer,
@@ -654,10 +656,17 @@ from the compositor.
 
 The shell talks to one compositor, Fulcrum, over the control channel
 (`src/compositor/`), and starts apps only through Base's launcher service
-(`src/launcher_client.rs`). A shell started without `CROWBAR_SHELL_CONTROL_FD`
-has no compositor to talk to, and one started without `CROWBAR_LAUNCH_SOCKET`
-cannot start an app. The service and Lua hook from before Void are archived
-and are not installed.
+(`src/launcher_client.rs`). It reaches the person's files through that
+service alone too: their launcher entries, saved appearance, custom
+wallpaper, dock pins, the place of the Agent's surface, screenshots, and
+saved Input and Power settings. A shell started without
+`CROWBAR_SHELL_CONTROL_FD` has no compositor to talk to. One started without
+`CROWBAR_LAUNCH_SOCKET` has no launcher service, and does what it does when
+the service cannot be reached: it starts no app, lists only the entries it
+read as it started, shows the built-in appearance and wallpaper and Base's
+dock pins, saves and opens no screenshot, restores no saved Input or Power
+settings, and keeps nothing the person changes. The service and Lua hook
+from before Void are archived and are not installed.
 
 The [desktop acceptance record](../../docs/development/void-desktop-smoke-2026-11-15.md)
 covers the desktop as it was on that date. Accessibility and input methods are
