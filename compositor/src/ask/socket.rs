@@ -310,21 +310,6 @@ impl State {
         }
         self.asks.forget_waiting(conn_id, id)
     }
-
-    pub(super) fn send_root_helper(&mut self, id: u64, message: &str) {
-        self.asks.queue_reply(id, message);
-    }
-
-    pub(super) fn flush_root_helper(&mut self, id: u64) -> bool {
-        self.asks.flush(&mut self.event_loop, id)
-    }
-
-    pub(super) fn close_root_helper(&mut self, id: u64) {
-        self.asks.close_connection(&mut self.event_loop, id);
-        if self.asks.shows_ask_from(id) {
-            self.dismiss_active_ask();
-        }
-    }
 }
 
 fn root_helper_listener(socket: &Path) -> io::Result<UnixListener> {

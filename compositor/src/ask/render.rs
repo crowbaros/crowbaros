@@ -85,7 +85,7 @@ impl State {
     /// Returns display geometry for where the active ask draws: the active
     /// display for the person's, the Agent's surface for a thread's.
     pub(super) fn active_ask_output_info(&self) -> Option<AskOutputInfo> {
-        if self.ask_is_threads() {
+        if self.asks.shows_thread_ask() {
             return self.thread_ask_output_info();
         }
         let (px, py) = (self.pointer_at().0.floor() as i32, self.pointer_at().1.floor() as i32);
@@ -603,71 +603,6 @@ impl State {
 
         active.cached_image = Some(image);
         active.serial = serial;
-    }
-
-    /// Snapshot of the active ask card for integration tests.
-    #[doc(hidden)]
-    pub fn ask_test_state(&self) -> Option<AskTestState> {
-        let active = self.asks.active()?;
-        Some(AskTestState {
-            id: active.id.clone(),
-            thread: match &active.caller {
-                AskCaller::Person => None,
-                AskCaller::Thread(thread) => Some(thread.clone()),
-            },
-            act: active.act.clone(),
-            ready: active.ready && self.ask_is_ready(Instant::now()),
-            scrollable: active.max_scroll > 0,
-            scroll_y: active.scroll_y,
-            max_scroll: active.max_scroll,
-            card_rect: active.card_rect_desktop,
-            yes_rect: active.yes_rect_desktop,
-            no_rect: active.no_rect_desktop,
-            allow_rect: active.allow_rect_desktop,
-            act_box_rect: active.act_box_desktop,
-            output: active.output_number,
-            region: Rect::new(
-                active.output_origin.0 + active.region_local.x,
-                active.output_origin.1 + active.region_local.y,
-                active.region_local.width,
-                active.region_local.height,
-            ),
-            hint_rect: Rect::new(
-                active.card_rect_desktop.x + 20,
-                active.act_box_desktop.y + active.act_box_desktop.height + 10,
-                active.card_rect_desktop.width - 40,
-                active.hint_height,
-            ),
-        })
-    }
-
-    /// The thread IDs whose asks wait or show, for tests.
-    #[doc(hidden)]
-    pub fn ask_waiting_threads_for_tests(&self) -> Vec<String> {
-        self.ask_waiting_threads()
-    }
-
-    /// The ask is covered while no display shows it though the desktop is
-    /// unlocked: the backend says so when another virtual terminal takes the
-    /// displays, and again when they are back. The wait stops while it is
-    /// covered and starts afresh when it is shown again.
-    pub fn ask_set_covered(&mut self, covered: bool) {
-        if self.asks.covered() == covered {
-            return;
-        }
-        self.asks.set_covered(covered);
-        if covered {
-            self.reset_active_ask_dwell();
-            if let Some(active) = self.asks.active_mut() {
-                active.hovered = None;
-                active.pressed = None;
-                active.dragging_scrollbar = false;
-            }
-        } else {
-            self.reconcile_ask_dwell();
-        }
-        self.render_active_ask_card(Instant::now());
-        self.queue_redraw_all();
     }
 
     /// Drops every font, as on a machine with no root-owned system font.
