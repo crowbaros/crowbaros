@@ -15,6 +15,8 @@
 //!   zeroed when dropped.
 //! - [`shell_control`]: the environment variable that hands the shell its
 //!   control channel to Fulcrum.
+//! - [`unlock`]: the request the shell writes on the unlock helper's socket
+//!   and the reply the helper writes back.
 //!
 //! The desktop's wire contracts (Lever's protocol, the launcher's requests,
 //! the notification link, and the action catalog) are `crowbar-protocol`,
@@ -37,5 +39,6 @@ pub mod root_helper;
 #[expect(unsafe_code, reason = "volatile secret zeroing uses ptr::write_volatile")]
 pub mod secret;
 pub mod shell_control;
+pub mod unlock;
 
 pub use peer::{PeerCred, current_euid, peer_cred, peer_uid};

@@ -74,6 +74,13 @@ both, [the layers](../../docs/architecture.md)).
   (`CROWBAR_SHELL_CONTROL_FD`) in which `crowbar-shell-connect` hands the
   shell its control channel to Fulcrum. It is here, and not in
   `crowbar-protocol`, because `crowbar-helpers` sets it.
+- **`unlock`**: The one line of JSON the shell's lock screen writes on the
+  unlock helper's socket and the one line the helper answers (ADR 0032):
+  `UnlockRequest`, which the shell writes, `PASSWORD_FIELD`, by which the
+  helper lifts the password out of a line it wipes, and `UnlockReply`, which
+  the helper writes and the shell reads. Every message is written out once
+  in [`fixtures/unlock/`](fixtures/unlock/README.md), which the tests here,
+  the shell's, and the helper's read.
 
 ## Test
 

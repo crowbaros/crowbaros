@@ -22,10 +22,11 @@
 //! image build sets the lab's password.
 
 use crate::{crypt, keyring, sys};
+use crowbar_ipc::unlock::{PASSWORD_FIELD, UnlockReply};
 use crowbar_ipc::{frames, line, secret::wipe};
 use crowbar_person::app_environment;
 use serde_json::{Value, json};
-use std::io::{Read, Write};
+use std::io::Read;
 use std::os::unix::net::{UnixListener, UnixStream};
 use std::path::Path;
 use std::sync::Arc;
@@ -81,7 +82,7 @@ fn read_password(stream: &mut impl Read) -> Result<Password, String> {
     let parsed = line::parse_request_object(&request);
     wipe(&mut request);
     let mut request = parsed?;
-    let password = match request.remove("password") {
+    let password = match request.remove(PASSWORD_FIELD) {
         Some(Value::String(password)) => Password(password),
         _ => return Err("A request is the password, and nothing else".into()),
     };
@@ -99,24 +100,24 @@ fn answer(
     shell_uid: u32,
     stream: &mut impl Read,
     authority: &mut impl Authority,
-) -> (Value, Option<Password>) {
+) -> (UnlockReply, Option<Password>) {
     if peer != shell_uid {
-        return (line::refusal("Only the shell may ask to unlock"), None);
+        return (UnlockReply::refused("Only the shell may ask to unlock"), None);
     }
     let password = match read_password(stream) {
         Ok(password) => password,
-        Err(error) => return (line::refusal(error), None),
+        Err(error) => return (UnlockReply::refused(error), None),
     };
     if password.as_str().chars().count() > MAX_PASSWORD
         || !crypt::password_matches(password.as_str().as_bytes(), authority.stored_hash().as_deref())
     {
         authority.pause();
-        return (line::refusal("Wrong password"), None);
+        return (UnlockReply::refused("Wrong password"), None);
     }
     // Unlock the keyring only after the compositor unlocks; nothing reads secrets while locked.
     match authority.tell_compositor("unlock") {
-        Ok(()) => (json!({"ok": true}), Some(password)),
-        Err(error) => (line::refusal(error), None),
+        Ok(()) => (UnlockReply::unlocked(), Some(password)),
+        Err(error) => (UnlockReply::refused(error), None),
     }
 }
 
@@ -189,10 +190,10 @@ fn serve_one(
     let _ = connection.set_write_timeout(Some(Duration::from_secs(2)));
     let (reply, password) = match sys::peer_uid(&connection) {
         Ok(peer) => answer(peer, shell_uid, &mut connection, authority),
-        Err(error) => (line::refusal(error), None),
+        Err(error) => (UnlockReply::refused(error), None),
     };
-    println!("UNLOCK ok={}", reply["ok"]);
-    let _ = connection.write_all(format!("{reply}\n").as_bytes());
+    println!("UNLOCK ok={}", reply.ok);
+    let _ = line::write_json_line(&mut connection, &reply);
     // The shell has its answer before the keyring is unlocked.
     drop(connection);
     password.and_then(|password| opener.open(authority.keyring(), password))
@@ -282,6 +283,7 @@ mod tests {
     use super::*;
     use crate::crypt;
     use serde_json::json;
+    use std::io::Write;
 
     const SHELL_UID: u32 = 1001;
 
@@ -353,7 +355,7 @@ mod tests {
         if let Some(matched) = matched {
             unlock_keyring_and_log(&fake.keyring(), matched);
         }
-        reply
+        serde_json::to_value(&reply).unwrap()
     }
 
     #[test]
@@ -532,16 +534,13 @@ mod tests {
             "{\"password\":\"crowbar\"}",
         ] {
             let (reply, _) = answer(SHELL_UID, SHELL_UID, &mut line.as_bytes(), &mut fake);
-            assert_eq!(reply["ok"], false, "{line}");
-            assert_ne!(reply["error"], "Wrong password", "{line}");
+            assert!(!reply.ok, "{line}");
+            assert_ne!(reply.error.as_deref(), Some("Wrong password"), "{line}");
         }
         let long = "x".repeat(MAX_PASSWORD + 1);
         assert_eq!(ask(&mut fake, &long), json!({"ok": false, "error": "Wrong password"}));
         let huge = format!("{}\n", json!({ "password": "x".repeat(line::MAX_REQUEST) }));
-        assert_eq!(
-            answer(SHELL_UID, SHELL_UID, &mut huge.as_bytes(), &mut fake).0["ok"],
-            false
-        );
+        assert!(!answer(SHELL_UID, SHELL_UID, &mut huge.as_bytes(), &mut fake).0.ok);
         assert!(fake.told.is_empty());
     }
 
@@ -555,7 +554,7 @@ mod tests {
                 &mut b"{\"password\":\"crowbar\"}\n".as_slice(),
                 &mut fake,
             );
-            assert_eq!(reply, json!({"ok": false, "error": "Only the shell may ask to unlock"}));
+            assert_eq!(reply, UnlockReply::refused("Only the shell may ask to unlock"));
         }
         assert!(fake.told.is_empty());
     }
@@ -774,6 +773,124 @@ mod tests {
         let held: std::collections::BTreeSet<String> = std::fs::read_dir(concat!(
             env!("CARGO_MANIFEST_DIR"),
             "/../../compositor/tests/fixtures/unlock-authority/"
+        ))
+        .unwrap()
+        .map(|entry| entry.unwrap().file_name().into_string().unwrap())
+        .filter(|file| file != "README.md")
+        .collect();
+        assert_eq!(held, read.into_iter().map(str::to_string).collect());
+    }
+
+    macro_rules! unlock_contract {
+        ($message:literal) => {
+            (
+                concat!($message, ".json"),
+                include_str!(concat!(
+                    env!("CARGO_MANIFEST_DIR"),
+                    "/../../libs/crowbar-ipc/fixtures/unlock/",
+                    $message,
+                    ".json"
+                )),
+            )
+        };
+    }
+
+    fn refusal_of_a_compositor_that_gives_no_message() -> String {
+        let (dir, served) = compositor_answering("{\"reply\":\"error\"}");
+        let refusal = tell_compositor(&dir.0.join("compositor"), "unlock").unwrap_err();
+        served.join().unwrap();
+        refusal
+    }
+
+    #[test]
+    fn the_helper_reads_the_request_and_sends_every_reply_of_the_unlock_sockets_contract() {
+        let (request_file, request) = unlock_contract!("unlock.request");
+        let request: Value = serde_json::from_str(request).unwrap();
+        let password = request[PASSWORD_FIELD].as_str().unwrap();
+        let as_sent = format!("{request}\n");
+        let cut_short = request.to_string();
+        let too_long = format!("{}\n", json!({ PASSWORD_FIELD: "x".repeat(line::MAX_REQUEST) }));
+        let mut read = std::collections::BTreeSet::from([request_file]);
+
+        for ((reply_file, reply), peer, line, stored, compositor_refusal) in [
+            (
+                unlock_contract!("unlocked.reply"),
+                SHELL_UID,
+                as_sent.as_str(),
+                password,
+                None,
+            ),
+            (
+                unlock_contract!("wrong-password.reply"),
+                SHELL_UID,
+                as_sent.as_str(),
+                "another password",
+                None,
+            ),
+            (
+                unlock_contract!("not-the-shell.reply"),
+                SHELL_UID + 1,
+                as_sent.as_str(),
+                password,
+                None,
+            ),
+            (
+                unlock_contract!("not-only-a-password.reply"),
+                SHELL_UID,
+                "{}\n",
+                password,
+                None,
+            ),
+            (
+                unlock_contract!("not-an-object.reply"),
+                SHELL_UID,
+                "[]\n",
+                password,
+                None,
+            ),
+            (
+                unlock_contract!("request-cut-short.reply"),
+                SHELL_UID,
+                cut_short.as_str(),
+                password,
+                None,
+            ),
+            (
+                unlock_contract!("request-too-long.reply"),
+                SHELL_UID,
+                too_long.as_str(),
+                password,
+                None,
+            ),
+            (
+                unlock_contract!("compositor-refused.reply"),
+                SHELL_UID,
+                as_sent.as_str(),
+                password,
+                Some(refusal_of_a_compositor_that_gives_no_message()),
+            ),
+        ] {
+            let mut fake = Fake::new(stored);
+            fake.compositor_refusal = compositor_refusal;
+            let (sent, matched) = answer(peer, SHELL_UID, &mut line.as_bytes(), &mut fake);
+            assert_eq!(
+                serde_json::to_value(&sent).unwrap(),
+                serde_json::from_str::<Value>(reply).unwrap(),
+                "{reply_file}"
+            );
+            let unlocks = reply_file == "unlocked.reply.json";
+            assert_eq!(sent.ok, unlocks, "{reply_file}");
+            assert_eq!(
+                matched.as_ref().map(Password::as_str),
+                unlocks.then_some(password),
+                "{reply_file}"
+            );
+            read.insert(reply_file);
+        }
+
+        let held: std::collections::BTreeSet<String> = std::fs::read_dir(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../../libs/crowbar-ipc/fixtures/unlock/"
         ))
         .unwrap()
         .map(|entry| entry.unwrap().file_name().into_string().unwrap())

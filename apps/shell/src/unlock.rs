@@ -4,7 +4,7 @@
 use anyhow::{Context, Result, bail};
 use crowbar_ipc::line::{LineError, read_bounded_line, write_json_line};
 use crowbar_ipc::secret::wipe;
-use serde::Serialize;
+use crowbar_ipc::unlock::{UnlockReply, UnlockRequest};
 use std::{os::unix::net::UnixStream, path::PathBuf, time::Duration};
 
 use crate::events::{Event, Sender};
@@ -43,11 +43,6 @@ impl UnlockClient {
     }
 }
 
-#[derive(Serialize)]
-struct UnlockRequest<'a> {
-    password: &'a str,
-}
-
 fn map_unlock_error(err: LineError) -> anyhow::Error {
     match err {
         LineError::Oversized { .. } | LineError::Incomplete => {
@@ -71,9 +66,9 @@ fn ask_unlock_helper(mut stream: UnixStream, password: String) -> Result<()> {
     sent.map_err(map_unlock_error)?;
 
     let line = read_bounded_line(&stream, 4096).map_err(map_unlock_error)?;
-    let reply: serde_json::Value = serde_json::from_str(&line)?;
-    if reply["ok"] != true {
-        bail!("{}", reply["error"].as_str().unwrap_or("Could not unlock"));
+    let reply: UnlockReply = serde_json::from_str(&line)?;
+    if !reply.ok {
+        bail!("{}", reply.error.as_deref().unwrap_or("Could not unlock"));
     }
     Ok(())
 }
@@ -81,6 +76,7 @@ fn ask_unlock_helper(mut stream: UnixStream, password: String) -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crowbar_ipc::unlock::PASSWORD_FIELD;
     use std::io::{BufRead, BufReader, Write};
 
     #[test]
@@ -104,5 +100,69 @@ mod tests {
             let sent: serde_json::Value = serde_json::from_str(&helper.join().unwrap()).unwrap();
             assert_eq!(sent, serde_json::json!({ "password": "crowbar" }));
         }
+    }
+
+    macro_rules! unlock_contract {
+        ($message:literal) => {
+            (
+                concat!($message, ".json"),
+                include_str!(concat!(
+                    env!("CARGO_MANIFEST_DIR"),
+                    "/../../libs/crowbar-ipc/fixtures/unlock/",
+                    $message,
+                    ".json"
+                )),
+            )
+        };
+    }
+
+    #[test]
+    fn the_shell_sends_the_request_and_reads_every_reply_of_the_unlock_helpers_contract() {
+        let (request_file, request) = unlock_contract!("unlock.request");
+        let request: serde_json::Value = serde_json::from_str(request).unwrap();
+        let password = request[PASSWORD_FIELD].as_str().unwrap();
+        let mut read = std::collections::BTreeSet::from([request_file]);
+
+        for (reply_file, reply) in [
+            unlock_contract!("unlocked.reply"),
+            unlock_contract!("wrong-password.reply"),
+            unlock_contract!("not-the-shell.reply"),
+            unlock_contract!("not-only-a-password.reply"),
+            unlock_contract!("not-an-object.reply"),
+            unlock_contract!("request-cut-short.reply"),
+            unlock_contract!("request-too-long.reply"),
+            unlock_contract!("compositor-refused.reply"),
+        ] {
+            let reply: serde_json::Value = serde_json::from_str(reply).unwrap();
+            let expected = if reply_file == "unlocked.reply.json" {
+                Ok(())
+            } else {
+                Err(reply["error"].as_str().unwrap().to_string())
+            };
+            let (ours, theirs) = UnixStream::pair().unwrap();
+            let helper = std::thread::spawn(move || {
+                let mut line = String::new();
+                BufReader::new(theirs.try_clone().unwrap())
+                    .read_line(&mut line)
+                    .unwrap();
+                (&theirs).write_all(format!("{reply}\n").as_bytes()).unwrap();
+                line
+            });
+            let result = ask_unlock_helper(ours, password.into()).map_err(|e| e.to_string());
+            assert_eq!(result, expected, "{reply_file}");
+            let sent: serde_json::Value = serde_json::from_str(&helper.join().unwrap()).unwrap();
+            assert_eq!(sent, request, "{request_file}");
+            read.insert(reply_file);
+        }
+
+        let held: std::collections::BTreeSet<String> = std::fs::read_dir(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../../libs/crowbar-ipc/fixtures/unlock/"
+        ))
+        .unwrap()
+        .map(|entry| entry.unwrap().file_name().into_string().unwrap())
+        .filter(|file| file != "README.md")
+        .collect();
+        assert_eq!(held, read.into_iter().map(str::to_string).collect());
     }
 }
