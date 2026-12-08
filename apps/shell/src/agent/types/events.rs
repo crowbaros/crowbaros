@@ -9,7 +9,7 @@ use super::{
     SendShare, ShareAudit, ThreadSummary, WaitWire,
 };
 
-#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct StatusInfo {
     pub(crate) lever_version: String,
     pub(crate) harness_started: bool,
@@ -27,24 +27,18 @@ pub(crate) struct StatusInfo {
     /// Person's last picked harness, Model, and effort persisted by Lever.
     pub(crate) last_pick: LastPick,
     /// Error from Lever's harness settings file, if unreadable or invalid.
-    #[serde(skip_serializing_if = "Option::is_none")]
     pub(crate) settings_error: Option<String>,
 }
 
-#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct ResumedThread {
     pub(crate) thread: String,
     pub(crate) title: String,
     pub(crate) cwd: String,
-    #[serde(skip_serializing_if = "Option::is_none")]
     pub(crate) instance: Option<String>,
-    #[serde(skip_serializing_if = "Option::is_none")]
     pub(crate) harness_name: Option<String>,
-    #[serde(skip_serializing_if = "Option::is_none")]
     pub(crate) model: Option<String>,
-    #[serde(skip_serializing_if = "Option::is_none")]
     pub(crate) effort: Option<String>,
-    #[serde(skip_serializing_if = "Option::is_none")]
     pub(crate) mode: Option<String>,
     pub(crate) working: bool,
     pub(crate) turns: Vec<Turn>,
