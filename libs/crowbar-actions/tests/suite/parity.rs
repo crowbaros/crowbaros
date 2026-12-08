@@ -101,13 +101,36 @@ impl Exception {
 }
 
 /// Every bypass that stays for now.
-const EXCEPTIONS: &[Exception] = &[Exception {
-    surface: "Lever Settings",
-    rule: "Software — Vendor apps",
-    file: "apps/lever-settings/src/gallery.rs",
-    token: "/usr/share/crowbaros/recipes",
-    bypasses: "Its gallery's fixture spells a shipped recipe's path as `vendor-apps show` reports it, and reads no recipe.",
-}];
+const EXCEPTIONS: &[Exception] = &[
+    Exception {
+        surface: "Lever Settings",
+        rule: "Software — Vendor apps",
+        file: "apps/lever-settings/src/gallery.rs",
+        token: "/usr/share/crowbaros/recipes",
+        bypasses: "Its gallery's fixture spells a shipped recipe's path as `vendor-apps show` reports it, and reads no recipe.",
+    },
+    Exception {
+        surface: "Viewer",
+        rule: "Studio Settings — Appearance",
+        file: "apps/viewer/src/wallpaper.rs",
+        token: "wallpaper::FILE_NAME",
+        bypasses: "It saves the image the person is viewing as the custom wallpaper, and removes it, with a writer of its own. No action sets a wallpaper from an image, and `apply_theme`'s writer differs: it refuses a symbolic link in any folder above the file where Viewer checks two, makes a missing folder private, ignores a folder that cannot be synced, and words each refusal another way.",
+    },
+    Exception {
+        surface: "The shell",
+        rule: "Studio Settings — Appearance",
+        file: "apps/shell/src/appearance/wallpaper.rs",
+        token: "wallpaper::FILE_NAME",
+        bypasses: "It reads the custom wallpaper in a development session that has no launcher, and writes nothing.",
+    },
+    Exception {
+        surface: "Base's launcher",
+        rule: "Studio Settings — Appearance",
+        file: "base/launcher/src/person_state.rs",
+        token: "wallpaper::FILE_NAME",
+        bypasses: "It reads the custom wallpaper for the shell, and writes nothing.",
+    },
+];
 
 /// A forbidden token found in the production source of a file a rule scans.
 struct Bypass {
@@ -150,6 +173,8 @@ const COVERED_SURFACES: &[ParityRule] = &[
                     "AppearancePaths::appearance_path",
                     "custom_wallpaper_path(",
                     "AppearancePaths::custom_wallpaper_path",
+                    "wallpaper.rgba",
+                    "wallpaper::FILE_NAME",
                 ],
             ),
             (
@@ -160,8 +185,6 @@ const COVERED_SURFACES: &[ParityRule] = &[
                     "current-theme.json",
                     "theme.ini",
                     "colors.css",
-                    "wallpaper.rgba",
-                    "wallpaper::FILE_NAME",
                     "apply_theme(",
                     "sync_theme_store",
                     "ThemeStore::for_user",
@@ -1094,6 +1117,26 @@ fn parity_checker_fails_when_input_or_power_page_writes_its_own_file_again() {
             .any(|v| v.contains("apps/monitor/src/main.rs") && v.contains("appearance_path(")),
         "Appearance parity rule must fail when Monitor writes via appearance_path(): {monitor_violations:?}"
     );
+
+    for (rogue, token) in [
+        (
+            "use crowbar_theme::wallpaper;\npub fn rogue(d: &D) { let _ = std::fs::write(d.join(wallpaper::FILE_NAME), []); }\n",
+            "wallpaper::FILE_NAME",
+        ),
+        (
+            "pub fn rogue(d: &D) { let _ = std::fs::remove_file(d.join(\"wallpaper.rgba\")); }\n",
+            "wallpaper.rgba",
+        ),
+    ] {
+        fs::write(fake_root.join("apps/monitor/src/main.rs"), rogue).unwrap();
+        let wallpaper_violations = check_rule_against(&fake_root, appearance_rule);
+        assert!(
+            wallpaper_violations
+                .iter()
+                .any(|v| v.contains("apps/monitor/src/main.rs") && v.contains(token)),
+            "Appearance parity rule must fail when Monitor says {token}: {wallpaper_violations:?}"
+        );
+    }
 
     let _ = fs::remove_dir_all(&fake_root);
 }
