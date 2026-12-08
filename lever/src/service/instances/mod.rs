@@ -5,7 +5,7 @@
 mod ops;
 mod resolve;
 
-use super::wire::{ACTIVITY, Broadcast, Effects, PeerReply, ReplyFrame, error_reply, store_failed, to_wire};
+use super::wire::{ACTIVITY, Broadcast, Effects, PeerReply, ReplyFrame, error_reply, store_failed};
 use super::{HarnessKey, Service};
 use crate::keyring::{KEYRING_LOCKED_DETAIL, Keyring, KeyringSignal};
 use crate::log::{Event, Log};
@@ -14,7 +14,6 @@ use crate::settings::{self, LeverSettings, ReloadOutcome, SettingsManager};
 use crowbar_protocol::lever::{
     HarnessInstanceConfig, HarnessKind, InstanceState, InstancesSnapshot, LastPick, Reply as WireReply,
 };
-use serde_json::Value;
 use std::collections::HashMap;
 use std::os::fd::RawFd;
 use std::sync::Arc;
@@ -203,16 +202,6 @@ pub(crate) fn sanitize_snapshot_for_surface(mut snapshot: InstancesSnapshot) -> 
         inst.keyring_locked = false;
     }
     snapshot
-}
-
-/// Sanitizes an `Event::Instances` JSON frame for surface (`!is_person`) peers,
-/// failing closed to an empty snapshot if deserialization fails.
-pub fn sanitize_instances_event_for_surface(msg: &Value) -> Value {
-    let snapshot = match serde_json::from_value(msg.clone()) {
-        Ok(crowbar_protocol::lever::Event::Instances(s)) => sanitize_snapshot_for_surface(s),
-        _ => InstancesSnapshot::default(),
-    };
-    to_wire(&crowbar_protocol::lever::Event::Instances(snapshot))
 }
 
 impl Service {

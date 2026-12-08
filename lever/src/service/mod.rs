@@ -32,7 +32,6 @@ mod waits;
 mod wire;
 
 pub use discovery::DEFAULT_DISCOVERY_DEBOUNCE;
-pub use instances::sanitize_instances_event_for_surface;
 pub use shares::sweep_stale_captures_dir;
 pub use socket::{Broadcast, Effects, PeerReply, RequestOutcome};
 pub use wire::{THREAD_LIST_SUBSCRIPTION, unix_now};
