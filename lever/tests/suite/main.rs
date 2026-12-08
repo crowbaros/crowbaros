@@ -22,4 +22,5 @@ mod subagents;
 mod thread_processes;
 mod thread_titles;
 mod turns_and_sessions;
+mod wire_frames;
 mod wire_requests;
