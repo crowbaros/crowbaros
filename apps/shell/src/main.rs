@@ -380,10 +380,6 @@ fn run() -> anyhow::Result<()> {
             println!("crowbaros-shell {}", env!("CARGO_PKG_VERSION"));
             return Ok(());
         }
-        Some("--list-apps") => {
-            println!("{}", serde_json::to_string_pretty(&catalog::discover())?);
-            return Ok(());
-        }
         Some("--launcher") => return control_server::send("launcher"),
         Some("--quit") => return control_server::send("quit"),
         #[cfg(feature = "gallery")]
@@ -391,7 +387,7 @@ fn run() -> anyhow::Result<()> {
         #[cfg(feature = "gallery")]
         Some("--bar-gallery") => return gallery::run_bar(std::env::args().skip(2).collect()),
         Some(_) => {
-            anyhow::bail!("Use --version, --list-apps, --launcher or --quit")
+            anyhow::bail!("Use --version, --launcher or --quit")
         }
         None => {}
     }
