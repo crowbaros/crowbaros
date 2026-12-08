@@ -7,6 +7,7 @@
 //! and CROWBAR_SHELL_CONTROL_FD.
 
 use crate::sys;
+use crowbar_ipc::shell_control;
 use std::io;
 use std::os::fd::AsRawFd;
 use std::os::unix::net::UnixStream;
@@ -66,7 +67,7 @@ pub(crate) fn main(args: &[String]) -> Result<(), String> {
     let error = std::process::Command::new(SHELL_PROGRAM)
         .arg0("crowbaros-shell")
         .env("WAYLAND_SOCKET", channels[0].as_raw_fd().to_string())
-        .env("CROWBAR_SHELL_CONTROL_FD", channels[1].as_raw_fd().to_string())
+        .env(shell_control::FD_ENV, channels[1].as_raw_fd().to_string())
         .exec();
     Err(format!("{SHELL_PROGRAM}: {error}"))
 }

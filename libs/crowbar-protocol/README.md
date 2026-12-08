@@ -58,10 +58,18 @@ links none of what is here (`xtask` checks it,
   and tool sockets (`ClientRequest`, `Reply`, `Event`, `ServerMessage`,
   `DesktopContext`, `TurnWire`, `ActWire`, `RequestWire`, `SubagentWire`,
   `Offer`, `StatusInfo`, and shared formatting/mode helpers).
+  `LEVER_SOCKET_ENV` names the environment variable (`CROWBAR_LEVER_SOCKET`)
+  that tells a process which Lever socket to connect to: the surface socket
+  for the shell, and the person socket, in place of its default path, for
+  every other client. `DEFAULT_OPENCODE_PROGRAM`,
+  `DEFAULT_CLAUDE_CODE_PROGRAM`, and `HarnessKind::default_program` name the
+  program each harness kind starts unless the person names another.
 - **`notifications`**: The versioned link from the person's notification
   service (`base/notify`) to the shell: `ToShell`, `ToService`, `CloseReason`,
   `Urgency`, how long a card stays (`timeout_for`, `clamp_timeout`), and
   `clean_text`, which both ends use to bound and clean what an app sent.
+  `SOCKET_ENV` names the environment variable (`CROWBAR_NOTIFY_SOCKET`) that
+  says where the link's socket is.
 - **`service_report`**: Base's service report, which root's
   `crowbar-monitor-status` (`base/desktop/monitor-status-run`) publishes and
   `crowbar-actions` and Lever read: where it is (`PATH`), the most the

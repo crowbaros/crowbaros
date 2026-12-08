@@ -13,6 +13,8 @@
 //! - [`root_helper`]: typed framed wire protocol for Base's root helper (ADR 0054).
 //! - [`secret`]: a buffer for the person's password that never moves and is
 //!   zeroed when dropped.
+//! - [`shell_control`]: the environment variable that hands the shell its
+//!   control channel to Fulcrum.
 //!
 //! The desktop's wire contracts (Lever's protocol, the launcher's requests,
 //! the notification link, and the action catalog) are `crowbar-protocol`,
@@ -34,5 +36,6 @@ pub mod peer;
 pub mod root_helper;
 #[expect(unsafe_code, reason = "volatile secret zeroing uses ptr::write_volatile")]
 pub mod secret;
+pub mod shell_control;
 
 pub use peer::{PeerCred, current_euid, peer_cred, peer_uid};

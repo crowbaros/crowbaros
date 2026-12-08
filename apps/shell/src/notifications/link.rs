@@ -12,7 +12,7 @@
 
 use crate::events::{Event, Sender};
 use crowbar_ipc::frames::{FrameError, VERSION_1, read_frame, read_frame_bytes, states_version, write_frame};
-use crowbar_protocol::notifications::{CloseReason, MAX_FRAME, ToService, ToShell};
+use crowbar_protocol::notifications::{CloseReason, MAX_FRAME, SOCKET_ENV, ToService, ToShell};
 use serde_json::json;
 use std::fs;
 use std::os::unix::fs::PermissionsExt;
@@ -133,7 +133,7 @@ fn allowed(peer: u32, own: u32, person: Option<u32>) -> bool {
 
 /// Starts the link at `CROWBAR_NOTIFY_SOCKET`, if the shell was given one.
 pub(crate) fn start_from_env(tx: Sender) -> Option<Link> {
-    let path = PathBuf::from(std::env::var_os("CROWBAR_NOTIFY_SOCKET")?);
+    let path = PathBuf::from(std::env::var_os(SOCKET_ENV)?);
     let person = std::env::var("CROWBAR_NOTIFY_UID")
         .ok()
         .and_then(|s| s.parse::<u32>().ok());

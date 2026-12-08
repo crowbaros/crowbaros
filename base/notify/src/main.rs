@@ -12,7 +12,7 @@ mod limits;
 mod link;
 mod text;
 
-use crowbar_protocol::notifications::{CloseReason, ToShell, Urgency, timeout_for};
+use crowbar_protocol::notifications::{CloseReason, SOCKET_ENV, ToShell, Urgency, timeout_for};
 use limits::Limits;
 use link::Link;
 use std::collections::HashMap;
@@ -213,7 +213,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     static CONNECTION: OnceLock<Connection> = OnceLock::new();
     let (closed, waiting) = sync_channel(SIGNALS);
     send_closed(&CONNECTION, waiting);
-    let socket = std::env::var_os("CROWBAR_NOTIFY_SOCKET")
+    let socket = std::env::var_os(SOCKET_ENV)
         .map(PathBuf::from)
         .unwrap_or_else(|| PathBuf::from(SHELL_SOCKET));
     let closed: link::OnClosed = Arc::new(move |id, reason| {

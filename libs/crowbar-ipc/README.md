@@ -70,6 +70,10 @@ both, [the layers](../../docs/architecture.md)).
   room it will ever have from the start, never moves, and is zeroed when
   dropped, and `wipe`, which zeroes bytes with writes the compiler may not
   leave out.
+- **`shell_control`**: `FD_ENV`, the name of the environment variable
+  (`CROWBAR_SHELL_CONTROL_FD`) in which `crowbar-shell-connect` hands the
+  shell its control channel to Fulcrum. It is here, and not in
+  `crowbar-protocol`, because `crowbar-helpers` sets it.
 
 ## Test
 

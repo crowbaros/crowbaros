@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: MIT
 use anyhow::{Context, Result};
+use crowbar_ipc::shell_control;
 use std::{
     path::PathBuf,
     sync::{Arc, mpsc},
@@ -46,7 +47,7 @@ impl CompositorClient {
     /// enables clipboard capture.
     pub(crate) fn connect(events: Sender) -> Self {
         let adapter = adapter_for(
-            std::env::var("CROWBAR_SHELL_CONTROL_FD").ok(),
+            std::env::var(shell_control::FD_ENV).ok(),
             Hyprland::socket_path(),
             Some(events),
         )

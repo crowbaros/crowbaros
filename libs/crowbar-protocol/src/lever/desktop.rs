@@ -6,8 +6,12 @@ use serde_json::Value;
 use std::ffi::OsStr;
 use std::path::PathBuf;
 
-/// Environment variable overriding Lever's person socket path.
-pub const PERSON_SOCKET_ENV: &str = "CROWBAR_LEVER_SOCKET";
+/// Environment variable naming the Lever socket a process connects to. Which
+/// socket that is depends on the process: Base gives the shell the path of
+/// Lever's surface socket in it, and the shell connects to no Lever without
+/// it; for a client of the person socket it replaces that socket's default
+/// path ([`default_person_socket_path`]).
+pub const LEVER_SOCKET_ENV: &str = "CROWBAR_LEVER_SOCKET";
 
 pub(super) fn person_socket_path_from(
     lever_socket_env: Option<&OsStr>,
@@ -28,7 +32,7 @@ pub(super) fn person_socket_path_from(
 /// `/run/user/<euid>/crowbar-lever/person`.
 pub fn default_person_socket_path() -> PathBuf {
     person_socket_path_from(
-        std::env::var_os(PERSON_SOCKET_ENV).as_deref(),
+        std::env::var_os(LEVER_SOCKET_ENV).as_deref(),
         std::env::var_os("XDG_RUNTIME_DIR").as_deref(),
         crowbar_ipc::peer::current_euid(),
     )

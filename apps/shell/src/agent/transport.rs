@@ -4,7 +4,7 @@
 
 use anyhow::Result;
 use crowbar_ipc::frames::{FrameError, FramedStream};
-use crowbar_protocol::lever::ClientRequest;
+use crowbar_protocol::lever::{ClientRequest, LEVER_SOCKET_ENV};
 use std::{
     io::{self, ErrorKind, Write},
     os::unix::net::UnixStream,
@@ -101,7 +101,7 @@ fn is_routine_connect_error(err: &anyhow::Error) -> bool {
 
 /// Starts the background client for `CROWBAR_LEVER_SOCKET`, if configured.
 pub(crate) fn start_from_env(events: Sender) -> Option<CommandSender> {
-    let path = std::env::var_os("CROWBAR_LEVER_SOCKET").map(PathBuf::from)?;
+    let path = std::env::var_os(LEVER_SOCKET_ENV).map(PathBuf::from)?;
     Some(start_with_options(
         path,
         events,

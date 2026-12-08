@@ -15,6 +15,11 @@
 use serde::{Deserialize, Serialize};
 use std::time::Duration;
 
+/// Environment variable naming the link's socket. Base gives the shell the
+/// path to listen at in it, and the shell has no link without it; the
+/// service connects to the path it names in place of its own default.
+pub const SOCKET_ENV: &str = "CROWBAR_NOTIFY_SOCKET";
+
 /// The largest frame either end takes on the link.
 pub const MAX_FRAME: usize = 16 * 1024;
 

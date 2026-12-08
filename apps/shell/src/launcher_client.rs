@@ -7,6 +7,7 @@
 
 use anyhow::{Context, Result, bail};
 use crowbar_ipc::line::{LineError, line_exchange_with_timeouts};
+use crowbar_ipc::shell_control;
 pub(crate) use crowbar_protocol::launcher::PersonEntry;
 use crowbar_protocol::launcher::{
     self as wire, AGENT_SIGN_IN_DESKTOP, AudioReply, BluetoothReply, BrightnessReply, Done, LauncherEntries,
@@ -439,7 +440,7 @@ fn launcher_command(path: &Path, args: &[String]) -> Command {
         ])
         .arg(path)
         .args(args)
-        .env_remove("CROWBAR_SHELL_CONTROL_FD")
+        .env_remove(shell_control::FD_ENV)
         .env_remove("WAYLAND_SOCKET");
     command
 }
@@ -462,7 +463,7 @@ mod tests {
             .filter(|(_, value)| value.is_none())
             .map(|(name, _)| name.to_string_lossy().into_owned())
             .collect();
-        assert!(removed.contains(&"CROWBAR_SHELL_CONTROL_FD".to_string()), "{removed:?}");
+        assert!(removed.contains(&shell_control::FD_ENV.to_string()), "{removed:?}");
         assert!(removed.contains(&"WAYLAND_SOCKET".to_string()), "{removed:?}");
     }
 
