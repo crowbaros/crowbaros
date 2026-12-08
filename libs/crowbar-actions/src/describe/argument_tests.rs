@@ -538,10 +538,11 @@ fn a_recipes_checksum_schema_allows_file_and_field_beside_every_source_and_decod
     assert_eq!(shape["type"], "object");
     assert_eq!(shape["required"], json!(["source"]));
     assert_eq!(shape["additionalProperties"], false);
-    let declared: Vec<&str> = properties(shape, CHECKSUM_AT)
+    let mut declared: Vec<&str> = properties(shape, CHECKSUM_AT)
         .into_iter()
         .map(|(name, _)| name)
         .collect();
+    declared.sort_unstable();
     assert_eq!(declared, ["field", "file", "source"]);
     assert_eq!(shape["properties"]["file"], json!({ "type": "string" }));
     assert_eq!(
