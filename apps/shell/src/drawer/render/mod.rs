@@ -15,10 +15,11 @@ pub(super) use super::{
 pub(super) use crate::{
     agent::{
         self, AgentIntent, AgentRenderSnapshot, ClipboardShareMode, ShareMenuKind, ShareScope, ThreadAction,
-        VisualShareMode, VisualShareTarget, display_folder_path, join_project_place, validate_project_form,
+        VisualShareMode, VisualShareTarget, display_folder_path, join_project_place,
+        slash::{Menu, MenuKind, Run},
+        validate_project_form,
     },
     chrome as shell_chrome, composer, markdown,
-    slash::{Menu, MenuKind, Run},
     theme::Palette,
     ui::{Next, Previous, SendMessage, icon},
 };

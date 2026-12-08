@@ -5,8 +5,8 @@ use super::super::state::AgentState;
 use super::super::types::{
     AgentCommand, DirEntry, ListSnapshot, Mark, Request, RequestQuestion, ShareRequest, human_app_name,
 };
+use crate::agent::slash::{Menu, Run};
 use crate::compositor::{ActiveCaptureStream, ActiveWindowUse, ShareAllowance, Snapshot};
-use crate::slash::{Menu, Run};
 
 /// Active clipboard Share mode shown in the composer for the current thread (or new thread).
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -99,6 +99,10 @@ impl VisualShareMode {
         matches!(self, VisualShareMode::Allowance(_))
     }
 }
+
+/// The app ID of the Agent's surface as a window. Fulcrum takes a window
+/// with it for the Agent's surface only from the shell.
+pub(crate) const WINDOW_APP_ID: &str = "com.crowbaros.Agent";
 
 /// One live non-Agent window available for visual sharing.
 #[derive(Clone, Debug, PartialEq, Eq)]

@@ -590,6 +590,12 @@ impl Mark {
     }
 }
 
+/// The stop control sits beside the Agent mark whenever the Agent is actively
+/// using a window, working on a turn, or waiting on a request.
+pub(crate) fn mark_shows_stop(mark: Mark) -> bool {
+    matches!(mark, Mark::Using | Mark::Working | Mark::Waiting)
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum ActTone {
     Active,

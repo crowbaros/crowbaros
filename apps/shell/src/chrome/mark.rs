@@ -123,12 +123,6 @@ pub(crate) fn render_mark_pill(mark: agent::Mark, highlight: bool, p: theme::Pal
     }
 }
 
-/// The stop control sits beside the Agent mark whenever the Agent is actively
-/// using a window, working on a turn, or waiting on a request.
-pub(crate) fn mark_shows_stop(mark: agent::Mark) -> bool {
-    matches!(mark, agent::Mark::Using | agent::Mark::Working | agent::Mark::Waiting)
-}
-
 /// What the mark shows of root beside its state (ADR 0054). YOLO mode is a
 /// filled amber `YOLO ✕` that turns it off in one click; a thread's root
 /// allowance is a quiet amber-ringed `Root`, turned off in its thread.

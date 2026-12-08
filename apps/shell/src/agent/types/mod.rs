@@ -84,4 +84,14 @@ mod tests {
             "Window · Viewer — photo.png · 1916×1004 · image/jpeg · 278.5 KiB"
         );
     }
+
+    #[test]
+    fn mark_shows_stop_control_only_while_using_working_or_waiting() {
+        assert!(super::mark_shows_stop(Mark::Using));
+        assert!(super::mark_shows_stop(Mark::Working));
+        assert!(super::mark_shows_stop(Mark::Waiting));
+        assert!(!super::mark_shows_stop(Mark::Looking));
+        assert!(!super::mark_shows_stop(Mark::Done));
+        assert!(!super::mark_shows_stop(Mark::Idle));
+    }
 }

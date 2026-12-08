@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: MIT
 use super::super::types::{AgentCommand, Request, RequestQuestion, RequestView, request_view, share_request_view};
 use super::*;
-use crate::slash;
+use crate::agent::slash;
 
 impl AgentController {
     pub(super) fn answer_request(&mut self, request: String, answer: String, effects: &mut Vec<AgentEffect>) {

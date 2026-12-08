@@ -25,9 +25,8 @@ use std::collections::{BTreeMap, HashMap, HashSet};
 
 use super::state::AgentState;
 use super::types::{AgentCommand, AgentEvent, DirListing, ListSnapshot, draft_after_send};
+use crate::agent::slash::{self, Menu, MenuKind, Wants};
 use crate::compositor::Snapshot;
-use crate::drawer::WINDOW_APP_ID;
-use crate::slash::{self, Menu, MenuKind, Wants};
 
 /// Deep in-process MVU controller owning all Agent domain and drawer UI state.
 #[derive(Debug)]

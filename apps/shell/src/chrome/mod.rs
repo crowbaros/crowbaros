@@ -16,7 +16,7 @@ pub(crate) use bar::{bar_workspaces, occupied_workspaces};
 pub(crate) use dock::{Dock, DockMenu, activate_app, dock_layer_width, pin_app, reconcile_dock, unpin_app};
 #[cfg(test)]
 pub(crate) use dock::{DockMenuItem, DockPinState, dock_fit, dock_pill_width, dock_pin_state, slot_offset};
-pub(crate) use mark::{MarkOverlay, mark_shows_stop};
+pub(crate) use mark::MarkOverlay;
 #[cfg(test)]
 pub(crate) use mark::{render_mark_pill, render_root_sign};
 
@@ -265,16 +265,5 @@ mod tests {
         assert!(super::render_mark_pill(crate::agent::Mark::Idle, true, palette).is_some());
         assert!(super::render_mark_pill(crate::agent::Mark::Using, false, palette).is_some());
         assert!(super::render_mark_pill(crate::agent::Mark::Using, true, palette).is_some());
-    }
-
-    #[test]
-    fn mark_shows_stop_control_only_while_using_working_or_waiting() {
-        use crate::agent::Mark;
-        assert!(super::mark_shows_stop(Mark::Using));
-        assert!(super::mark_shows_stop(Mark::Working));
-        assert!(super::mark_shows_stop(Mark::Waiting));
-        assert!(!super::mark_shows_stop(Mark::Looking));
-        assert!(!super::mark_shows_stop(Mark::Done));
-        assert!(!super::mark_shows_stop(Mark::Idle));
     }
 }

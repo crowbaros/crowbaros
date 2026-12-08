@@ -2,7 +2,7 @@
 use super::super::state::{ModePick, SettingPick};
 use super::super::types::{AgentCommand, SendShare};
 use super::*;
-use crate::slash::{self, Menu, Resolve, Run, Take};
+use crate::agent::slash::{self, Menu, Resolve, Run, Take};
 
 impl AgentController {
     pub(super) fn refuse(&mut self, why: String, effects: &mut Vec<AgentEffect>) {

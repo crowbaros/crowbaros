@@ -1,8 +1,10 @@
 // SPDX-License-Identifier: MIT
 //! The Agent domain module: Lever surface-socket types, wire codec, transport
-//! adapter, core `AgentState`, and the in-process MVU `AgentController`.
+//! adapter, core `AgentState`, the in-process MVU `AgentController`, and the
+//! commands of the Agent's surface.
 
 pub(crate) mod controller;
+pub(crate) mod slash;
 pub(crate) mod state;
 pub(crate) mod transport;
 pub(crate) mod types;
@@ -16,7 +18,8 @@ mod tests;
 pub(crate) use controller::{
     AgentController, AgentEffect, AgentIntent, AgentRenderSnapshot, ClipboardShareMode, CopyWhat, FocusTarget,
     PendingAskKind, PendingAskSnapshot, PendingQuestionSnapshot, RootOp, ShareGrant, ShareMenuKind, ShareScope,
-    ThreadAction, VisualShareMode, VisualShareTarget, display_folder_path, join_project_place, validate_project_form,
+    ThreadAction, VisualShareMode, VisualShareTarget, WINDOW_APP_ID, display_folder_path, join_project_place,
+    validate_project_form,
 };
 pub(crate) use state::AgentState;
 pub(crate) use transport::{CommandSender, start_from_env};

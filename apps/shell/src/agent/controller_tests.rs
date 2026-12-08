@@ -895,7 +895,7 @@ fn sign_in_completion_returns_keyboard_focus_to_open_drawer() {
 
 #[test]
 fn a_pick_from_the_picker_sets_the_thread_and_leaves_the_message_box() {
-    use crate::slash::Run;
+    use crate::agent::slash::Run;
 
     let mut ctrl = connected_controller();
     let mut asked = ctrl.handle_intent(AgentIntent::DrawerOpened);
@@ -1683,7 +1683,7 @@ fn visual_share_pins_window_id_ignores_focus_changes_switches_targets_auto_clear
     };
     let editor = make_client("0x2", "com.crowbaros.Editor", "notes.md", 1);
     let terminal = make_client("0x3", "com.crowbaros.Terminal", "~/Code/crowbaros", 1);
-    let agent_win = make_client("0x9", crate::drawer::WINDOW_APP_ID, "Agent", 1);
+    let agent_win = make_client("0x9", crate::agent::WINDOW_APP_ID, "Agent", 1);
 
     let mut ctrl = connected_controller();
     let _ = ctrl.handle_intent(AgentIntent::DrawerOpened);
@@ -3858,7 +3858,7 @@ fn multi_instance_picker_fetches_each_enabled_instance_and_sends_chosen_instance
         "disabled instance must not be queried: {inst_effects:?}"
     );
 
-    let _ = ctrl.handle_intent(AgentIntent::Pick(crate::slash::Run::PickInstanceModel {
+    let _ = ctrl.handle_intent(AgentIntent::Pick(crate::agent::slash::Run::PickInstanceModel {
         instance: "acp-1".into(),
         model: "local/coder".into(),
     }));
@@ -3937,7 +3937,7 @@ fn pending_instance_does_not_leak_to_later_threads_after_send_or_new_thread() {
         titles: Default::default(),
     }));
 
-    let _ = ctrl.handle_intent(AgentIntent::Pick(crate::slash::Run::PickInstanceModel {
+    let _ = ctrl.handle_intent(AgentIntent::Pick(crate::agent::slash::Run::PickInstanceModel {
         instance: "work".into(),
         model: "work/model".into(),
     }));
@@ -4093,7 +4093,7 @@ fn picking_settings_from_slash_menu_clears_slash_draft() {
     let _ = ctrl.handle_intent(AgentIntent::Action(ThreadAction::New));
     let _ = ctrl.handle_intent(AgentIntent::DraftChanged("/model ".into()));
 
-    let effects = ctrl.handle_intent(AgentIntent::Pick(crate::slash::Run::Settings));
+    let effects = ctrl.handle_intent(AgentIntent::Pick(crate::agent::slash::Run::Settings));
     assert!(
         effects.contains(&AgentEffect::LaunchSettings { page: None }),
         "{effects:?}"
@@ -4430,11 +4430,11 @@ fn disabling_pending_instance_and_pinning_another_harness_do_not_leak_model_or_e
     assert_eq!(ctrl.state().last_model, None);
     assert_eq!(ctrl.state().last_effort, None);
 
-    let _ = ctrl.handle_intent(AgentIntent::Pick(crate::slash::Run::PickInstanceModel {
+    let _ = ctrl.handle_intent(AgentIntent::Pick(crate::agent::slash::Run::PickInstanceModel {
         instance: "b".into(),
         model: "shared/model".into(),
     }));
-    let _ = ctrl.handle_intent(AgentIntent::Pick(crate::slash::Run::PickEffort("high".into())));
+    let _ = ctrl.handle_intent(AgentIntent::Pick(crate::agent::slash::Run::PickEffort("high".into())));
     assert_eq!(ctrl.state().pending_instance.as_deref(), Some("b"));
     assert_eq!(ctrl.state().pending_model.as_deref(), Some("shared/model"));
     assert_eq!(ctrl.state().pending_effort.as_deref(), Some("high"));
@@ -4500,7 +4500,7 @@ fn switching_instances_with_same_model_id_refetches_efforts() {
         settings_error: None,
         titles: Default::default(),
     }));
-    let _ = ctrl.handle_intent(AgentIntent::Pick(crate::slash::Run::PickInstanceModel {
+    let _ = ctrl.handle_intent(AgentIntent::Pick(crate::agent::slash::Run::PickInstanceModel {
         instance: "a".into(),
         model: "shared/model".into(),
     }));
@@ -4514,7 +4514,7 @@ fn switching_instances_with_same_model_id_refetches_efforts() {
     });
     assert!(ctrl.state().efforts.contains_key("shared/model"));
 
-    let effects = ctrl.handle_intent(AgentIntent::Pick(crate::slash::Run::PickInstanceModel {
+    let effects = ctrl.handle_intent(AgentIntent::Pick(crate::agent::slash::Run::PickInstanceModel {
         instance: "b".into(),
         model: "shared/model".into(),
     }));

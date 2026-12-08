@@ -27,7 +27,6 @@ mod quick_settings;
 mod quick_status;
 mod quick_timer;
 mod screenshot;
-mod slash;
 mod symbols;
 mod theme;
 mod theme_catalog;

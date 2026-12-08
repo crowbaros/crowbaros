@@ -416,7 +416,7 @@ impl AgentState {
     /// turn (even while `Looking` is shown on top for an active capture
     /// stream), or waiting on a request.
     pub(crate) fn mark_shows_stop(&self) -> bool {
-        crate::chrome::mark_shows_stop(self.mark) || matches!(self.base_mark(), Mark::Working | Mark::Waiting)
+        super::types::mark_shows_stop(self.mark) || matches!(self.base_mark(), Mark::Working | Mark::Waiting)
     }
 
     fn refresh_mark(&mut self) {

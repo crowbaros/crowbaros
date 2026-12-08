@@ -144,7 +144,7 @@ fn agent_window_options() -> WindowOptions {
             title: Some("Agent".into()),
             ..Default::default()
         }),
-        app_id: Some(place::WINDOW_APP_ID.into()),
+        app_id: Some(agent::WINDOW_APP_ID.into()),
         window_bounds: Some(WindowBounds::Windowed(Bounds::new(
             point(px(0.), px(0.)),
             size(px(width), px(height)),

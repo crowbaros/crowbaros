@@ -16,7 +16,7 @@ mod thread_list;
 mod window;
 
 pub(crate) use effects::{apply_effects_from_app, stop_all_from_mark, yolo_off_from_mark};
-pub(crate) use place::{DrawerPlace, Keeper as PlaceKeeper, WINDOW_APP_ID};
+pub(crate) use place::{DrawerPlace, Keeper as PlaceKeeper};
 pub(crate) use window::{
     handle_agent_event, put_drawer_away, reconcile_drawer_window, spawn_sync_external_drawer_place, summoned,
     sync_mark_overlay,
@@ -906,6 +906,7 @@ mod tests {
         assert_eq!(keys("folder"), ["new", "folder"]);
         assert!(keys("git").is_empty());
     }
+    use crate::agent::slash::{self, MenuKind};
     use crate::agent::{
         AgentState,
         controller::{
@@ -914,7 +915,6 @@ mod tests {
         },
         types::{ModeInfo, ModelInfo},
     };
-    use crate::slash::{self, MenuKind};
     use gpui::Modifiers;
     use std::collections::HashMap;
 

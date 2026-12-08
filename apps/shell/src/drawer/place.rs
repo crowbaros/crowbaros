@@ -20,9 +20,6 @@ pub(crate) const STEP: f32 = 48.;
 /// The size the Agent's surface asks for as a window, and its least.
 pub(crate) const WINDOW_SIZE: (f32, f32) = (1040., 760.);
 pub(crate) const WINDOW_MIN: (f32, f32) = (420., 480.);
-/// The app ID of the Agent's surface as a window. Fulcrum takes a window
-/// with it for the Agent's surface only from the shell.
-pub(crate) const WINDOW_APP_ID: &str = "com.crowbaros.Agent";
 
 /// How wide the Agent's surface is on a display with no width set: about a
 /// third of it.
