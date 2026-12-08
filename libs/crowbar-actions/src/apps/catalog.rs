@@ -6,8 +6,10 @@ use std::os::fd::AsRawFd;
 use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
 
+use crowbar_protocol::launcher::PersonEntry;
+
 use super::desktop_entry::{MAX_DESKTOP_ENTRY_BYTES, is_executable, parse_desktop_entry_with};
-use super::types::{AppInfo, AppList, DesktopEntry, PersonDesktopEntry, personal_home_dir};
+use super::types::{AppInfo, AppList, DesktopEntry, personal_home_dir};
 
 const MAX_SCAN_DEPTH: usize = 8;
 const MAX_SCAN_ENTRIES: usize = 10_000;
@@ -138,7 +140,7 @@ pub fn read_personal_entries_in(
     owner_uid: u32,
     locale: &str,
     runs_try_exec: impl Fn(&str) -> bool,
-) -> Vec<PersonDesktopEntry> {
+) -> Vec<PersonEntry> {
     let Ok(names) = read_personal_entry_names(root, relative_dir, owner_uid) else {
         return Vec::new();
     };
@@ -150,19 +152,9 @@ pub fn read_personal_entries_in(
         };
         let full_path = root.join(&rel);
         if parse_desktop_entry_with(id.clone(), full_path.clone(), &text, locale, &runs_try_exec).is_some() {
-            entries.push(PersonDesktopEntry {
-                id,
-                path: full_path,
-                text,
-                hidden: false,
-            });
+            entries.push(PersonEntry::listed(id, full_path, text));
         } else {
-            entries.push(PersonDesktopEntry {
-                id,
-                path: PathBuf::new(),
-                text: String::new(),
-                hidden: true,
-            });
+            entries.push(PersonEntry::unlisted(id));
         }
     }
     entries
@@ -231,7 +223,7 @@ pub fn discover_personal_and_system(
 /// Merges personal entries fetched from `crowbar-launcher` with system entries.
 /// Any personal entry (including hidden ones) masks a system entry of the same
 /// ID.
-pub fn merge_entries(person: &[PersonDesktopEntry], system: Vec<DesktopEntry>, locale: &str) -> Vec<DesktopEntry> {
+pub fn merge_entries(person: &[PersonEntry], system: Vec<DesktopEntry>, locale: &str) -> Vec<DesktopEntry> {
     let ids: HashSet<&str> = person.iter().map(|e| e.id.as_str()).collect();
     let mut apps: Vec<DesktopEntry> = person
         .iter()

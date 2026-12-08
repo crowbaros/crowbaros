@@ -96,15 +96,6 @@ fn discover_in(personal: Option<&Path>, system: &[PathBuf], locale: &str) -> Vec
 /// has, by name. A person's entry the launcher service says is hidden still
 /// hides the system's of its ID.
 pub(crate) fn merge(person: &[PersonEntry], system: Vec<AppEntry>, locale: &str) -> Vec<AppEntry> {
-    let person_entries: Vec<actions_apps::PersonDesktopEntry> = person
-        .iter()
-        .map(|e| actions_apps::PersonDesktopEntry {
-            id: e.id.clone(),
-            path: e.path.clone(),
-            text: e.text.clone(),
-            hidden: e.hidden,
-        })
-        .collect();
     let system_entries: Vec<actions_apps::DesktopEntry> = system
         .into_iter()
         .map(|a| actions_apps::DesktopEntry {
@@ -118,7 +109,7 @@ pub(crate) fn merge(person: &[PersonEntry], system: Vec<AppEntry>, locale: &str)
             mime_types: Vec::new(),
         })
         .collect();
-    actions_apps::merge_entries(&person_entries, system_entries, locale)
+    actions_apps::merge_entries(person, system_entries, locale)
         .into_iter()
         .map(AppEntry::from)
         .collect()
@@ -559,15 +550,7 @@ mod tests {
             uid,
             "en_US",
             try_exec,
-        )
-        .into_iter()
-        .map(|e| PersonEntry {
-            id: e.id,
-            path: e.path,
-            text: e.text,
-            hidden: e.hidden,
-        })
-        .collect();
+        );
         let shell_apps = merge(&person_entries, shell_system, "en_US");
 
         let cli_apps = actions_apps::discover_personal_and_system(

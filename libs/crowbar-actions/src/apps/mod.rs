@@ -50,6 +50,5 @@ pub use launch::{
     launch_desktop_at, looks_like_cli_link, read_launch_diagnostic, start, start_as,
 };
 pub use types::{
-    AppInfo, AppList, AppStartResult, AppsListArgs, AppsStartArgs, Caller, DesktopEntry, Launch, PersonDesktopEntry,
-    StartFor,
+    AppInfo, AppList, AppStartResult, AppsListArgs, AppsStartArgs, Caller, DesktopEntry, Launch, StartFor,
 };

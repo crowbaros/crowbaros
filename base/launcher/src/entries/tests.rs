@@ -1025,8 +1025,7 @@ fn cli_and_shell_resolve_the_same_entries_including_symlinks_hardlinks_masking_a
     let path = format!("{}:/usr/bin", bin.display());
     let places = home.places();
     let launcher_reply = reply(&places, &path);
-    let person_entries: Vec<actions_apps::PersonDesktopEntry> =
-        serde_json::from_value(launcher_reply["entries"].clone()).unwrap();
+    let person_entries: Vec<PersonEntry> = serde_json::from_value(launcher_reply["entries"].clone()).unwrap();
 
     let home_dir = home.home();
     let try_exec = |p: &str| actions_apps::try_exec_runs(p, OsStr::new(&path), Some(&home_dir));

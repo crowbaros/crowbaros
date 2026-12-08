@@ -20,19 +20,6 @@ pub struct DesktopEntry {
     pub mime_types: Vec<String>,
 }
 
-/// One of the person's launcher entries delivered over IPC (used by the shell
-/// when merging person entries read by `crowbar-launcher` with system entries).
-#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
-pub struct PersonDesktopEntry {
-    pub id: String,
-    #[serde(default)]
-    pub path: PathBuf,
-    #[serde(default)]
-    pub text: String,
-    #[serde(default)]
-    pub hidden: bool,
-}
-
 /// Public summary of one startable application returned by `apps list`.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct AppInfo {
