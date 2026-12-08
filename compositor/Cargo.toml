@@ -29,7 +29,7 @@ name = "crowbar-compositor"
 path = "src/main.rs"
 
 [features]
-# Development-only nested Wayland backend; Base never builds it (ADR 0016).
+# Development-only nested Wayland backend (ADR 0016).
 nested = []
 
 [dependencies]
@@ -47,3 +47,11 @@ rustix = { workspace = true, features = ["event", "fs", "net", "pipe", "process"
 [profile.release]
 opt-level = 2
 debug = 0
+
+[workspace.lints.clippy]
+dbg_macro = "deny"
+todo = "deny"
+unimplemented = "deny"
+
+[lints]
+workspace = true

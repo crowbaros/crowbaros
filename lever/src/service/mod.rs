@@ -27,6 +27,7 @@ mod wire;
 
 pub use discovery::DEFAULT_DISCOVERY_DEBOUNCE;
 pub use instances::sanitize_instances_event_for_surface;
+pub(crate) use root_asks::IN_TURN_ROOT_WAIT;
 pub use shares::sweep_stale_captures_dir;
 pub use wire::{Broadcast, Effects, PeerReply, RequestOutcome, THREAD_LIST_SUBSCRIPTION, unix_now};
 

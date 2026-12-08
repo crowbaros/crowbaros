@@ -596,6 +596,17 @@ class Desktop(BuildFixture):
         self.assertIn('"$R/etc/modprobe.d/crowbaros-nvidia.conf"', script)
         self.assertNotIn('/etc/modprobe.d/nvidia.conf', script)
 
+    def test_base_build_excludes_dev_features_and_keeps_person_supplementary_groups(self):
+        build_script = (rootfs.HERE / 'host/build.sh').read_text()
+        for forbidden in ('nested', 'gallery', '--all-features', '--features'):
+            self.assertNotIn(forbidden, build_script)
+        for script in sorted((rootfs.HERE / 'desktop').iterdir()):
+            if not script.is_file():
+                continue
+            for line in script.read_text().splitlines():
+                if 'chpst -u "$PERSON' in line:
+                    self.assertIn('id -Gn "$PERSON"', line, f'{script.name}: {line}')
+
     def test_a_build_that_stops_partway_leaves_the_last_whole_image(self):
         self.root(['6.18.64_1'], nvidia=['6.18.64_1'])
         image.BASE_DISK.write_bytes(b'the last whole image')
@@ -3298,6 +3309,15 @@ class CrowbarActionsChecks(unittest.TestCase):
         self.assertFalse(ok(good.replace('uri-arg1 https://example.org/crowbar-check', 'uri-arg1 unset')))
         self.assertFalse(ok(good.replace('link-on-file-rc 2', 'link-on-file-rc 0')))
         self.assertFalse(ok(good.replace('unknown-rc 2', 'unknown-rc 0')))
+
+    def test_root_helper_max_fulcrum_act_bytes_matches_compositor_ask(self):
+        helper_src = (rootfs.HERE / 'helpers/src/root_helper.rs').read_text()
+        ask_src = (rootfs.ROOT / 'compositor/src/ask.rs').read_text()
+        helper_match = re.search(r'const MAX_FULCRUM_ACT_BYTES:\s*usize\s*=\s*([^;]+);', helper_src)
+        ask_match = re.search(r'const MAX_ACT_BYTES:\s*usize\s*=\s*([^;]+);', ask_src)
+        self.assertIsNotNone(helper_match)
+        self.assertIsNotNone(ask_match)
+        self.assertEqual(helper_match.group(1).strip(), ask_match.group(1).strip())
 
 
 if __name__ == '__main__':

@@ -19,7 +19,6 @@ import guest
 
 void_base = guest.void_base
 
-# Shell surface canvas RGB per theme; must match apps/shell/src/theme.rs.
 CANVAS = {'dark': (0x08, 0x0d, 0x12), 'light': (0xf4, 0xf7, 0xf9), 'warm-paper': (0xf7, 0xf2, 0xe8)}
 # Unobscured drawer-background pixel on 1280x960 (right third, below text, above footer).
 DRAWER_POINT = (1250, 700)

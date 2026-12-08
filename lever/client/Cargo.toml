@@ -15,3 +15,6 @@ crowbar-ipc = { path = "../../libs/crowbar-ipc" }
 # Multi-fd poll, SIGINT pipe handling, FIONREAD, and getuid, which std omits.
 libc = "0.2"
 serde_json = "1"
+
+[lints]
+workspace = true

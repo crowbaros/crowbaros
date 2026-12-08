@@ -40,8 +40,9 @@ pub const DEFAULT_CROWBAR_BIN: &str = "/usr/local/bin/crowbar";
 
 const EXPECTED_SCHEMA_VERSION: u32 = 1;
 const DESCRIBE_TIMEOUT: Duration = Duration::from_secs(4);
-/// Wait cap for one non-root OS action (matches `IN_TURN_ROOT_WAIT` inside the MCP bridge timeout).
+/// Wait cap for one non-root OS action.
 const INVOKE_TIMEOUT: Duration = Duration::from_secs(170);
+const _: () = assert!(INVOKE_TIMEOUT.as_secs() == crate::service::IN_TURN_ROOT_WAIT.as_secs());
 const _: () = assert!(INVOKE_TIMEOUT.as_secs() < crate::mcp::BRIDGE_LONG_CALL_TIMEOUT.as_secs());
 const MAX_OUTPUT_BYTES: usize = 256 * 1024;
 

@@ -9,3 +9,6 @@ description = "Writes fulcrum-wire's protocol code from the XML in protocols/. A
 [[bin]]
 name = "fulcrum-codegen"
 path = "src/main.rs"
+
+[lints]
+workspace = true

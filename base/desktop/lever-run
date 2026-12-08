@@ -36,7 +36,6 @@ if [ -r /sys/fs/cgroup/cgroup.controllers ]; then
     echo "crowbar-lever: could not delegate $CGROUP_ROOT; starting without control groups"
   fi
 fi
-# chpst gives the person's own group alone unless it is told the rest.
 exec chpst -u "$PERSON:$(id -Gn "$PERSON" | tr ' ' ':')" \
   /usr/local/bin/crowbar-launcher as-app \
   /usr/local/bin/crowbar-lever \

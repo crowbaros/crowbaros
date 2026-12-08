@@ -913,6 +913,16 @@ class AgentThreadsReadTerminal(unittest.TestCase):
         )
         self.assertEqual(stub.non_foot['address'], '0x45')
 
+    def test_canvas_palette_matches_crowbar_theme_builtins(self):
+        builtin_rs = (guest.ROOT / 'libs/crowbar-theme/src/builtin.rs').read_text()
+        expected_fns = {'dark': 'nullkeel_dark', 'light': 'nullkeel_light', 'warm-paper': 'warm_paper'}
+        for key, fn_name in expected_fns.items():
+            block = builtin_rs.split(f'pub fn {fn_name}()', 1)[1].split('\n}\n', 1)[0]
+            match = re.search(r'canvas:\s*0x([0-9a-fA-F]{6})', block)
+            self.assertIsNotNone(match, fn_name)
+            rgb = tuple(int(match.group(1)[i:i + 2], 16) for i in (0, 2, 4))
+            self.assertEqual(desktop_session.CANVAS[key], rgb, key)
+
 
 if __name__ == '__main__':
     unittest.main()

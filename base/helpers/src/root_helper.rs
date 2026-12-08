@@ -65,7 +65,6 @@ const FULCRUM_HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(5);
 const MAX_CONCURRENT_CONNECTIONS: usize = 16;
 const MAX_PACKAGES_PER_ACT: usize = 64;
 const MAX_BATCH_ACTS: usize = 32;
-// Must match Fulcrum's MAX_ACT_BYTES (128 KiB) so oversized batches fail locally before dialing Fulcrum.
 const MAX_FULCRUM_ACT_BYTES: usize = 128 * 1024;
 const MAX_STDERR_TAIL_BYTES: usize = 4096;
 

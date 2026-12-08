@@ -41,3 +41,6 @@ ureq = { version = "3", default-features = false, features = ["rustls"] }
 [dev-dependencies]
 # A pseudo-terminal for the password prompt's tests.
 rustix = { version = "1", default-features = false, features = ["std", "pty"] }
+
+[lints]
+workspace = true

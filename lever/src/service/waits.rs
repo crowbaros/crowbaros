@@ -47,6 +47,10 @@ pub const DEFAULT_EVENT_WAIT_MS: u64 = 30_000;
 pub const MAX_EVENT_WAIT_MS: u64 = 180_000;
 /// Maximum allowed timeout for `window_drawn` (matches Fulcrum's `MAX_WAIT_MS`).
 pub const MAX_DRAW_WAIT_MS: u64 = 5_000;
+const _: () = assert!(
+    (MAX_EVENT_WAIT_MS as u128) < crate::mcp::BRIDGE_LONG_CALL_TIMEOUT.as_millis()
+        && MAX_DRAW_WAIT_MS < MAX_EVENT_WAIT_MS
+);
 
 /// Maximum recent events kept per kind / per thread before a wait consumes them.
 const MAX_BUFFERED_EVENTS: usize = 64;
