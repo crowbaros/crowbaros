@@ -86,7 +86,7 @@ cargo run --manifest-path compositor/Cargo.toml --release --features nested -- -
   --shell-socket /tmp/fulcrum/shell --shell-uid "$(id -u)" \
   --apps-socket /tmp/fulcrum/apps --apps-uid "$(id -u)"
 # Then:
-WAYLAND_DISPLAY=/tmp/fulcrum/apps CROWBAR_SESSION=crowbaros \
+WAYLAND_DISPLAY=/tmp/fulcrum/apps \
   "$PWD/target/release/crowbaros-studio-settings"
 ```
 
@@ -97,10 +97,10 @@ over a TTY/GPU used by another active session.
 
 ## What the desktop does not use
 
-The shell's Hyprland and systemd fallbacks and Settings' Hyprland adapter are
+The shell's Hyprland and systemd fallbacks are
 from before Void. The desktop's services do not use them. The launcher starts
-apps as the person, at the compositor's ordinary socket for apps. Settings Save
-works without Hyprland, and the shell follows saved preferences. The compositor
+apps as the person, at the compositor's ordinary socket for apps. The shell
+follows the preferences Settings saves. The compositor
 has no animations; the motion preference is stored for other desktops
 without claiming an effect here. Archived Fedora service files are not a
 supported alternative session.
