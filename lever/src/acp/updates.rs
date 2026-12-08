@@ -3,10 +3,11 @@
 
 use super::dialect::ChildUpdateBody;
 use super::format::{
-    content_block_text, extract_model_catalog, harness_commands, map_tool_kind, map_tool_status, redact_ids,
-    request_detail, tool_detail,
+    content_block_text, extract_model_catalog, harness_commands, map_tool_kind, map_tool_status, request_detail,
+    tool_detail,
 };
 use super::{AcpHarness, PendingRpc, PendingSubagentCall, Permission, PromptFrom};
+use crate::format::redact_ids;
 use crate::harness::HarnessEvent;
 use agent_client_protocol_schema::MaybeUndefined;
 use agent_client_protocol_schema::v1::{

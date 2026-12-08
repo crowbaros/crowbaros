@@ -2,8 +2,8 @@
 
 use super::dialect::{AcpDialect, ChildUpdateBody, GenericAcpDialect, OpenCodeAcpDialect, dialect_for_config};
 use super::format::{
-    extract_effort, extract_model_catalog, extract_modes, harness_commands, line_diff, redact_ids, request_detail,
-    tool_detail, value_to_detail,
+    extract_effort, extract_model_catalog, extract_modes, harness_commands, request_detail, tool_detail,
+    value_to_detail,
 };
 use super::history::HistoryBuilder;
 use super::*;
@@ -13,27 +13,6 @@ use crate::opencode::{ASK_FIRST_AGENT, build_harness_env, opencode_config_conten
 use agent_client_protocol_schema::v1::{AvailableCommandsUpdate, SessionConfigOption, ToolCallUpdateFields, ToolKind};
 use serde_json::{Value, json};
 use std::path::Path;
-
-const MAX_DETAIL_LINES: usize = 400;
-
-#[test]
-fn an_id_is_redacted_as_a_whole_word_and_the_longest_first() {
-    assert_eq!(
-        redact_ids("failed on call-10 after call-1", vec!["call-1", "call-10"]),
-        "failed on [redacted] after [redacted]"
-    );
-    assert_eq!(redact_ids("vec1 failed in c1", vec!["c1"]), "vec1 failed in [redacted]");
-    assert_eq!(
-        redact_ids("failed after 10 seconds", vec!["1"]),
-        "failed after 10 seconds"
-    );
-    assert_eq!(
-        redact_ids("session s-9: s-9.", vec!["s-9", ""]),
-        "session [redacted]: [redacted]."
-    );
-    assert_eq!(redact_ids("c1c1 and ac1c1", vec!["c1"]), "c1c1 and ac1c1");
-    assert_eq!(redact_ids("c1 c1", vec!["c1"]), "[redacted] [redacted]");
-}
 
 #[test]
 fn a_raw_value_gives_an_act_only_its_text_command_or_path() {
@@ -432,32 +411,6 @@ fn no_models_error_is_recognized_by_error_name_or_message() {
         &json!({ "code": -32603, "message": "No models are available" }),
         "No models are available"
     ));
-}
-
-#[test]
-fn a_change_shows_as_the_lines_it_removes_and_adds_with_a_few_around_it() {
-    assert_eq!(
-        line_diff(Some("alpha line\n"), "beta line\n"),
-        "-alpha line\n+beta line"
-    );
-    assert_eq!(line_diff(None, "hello\nworld\n"), "+hello\n+world");
-    let old = "1\n2\n3\n4\n5\n6\n7\n8\n9\n";
-    let new = "1\n2\n3\n4\nfive\n6\n7\n8\n9\n";
-    assert_eq!(line_diff(Some(old), new), " 2\n 3\n 4\n-5\n+five\n 6\n 7\n 8");
-    let long: String = (0..1000).map(|n| format!("{n}\n")).collect();
-    let shown = line_diff(None, &long);
-    assert_eq!(shown.lines().count(), MAX_DETAIL_LINES + 1);
-    assert!(shown.ends_with("… 600 more lines put in"));
-
-    let old: String = (0..450).map(|n| format!("old {n}\n")).collect();
-    let new: String = (0..450).map(|n| format!("new {n}\n")).collect();
-    let shown = line_diff(Some(&old), &new);
-    let lines: Vec<&str> = shown.lines().collect();
-    assert_eq!(lines.len(), MAX_DETAIL_LINES + 2);
-    assert_eq!(lines[0], "-old 0");
-    assert!(lines.contains(&"… 250 more lines taken out"), "{shown}");
-    assert!(lines.contains(&"+new 0"), "{shown}");
-    assert_eq!(lines.last(), Some(&"… 250 more lines put in"));
 }
 
 #[test]

@@ -1,6 +1,7 @@
-//! ACP payload formatting, config option parsing, diff rendering, and ID redaction.
+//! ACP payload formatting, config option parsing, and request details.
 
 use super::dialect::AcpDialect;
+use crate::format::{line_diff, truncate_detail_lines};
 use crate::harness::{EffortOption, EffortSelector, HarnessCommand, ModelCatalog, ModelOption, PromptImage};
 use crate::mcp::{self, McpServerSpec};
 use agent_client_protocol_schema::v1::{
@@ -10,12 +11,6 @@ use agent_client_protocol_schema::v1::{
 };
 use serde_json::Value;
 use std::path::Path;
-
-/// The longest a request's detail grows: a change to a long file is shown in
-/// part, and says how much was left out.
-const MAX_DETAIL_LINES: usize = 400;
-/// Lines of a file shown around a change, as a diff has them.
-const DIFF_CONTEXT: usize = 3;
 
 /// A session's mode selector, as Lever reads it from its configuration options.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -193,45 +188,6 @@ pub(super) fn to_acp_mcp_servers(specs: &[McpServerSpec], dialect: &dyn AcpDiale
             McpServer::Stdio(McpServerStdio::new(spec.name, spec.command).args(spec.args).env(env))
         })
         .collect()
-}
-
-/// The change from `old` to `new` as lines that begin `-` and `+`, with a few
-/// unchanged lines around it that begin with a space.
-pub(crate) fn line_diff(old: Option<&str>, new: &str) -> String {
-    let old_lines: Vec<&str> = old.map(|o| o.lines().collect()).unwrap_or_default();
-    let new_lines: Vec<&str> = new.lines().collect();
-    let prefix = old_lines.iter().zip(&new_lines).take_while(|(a, b)| a == b).count();
-    let suffix = old_lines[prefix..]
-        .iter()
-        .rev()
-        .zip(new_lines[prefix..].iter().rev())
-        .take_while(|(a, b)| a == b)
-        .count();
-    let before = &old_lines[prefix.saturating_sub(DIFF_CONTEXT)..prefix];
-    let removed = &old_lines[prefix..old_lines.len() - suffix];
-    let added = &new_lines[prefix..new_lines.len() - suffix];
-    let after = &new_lines[new_lines.len() - suffix..(new_lines.len() - suffix + DIFF_CONTEXT).min(new_lines.len())];
-
-    let budget = MAX_DETAIL_LINES.saturating_sub(before.len() + after.len());
-    let (keep_removed, keep_added) = if removed.len() + added.len() <= budget {
-        (removed.len(), added.len())
-    } else {
-        let half = budget / 2;
-        let keep_removed = removed.len().min(half.max(budget.saturating_sub(added.len())));
-        (keep_removed, added.len().min(budget - keep_removed))
-    };
-    let mut out: Vec<String> = Vec::new();
-    out.extend(before.iter().map(|l| format!(" {l}")));
-    out.extend(removed[..keep_removed].iter().map(|l| format!("-{l}")));
-    if keep_removed < removed.len() {
-        out.push(format!("… {} more lines taken out", removed.len() - keep_removed));
-    }
-    out.extend(added[..keep_added].iter().map(|l| format!("+{l}")));
-    if keep_added < added.len() {
-        out.push(format!("… {} more lines put in", added.len() - keep_added));
-    }
-    out.extend(after.iter().map(|l| format!(" {l}")));
-    out.join("\n")
 }
 
 /// The Model selector among a session's configuration options: the option of
@@ -487,17 +443,6 @@ fn raw_output_to_detail(val: &Value) -> Option<String> {
     None
 }
 
-pub(crate) fn truncate_detail_lines(text: &str) -> String {
-    let lines: Vec<&str> = text.lines().collect();
-    if lines.len() <= MAX_DETAIL_LINES {
-        return text.to_string();
-    }
-    let keep = MAX_DETAIL_LINES.saturating_sub(1);
-    let mut out: Vec<String> = lines[..keep].iter().map(|l| (*l).to_string()).collect();
-    out.push(format!("… {} more lines", lines.len() - keep));
-    out.join("\n")
-}
-
 pub(super) fn value_to_detail(val: &Value) -> Option<String> {
     match val {
         Value::String(s) if !s.is_empty() => Some(s.clone()),
@@ -509,31 +454,6 @@ pub(super) fn value_to_detail(val: &Value) -> Option<String> {
             .map(str::to_string),
         _ => None,
     }
-}
-
-/// Puts `[redacted]` where `input` has one of `ids` as a whole word.
-pub(crate) fn redact_ids(input: &str, mut ids: Vec<&str>) -> String {
-    ids.retain(|id| !id.is_empty());
-    ids.sort_by(|a, b| b.len().cmp(&a.len()).then(a.cmp(b)));
-    ids.dedup();
-    let mut out = input.to_string();
-    for id in ids {
-        let mut redacted = String::with_capacity(out.len());
-        let mut from = 0;
-        while let Some(found) = out[from..].find(id) {
-            // Index `out` directly so back-to-back matches still inspect the true preceding char.
-            let (at, end) = (from + found, from + found + id.len());
-            let before = out[..at].chars().next_back();
-            let after = out[end..].chars().next();
-            let whole = !before.is_some_and(char::is_alphanumeric) && !after.is_some_and(char::is_alphanumeric);
-            redacted.push_str(&out[from..at]);
-            redacted.push_str(if whole { "[redacted]" } else { id });
-            from = end;
-        }
-        redacted.push_str(&out[from..]);
-        out = redacted;
-    }
-    out
 }
 
 #[cfg(test)]

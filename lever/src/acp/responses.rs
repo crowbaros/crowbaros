@@ -1,9 +1,10 @@
 //! Decomposed JSON-RPC response handlers for [`AcpHarness`].
 
 use super::discovery::{MAX_LIST_PAGES, session_info_to_external};
-use super::format::{extract_effort, extract_model_catalog, extract_modes, model_option, redact_ids};
+use super::format::{extract_effort, extract_model_catalog, extract_modes, model_option};
 use super::history::HistoryBuilder;
 use super::{AcpHarness, PendingRpc};
+use crate::format::redact_ids;
 use crate::harness::{Harness, HarnessEvent, ModelCatalog, TurnOutcome};
 use agent_client_protocol_schema::ProtocolVersion;
 use agent_client_protocol_schema::v1::{

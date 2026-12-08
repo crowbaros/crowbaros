@@ -12,6 +12,7 @@ pub mod channel;
 pub mod claude;
 pub mod discovery;
 pub mod factory;
+pub(crate) mod format;
 pub(crate) mod fulcrum;
 pub(crate) mod handoff;
 pub mod harness;

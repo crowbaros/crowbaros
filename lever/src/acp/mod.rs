@@ -9,12 +9,12 @@
 //! - [`updates`]: incoming notifications, permission requests, subagent routing,
 //!   and ID redaction
 //! - [`history`]: `session/load` history replay accumulator
-//! - [`format`]: model/mode/effort parsing, request diff rendering, redaction
+//! - [`format`]: model/mode/effort parsing and request details
 //! - [`discovery`]: one-shot ACP `session/list` discovery
 
 mod dialect;
 mod discovery;
-pub(crate) mod format;
+mod format;
 mod history;
 mod responses;
 mod transport;
