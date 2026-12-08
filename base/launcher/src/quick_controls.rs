@@ -10,6 +10,7 @@ use super::CommandRunner;
 use super::app::person_tool;
 use crate::sys::Account;
 use crowbar_actions::power::PowerAct;
+use crowbar_actions::wpctl_status::{self, StatusList, StatusTree};
 use crowbar_protocol::launcher::{
     AudioReply, AudioStatus, BluetoothReply, BluetoothStatus, BrightnessStatus, PowerAction, QuickStatus, Reply,
     WifiReply, WifiStatus,
@@ -39,43 +40,16 @@ pub(super) fn parse_wpctl_volume(raw: &str) -> Option<(u32, bool)> {
 }
 
 pub(super) fn parse_default_sink_name(status: &str) -> Option<String> {
-    let mut in_audio = false;
     let mut in_sinks = false;
-    for line in status.lines() {
-        let plain = line.trim();
-        if plain == "Audio" {
-            in_audio = true;
-            continue;
-        }
-        if plain == "Video" || plain == "Settings" {
+    for section in wpctl_status::read(status) {
+        if section.tree != StatusTree::Audio {
             break;
         }
-        if !in_audio {
-            continue;
+        if let Some(list) = section.list {
+            in_sinks = list == StatusList::Sinks;
         }
-        let stripped = line
-            .trim_start_matches(|c: char| c.is_whitespace() || matches!(c, '│' | '├' | '└' | '─' | '|' | '-' | '`'));
-        if stripped.starts_with("Sinks:") {
-            in_sinks = true;
-            continue;
-        }
-        if stripped.starts_with("Sources:")
-            || stripped.starts_with("Devices:")
-            || stripped.starts_with("Filters:")
-            || stripped.starts_with("Streams:")
-        {
-            in_sinks = false;
-            continue;
-        }
-        if in_sinks
-            && let Some(after_star) = stripped.strip_prefix('*')
-            && let Some((_, after_id)) = after_star.trim_start().split_once('.')
-            && let Some((name_part, _)) = after_id.trim().rsplit_once("[vol:")
-        {
-            let name = name_part.trim();
-            if !name.is_empty() {
-                return Some(name.to_string());
-            }
+        if in_sinks && let Some(row) = section.rows.iter().find(|row| row.is_default && row.volume.is_some()) {
+            return Some(row.name.to_string());
         }
     }
     None

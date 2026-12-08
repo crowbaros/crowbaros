@@ -5,6 +5,7 @@
 //! mutations, and `pw-mon` to detect external audio graph changes (such as
 //! keyboard media keys or the shell) without waking the UI while idle.
 
+use crowbar_actions::wpctl_status::{self, StatusList, StatusRow, StatusTree};
 use std::io::{BufRead, BufReader};
 use std::process::{Command, Stdio};
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender};
@@ -88,51 +89,19 @@ impl AudioBackend for SystemAudioBackend {
     }
 }
 
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum Section {
-    None,
-    Audio,
-    Sinks,
-    Sources,
-}
-
-fn strip_tree_prefix(line: &str) -> &str {
-    line.trim_start_matches(|c: char| c.is_whitespace() || matches!(c, '│' | '├' | '└' | '─' | '|' | '-' | '`'))
-}
-
-fn parse_endpoint_line(line: &str) -> Option<AudioEndpoint> {
-    let trimmed = strip_tree_prefix(line);
-    if trimmed.is_empty() {
+fn endpoint_of(row: &StatusRow<'_>) -> Option<AudioEndpoint> {
+    let id = row.id?;
+    let volume = row.volume?;
+    let level = volume.level?;
+    if !level.is_finite() || level < 0.0 {
         return None;
     }
-    let (is_default, rest) = if let Some(after_star) = trimmed.strip_prefix('*') {
-        (true, after_star.trim_start())
-    } else {
-        (false, trimmed)
-    };
-    let (id_str, after_id) = rest.split_once('.')?;
-    let id: u32 = id_str.trim().parse().ok()?;
-    let after_id = after_id.trim();
-
-    let (name_part, vol_part) = after_id.rsplit_once("[vol:")?;
-    let name = name_part.trim().to_string();
-    if name.is_empty() {
-        return None;
-    }
-    let inner = vol_part.trim().trim_end_matches(']').trim();
-    let muted = inner.contains("MUTED");
-    let vol_token = inner.split_whitespace().next()?;
-    let volume: f32 = vol_token.parse().ok()?;
-    if !volume.is_finite() || volume < 0.0 {
-        return None;
-    }
-
     Some(AudioEndpoint {
         id,
-        name,
-        volume: clamp_volume(volume),
-        muted,
-        is_default,
+        name: row.name.to_string(),
+        volume: clamp_volume(level),
+        muted: volume.muted,
+        is_default: row.is_default,
     })
 }
 
@@ -152,50 +121,19 @@ pub(crate) fn parse_wpctl_status(raw: &str) -> Result<SoundSnapshot, SoundError>
         return Err(SoundError::Unavailable("PipeWire audio service is not running.".into()));
     }
 
-    let mut section = Section::None;
     let mut sinks = Vec::new();
     let mut sources = Vec::new();
 
-    for line in raw.lines() {
-        let plain = line.trim();
-        if plain == "Audio" {
-            section = Section::Audio;
+    for section in wpctl_status::read(raw) {
+        if section.tree != StatusTree::Audio {
             continue;
         }
-        if plain == "Video" || plain == "Settings" {
-            section = Section::None;
-            continue;
-        }
-        if section == Section::None {
-            continue;
-        }
-        let stripped = strip_tree_prefix(line);
-        if stripped.starts_with("Sinks:") {
-            section = Section::Sinks;
-            continue;
-        }
-        if stripped.starts_with("Sources:") {
-            section = Section::Sources;
-            continue;
-        }
-        if stripped.starts_with("Devices:") || stripped.starts_with("Filters:") || stripped.starts_with("Streams:") {
-            section = Section::Audio;
-            continue;
-        }
-
-        match section {
-            Section::Sinks => {
-                if let Some(ep) = parse_endpoint_line(line) {
-                    sinks.push(ep);
-                }
-            }
-            Section::Sources => {
-                if let Some(ep) = parse_endpoint_line(line) {
-                    sources.push(ep);
-                }
-            }
-            _ => {}
-        }
+        let endpoints = match section.list {
+            Some(StatusList::Sinks) => &mut sinks,
+            Some(StatusList::Sources) => &mut sources,
+            _ => continue,
+        };
+        endpoints.extend(section.rows.iter().filter_map(endpoint_of));
     }
 
     Ok(SoundSnapshot { sinks, sources })
