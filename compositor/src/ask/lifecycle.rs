@@ -297,22 +297,6 @@ impl State {
         self.queue_redraw_all();
     }
 
-    /// The Agent's surface takes the keyboard, as a click on it would give
-    /// it: a thread's ask over it then has the keyboard.
-    pub(crate) fn ask_give_agent_surface_the_keyboard(&mut self) {
-        let Some(agent) = self.agent_surface() else {
-            return;
-        };
-        if self.desktop_keyboard_focus().map(|focus| self.root_of(focus)) == Some(agent) {
-            return;
-        }
-        if self.is_agent_window(agent) {
-            self.focus_window(agent);
-        } else {
-            self.set_keyboard_focus(Some(agent));
-        }
-    }
-
     /// Whether the active ask has met every condition for a real yes at `now`.
     pub(crate) fn ask_is_ready(&self, now: Instant) -> bool {
         if self.locked() || self.asks.covered() {

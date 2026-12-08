@@ -27,10 +27,7 @@ use crate::{
     State,
     geometry::Rect,
     log,
-    model::{
-        agent_workspaces::{AgentWorkspace, Visit},
-        ids::SurfaceId,
-    },
+    model::{agent_workspaces::AgentWorkspace, ids::SurfaceId},
 };
 
 /// The number a window in an Agent's workspace is said to be on, outside
@@ -101,72 +98,6 @@ impl State {
         }
     }
 
-    /// After displays or the room they leave changed: every Agent's
-    /// workspace goes where it belongs, and a visit to a display that went
-    /// ends.
-    pub(crate) fn agent_workspaces_outputs_changed(&mut self) {
-        if let Some(visit) = self.agent_workspaces.visit
-            && !self.outputs().iter().any(|output| output.number == visit.output)
-        {
-            self.end_agent_workspace_visit();
-        }
-        let ids: Vec<u32> = self
-            .agent_workspaces
-            .list
-            .iter()
-            .map(|workspace| workspace.id)
-            .collect();
-        for id in ids {
-            self.reanchor_agent_workspace(id);
-        }
-    }
-
-    /// The person goes to `thread`'s Agent's workspace, on the display the
-    /// pointer is on. Refused while the desktop is locked, with no display,
-    /// or for a thread with no Agent's workspace.
-    pub(crate) fn show_agent_workspace(&mut self, thread: &str) -> Result<(), &'static str> {
-        if self.locked() {
-            return Err("the desktop is locked");
-        }
-        let Some(id) = self.agent_workspace_of(thread) else {
-            return Err("that thread has no Agent's workspace");
-        };
-        let Some(output) = self.output_for_new_window() else {
-            return Err("no display to show it on");
-        };
-        let visit = Visit { workspace: id, output };
-        if self.agent_workspaces.visit == Some(visit) {
-            return Ok(());
-        }
-        let left = self.agent_workspaces.visit.take();
-        if let Some(left) = left {
-            self.reanchor_agent_workspace(left.workspace);
-        }
-        self.agent_workspaces.visit = Some(visit);
-        self.reanchor_agent_workspace(id);
-        if let Some(left) = left {
-            self.forget_agent_workspace_if_empty(left.workspace);
-        }
-        log::debug!("agent workspace shown thread={thread} workspace={id} output={output}");
-        self.workspace_changed();
-        self.shares_agent_surface_check();
-        Ok(())
-    }
-
-    /// The person leaves the Agent's workspace they were looking at, if any.
-    /// Returns whether they were looking at one.
-    pub(crate) fn end_agent_workspace_visit(&mut self) -> bool {
-        let Some(visit) = self.agent_workspaces.visit.take() else {
-            return false;
-        };
-        self.reanchor_agent_workspace(visit.workspace);
-        self.forget_agent_workspace_if_empty(visit.workspace);
-        log::debug!("agent workspace left workspace={}", visit.workspace);
-        self.workspace_changed();
-        self.shares_agent_surface_check();
-        true
-    }
-
     /// Lets an Agent's workspace go once its thread has no window anywhere
     /// and the person is not there.
     pub(crate) fn forget_agent_workspace_if_empty(&mut self, id: u32) {
@@ -216,16 +147,5 @@ impl State {
     /// The thread whose Agent's workspace this is.
     pub(crate) fn agent_workspace_thread(&self, id: u32) -> Option<&str> {
         self.agent_workspace(id).map(|workspace| workspace.thread.as_str())
-    }
-
-    /// Sends a thread's window back to its thread's Agent's workspace, kept
-    /// inside it. Refused for a window no thread opened.
-    pub(crate) fn return_window(&mut self, surface: SurfaceId) -> Result<(), &'static str> {
-        let Some(thread) = self.window_thread(surface).map(str::to_string) else {
-            return Err("no thread opened that window");
-        };
-        let id = self.ensure_agent_workspace(&thread);
-        self.move_to_workspace(surface, id);
-        Ok(())
     }
 }
