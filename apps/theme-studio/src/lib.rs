@@ -3,8 +3,6 @@ use crowbar_actions::appearance::AppearancePaths;
 use crowbar_theme::{ActiveTheme, Appearance, ThemeStore, extract, images};
 use std::path::PathBuf;
 
-/// The three directories of `store`, as the appearance actions take them, so
-/// the actions work on the store Theme Studio lists and saves with.
 fn appearance_paths(store: &ThemeStore) -> AppearancePaths {
     AppearancePaths::in_dir(store.config_dir().to_path_buf(), store.system_dir().to_path_buf())
         .with_xdg_config_dir(store.xdg_config_dir().to_path_buf())
