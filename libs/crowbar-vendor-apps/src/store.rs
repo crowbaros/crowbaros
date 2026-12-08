@@ -10,7 +10,7 @@ use std::path::{Path, PathBuf};
 use serde::{Deserialize, Serialize};
 
 use crate::beneath;
-use crate::checksum::{Algorithm, Expected};
+use crate::digest::{Algorithm, Expected};
 use crate::output::Output;
 
 /// The record of an install, kept in the app's own folder, so the folder
@@ -20,7 +20,7 @@ use crate::output::Output;
 pub(crate) const RECORD: &str = ".crowbar-install.json";
 /// Where an app's installed folder waits while a new one takes its place,
 /// `apps/.backup-<name>`, until the new one's record is written.
-const BACKUP: &str = ".backup-";
+pub(crate) const BACKUP: &str = ".backup-";
 /// The apps' folder, from the home.
 const APPS: &str = ".local/share/crowbaros/apps";
 /// `~/.local/bin`, from the home.
@@ -151,68 +151,17 @@ impl Home {
         }
     }
 
-    /// Holds the apps' folder for this process alone until it is dropped,
-    /// and puts right what an install that was stopped partway left: its
-    /// staging folder goes, with what its vendor's install step had made;
-    /// an app whose new folder was not finished gets back the folder it
-    /// had; and a folder with no record and no earlier one to go back to
-    /// goes.
-    #[cfg(test)]
-    pub(crate) fn lock(&self) -> Result<Lock, String> {
-        self.lock_with(&mut Output::Stdio)
-    }
-
-    pub(crate) fn lock_with(&self, out: &mut Output<'_>) -> Result<Lock, String> {
+    /// Holds the apps' folder for this process alone until the lock is
+    /// dropped.
+    pub(crate) fn hold(&self) -> Result<Lock, String> {
         let file = self.apps_dir()?.open_file(".lock".as_ref())?;
         file.lock().map_err(|e| format!("cannot take the apps' lock: {e}"))?;
-        let apps = self.apps();
-        let names: Vec<String> = fs::read_dir(&apps)
-            .map_err(|e| e.to_string())?
-            .flatten()
-            .map(|e| e.file_name().to_string_lossy().into_owned())
-            .collect();
-        for name in &names {
-            if name.starts_with(".staging-") {
-                let _ = fs::remove_dir_all(apps.join(name));
-            }
-        }
-        for app in crate::journal::journals(&names, out) {
-            crate::journal::recover(self, &app, out)?;
-        }
-        for name in &names {
-            let Some(app) = name.strip_prefix(BACKUP) else {
-                continue;
-            };
-            if crowbar_actions::vendor_apps::recipe::check_name(app).is_err() {
-                out.err_line(&format!(
-                    "crowbar-install: {name} is not an app's set-aside folder, so it is left as it is"
-                ));
-            } else if crate::journal::kept(self, app) {
-                // The journal kept is what decides for this app, next time.
-            } else if self.backup(app).exists() {
-                self.recover(app, out)?;
-            }
-        }
-        for name in &names {
-            if name.starts_with('.') || !apps.join(name).is_dir() || apps.join(name).join(RECORD).exists() {
-                continue;
-            }
-            if crowbar_actions::vendor_apps::recipe::check_name(name).is_err() {
-                out.err_line(&format!(
-                    "crowbar-install: {name} is not an app's folder, so it is left as it is"
-                ));
-            } else if crate::journal::kept(self, name) {
-                // The journal kept is what decides for this app, next time.
-            } else if let Err(e) = self.remove_app(name) {
-                out.err_line(&format!("crowbar-install: {e}"));
-            }
-        }
         Ok(Lock { _file: file })
     }
 
     /// After a swap that was stopped: the new folder, if it has its record,
     /// stays, and the old one goes; else the old one comes back.
-    fn recover(&self, name: &str, out: &mut Output<'_>) -> Result<(), String> {
+    pub(crate) fn recover(&self, name: &str, out: &mut Output<'_>) -> Result<(), String> {
         crowbar_actions::vendor_apps::recipe::check_name(name)?;
         let (app, backup) = (self.app(name), self.backup(name));
         if app.join(RECORD).exists() {

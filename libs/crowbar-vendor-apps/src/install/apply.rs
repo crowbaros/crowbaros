@@ -2,11 +2,11 @@ use std::path::Path;
 
 use super::{Context, check_home, kept_appimage, kept_program, refuse_systems_root, reported_version, run_root_acts};
 use crate::format::appimage::{self, AppImage};
-use crate::journal::Journal;
+use crate::journal::{self, Journal};
 use crate::origin::{self, Release};
 use crate::output::Output;
 use crate::store::{AppImageRecord, Lock, Record, STAGED};
-use crate::{checksum, desktop_entry, fetch, format, launcher, step, version};
+use crate::{checksum, desktop_entry, digest, fetch, format, launcher, step, version};
 use crowbar_actions::error::ActionError;
 use crowbar_actions::root_helper;
 use crowbar_actions::vendor_apps::VendorAppInstallResult;
@@ -58,12 +58,12 @@ pub(crate) fn install_app(
         let ran = run_root_acts(root_helper_socket, "root", &root_acts, out)?;
         (Some(expected), ran)
     };
-    let lock = cx.home.lock_with(out).map_err(ActionError::io)?;
+    let lock = journal::lock(&cx.home, out).map_err(ActionError::io)?;
     put_in_place(cx, &found, &release, &lock, root_acts_ran, preflighted, out).map_err(classify_install_error)
 }
 
 pub(super) enum Preflight {
-    Proceed(checksum::Expected),
+    Proceed(digest::Expected),
     Skipped(String),
 }
 
@@ -85,8 +85,8 @@ pub(super) fn preflight_install(
         .map_err(ActionError::invalid_input)?;
     let asset = release.asset(&asset_name).map_err(ActionError::unavailable)?;
     let expected = checksum::expected(&recipe.checksum, release, asset, machine).map_err(ActionError::unavailable)?;
-    let _lock = cx.home.lock_with(out).map_err(ActionError::io)?;
-    crate::journal::refuse_while_kept(&cx.home, name, "installed").map_err(ActionError::conflict)?;
+    let _lock = journal::lock(&cx.home, out).map_err(ActionError::io)?;
+    journal::refuse_while_kept(&cx.home, name, "installed").map_err(ActionError::conflict)?;
     let replacing = cx.home.record(name).map_err(ActionError::io)?;
     if let Some(expected) = expected_record {
         match replacing.as_ref() {
@@ -178,7 +178,7 @@ pub(super) fn put_in_place(
     release: &Release,
     lock: &Lock,
     root_acts_ran: usize,
-    preflighted: Option<checksum::Expected>,
+    preflighted: Option<digest::Expected>,
     out: &mut Output<'_>,
 ) -> Result<VendorAppInstallResult, String> {
     let recipe = &found.recipe;

@@ -133,7 +133,7 @@ fn choose(text: &str, package: &str, architecture: &str, tag: Option<&str>) -> R
             ));
         };
         check_filename(filename).map_err(|e| format!("its entry for {package}: {e}"))?;
-        let sha256 = crate::checksum::sha256_hex(sha256)
+        let sha256 = crate::digest::sha256_hex(sha256)
             .ok_or_else(|| format!("its entry for {package} {version} gives no SHA-256"))?;
         candidates.push(Stanza {
             architecture: arch.to_string(),

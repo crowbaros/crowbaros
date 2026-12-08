@@ -1,9 +1,9 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use super::{Context, check_home, missing_recipe_error, record_version, refuse_systems_root, reported_version};
-use crate::checksum::Algorithm;
+use crate::digest::Algorithm;
 use crate::output::Output;
-use crate::{checksum, origin};
+use crate::{checksum, journal, origin};
 use crowbar_actions::error::ActionError;
 use crowbar_actions::vendor_apps::recipe::Found;
 use crowbar_actions::vendor_apps::{
@@ -14,7 +14,7 @@ use crowbar_actions::vendor_apps::{
 /// installed app whose recipe is missing) with installed status and version.
 pub(crate) fn list_apps(cx: &Context, out: &mut Output<'_>) -> Result<VendorAppList, ActionError> {
     refuse_systems_root()?;
-    let _lock = cx.home.lock_with(out).map_err(ActionError::io)?;
+    let _lock = journal::lock(&cx.home, out).map_err(ActionError::io)?;
     let installed = cx.home.installed().map_err(ActionError::io)?;
     let (found_list, warnings) = cx.places.list_all();
     let by_name: BTreeMap<String, Found> = found_list.into_iter().map(|f| (f.name.clone(), f)).collect();
@@ -66,7 +66,7 @@ pub(crate) fn list_apps(cx: &Context, out: &mut Output<'_>) -> Result<VendorAppL
 pub(crate) fn show_app(cx: &Context, name: &str, out: &mut Output<'_>) -> Result<VendorAppDetails, ActionError> {
     refuse_systems_root()?;
     crowbar_actions::vendor_apps::recipe::check_name(name).map_err(ActionError::invalid_input)?;
-    let _lock = cx.home.lock_with(out).map_err(ActionError::io)?;
+    let _lock = journal::lock(&cx.home, out).map_err(ActionError::io)?;
     let found = cx.places.find(name).map_err(ActionError::invalid_input)?;
     let record = cx.home.record(name).map_err(ActionError::io)?;
     if found.is_none() && record.is_none() {
@@ -220,7 +220,7 @@ pub(crate) fn save_recipe(cx: &Context, args: &VendorAppSaveArgs) -> Result<Vend
 pub fn list(cx: &Context) -> Result<(), String> {
     let mut out = Output::Stdio;
     // The lock puts right an install that was stopped partway.
-    let _lock = cx.home.lock_with(&mut out)?;
+    let _lock = journal::lock(&cx.home, &mut out)?;
     let installed = cx.home.installed()?;
     if installed.is_empty() {
         out.out_line("No vendor apps are installed.");

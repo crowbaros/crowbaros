@@ -22,7 +22,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::beneath;
 use crate::output::Output;
-use crate::store::{Home, Lock, Record};
+use crate::store::{BACKUP, Home, Lock, RECORD, Record};
 use crowbar_actions::vendor_apps::recipe::check_name;
 
 #[cfg(test)]
@@ -547,6 +547,59 @@ pub(crate) fn recover(home: &Home, app: &str, out: &mut Output<'_>) -> Result<()
         report_undone(app, undo(home, app, &written.entries), true, out);
     }
     Ok(())
+}
+
+/// Holds the apps' folder for this process alone until the lock is dropped,
+/// and puts right what an install that was stopped partway left: its
+/// staging folder goes, with what its vendor's install step had made;
+/// an app whose new folder was not finished gets back the folder it
+/// had; and a folder with no record and no earlier one to go back to
+/// goes.
+pub(crate) fn lock(home: &Home, out: &mut Output<'_>) -> Result<Lock, String> {
+    let lock = home.hold()?;
+    let apps = home.apps();
+    let names: Vec<String> = std::fs::read_dir(&apps)
+        .map_err(|e| e.to_string())?
+        .flatten()
+        .map(|e| e.file_name().to_string_lossy().into_owned())
+        .collect();
+    for name in &names {
+        if name.starts_with(".staging-") {
+            let _ = std::fs::remove_dir_all(apps.join(name));
+        }
+    }
+    for app in journals(&names, out) {
+        recover(home, &app, out)?;
+    }
+    for name in &names {
+        let Some(app) = name.strip_prefix(BACKUP) else {
+            continue;
+        };
+        if check_name(app).is_err() {
+            out.err_line(&format!(
+                "crowbar-install: {name} is not an app's set-aside folder, so it is left as it is"
+            ));
+        } else if kept(home, app) {
+            // The journal kept is what decides for this app, next time.
+        } else if home.backup(app).exists() {
+            home.recover(app, out)?;
+        }
+    }
+    for name in &names {
+        if name.starts_with('.') || !apps.join(name).is_dir() || apps.join(name).join(RECORD).exists() {
+            continue;
+        }
+        if check_name(name).is_err() {
+            out.err_line(&format!(
+                "crowbar-install: {name} is not an app's folder, so it is left as it is"
+            ));
+        } else if kept(home, name) {
+            // The journal kept is what decides for this app, next time.
+        } else if let Err(e) = home.remove_app(name) {
+            out.err_line(&format!("crowbar-install: {e}"));
+        }
+    }
+    Ok(lock)
 }
 
 /// The names of the apps with a journal in the apps' folder. A name that is

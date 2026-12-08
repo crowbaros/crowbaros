@@ -1,7 +1,7 @@
 //! A file of checksums in the release, as `sha256sum` writes one: a line
 //! for each file, `<sha256>  <name>`, or `<sha256> *<name>`.
 
-use super::{Expected, sha256_hex};
+use crate::digest::{Expected, sha256_hex};
 use crate::fetch;
 use crate::origin::Release;
 

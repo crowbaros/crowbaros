@@ -2,7 +2,7 @@
 //! field the recipe names: keys joined by `.`, such as
 //! `platforms.linux-x64.checksum`.
 
-use super::{Expected, sha256_hex};
+use crate::digest::{Expected, sha256_hex};
 use crate::fetch;
 use crate::origin::Release;
 

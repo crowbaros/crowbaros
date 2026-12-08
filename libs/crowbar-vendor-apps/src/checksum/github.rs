@@ -1,6 +1,6 @@
 //! GitHub's own digest of a release file: `sha256:<hex>`.
 
-use super::{Expected, sha256_hex};
+use crate::digest::{Expected, sha256_hex};
 use crate::origin::Asset;
 
 pub(crate) fn expected(asset: &Asset) -> Result<Expected, String> {

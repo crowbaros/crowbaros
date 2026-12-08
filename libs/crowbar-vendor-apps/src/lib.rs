@@ -12,6 +12,7 @@
 mod beneath;
 mod checksum;
 mod desktop_entry;
+mod digest;
 mod exec;
 mod fetch;
 mod format;

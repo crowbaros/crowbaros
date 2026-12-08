@@ -8,7 +8,7 @@
 //! ```
 
 use super::{Asset, Release};
-use crate::checksum::{sha256_hex, sha512_hex};
+use crate::digest::{sha256_hex, sha512_hex};
 use crate::fetch;
 use crowbar_actions::vendor_apps::recipe::Recipe;
 

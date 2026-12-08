@@ -8,7 +8,7 @@ use std::time::Duration;
 
 use sha2::{Digest, Sha256, Sha512};
 
-use super::checksum::Hashes;
+use super::digest::Hashes;
 
 /// The most a release's description or a file of checksums may take.
 const SMALL_LIMIT: u64 = 16 * 1024 * 1024;

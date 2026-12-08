@@ -1,8 +1,13 @@
 use super::*;
-use crate::store::RECORD;
 use crate::testdir::TestDir;
 use std::collections::BTreeMap;
 use std::fs;
+
+impl Home {
+    pub(crate) fn lock(&self) -> Result<Lock, String> {
+        lock(self, &mut Output::Stdio)
+    }
+}
 
 pub(crate) fn record(version: &str) -> Record {
     Record {

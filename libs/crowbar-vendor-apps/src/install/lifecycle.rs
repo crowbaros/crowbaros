@@ -5,7 +5,7 @@ use super::apply::{Preflight, classify_install_error, preflight_install, put_in_
 use super::{Context, check_home, refuse_systems_root, reported_version, run_root_acts};
 use crate::output::Output;
 use crate::store::Record;
-use crate::{checksum, launcher, origin, version};
+use crate::{checksum, journal, launcher, origin, version};
 use crowbar_actions::error::ActionError;
 use crowbar_actions::root_helper;
 use crowbar_actions::vendor_apps::recipe::{Format, RootCommand};
@@ -28,7 +28,7 @@ pub(crate) fn update_apps(
 ) -> Result<VendorAppUpdateResult, ActionError> {
     refuse_systems_root()?;
     // Acquire and drop the lock first to finish any interrupted recovery before listing installed apps.
-    drop(cx.home.lock_with(out).map_err(ActionError::io)?);
+    drop(journal::lock(&cx.home, out).map_err(ActionError::io)?);
     let mut installed = cx.home.installed().map_err(ActionError::io)?;
     if !names.is_empty() {
         let mut chosen = BTreeMap::new();
@@ -243,7 +243,7 @@ fn update_one(
             }
         }
     };
-    let lock = cx.home.lock_with(out).map_err(ActionError::io)?;
+    let lock = journal::lock(&cx.home, out).map_err(ActionError::io)?;
     // Re-verify installed record under lock because lookup/preflight ran unlocked.
     let root_note = if root_acts_ran > 0 {
         " Note: the recipe's root acts already ran."
@@ -313,8 +313,8 @@ pub(crate) fn remove_app(
     refuse_systems_root()?;
     crowbar_actions::vendor_apps::recipe::check_name(name).map_err(ActionError::invalid_input)?;
     let (expected_install_id, root_remove): (String, Vec<RootCommand>) = {
-        let _lock = cx.home.lock_with(out).map_err(ActionError::io)?;
-        crate::journal::refuse_while_kept(&cx.home, name, "removed").map_err(ActionError::conflict)?;
+        let _lock = journal::lock(&cx.home, out).map_err(ActionError::io)?;
+        journal::refuse_while_kept(&cx.home, name, "removed").map_err(ActionError::conflict)?;
         let record = cx
             .home
             .record(name)
@@ -332,8 +332,8 @@ pub(crate) fn remove_app(
         root_acts_ran = run_root_acts(root_helper_socket, "root removal", &acts, out)?;
     }
 
-    let _lock = cx.home.lock_with(out).map_err(ActionError::io)?;
-    crate::journal::refuse_while_kept(&cx.home, name, "removed").map_err(ActionError::conflict)?;
+    let _lock = journal::lock(&cx.home, out).map_err(ActionError::io)?;
+    journal::refuse_while_kept(&cx.home, name, "removed").map_err(ActionError::conflict)?;
     let record = cx
         .home
         .record(name)
