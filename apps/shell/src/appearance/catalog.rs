@@ -1,14 +1,9 @@
 // SPDX-License-Identifier: MIT
 //! Theme metadata crosses the launcher seam; no personal image path is opened.
 
-use crowbar_protocol::launcher::Themes;
-use crowbar_theme::{ActiveTheme, Theme};
-
 use crate::compositor::CompositorClient;
 use crate::events::{Event, Sender};
 use crate::launcher_client::LauncherClient;
-
-pub(crate) type ThemeCatalog = Themes<ActiveTheme, Theme>;
 
 pub(crate) fn watch(sender: Sender, compositor: CompositorClient, launcher: LauncherClient) {
     std::thread::spawn(move || {

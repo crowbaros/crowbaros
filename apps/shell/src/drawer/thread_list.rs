@@ -13,7 +13,7 @@ use super::{
 };
 use crate::{
     agent::{self, AgentIntent, AgentRenderSnapshot, CopyWhat, ThreadAction, display_folder_path},
-    appearance::Palette,
+    theme::Palette,
     ui::{SendMessage, icon},
 };
 

@@ -23,9 +23,9 @@ pub(crate) use mark::{render_mark_pill, render_root_sign};
 #[cfg(test)]
 mod tests {
     use super::{DockPinState, background_asset, bar_mark_asset, bar_workspaces, dock_pin_state, occupied_workspaces};
-    use crate::appearance::{Preferences, Theme, Wallpaper};
     use crate::catalog::AppEntry;
     use crate::compositor;
+    use crate::theme::{Preferences, Theme, Wallpaper};
     use crate::ui::asset;
     use std::path::PathBuf;
 
@@ -244,12 +244,12 @@ mod tests {
 
     #[test]
     fn yolo_modes_state_and_a_root_allowance_draw_as_their_own_pills() {
-        let palette = crate::appearance::Palette::default();
+        let palette = crate::theme::Palette::default();
         for sign in [crate::agent::RootSign::Yolo, crate::agent::RootSign::Allowance] {
             let _ = super::render_root_sign(sign, palette, None);
         }
-        for theme in [crate::appearance::Theme::Dark, crate::appearance::Theme::Light] {
-            let p = crate::appearance::Palette::for_preferences(&crate::appearance::Preferences {
+        for theme in [crate::theme::Theme::Dark, crate::theme::Theme::Light] {
+            let p = crate::theme::Palette::for_preferences(&crate::theme::Preferences {
                 theme,
                 ..Default::default()
             });
@@ -260,7 +260,7 @@ mod tests {
 
     #[test]
     fn render_mark_pill_produces_using_pill_and_hides_unhighlighted_idle() {
-        let palette = crate::appearance::Palette::default();
+        let palette = crate::theme::Palette::default();
         assert!(super::render_mark_pill(crate::agent::Mark::Idle, false, palette).is_none());
         assert!(super::render_mark_pill(crate::agent::Mark::Idle, true, palette).is_some());
         assert!(super::render_mark_pill(crate::agent::Mark::Using, false, palette).is_some());

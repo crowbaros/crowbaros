@@ -3,14 +3,14 @@ use gpui::{prelude::*, *};
 
 use super::mark::{render_mark_pill, render_mark_stop, render_root_sign};
 use crate::{
-    agent, agent_workspaces, appearance, calendar, compositor, drawer, launcher, quick_settings,
+    agent, agent_workspaces, appearance, calendar, compositor, drawer, launcher, quick_settings, theme,
     ui::{Model, icon},
 };
 
-pub(crate) fn bar_mark_asset(preferences: &appearance::Preferences) -> &'static str {
+pub(crate) fn bar_mark_asset(preferences: &theme::Preferences) -> &'static str {
     if preferences.studio {
         "mark-frost"
-    } else if matches!(preferences.theme, appearance::Theme::Dark) {
+    } else if matches!(preferences.theme, theme::Theme::Dark) {
         "mark-micro"
     } else {
         "mark-dark"

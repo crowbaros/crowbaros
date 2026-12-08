@@ -3,7 +3,7 @@ use gpui::layer_shell::{Anchor, KeyboardInteractivity, Layer};
 use gpui::{prelude::*, *};
 
 use crate::{
-    appearance, compositor, launcher,
+    compositor, launcher, theme,
     ui::{
         ActivePopover, Close, DOCK_HEIGHT, DOCK_LAYER_HEIGHT, DOCK_WIDTH, Model, app_icon, clear_active_popover_if,
         close_active_popover, icon, layer,
@@ -198,7 +198,7 @@ pub(crate) struct DockDrag {
     id: String,
     icon: crate::catalog::AppEntry,
     icons: crate::ui::Icons,
-    palette: appearance::Palette,
+    palette: theme::Palette,
 }
 
 impl Render for DockDrag {

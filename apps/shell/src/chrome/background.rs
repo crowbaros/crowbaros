@@ -2,18 +2,18 @@
 use gpui::{prelude::*, *};
 
 use crate::{
-    appearance, lock,
+    lock, theme,
     ui::{Model, asset},
 };
 
-pub(crate) fn background_asset(preferences: &appearance::Preferences) -> Option<&'static str> {
+pub(crate) fn background_asset(preferences: &theme::Preferences) -> Option<&'static str> {
     if preferences.studio {
         return None;
     }
     Some(match preferences.wallpaper {
-        appearance::Wallpaper::SignalFeather => "wallpaper.png",
-        appearance::Wallpaper::Nightwatch => "nightwatch.png",
-        appearance::Wallpaper::QuietSignal => "quiet-signal.png",
+        theme::Wallpaper::SignalFeather => "wallpaper.png",
+        theme::Wallpaper::Nightwatch => "nightwatch.png",
+        theme::Wallpaper::QuietSignal => "quiet-signal.png",
     })
 }
 
@@ -35,7 +35,7 @@ impl Render for Background {
                 .child(img(image.clone()).size_full().object_fit(ObjectFit::Cover));
         }
         match m.preferences.wallpaper {
-            appearance::Wallpaper::Nightwatch => {
+            theme::Wallpaper::Nightwatch => {
                 let vp = window.viewport_size();
                 let vp_w: f32 = vp.width.into();
                 let vp_h: f32 = vp.height.into();
@@ -56,7 +56,7 @@ impl Render for Background {
                     .bg(rgb(lock::LOCK_GROUND))
                     .child(artwork)
             }
-            appearance::Wallpaper::SignalFeather | appearance::Wallpaper::QuietSignal => div()
+            theme::Wallpaper::SignalFeather | theme::Wallpaper::QuietSignal => div()
                 .size_full()
                 .bg(rgb(lock::LOCK_VOID))
                 .child(img(asset(file)).size_full().object_fit(ObjectFit::Cover)),

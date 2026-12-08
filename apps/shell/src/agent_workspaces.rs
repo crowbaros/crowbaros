@@ -178,7 +178,7 @@ pub(crate) fn requests_for(entry: &MenuEntry, snapshot: &Snapshot) -> Vec<Reques
 /// The thread's title, shown while the pointer rests on its chip.
 pub(crate) struct ChipTip {
     pub(crate) label: SharedString,
-    pub(crate) palette: crate::appearance::Palette,
+    pub(crate) palette: crate::theme::Palette,
 }
 
 impl Render for ChipTip {

@@ -1226,7 +1226,7 @@ mod tests {
 
     #[test]
     fn primary_drawer_button_keeps_accent_fill_when_focused_or_hovered() {
-        let p = crate::appearance::Palette::default();
+        let p = crate::theme::Palette::default();
         let primary = super::render::button_colors(p, true);
         assert_eq!(primary.bg, Some(p.accent));
         assert_eq!(primary.text, p.on_accent);

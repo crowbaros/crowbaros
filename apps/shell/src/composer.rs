@@ -126,7 +126,7 @@ impl Laid {
 }
 
 pub(crate) struct Composer {
-    pub(crate) palette: crate::appearance::Palette,
+    pub(crate) palette: crate::theme::Palette,
     /// A list is open above the box, and takes Up, Down, Tab, and Escape.
     pub(crate) list_open: bool,
     /// The list has a rail beside it, which takes Left and Right.
@@ -147,7 +147,7 @@ pub(crate) struct Composer {
 impl Composer {
     pub(crate) fn new(placeholder: impl Into<String>, max_len: usize, cx: &mut Context<Self>) -> Self {
         Self {
-            palette: crate::appearance::Palette::default(),
+            palette: crate::theme::Palette::default(),
             list_open: false,
             rail_open: false,
             focus_handle: cx.focus_handle(),

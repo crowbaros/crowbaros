@@ -12,7 +12,7 @@ use std::{
 
 use crate::{
     agent, appearance, calendar, catalog, chrome, clipboard_picker, compositor, drawer, events, launcher,
-    launcher_client, lock, notifications, quick_settings, unlock,
+    launcher_client, lock, notifications, quick_settings, theme, unlock,
 };
 
 actions!(
@@ -142,7 +142,7 @@ pub(crate) fn asset(name: &str) -> PathBuf {
     }
 }
 
-pub(crate) fn palette_keycap(label: &'static str, p: appearance::Palette) -> Div {
+pub(crate) fn palette_keycap(label: &'static str, p: theme::Palette) -> Div {
     div()
         .px(px(6.))
         .py(px(1.))
@@ -399,8 +399,8 @@ pub(crate) fn clear_active_popover_if(
 pub(crate) struct Model {
     pub(crate) snapshot: compositor::Snapshot,
     pub(crate) displays: Vec<String>,
-    pub(crate) preferences: appearance::Preferences,
-    pub(crate) themes: Option<appearance::ThemeCatalog>,
+    pub(crate) preferences: theme::Preferences,
+    pub(crate) themes: Option<theme::ThemeCatalog>,
     pub(crate) wallpaper: Option<Arc<RenderImage>>,
     pub(crate) screenshot_notice: Option<WindowHandle<crate::screenshot::Notice>>,
     pub(crate) pending_screenshot: Option<Task<()>>,
@@ -455,7 +455,7 @@ pub(crate) struct Model {
 }
 
 pub(crate) struct ModelInit {
-    pub(crate) preferences: appearance::Preferences,
+    pub(crate) preferences: theme::Preferences,
     pub(crate) agent: agent::AgentController,
     pub(crate) agent_tx: Option<agent::CommandSender>,
     pub(crate) agent_view: Arc<Mutex<agent::AgentViewSnapshot>>,
@@ -514,11 +514,11 @@ impl Model {
         }
     }
 
-    pub(crate) fn palette(&self) -> appearance::Palette {
+    pub(crate) fn palette(&self) -> theme::Palette {
         self.themes
             .as_ref()
-            .map(|t| appearance::Palette::from_colors(&t.active.colors))
-            .unwrap_or_else(|| appearance::Palette::for_preferences(&self.preferences))
+            .map(|t| theme::Palette::from_colors(&t.active.colors))
+            .unwrap_or_else(|| theme::Palette::for_preferences(&self.preferences))
     }
 
     pub(crate) fn is_launcher_open(&self) -> bool {

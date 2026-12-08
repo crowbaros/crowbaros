@@ -6,12 +6,12 @@ use std::sync::{Arc, Mutex};
 use super::fixtures::{HOME, summary};
 use crate::{
     agent::{AgentController, AgentEvent, AgentIntent, AgentViewSnapshot},
-    appearance::{Preferences, Theme},
     chrome,
     compositor::{ActiveWindowUse, Client, CompositorClient, Snapshot, Workspace},
     drawer::{apply_effects_from_app, handle_agent_event},
     events,
     launcher_client::LauncherClient,
+    theme::{Preferences, Theme},
     ui::{self, Assets, BAR_HEIGHT, Model, ModelInit, layer},
     unlock::UnlockClient,
 };
@@ -115,7 +115,7 @@ fn bar_threads() -> AgentEvent {
 
 /// The installed themes a bar scene knows of: the built-ins, with the one
 /// matching `theme` active on its first background.
-pub(in crate::drawer) fn bar_theme_catalog(theme: Theme) -> anyhow::Result<crate::appearance::ThemeCatalog> {
+pub(in crate::drawer) fn bar_theme_catalog(theme: Theme) -> anyhow::Result<crate::theme::ThemeCatalog> {
     let id = match theme {
         Theme::Dark => "nullkeel-dark",
         Theme::Light => "nullkeel-light",
@@ -123,7 +123,7 @@ pub(in crate::drawer) fn bar_theme_catalog(theme: Theme) -> anyhow::Result<crate
     };
     let active = crowbar_theme::builtin_theme(id).ok_or_else(|| anyhow::anyhow!("Unknown built-in theme: {id}"))?;
     let background = active.backgrounds.first().cloned();
-    Ok(crate::appearance::ThemeCatalog {
+    Ok(crate::theme::ThemeCatalog {
         active: crowbar_theme::ActiveTheme::from_theme(active, false, background),
         themes: crowbar_theme::builtin_themes(),
     })

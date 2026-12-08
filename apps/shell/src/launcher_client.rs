@@ -24,13 +24,13 @@ use std::{
     time::{Duration, Instant},
 };
 
-use crate::appearance::{Preferences, ThemeCatalog};
 use crate::compositor::CompositorClient;
 use crate::events::{Event, Sender};
 use crate::quick_settings::{
     AudioQuickState, BluetoothQuickState, BrightnessState, QuickStatus, WifiQuickState, clamp_brightness_percent,
     clamp_volume_percent, parse_audio, parse_bluetooth, parse_brightness, parse_quick_status, parse_wifi,
 };
+use crate::theme::{Preferences, ThemeCatalog};
 
 pub(crate) const LEVER_SETTINGS_DESKTOP: &str = "/usr/share/applications/com.crowbaros.LeverSettings.desktop";
 /// Base's desktop entry for Theme Studio.
@@ -1084,7 +1084,7 @@ mod tests {
         assert_eq!(
             client.appearance(),
             Some(Preferences {
-                theme: crate::appearance::Theme::Light,
+                theme: crate::theme::Theme::Light,
                 studio: true,
                 ..Default::default()
             })

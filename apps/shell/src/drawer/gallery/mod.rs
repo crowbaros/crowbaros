@@ -26,12 +26,12 @@ use std::{
 use super::{DrawerPlace, apply_effects_from_app, handle_agent_event, place, summoned};
 use crate::{
     agent::{AgentController, AgentEffect, AgentEvent, AgentIntent, AgentViewSnapshot},
-    appearance::{Preferences, Theme},
     catalog::AppEntry,
     chrome, composer,
     compositor::{Client, CompositorClient, Snapshot, Summon, Workspace},
     events,
     launcher_client::LauncherClient,
+    theme::{Preferences, Theme},
     ui::{self, Assets, BAR_HEIGHT, MARK_LAYER, Model, ModelInit, layer, with_margin},
     unlock::UnlockClient,
 };
@@ -388,7 +388,7 @@ mod tests {
     use super::{BAR_SCENES, SCENES, Then, bar_options, bar_snapshot, bar_theme_catalog, options};
     use crate::{
         agent::{AgentController, AgentIntent, ThreadAction},
-        appearance::Theme,
+        theme::Theme,
     };
 
     #[test]

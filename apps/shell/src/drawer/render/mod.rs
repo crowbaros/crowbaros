@@ -17,9 +17,9 @@ pub(super) use crate::{
         self, AgentIntent, AgentRenderSnapshot, ClipboardShareMode, ShareMenuKind, ShareScope, ThreadAction,
         VisualShareMode, VisualShareTarget, display_folder_path, join_project_place, validate_project_form,
     },
-    appearance::Palette,
     chrome as shell_chrome, composer, markdown,
     slash::{Menu, MenuKind, Run},
+    theme::Palette,
     ui::{Next, Previous, SendMessage, icon},
 };
 

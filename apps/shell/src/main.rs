@@ -26,6 +26,7 @@ mod quick_settings;
 mod screenshot;
 mod slash;
 mod symbols;
+mod theme;
 mod ui;
 mod unlock;
 

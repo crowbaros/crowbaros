@@ -1,5 +1,9 @@
 // SPDX-License-Identifier: MIT
+use crowbar_protocol::launcher::Themes;
 use serde::Deserialize;
+
+/// The themes installed and the one in use, as the launcher service reads them.
+pub(crate) type ThemeCatalog = Themes<crowbar_theme::ActiveTheme, crowbar_theme::Theme>;
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Deserialize)]
 #[serde(rename_all = "kebab-case")]

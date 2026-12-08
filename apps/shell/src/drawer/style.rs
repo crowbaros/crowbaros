@@ -2,12 +2,12 @@
 //! The drawer's sizes, and the small parts its views share.
 //!
 //! One type scale (`META` to `HEADING`), one spacing scale on 4 px, and one
-//! radius scale. Colours are the theme's roles (`appearance::Palette`); the
+//! radius scale. Colours are the theme's roles (`theme::Palette`); the
 //! only ones made here are mixes of two roles.
 
 use gpui::{prelude::*, *};
 
-use crate::{appearance::Palette, ui::icon};
+use crate::{theme::Palette, ui::icon};
 
 /// Times, states, key hints, and labels over a block.
 pub(crate) const META: f32 = 11.;
@@ -352,7 +352,7 @@ mod tests {
     #[test]
     fn accent_ink_meets_wcag_aa_contrast_on_light_and_dark_surfaces() {
         use super::accent_ink;
-        use crate::appearance::{Palette, Preferences, Theme};
+        use crate::theme::{Palette, Preferences, Theme};
 
         for theme in [Theme::Dark, Theme::Light, Theme::WarmPaper] {
             let p = Palette::for_preferences(&Preferences {

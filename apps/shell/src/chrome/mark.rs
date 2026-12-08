@@ -2,11 +2,11 @@
 use gpui::{prelude::*, *};
 
 use crate::{
-    agent, appearance, drawer,
+    agent, drawer, theme,
     ui::{Model, icon},
 };
 
-pub(crate) fn render_mark_pill(mark: agent::Mark, highlight: bool, p: appearance::Palette) -> Option<Stateful<Div>> {
+pub(crate) fn render_mark_pill(mark: agent::Mark, highlight: bool, p: theme::Palette) -> Option<Stateful<Div>> {
     match mark {
         agent::Mark::Idle if highlight => Some(
             div()
@@ -134,7 +134,7 @@ pub(crate) fn mark_shows_stop(mark: agent::Mark) -> bool {
 /// allowance is a quiet amber-ringed `Root`, turned off in its thread.
 pub(crate) fn render_root_sign(
     sign: agent::RootSign,
-    p: appearance::Palette,
+    p: theme::Palette,
     track: Option<(std::sync::Arc<std::sync::Mutex<agent::AgentViewSnapshot>>, f32, f32)>,
 ) -> Stateful<Div> {
     let amber = crowbar_theme::ensure_contrast(p.warning(), p.canvas, 3.0);
@@ -226,7 +226,7 @@ fn record_mark_bounds(
 }
 
 pub(super) fn render_mark_stop(
-    p: appearance::Palette,
+    p: theme::Palette,
     track: Option<(std::sync::Arc<std::sync::Mutex<agent::AgentViewSnapshot>>, f32, f32)>,
 ) -> Stateful<Div> {
     let danger = crowbar_theme::ensure_contrast(p.danger(), p.surface, 4.5);

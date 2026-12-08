@@ -492,7 +492,7 @@ impl Launcher {
         at: Point<Pixels>,
         pinned: bool,
         can_pin: bool,
-        p: crate::appearance::Palette,
+        p: crate::theme::Palette,
         cx: &mut Context<Self>,
     ) -> impl IntoElement {
         let label = if pinned { "Remove from Dock" } else { "Keep in Dock" };

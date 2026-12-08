@@ -14,7 +14,7 @@ pub(crate) enum MediaKey {
 #[derive(Clone, Debug)]
 pub(crate) enum Event {
     Wallpaper(Option<crate::appearance::CustomWallpaper>),
-    Themes(crate::appearance::ThemeCatalog),
+    Themes(crate::theme::ThemeCatalog),
     Toggle,
     Screenshot,
     Picker(crate::clipboard_picker::Kind),
