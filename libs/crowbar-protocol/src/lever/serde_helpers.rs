@@ -1,6 +1,5 @@
 // SPDX-License-Identifier: MIT
 
-use super::desktop::DesktopContext;
 use serde::{Deserialize, Deserializer};
 use serde_json::Value;
 
@@ -66,9 +65,10 @@ where
 }
 
 /// Ignores malformed `context` payloads instead of dropping the whole message.
-pub(super) fn deserialize_lenient_context<'de, D>(deserializer: D) -> Result<Option<DesktopContext>, D::Error>
+pub(super) fn deserialize_lenient_context<'de, D, T>(deserializer: D) -> Result<Option<T>, D::Error>
 where
     D: Deserializer<'de>,
+    T: serde::de::DeserializeOwned,
 {
     let val = Option::<Value>::deserialize(deserializer)?;
     Ok(val.and_then(|v| {
