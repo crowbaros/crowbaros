@@ -16,7 +16,7 @@
 //! A service taken down on purpose (`sv down`) neither starts nor fails.
 
 use crowbar_fs::inotify::Inotify;
-use crowbar_protocol::service_report::{StateWord, split_state_word};
+use crowbar_protocol::service_report::{self as base_report, StateWord};
 use std::collections::BTreeMap;
 use std::io::Read;
 use std::path::{Path, PathBuf};
@@ -65,25 +65,26 @@ pub(crate) fn valid_name(name: &str) -> bool {
 /// Reads one line `sv status` prints, as
 /// `run: /var/service/sshd: (pid 812) 4021s; run: log: (pid 811) 4021s`.
 fn parse_line(line: &str) -> Option<(String, ServiceState)> {
-    let (word, rest) = split_state_word(line)?;
-    let running = match StateWord::from_word(word)? {
+    let line = base_report::parse_line(line)?;
+    let running = match line.state? {
         StateWord::Run => true,
         StateWord::Down | StateWord::Finish => false,
     };
-    let (path, rest) = rest.split_once(": ")?;
-    if path.split('/').any(|part| part == "..") {
+    let status = line.status?;
+    if line.path.split('/').any(|part| part == "..") {
         return None;
     }
-    let name = path.rsplit('/').next()?;
+    let name = line.path.rsplit('/').next()?;
     if !valid_name(name) {
         return None;
     }
     // Strip trailing `; run: log: ...` status segment.
-    let main = rest.split(';').next().unwrap_or("");
-    let pid = main
-        .strip_prefix("(pid ")
-        .and_then(|r| r.split_once(')'))
-        .and_then(|(n, _)| n.parse::<u32>().ok());
+    let main = status.text.split(';').next().unwrap_or("");
+    let pid = status.own.and_then(|own| own.pid).or_else(|| {
+        main.strip_prefix("(pid ")
+            .and_then(|r| r.split_once(')'))
+            .and_then(|(n, _)| n.parse::<u32>().ok())
+    });
     // In runit `sv status`, a live PID implies want-up unless ", want down" appears; without a PID it implies want-down unless ", want up" appears.
     let want_up = if pid.is_some() {
         !main.contains(", want down")

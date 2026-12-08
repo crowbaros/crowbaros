@@ -13,12 +13,21 @@
 //! fail: /var/service/gone: unable to change to service directory: ...
 //! ```
 //!
-//! A line starts with a word for what the service is doing, then `": "`.
-//! [`split_state_word`] takes that word off and [`StateWord`] names the three
-//! runit gives a service it can report on. The rest of the line is each
-//! reader's own to read: which names it takes, where the service's path ends,
-//! and what it keeps of the process, the time, and the flags differ between
-//! `crowbar-actions`, which lists services, and Lever, which waits on one.
+//! A line starts with a word for what the service is doing, then `": "`,
+//! then the service's path, then `": "` and what `sv` says of it: its
+//! process, how long it has stood so, and its flags, and after `"; "` the
+//! same of its log service. [`parse_line`] reads one line into a [`Line`],
+//! and both readers start from it: `crowbar-actions`, which lists services,
+//! and Lever, which waits on one.
+//!
+//! What a reader makes of a [`Line`] is its own: which names it takes, which
+//! lines it passes over, and what it keeps. Three readings differ between
+//! the two and stay with the reader that has them. `crowbar-actions` takes a
+//! name with `": "` in it, and so moves the end of the path to where the
+//! status begins and reads the rest again with [`Status::parse`]. Lever
+//! takes a pid that `)` closes with no space after it, which [`Own`] does
+//! not. And Lever looks for `want up` and `want down` anywhere before the
+//! first `;`, where [`Own::want`] is the flag alone.
 
 /// Where Base publishes the report.
 pub const PATH: &str = "/run/crowbar-monitor/services";
@@ -58,6 +67,136 @@ impl StateWord {
 /// names no state.
 pub fn split_state_word(line: &str) -> Option<(&str, &str)> {
     line.split_once(": ")
+}
+
+/// Which way runit has been told to take a service that is not there yet.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum Want {
+    /// `want up`.
+    Up,
+    /// `want down`.
+    Down,
+}
+
+impl Want {
+    /// The word `sv` writes after `want`.
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Up => "up",
+            Self::Down => "down",
+        }
+    }
+}
+
+/// One line of the report, in its parts.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Line<'a> {
+    /// The word the line starts with, as written.
+    pub word: &'a str,
+    /// The state that word names, or `None` for any other word.
+    pub state: Option<StateWord>,
+    /// Where the service is, as written: `/var/service/sshd`. It ends at the
+    /// first `": "` after the word, or with the line when there is none.
+    pub path: &'a str,
+    /// What follows the path's `": "`, or `None` for a line that ends with
+    /// its path.
+    pub status: Option<Status<'a>>,
+}
+
+/// What a line says after a service's path.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Status<'a> {
+    /// All of it, as written: the service's own part and, after `"; "`, its
+    /// log service's. After a word that names no state it is why `sv` could
+    /// not report.
+    pub text: &'a str,
+    /// The service's own part, read. `None` when it opens with `(pid ` and
+    /// no `") "` follows, as in a line cut short.
+    pub own: Option<Own>,
+}
+
+/// What a line says of the service itself, as in
+/// `(pid 812) 3600s, normally down, want down`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Own {
+    /// Its process: the number between `(pid ` and `") "`, or `None` when
+    /// the part names no process or that is no number.
+    pub pid: Option<u32>,
+    /// How long it has stood so: the number before `s`, which ends at the
+    /// first `", "` or with the part.
+    pub seconds: Option<u64>,
+    /// `normally up` or `normally down`, which `sv` writes only when the
+    /// service is not as runit starts it at boot.
+    pub normally_up: Option<bool>,
+    /// `paused`.
+    pub paused: bool,
+    /// `want up` or `want down`.
+    pub want: Option<Want>,
+}
+
+/// Reads one line of the report, with no newline. `None` for a line with no
+/// `": "`. The path ends at the first `": "` after the word, and what
+/// follows is read with [`Status::parse`].
+pub fn parse_line(line: &str) -> Option<Line<'_>> {
+    let (word, rest) = split_state_word(line)?;
+    let (path, status) = match rest.split_once(": ") {
+        Some((path, text)) => (path, Some(Status::parse(text))),
+        None => (rest, None),
+    };
+    Some(Line {
+        word,
+        state: StateWord::from_word(word),
+        path,
+        status,
+    })
+}
+
+impl<'a> Status<'a> {
+    /// Reads what a line says after a service's path. The service's own part
+    /// ends at the first `"; "`, and every flag after its time is one of
+    /// those [`Own`] names or is passed over; of two that disagree the last
+    /// stands.
+    pub fn parse(text: &'a str) -> Self {
+        Self {
+            text,
+            own: Own::parse(text.split("; ").next().unwrap_or("")),
+        }
+    }
+}
+
+impl Own {
+    fn parse(own: &str) -> Option<Self> {
+        let (pid, after_pid) = match own.strip_prefix("(pid ") {
+            Some(tail) => {
+                let (pid, tail) = tail.split_once(") ")?;
+                (pid.parse::<u32>().ok(), tail)
+            }
+            None => (None, own),
+        };
+        let mut parts = after_pid.split(", ");
+        let seconds = parts
+            .next()
+            .and_then(|s| s.strip_suffix('s'))
+            .and_then(|s| s.parse::<u64>().ok());
+        let mut read = Self {
+            pid,
+            seconds,
+            normally_up: None,
+            paused: false,
+            want: None,
+        };
+        for flag in parts {
+            match flag.trim() {
+                "normally up" => read.normally_up = Some(true),
+                "normally down" => read.normally_up = Some(false),
+                "paused" => read.paused = true,
+                "want up" => read.want = Some(Want::Up),
+                "want down" => read.want = Some(Want::Down),
+                _ => {}
+            }
+        }
+        Some(read)
+    }
 }
 
 #[cfg(test)]

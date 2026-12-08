@@ -21,8 +21,9 @@ use crowbar_ipc::root_helper::{
     OutputStream, RootAct, SERVICE_DIR, is_valid_service_name, kept_up_service, service_act_refusal,
 };
 pub use crowbar_ipc::root_helper::{ServiceAct, ServiceActResult};
-use crowbar_protocol::service_report::{self, StateWord};
+use crowbar_protocol::service_report::{self, Line, StateWord, Status};
 use serde::{Deserialize, Serialize};
+use std::borrow::Cow;
 use std::io::Read;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
@@ -282,29 +283,14 @@ pub fn parse_report(text: &str) -> Vec<Service> {
 }
 
 fn parse_line(line: &str) -> Option<Service> {
-    let (word, rest) = service_report::split_state_word(line)?;
-    let state_word = StateWord::from_word(word);
-    // Service names may contain ": ", so split before "(pid " or the duration field.
-    let status_at = state_word
-        .is_some()
-        .then(|| {
-            rest.match_indices(": ").map(|(at, _)| at).find(|&at| {
-                let after = &rest[at + 2..];
-                after.starts_with("(pid ") || after.starts_with(|c: char| c.is_ascii_digit())
-            })
-        })
-        .flatten()
-        .or_else(|| rest.find(": "));
-    let (path, rest) = match status_at {
-        Some(at) => (&rest[..at], &rest[at + 2..]),
-        None => (rest.strip_suffix(':').unwrap_or(rest), ""),
-    };
+    let line = service_report::parse_line(line)?;
+    let (path, status) = path_and_status(&line);
     let name = path.strip_prefix(SERVICE_DIR)?.strip_prefix('/')?;
     if !is_listable_name(name) {
         return None;
     }
     let kept_up = kept_up_service(name).map(str::to_string);
-    let state = match state_word {
+    let state = match line.state {
         Some(StateWord::Run) => ServiceState::Run,
         Some(StateWord::Down) => ServiceState::Down,
         Some(StateWord::Finish) => ServiceState::Finish,
@@ -318,49 +304,49 @@ fn parse_line(line: &str) -> Option<Service> {
                 paused: false,
                 want: None,
                 kept_up,
-                detail: Some(format!("{word}: {}", rest.trim())),
+                detail: Some(format!("{}: {}", line.word, status.text.trim())),
             });
         }
     };
-    // Only the service's own part: its log service follows after "; ".
-    let own = rest.split("; ").next().unwrap_or("");
-    let (pid, after_pid) = match own.strip_prefix("(pid ") {
-        Some(tail) => {
-            let (pid, tail) = tail.split_once(") ")?;
-            (pid.parse::<u32>().ok(), tail)
-        }
-        None => (None, own),
-    };
-    let mut parts = after_pid.split(", ");
-    let seconds = parts
-        .next()
-        .and_then(|s| s.strip_suffix('s'))
-        .and_then(|s| s.parse::<u64>().ok());
-    // sv omits "normally up/down" when it matches the current state, so default from pid presence.
-    let mut normally_up = pid.is_some();
-    let mut paused = false;
-    let mut want = None;
-    for flag in parts {
-        match flag.trim() {
-            "normally up" => normally_up = true,
-            "normally down" => normally_up = false,
-            "paused" => paused = true,
-            "want up" => want = Some("up".to_string()),
-            "want down" => want = Some("down".to_string()),
-            _ => {}
-        }
-    }
+    let own = status.own?;
     Some(Service {
         name: name.to_string(),
         state,
-        pid,
-        seconds,
-        normally_up: Some(normally_up),
-        paused,
-        want,
+        pid: own.pid,
+        seconds: own.seconds,
+        // sv omits "normally up/down" when it matches the current state, so default from pid presence.
+        normally_up: Some(own.normally_up.unwrap_or(own.pid.is_some())),
+        paused: own.paused,
+        want: own.want.map(|want| want.as_str().to_string()),
         kept_up,
         detail: None,
     })
+}
+
+fn path_and_status<'a>(line: &Line<'a>) -> (Cow<'a, str>, Status<'a>) {
+    let Some(status) = line.status else {
+        return (
+            line.path.strip_suffix(':').unwrap_or(line.path).into(),
+            Status::parse(""),
+        );
+    };
+    let begins = |text: &str| text.starts_with("(pid ") || text.starts_with(|c: char| c.is_ascii_digit());
+    if line.state.is_none() || begins(status.text) {
+        return (line.path.into(), status);
+    }
+    // Service names may contain ": ", so split before "(pid " or the duration field.
+    let later = status
+        .text
+        .match_indices(": ")
+        .map(|(at, _)| at)
+        .find(|&at| begins(&status.text[at + 2..]));
+    match later {
+        Some(at) => (
+            format!("{}: {}", line.path, &status.text[..at]).into(),
+            Status::parse(&status.text[at + 2..]),
+        ),
+        None => (line.path.into(), status),
+    }
 }
 
 /// How long, in a few characters: `42s`, `5m`, `3h 20m`, `2d 4h`.
