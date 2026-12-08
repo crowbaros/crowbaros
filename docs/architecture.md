@@ -108,16 +108,17 @@ CrowbarOS organizes its Rust crates into two Cargo workspaces:
   layer boundary, acyclicity, `[lints] workspace = true` opt-in, identical
   `[workspace.lints]` in both workspaces, a single `rustfmt.toml`, and
   `gpui-pre` feature hygiene directly against `cargo metadata`. `xtask` owns
-  the layering policy: each `wrappers` list in `deny.toml` for `gpui-pre`,
-  `crowbar-ui`, `crowbar-actions`, `fulcrum-wire`, and the vendor-app
-  installer's HTTP and archive crates (`ureq`, `backhand`, `liblzma`,
-  `ruzstd`, which only `crowbar-vendor-apps` may use) must name exactly the
-  root workspace crates that depend on that crate, and the test fails when
-  the two disagree. Only apps and the `crowbar` command may depend on
-  `crowbar-vendor-apps`: the test refuses that dependency from
-  `crowbar-actions`, Base, and Lever, so the launcher, the root helper, and
-  Lever cannot link the installer, and `deny.toml` names the three programs
-  that do: the `crowbar` command, Packages, and Lever Settings
+  the layering policy: which workspace crate may depend on which is decided
+  by its edge rules and nowhere else. `deny.toml` restricts only crates from
+  outside the workspace (`gpui-pre`, and the vendor-app installer's HTTP and
+  archive crates `ureq`, `backhand`, `liblzma`, `ruzstd`, which only
+  `crowbar-vendor-apps` may use), and each of those `wrappers` lists must
+  name exactly the root workspace crates that depend on that crate, or the
+  test fails. Only the programs that install may depend on
+  `crowbar-vendor-apps`: the `crowbar` command, Packages, and Lever Settings.
+  The test refuses that dependency from every other app, from
+  `crowbar-actions`, Base, and Lever, so the shell, the launcher, the root
+  helper, and Lever cannot link the installer
   ([ADR 0069](adr/0069-the-vendor-app-installer-is-a-crate-of-its-own-above-the-actions-library.md)).
   Over Cargo's resolved graph, the test also fails when any other workspace
   crate reaches one of the installer's four crates by any chain of

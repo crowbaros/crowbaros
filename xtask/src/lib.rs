@@ -83,23 +83,19 @@ const ROOT_HELPER_DEPENDENCIES: &[(&str, &[&str])] = &[
     ("crowbar-ipc", &["libc", "serde", "serde_json"]),
 ];
 
-/// Crates whose `deny.toml` `wrappers` must list exactly their dependents in the root workspace.
-const DENY_WRAPPED_CRATES: &[&str] = &[
-    "gpui-pre",
-    "crowbar-ui",
-    "crowbar-actions",
-    "crowbar-vendor-apps",
-    "fulcrum-wire",
-    "ureq",
-    "backhand",
-    "liblzma",
-    "ruzstd",
-];
+/// Crates from outside the workspace whose `deny.toml` `wrappers` must list
+/// exactly their dependents in the root workspace. Which workspace crate may
+/// depend on which is decided here, by [`validate_graph`], and nowhere else.
+const DENY_WRAPPED_CRATES: &[&str] = &["gpui-pre", "ureq", "backhand", "liblzma", "ruzstd"];
 
 /// The vendor-app installer and the HTTP and archive crates it alone may
 /// bring: a workspace crate that resolves any of the latter must have got
 /// it through the installer.
 const INSTALLER: &str = "crowbar-vendor-apps";
+
+/// The apps that install vendor apps, and so the only apps that may link
+/// [`INSTALLER`].
+const INSTALLING_APPS: &[&str] = &["crowbaros-lever-settings", "crowbaros-software"];
 const INSTALLER_ONLY_CRATES: &[&str] = &["ureq", "backhand", "liblzma", "ruzstd"];
 
 /// Every crate Cargo resolves into `crowbar-helpers` outside tests when the
@@ -203,7 +199,10 @@ fn edge_allowed(src_name: &str, src_layer: Layer, dep_name: &str, dep_kind: DepK
             _ => false,
         },
         Layer::Ui => matches!(dst_layer, Layer::Foundation) || dep_name == "crowbar-theme",
-        Layer::App => matches!(dst_layer, Layer::Foundation | Layer::Domain | Layer::Ui),
+        Layer::App => {
+            matches!(dst_layer, Layer::Foundation | Layer::Domain | Layer::Ui)
+                && (dep_name != INSTALLER || INSTALLING_APPS.contains(&src_name))
+        }
         Layer::Command => {
             matches!(dst_layer, Layer::Foundation | Layer::Domain)
                 || (dep_name == "fulcrum-wire" && dep_kind == DepKind::Dev)
@@ -1542,6 +1541,30 @@ mod tests {
     }
 
     #[test]
+    fn only_the_apps_that_install_link_the_installer() {
+        let links_installer =
+            |app: &str| edge_allowed(app, Layer::App, INSTALLER, DepKind::Normal, classify_crate(INSTALLER));
+        for app in [
+            "crowbaros-calc",
+            "crowbaros-editor",
+            "crowbaros-files",
+            "crowbaros-monitor",
+            "crowbaros-shell",
+            "crowbaros-studio-settings",
+            "crowbaros-theme-studio",
+            "crowbaros-viewer",
+        ] {
+            assert_eq!(classify_crate(app), Some(Layer::App), "{app}");
+            assert!(!links_installer(app), "{app} may not link the installer");
+        }
+        for &app in INSTALLING_APPS {
+            assert_eq!(classify_crate(app), Some(Layer::App), "{app}");
+            assert!(links_installer(app), "{app} installs vendor apps");
+        }
+        assert_edge_rejected("crowbaros-calc", INSTALLER, DepKind::Normal);
+    }
+
+    #[test]
     fn the_crowbar_command_is_a_leaf_with_no_ui() {
         assert_edge_rejected("crowbar-cli", "crowbar-ui", DepKind::Normal);
         assert_edge_rejected("crowbar-cli", "gpui-pre", DepKind::Normal);
@@ -1702,29 +1725,26 @@ mod tests {
     fn deny_wrappers_must_match_the_layering() {
         let graph = valid_baseline_graph();
         let members = root_members(&graph);
-        let exact = deny_with_wrappers("fulcrum-wire", &["crowbar-actions", "crowbar-cli", "crowbar-lever"]);
+        let exact = deny_with_wrappers("ureq", &["crowbar-vendor-apps"]);
         let errors = deny_wrapper_errors(&exact, &graph, &members);
-        assert!(!errors.iter().any(|msg| msg.contains("`fulcrum-wire`")), "{errors:?}");
+        assert!(!errors.iter().any(|msg| msg.contains("`ureq`")), "{errors:?}");
 
-        let too_wide = deny_with_wrappers(
-            "fulcrum-wire",
-            &["crowbar-actions", "crowbar-cli", "crowbar-lever", "crowbar-notify"],
-        );
+        let too_wide = deny_with_wrappers("ureq", &["crowbar-vendor-apps", "crowbar-notify"]);
         let errors = deny_wrapper_errors(&too_wide, &graph, &members);
-        assert!(errors.iter().any(|msg| msg.contains("`fulcrum-wire`")), "{errors:?}");
+        assert!(errors.iter().any(|msg| msg.contains("`ureq`")), "{errors:?}");
 
-        let too_narrow = deny_with_wrappers("fulcrum-wire", &["crowbar-actions"]);
+        let too_narrow = deny_with_wrappers("ureq", &[]);
         let errors = deny_wrapper_errors(&too_narrow, &graph, &members);
-        assert!(errors.iter().any(|msg| msg.contains("`fulcrum-wire`")), "{errors:?}");
+        assert!(errors.iter().any(|msg| msg.contains("`ureq`")), "{errors:?}");
 
         let mut missing = too_narrow;
         missing["bans"]["deny"]
             .as_array_mut()
             .unwrap()
-            .retain(|ban| ban.get("crate").and_then(toml::Value::as_str) != Some("crowbar-ui"));
+            .retain(|ban| ban.get("crate").and_then(toml::Value::as_str) != Some("backhand"));
         let errors = deny_wrapper_errors(&missing, &graph, &members);
         assert!(
-            errors.iter().any(|msg| msg.contains("must restrict `crowbar-ui`")),
+            errors.iter().any(|msg| msg.contains("must restrict `backhand`")),
             "{errors:?}"
         );
     }
