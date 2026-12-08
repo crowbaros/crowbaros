@@ -8,12 +8,13 @@ use super::turns::{TurnDispatch, TurnTracker, Waiting, WorkingSubagent};
 use super::wire::{
     Broadcast, act_event, request_event, store_failed, subagent_act_event, subagent_text_event, text_event, unix_now,
 };
-use crate::log::Log;
+use crate::harness::SessionHistory;
+use crate::log::{Event, Log};
 use crate::store::{
-    ActPatch, NewRequest, Store, SubagentActPatch, SubagentPatch, SubagentRecord, ThreadMeta, ThreadRecord,
-    ThreadSummary, TitleBy,
+    ActPatch, NewRequest, NewThread, QueuedRecord, Store, SubagentActPatch, SubagentPatch, SubagentRecord, ThreadMeta,
+    ThreadRecord, ThreadSummary, TitleBy,
 };
-use crowbar_protocol::lever::{Event as WireEvent, NoteWire, RequestState, SubagentState, TurnState};
+use crowbar_protocol::lever::{Event as WireEvent, NoteWire, QueuedState, RequestState, SubagentState, TurnState};
 use std::collections::HashMap;
 use std::time::{Duration, Instant};
 
@@ -276,6 +277,37 @@ impl<'a> Recorded<'a> {
         self.store.latest_turn(thread_id)
     }
 
+    /// A thread's title, and who gave it when someone did.
+    pub(super) fn title(&self, thread_id: &str) -> Result<Option<(String, Option<TitleBy>)>, String> {
+        self.store.thread_title(thread_id)
+    }
+
+    /// A thread's whole record as the store holds it, without the ends the
+    /// store has yet to take.
+    pub(super) fn as_stored(&self, thread_id: &str) -> Result<Option<ThreadRecord>, String> {
+        self.store.get_thread(thread_id)
+    }
+
+    /// The harness sessions a thread had before the one it has now.
+    pub(super) fn retired_sessions(&self, thread_id: &str) -> Result<Vec<String>, String> {
+        self.store.retired_sessions_for_thread(thread_id)
+    }
+
+    /// The IDs a harness gave a thread's acts, and those it gave the
+    /// sessions of its subagents, each where the store could be read.
+    pub(super) fn harness_ids(&self, thread_id: &str) -> (Option<Vec<String>>, Option<Vec<String>>) {
+        (
+            self.store.harness_call_ids(thread_id).ok(),
+            self.store.subagent_harness_session_ids(thread_id).ok(),
+        )
+    }
+
+    /// The first of a thread's messages that wait behind a turn, with the
+    /// turn it waits behind.
+    pub(super) fn next_queued(&self, thread_id: &str) -> Result<Option<(u64, QueuedRecord)>, String> {
+        Ok(self.store.queued_of(thread_id, false)?.into_iter().next())
+    }
+
     /// Whether a thread has messages that wait behind a turn.
     pub(super) fn has_queued(&self, thread_id: &str) -> bool {
         self.store.queued_of(thread_id, false).is_ok_and(|q| !q.is_empty())
@@ -322,6 +354,140 @@ impl<'a> Recorder<'a> {
     /// Tries again to save each end the store did not take.
     pub(super) fn save_endings(&mut self) {
         self.journal.flush(self.store);
+    }
+
+    /// Begins a turn with the person's message, on a thread that begins
+    /// with it when `new_thread` says what the thread is. A Stop that held
+    /// until their next message holds no longer.
+    pub(super) fn turn_begun(
+        &mut self,
+        thread_id: &str,
+        new_thread: Option<NewThread<'_>>,
+        message: &str,
+        mode: Option<&str>,
+        now: i64,
+    ) -> Result<u64, String> {
+        let turn = self.store.begin_turn(thread_id, new_thread, message, None, mode, now)?;
+        self.turns.lift_held_stop(thread_id);
+        Ok(turn)
+    }
+
+    /// Opens the turn that work a harness began on its own is recorded in:
+    /// the thread's newest, when the harness began it and it ended done,
+    /// unless `afresh`, and a new one otherwise. Err when the store begins
+    /// none, which the log says.
+    pub(super) fn harness_turn_opened(
+        &mut self,
+        thread_id: &str,
+        afresh: bool,
+        now: i64,
+        log: &mut Log,
+    ) -> Result<u64, ()> {
+        let reopened = match self.store.latest_turn(thread_id) {
+            Ok(Some((turn, TurnState::Done, true))) if !afresh => {
+                match self.store.reopen_harness_turn(thread_id, turn, now) {
+                    Ok(true) => Some(turn),
+                    Ok(false) => None,
+                    Err(err) => {
+                        store_failed(log, &err);
+                        None
+                    }
+                }
+            }
+            _ => None,
+        };
+        match reopened {
+            Some(turn) => Ok(turn),
+            None => self.store.begin_harness_turn(thread_id, now).map_err(|err| {
+                store_failed(log, &err);
+            }),
+        }
+    }
+
+    /// Writes the desktop context a turn's prompt carried.
+    pub(super) fn turn_context(&mut self, thread_id: &str, turn: u64, context: &str, log: &mut Log) {
+        if let Err(err) = self.store.set_turn_context(thread_id, turn, context) {
+            self.could_not_save(thread_id, &err, log);
+        }
+    }
+
+    /// Writes what the shares a turn's prompt carried were, without what
+    /// they held.
+    pub(super) fn turn_shares(&mut self, thread_id: &str, turn: u64, shares: &str, log: &mut Log) {
+        if let Err(err) = self.store.set_turn_shares(thread_id, turn, shares) {
+            self.could_not_save(thread_id, &err, log);
+        }
+    }
+
+    /// Writes the history a harness had of a thread's session into the
+    /// thread's record.
+    pub(super) fn history_imported(
+        &mut self,
+        thread_id: &str,
+        history: &SessionHistory,
+        fallback_title: Option<&str>,
+    ) -> Result<(), String> {
+        self.store
+            .import_thread_history(thread_id, history, fallback_title, unix_now())
+    }
+
+    /// Marks a message that waits as going, before it is sent as a turn of
+    /// its own, and says whether it still waited.
+    pub(super) fn queued_goes(&mut self, thread_id: &str, queued_id: &str) -> Result<bool, String> {
+        self.store
+            .set_queued_state(thread_id, queued_id, &QueuedState::Queued, &QueuedState::Going)
+    }
+
+    /// A message that was going could not begin its turn: it waits again,
+    /// to be tried at the next pass, and the log says so once.
+    pub(super) fn queued_waits_again(&mut self, thread_id: &str, queued_id: &str, log: &mut Log) {
+        if let Err(err) = self
+            .store
+            .set_queued_state(thread_id, queued_id, &QueuedState::Going, &QueuedState::Queued)
+        {
+            store_failed(log, &err);
+        }
+        if self.turns.mark_drain_stuck(thread_id.to_string()) {
+            let _ = log.write(Event::Error, "a queued message could not begin its turn yet");
+        }
+    }
+
+    /// A message that waited went as a turn of its own: the thread's next
+    /// waits for that turn's end, and the record keeps the message with
+    /// its turn alone.
+    pub(super) fn queued_went(&mut self, thread_id: &str, queued_id: &str, log: &mut Log) {
+        self.turns.drain_done(thread_id);
+        self.turns.clear_drain_stuck(thread_id);
+        if let Err(err) = self.store.forget_queued(queued_id) {
+            store_failed(log, &err);
+        }
+    }
+
+    /// Marks a thread read or unread, and says whether that changed it.
+    pub(super) fn unread(&mut self, thread_id: &str, unread: bool) -> Result<bool, String> {
+        self.store.set_thread_unread(thread_id, unread)
+    }
+
+    /// Archives a thread, or brings it back.
+    pub(super) fn archive(&mut self, thread_id: &str, archived: bool) -> Result<(), String> {
+        self.store.archive_thread(thread_id, archived)
+    }
+
+    /// Notes that a harness deleted one of a thread's sessions.
+    pub(super) fn session_deleted(&mut self, thread_id: &str, session_id: &str) -> Result<(), String> {
+        self.store.mark_session_deleted(thread_id, session_id, unix_now())
+    }
+
+    /// Deletes a thread's record, and forgets what the turns kept of the
+    /// thread between its turns.
+    pub(super) fn thread_deleted(&mut self, thread_id: &str) -> Result<(), String> {
+        self.store.delete_thread(thread_id, unix_now())?;
+        self.turns.forget_subagent_thread(thread_id);
+        self.turns.lift_held_stop(thread_id);
+        self.turns.drain_done(thread_id);
+        self.turns.take_session_reset(thread_id);
+        self.turns.purge_desktop_context(thread_id);
+        Ok(())
     }
 
     /// Takes a piece of a turn's answer as the harness sends it. What of it

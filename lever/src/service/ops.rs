@@ -14,7 +14,7 @@ use super::{HarnessKey, Service};
 use crate::fulcrum;
 use crate::handoff;
 use crate::harness::{ModelCatalog, SessionHistory};
-use crate::log::{Event, Log};
+use crate::log::Log;
 use crate::store::{NewThread, ThreadMeta};
 use crate::sys;
 use crate::version::LEVER_VERSION;
@@ -119,8 +119,8 @@ impl Service {
             {
                 continue;
             }
-            let next = match self.store.queued_of(&thread_id, false) {
-                Ok(waiting) => waiting.into_iter().next(),
+            let next = match self.recorded().next_queued(&thread_id) {
+                Ok(next) => next,
                 Err(err) => {
                     store_failed(log, &err);
                     continue;
@@ -131,10 +131,7 @@ impl Service {
                 continue;
             };
             // Mark "going" before sending so a later store failure cannot replay the message.
-            match self
-                .store
-                .set_queued_state(&thread_id, &queued.id, &QueuedState::Queued, &QueuedState::Going)
-            {
+            match self.record().queued_goes(&thread_id, &queued.id) {
                 Ok(true) => {}
                 Ok(false) => continue,
                 Err(err) => {
@@ -166,22 +163,10 @@ impl Service {
                 if let Some(share) = queued_share {
                     self.turns.keep_queued_share(queued.id.clone(), share);
                 }
-                if let Err(err) =
-                    self.store
-                        .set_queued_state(&thread_id, &queued.id, &QueuedState::Going, &QueuedState::Queued)
-                {
-                    store_failed(log, &err);
-                }
-                if self.turns.mark_drain_stuck(thread_id.clone()) {
-                    let _ = log.write(Event::Error, "a queued message could not begin its turn yet");
-                }
+                self.record().queued_waits_again(&thread_id, &queued.id, log);
                 continue;
             }
-            self.turns.drain_done(&thread_id);
-            self.turns.clear_drain_stuck(&thread_id);
-            if let Err(err) = self.store.forget_queued(&queued.id) {
-                store_failed(log, &err);
-            }
+            self.record().queued_went(&thread_id, &queued.id, log);
             let mut sent = queued.clone();
             sent.state = QueuedState::Sent;
             broadcasts.push(Broadcast {
@@ -220,8 +205,8 @@ impl Service {
             .flatten()
             .and_then(|meta| meta.effort);
         if let Err(err) = self
-            .store
-            .import_thread_history(thread_id, &history, fallback_title.as_deref(), unix_now())
+            .record()
+            .history_imported(thread_id, &history, fallback_title.as_deref())
         {
             store_failed(log, &err);
             if let Some(h) = self.thread_harness_mut(thread_id) {
@@ -903,18 +888,14 @@ impl Service {
             }
         }
         // Pass None context to begin_turn; compute ambient context at prompt dispatch so early stops/failures record no phantom context.
-        let turn = match self.store.begin_turn(
+        let turn = match self.record().turn_begun(
             &target.thread_id,
             thread,
             parsed.text,
-            None,
             parsed.requested_mode.filter(|_| !target.new_thread),
             now,
         ) {
-            Ok(turn) => {
-                self.turns.lift_held_stop(&target.thread_id);
-                turn
-            }
+            Ok(turn) => turn,
             Err(err) => {
                 store_failed(log, &err);
                 // Keep broadcasts from ending the woken harness turn even though begin_turn failed.
@@ -973,9 +954,13 @@ impl Service {
         }
 
         let handoff_prompt = if target.needs_handoff && !target.new_thread {
-            self.store.get_thread(&target.thread_id).ok().flatten().and_then(|rec| {
-                handoff::render_thread_handoff(&rec, &target.cwd, Some(turn), handoff::MAX_HANDOFF_BYTES)
-            })
+            self.recorded()
+                .as_stored(&target.thread_id)
+                .ok()
+                .flatten()
+                .and_then(|rec| {
+                    handoff::render_thread_handoff(&rec, &target.cwd, Some(turn), handoff::MAX_HANDOFF_BYTES)
+                })
         } else {
             None
         };

@@ -7,7 +7,6 @@
 
 use super::wire::{
     Broadcast, ReplyFrame, RequestOutcome, ThreadChange, error_outcome, ok_reply, store_failed, thread_updated,
-    unix_now,
 };
 use super::{HarnessKey, Service};
 use crate::harness::{Harness, HarnessConfig, HarnessEvent, HarnessLaunchOptions, TurnOutcome};
@@ -356,7 +355,7 @@ impl Service {
                 "A thread's title can be 200 characters at most.",
             );
         }
-        match self.store.set_thread_title(thread, &title, TitleBy::Person, unix_now()) {
+        match self.record().title(thread, &title, TitleBy::Person) {
             Ok(true) => {}
             Ok(false) => return error_outcome(ErrorCode::NoThread, "This thread no longer exists."),
             Err(e) => return error_outcome(ErrorCode::StorageError, &e),
@@ -402,7 +401,7 @@ impl Service {
         if unread && meta.latest_turn.is_none() {
             return error_outcome(ErrorCode::Refused, "This thread has no turn to be unread.");
         }
-        match self.store.set_thread_unread(thread, unread) {
+        match self.record().unread(thread, unread) {
             Ok(true) => ok_with(vec![thread_updated(
                 thread,
                 ThreadChange {
@@ -521,7 +520,7 @@ impl Service {
             (Some(HarnessKind::ClaudeCode), FirstTitleAt::FirstMessage) => true,
             // Only auto-title when title_by is still None (not set by harness, Model, or person).
             (Some(HarnessKind::Acp), FirstTitleAt::FirstTurnDone) => {
-                matches!(self.store.thread_title(thread), Ok(Some((_, None))))
+                matches!(self.recorded().title(thread), Ok(Some((_, None))))
             }
             _ => false,
         };
@@ -567,7 +566,7 @@ impl Service {
         }
         // Validate title_writer before queuing or broadcasting titling: true.
         self.title_writer(&meta)?;
-        let was = match self.store.thread_title(thread) {
+        let was = match self.recorded().title(thread) {
             Ok(Some((title, _))) => title,
             Ok(None) => return Err(error_outcome(ErrorCode::NoThread, "This thread no longer exists.")),
             Err(e) => return Err(error_outcome(ErrorCode::StorageError, &e)),
@@ -653,7 +652,7 @@ impl Service {
         let gone = || "This thread no longer exists.".to_string();
         let meta = self.recorded().meta(&ask.thread_id)?.ok_or_else(gone)?;
         let (instance_id, model) = self.title_writer(&meta).map_err(message_of)?;
-        let record = self.store.get_thread(&ask.thread_id)?.ok_or_else(gone)?;
+        let record = self.recorded().as_stored(&ask.thread_id)?.ok_or_else(gone)?;
         let prompt = title_prompt(&record, ask.asked);
         let config = self
             .resolve_harness_config(&instance_id)
@@ -796,12 +795,7 @@ impl Service {
         }
         let instance_id = run.instance_id.clone();
         for session in own_sessions {
-            if let Err(err) = self
-                .store
-                .remember_ignored_session(&instance_id, &session, "title", unix_now())
-            {
-                store_failed(log, &err);
-            }
+            self.ignore_session(&instance_id, &session, "title", log);
         }
         self.settle_title_run(id, log)
     }
@@ -852,7 +846,7 @@ impl Service {
             return self.title_failed(ask, "The Model wrote no title.", log);
         };
         let thread = ask.thread_id.as_str();
-        let current = match self.store.thread_title(thread) {
+        let current = match self.recorded().title(thread) {
             Ok(Some(current)) => current,
             Ok(None) => return Vec::new(),
             Err(err) => {
@@ -865,7 +859,7 @@ impl Service {
         if stands {
             return vec![titling_changed(thread, false)];
         }
-        match self.store.set_thread_title(thread, &title, TitleBy::Model, unix_now()) {
+        match self.record().title(thread, &title, TitleBy::Model) {
             Ok(true) => vec![thread_updated(
                 thread,
                 ThreadChange {

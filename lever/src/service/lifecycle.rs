@@ -3,7 +3,7 @@
 use super::decode::ThreadEnd;
 use super::turns::{DeleteTarget, PendingDelete};
 use super::wire::{
-    Broadcast, Effects, PeerReply, RequestOutcome, error_outcome, error_reply, refusal_about, store_failed, unix_now,
+    Broadcast, Effects, PeerReply, RequestOutcome, error_outcome, error_reply, refusal_about, store_failed,
 };
 use super::{HarnessKey, Service, session_owned_by_other_in};
 use crate::log::{Event, Log};
@@ -45,7 +45,7 @@ impl Service {
                 Some(Value::Bool(b)) => *b,
                 _ => return error_outcome(ErrorCode::InvalidRequest, "Expected archived to be a boolean."),
             };
-            if let Err(e) = self.store.archive_thread(thread, archived) {
+            if let Err(e) = self.record().archive(thread, archived) {
                 return error_outcome(ErrorCode::StorageError, &e);
             }
             self.flush_pending_session_reset(thread);
@@ -111,7 +111,7 @@ impl Service {
         let instance_id = self.resolve_thread_instance(&meta);
         let scope_instance = instance_id.as_deref().unwrap_or(crate::settings::OPENCODE_INSTANCE_ID);
         let mut sessions: VecDeque<DeleteTarget> = VecDeque::new();
-        match self.store.retired_sessions_for_thread(thread) {
+        match self.recorded().retired_sessions(thread) {
             Ok(retired) => {
                 for sid in retired {
                     let owned_by_other = self.session_owned_by_other(scope_instance, thread, &sid);
@@ -199,16 +199,11 @@ impl Service {
 
     fn delete_record(&mut self, thread: &str, warning: Option<&str>, log: &mut Log) -> RequestOutcome {
         let ended_waits = self.end_thread_waits(thread, log);
-        if let Err(e) = self.store.delete_thread(thread, unix_now()) {
+        if let Err(e) = self.record().thread_deleted(thread) {
             let mut outcome = error_outcome(ErrorCode::StorageError, &e);
             outcome.broadcasts = ended_waits;
             return outcome;
         }
-        self.turns.forget_subagent_thread(thread);
-        self.turns.lift_held_stop(thread);
-        self.turns.drain_done(thread);
-        self.turns.take_session_reset(thread);
-        self.turns.purge_desktop_context(thread);
         self.waits.drop_thread(thread);
         self.withdraw_root_asks(thread, "This thread was deleted.", log);
         let cancelled_actions = self.pending_actions.cancel_thread(thread, "This thread was deleted.");
@@ -286,7 +281,7 @@ impl Service {
         let harness_key = self.turns.pending_delete_at(i).harness_key.clone();
         if result.is_ok() && warning.is_none() {
             if let Some(deleted) = self.turns.pending_delete_at_mut(i).in_flight.take()
-                && let Err(err) = self.store.mark_session_deleted(thread, &deleted.session_id, unix_now())
+                && let Err(err) = self.record().session_deleted(thread, &deleted.session_id)
             {
                 store_failed(log, &err);
                 let pending = self.turns.remove_pending_delete(i);

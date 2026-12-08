@@ -1468,8 +1468,7 @@ impl Service {
                 }
                 other => other,
             };
-            let tool_ids = self.store.harness_call_ids(thread_id).ok();
-            let sub_ids = self.store.subagent_harness_session_ids(thread_id).ok();
+            let (tool_ids, sub_ids) = self.recorded().harness_ids(thread_id);
             let Some(harness) = self.thread_harness_mut(thread_id) else {
                 return Vec::new();
             };
@@ -1610,12 +1609,8 @@ impl Service {
         }
         let mut broadcasts = Vec::new();
         if let Some(record) = ambient.record {
-            if let Err(err) = self
-                .store
-                .set_turn_context(thread_id, turn, &to_wire(&record).to_string())
-            {
-                self.record().could_not_save(thread_id, &err, log);
-            }
+            self.record()
+                .turn_context(thread_id, turn, &to_wire(&record).to_string(), log);
             broadcasts.push(Broadcast {
                 thread_id: thread_id.to_string(),
                 message: WireEvent::TurnContext {
@@ -1627,10 +1622,8 @@ impl Service {
             });
         }
         if !share_audits.is_empty() {
-            if let Ok(encoded) = serde_json::to_string(&share_audits)
-                && let Err(err) = self.store.set_turn_shares(thread_id, turn, &encoded)
-            {
-                self.record().could_not_save(thread_id, &err, log);
+            if let Ok(encoded) = serde_json::to_string(&share_audits) {
+                self.record().turn_shares(thread_id, turn, &encoded, log);
             }
             broadcasts.push(Broadcast {
                 thread_id: thread_id.to_string(),
@@ -1840,36 +1833,16 @@ impl Service {
         let now = unix_now();
         // Do not reopen a prior done turn when a held Stop catches new harness work; start a separate turn.
         let held = self.turns.stop_held(thread_id);
-        let reopened = match self.recorded().latest_turn(thread_id) {
-            Ok(Some((turn, TurnState::Done, true))) if !held => {
-                match self.store.reopen_harness_turn(thread_id, turn, now) {
-                    Ok(true) => Some(turn),
-                    Ok(false) => None,
-                    Err(err) => {
-                        store_failed(log, &err);
-                        None
-                    }
-                }
+        let Ok(turn) = self.record().harness_turn_opened(thread_id, held, now, log) else {
+            // Under a held Stop, kill the harness if no turn could begin since there is no turn to stop.
+            if held {
+                self.request_kill_for_thread(
+                    thread_id,
+                    "it went on under a Stop, and Lever could not record a turn for it",
+                );
+                return None;
             }
-            _ => None,
-        };
-        let turn = match reopened {
-            Some(turn) => turn,
-            None => match self.store.begin_harness_turn(thread_id, now) {
-                Ok(turn) => turn,
-                Err(err) => {
-                    store_failed(log, &err);
-                    // Under a held Stop, kill the harness if begin_harness_turn fails since there is no turn to stop.
-                    if held {
-                        self.request_kill_for_thread(
-                            thread_id,
-                            "it went on under a Stop, and Lever could not record a turn for it",
-                        );
-                        return None;
-                    }
-                    return self.turn_for_update(thread_id);
-                }
-            },
+            return self.turn_for_update(thread_id);
         };
         self.clear_idle_since(&HarnessKey::Thread(thread_id.to_string()));
         if let Some(slot) = self.turns.session_reset_mut(thread_id) {

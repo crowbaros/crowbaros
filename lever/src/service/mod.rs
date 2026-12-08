@@ -1259,12 +1259,7 @@ impl Service {
         };
         // Persist probe sessions as ignored before handling events in case an event ends the harness.
         for probe in probes {
-            if let Err(err) = self
-                .store
-                .remember_ignored_session(&instance_id, &probe, "probe", unix_now())
-            {
-                store_failed(log, &err);
-            }
+            self.ignore_session(&instance_id, &probe, "probe", log);
         }
         let mut effects = wire::Effects::default();
         self.in_harness_batch = true;

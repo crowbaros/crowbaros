@@ -674,6 +674,18 @@ impl Service {
         applied.effects
     }
 
+    /// Keeps a harness session that is Lever's own and no thread's, as one
+    /// of a title's run or of a probe, so that discovery makes no thread of
+    /// it.
+    pub(super) fn ignore_session(&mut self, instance_id: &str, session_id: &str, reason: &str, log: &mut Log) {
+        if let Err(err) = self
+            .store
+            .remember_ignored_session(instance_id, session_id, reason, unix_now())
+        {
+            store_failed(log, &err);
+        }
+    }
+
     fn known_sessions_for_discovery(&mut self, instance_id: &str, log: &mut Log) -> Option<KnownSessions> {
         let read = self
             .store
