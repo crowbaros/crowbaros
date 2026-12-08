@@ -213,7 +213,7 @@ impl CachedCaptureSession {
 
     fn has_new_output_global(&self) -> bool {
         self.raw
-            .globals
+            .globals()
             .iter()
             .any(|g| g.interface == wl_output::NAME && !self.known_output_globals.contains(&g.name))
     }
@@ -420,7 +420,7 @@ pub(super) fn open_capture_session(
                 .map_err(|e| WaylandCaptureError::Failed(e.to_string()))?;
             // Bind outputs so the pacing guard tracks slow displays instead of probing inside Fulcrum's refresh window.
             let output_globals: Vec<Global> = raw
-                .globals
+                .globals()
                 .iter()
                 .filter(|g| g.interface == wl_output::NAME)
                 .cloned()
@@ -430,7 +430,7 @@ pub(super) fn open_capture_session(
                 let oid = raw.alloc_id();
                 let ver = g.version.min(4);
                 raw.send(
-                    raw.registry_id,
+                    raw.registry_id(),
                     wl_registry::Request::Bind {
                         name: g.name,
                         id: DynamicNewId {
@@ -554,7 +554,7 @@ pub(super) fn open_capture_session(
                 .bind_global(ext_output_image_capture_source_manager_v1::NAME, 1, deadline)
                 .map_err(|e| WaylandCaptureError::Failed(e.to_string()))?;
             let output_globals: Vec<Global> = raw
-                .globals
+                .globals()
                 .iter()
                 .filter(|g| g.interface == wl_output::NAME)
                 .cloned()
@@ -564,7 +564,7 @@ pub(super) fn open_capture_session(
                 let id = raw.alloc_id();
                 let ver = g.version.min(4);
                 raw.send(
-                    raw.registry_id,
+                    raw.registry_id(),
                     wl_registry::Request::Bind {
                         name: g.name,
                         id: DynamicNewId {
@@ -688,7 +688,7 @@ pub(super) fn open_capture_session(
     }
 
     let known_output_globals: Vec<u32> = raw
-        .globals
+        .globals()
         .iter()
         .filter(|g| g.interface == wl_output::NAME)
         .map(|g| g.name)
