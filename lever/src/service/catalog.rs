@@ -3,14 +3,15 @@
 
 use super::turns::TurnDispatch;
 use super::wire::{
-    ACTIVITY, Broadcast, Effects, NO_MODEL_MESSAGE, PeerReply, RequestOutcome, commands_json, default_cwd,
-    efforts_reply_json, error_json, error_outcome, models_event_json, models_reply_json, store_failed, unix_now,
+    ACTIVITY, Broadcast, Effects, NO_MODEL_MESSAGE, PeerReply, RequestOutcome, ThreadChange, commands_wire,
+    default_cwd, efforts_reply_json, error_json, error_outcome, models_event_json, models_reply_json, store_failed,
+    thread_updated, to_wire, unix_now,
 };
 use super::{HarnessKey, Service};
 use crate::harness::{self, EffortOption, EffortSelector, HarnessCommand, ModelCatalog};
 use crate::log::Log;
-use crowbar_protocol::lever::{HarnessKind, InstanceState, STARTING_MODES};
-use serde_json::{Value, json};
+use crowbar_protocol::lever::{Event as WireEvent, HarnessKind, InstanceState, Reply as WireReply, STARTING_MODES};
+use serde_json::Value;
 use std::collections::{HashMap, HashSet};
 use std::time::{Duration, Instant};
 
@@ -508,15 +509,12 @@ impl Service {
         let known = thread_id
             .and_then(|tid| self.catalog.thread_commands.get(tid))
             .or_else(|| self.catalog.instance(&instance_id).and_then(|c| c.commands.as_ref()));
-        let mut reply = json!({
-            "reply": "commands",
-            "instance": instance_id,
-            "known": known.is_some(),
-            "commands": commands_json(known.map(Vec::as_slice).unwrap_or(&[])),
+        let reply = to_wire(&WireReply::Commands {
+            thread: thread_id.map(str::to_string),
+            instance: Some(instance_id.clone()),
+            commands: commands_wire(known.map(Vec::as_slice).unwrap_or(&[])),
+            known: known.is_some(),
         });
-        if let Some(tid) = thread_id {
-            reply["thread"] = json!(tid);
-        }
         let commands_probed = self.catalog.instance(&instance_id).is_some_and(|c| c.commands_probed);
         let probing = self.catalog.instance(&instance_id).is_some_and(|c| c.probe_wanted)
             || self
@@ -651,12 +649,18 @@ impl Service {
         self.catalog.pending_effort_threads.insert(thread_id.to_string());
         self.update_last_pick(instance_id.as_deref(), meta.model.as_deref(), Some(effort), log);
         RequestOutcome {
-            reply: Some(json!({ "reply": "effort-set", "thread": thread_id, "effort": effort })),
+            reply: Some(to_wire(&WireReply::EffortSet {
+                thread: thread_id.to_string(),
+                effort: effort.map(str::to_string),
+            })),
             subscribe: None,
-            broadcasts: vec![Broadcast {
-                thread_id: thread_id.to_string(),
-                message: json!({ "event": "thread-updated", "thread": thread_id, "effort": effort }),
-            }],
+            broadcasts: vec![thread_updated(
+                thread_id,
+                ThreadChange {
+                    effort: Some(effort.map(str::to_string)),
+                    ..ThreadChange::default()
+                },
+            )],
         }
     }
 
@@ -664,10 +668,13 @@ impl Service {
     /// has another. Asked before the Model is saved.
     pub(super) fn model_changes(&self, thread_id: &str, model: &str) -> Option<Broadcast> {
         match self.store.thread_meta(thread_id) {
-            Ok(Some(meta)) if meta.model.as_deref() != Some(model) => Some(Broadcast {
-                thread_id: thread_id.to_string(),
-                message: json!({ "event": "thread-updated", "thread": thread_id, "model": model }),
-            }),
+            Ok(Some(meta)) if meta.model.as_deref() != Some(model) => Some(thread_updated(
+                thread_id,
+                ThreadChange {
+                    model: Some(model.to_string()),
+                    ..ThreadChange::default()
+                },
+            )),
             _ => None,
         }
     }
@@ -683,10 +690,13 @@ impl Service {
             self.could_not_save(thread_id, &err, log);
             return Vec::new();
         }
-        vec![Broadcast {
-            thread_id: thread_id.to_string(),
-            message: json!({ "event": "thread-updated", "thread": thread_id, "effort": effort }),
-        }]
+        vec![thread_updated(
+            thread_id,
+            ThreadChange {
+                effort: Some(effort.map(str::to_string)),
+                ..ThreadChange::default()
+            },
+        )]
     }
 
     /// Keeps the effort levels a thread's session offers for its Model, and
@@ -759,10 +769,10 @@ impl Service {
                     }
                     let models_chosen = self.models_chosen();
                     return RequestOutcome {
-                        reply: Some(json!({
-                            "reply": "free-models",
-                            "enabled": enabled,
-                            "models_chosen": models_chosen,
+                        reply: Some(to_wire(&WireReply::FreeModels {
+                            instance: None,
+                            enabled,
+                            models_chosen: Some(models_chosen),
                         })),
                         subscribe: None,
                         broadcasts: Vec::new(),
@@ -809,22 +819,20 @@ impl Service {
             let models_chosen = self.models_chosen();
             broadcasts.push(Broadcast {
                 thread_id: ACTIVITY.to_string(),
-                message: json!({
-                    "event": "free-models",
-                    "instance": target_id,
-                    "enabled": enabled,
-                    "models_chosen": models_chosen,
+                message: to_wire(&WireEvent::FreeModels {
+                    instance: Some(target_id.clone()),
+                    enabled,
+                    models_chosen: Some(models_chosen),
                 }),
             });
             broadcasts.push(self.instances_broadcast());
         }
         let models_chosen = self.models_chosen();
         RequestOutcome {
-            reply: Some(json!({
-                "reply": "free-models",
-                "instance": target_id,
-                "enabled": enabled,
-                "models_chosen": models_chosen,
+            reply: Some(to_wire(&WireReply::FreeModels {
+                instance: Some(target_id),
+                enabled,
+                models_chosen: Some(models_chosen),
             })),
             subscribe: None,
             broadcasts,
@@ -974,10 +982,9 @@ impl Service {
         }
         self.update_last_pick(Some(instance_id), Some(model), Some(None), log);
         RequestOutcome {
-            reply: Some(json!({
-                "reply": "model-set",
-                "thread": thread_id,
-                "model": model,
+            reply: Some(to_wire(&WireReply::ModelSet {
+                thread: thread_id.to_string(),
+                model: model.to_string(),
             })),
             subscribe: None,
             broadcasts,
@@ -1117,12 +1124,18 @@ impl Service {
             return error_outcome("storage-error", &err);
         }
         RequestOutcome {
-            reply: Some(json!({ "reply": "mode-set", "thread": thread_id, "mode": mode })),
+            reply: Some(to_wire(&WireReply::ModeSet {
+                thread: thread_id.to_string(),
+                mode: mode.to_string(),
+            })),
             subscribe: None,
-            broadcasts: vec![Broadcast {
-                thread_id: thread_id.to_string(),
-                message: json!({ "event": "thread-updated", "thread": thread_id, "mode": mode }),
-            }],
+            broadcasts: vec![thread_updated(
+                thread_id,
+                ThreadChange {
+                    mode: Some(mode.to_string()),
+                    ..ThreadChange::default()
+                },
+            )],
         }
     }
 
@@ -1151,7 +1164,7 @@ impl Service {
             return error_outcome("storage-error", &err);
         }
         RequestOutcome {
-            reply: Some(json!({ "reply": "default-mode", "mode": mode })),
+            reply: Some(to_wire(&WireReply::DefaultMode { mode: mode.to_string() })),
             subscribe: None,
             broadcasts: vec![self.instances_broadcast()],
         }

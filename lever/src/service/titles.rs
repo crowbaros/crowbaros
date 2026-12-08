@@ -5,13 +5,15 @@
 //! a session that are no thread's, given one prompt and no tools, and ended
 //! when the answer is in. What that run says never reaches a thread's record.
 
-use super::wire::{Broadcast, RequestOutcome, error_outcome, store_failed, to_wire, unix_now};
+use super::wire::{
+    Broadcast, RequestOutcome, ThreadChange, error_outcome, ok_json, store_failed, thread_updated, to_wire, unix_now,
+};
 use super::{HarnessKey, Service};
 use crate::harness::{Harness, HarnessConfig, HarnessEvent, HarnessLaunchOptions, TurnOutcome};
 use crate::log::{Event, Log};
 use crate::settings;
 use crate::store::{ThreadMeta, ThreadRecord, TitleBy};
-use crowbar_protocol::lever::{HarnessKind, Reply as WireReply, TitleModel};
+use crowbar_protocol::lever::{Event as WireEvent, HarnessKind, Reply as WireReply, TitleModel};
 use serde_json::{Value, json};
 use std::collections::{BTreeMap, VecDeque};
 use std::time::{Duration, Instant};
@@ -275,17 +277,14 @@ pub(super) fn thread_markdown(record: &ThreadRecord) -> String {
     out
 }
 
-fn thread_updated(thread_id: &str, fields: Value) -> Broadcast {
-    let mut message = json!({ "event": "thread-updated", "thread": thread_id });
-    if let (Some(message), Some(fields)) = (message.as_object_mut(), fields.as_object()) {
-        for (key, value) in fields {
-            message.insert(key.clone(), value.clone());
-        }
-    }
-    Broadcast {
-        thread_id: thread_id.to_string(),
-        message,
-    }
+fn titling_changed(thread_id: &str, titling: bool) -> Broadcast {
+    thread_updated(
+        thread_id,
+        ThreadChange {
+            titling: Some(titling),
+            ..ThreadChange::default()
+        },
+    )
 }
 
 fn thread_of(value: &Value) -> Result<&str, RequestOutcome> {
@@ -313,7 +312,7 @@ pub(super) fn refused_for_thread(mut outcome: RequestOutcome, request: &Value) -
 
 fn ok_with(broadcasts: Vec<Broadcast>) -> RequestOutcome {
     RequestOutcome {
-        reply: Some(json!({ "reply": "ok" })),
+        reply: Some(ok_json()),
         subscribe: None,
         broadcasts,
     }
@@ -366,7 +365,13 @@ impl Service {
             Err(e) => return error_outcome("storage-error", &e),
         }
         // Stop any in-flight title generation for the old name (it emits titling: false once).
-        let mut broadcasts = vec![thread_updated(thread, json!({ "title": title }))];
+        let mut broadcasts = vec![thread_updated(
+            thread,
+            ThreadChange {
+                title: Some(title),
+                ..ThreadChange::default()
+            },
+        )];
         broadcasts.extend(self.end_title_runs_for(thread, log));
         ok_with(broadcasts)
     }
@@ -403,7 +408,13 @@ impl Service {
             return error_outcome("refused", "This thread has no turn to be unread.");
         }
         match self.store.set_thread_unread(thread, unread) {
-            Ok(true) => ok_with(vec![thread_updated(thread, json!({ "unread": unread }))]),
+            Ok(true) => ok_with(vec![thread_updated(
+                thread,
+                ThreadChange {
+                    unread: Some(unread),
+                    ..ThreadChange::default()
+                },
+            )]),
             Ok(false) => ok_with(Vec::new()),
             Err(e) => error_outcome("storage-error", &e),
         }
@@ -579,7 +590,7 @@ impl Service {
             asked,
             was,
         });
-        let mut broadcasts = vec![thread_updated(thread, json!({ "titling": true }))];
+        let mut broadcasts = vec![titling_changed(thread, true)];
         broadcasts.extend(self.start_waiting_titles(log));
         Ok(broadcasts)
     }
@@ -865,10 +876,17 @@ impl Service {
         // Auto-titles yield if the title changed or was already claimed since queuing; user-requested ones overwrite.
         let stands = !ask.asked && (current.0 != ask.was || current.1.is_some());
         if stands {
-            return vec![thread_updated(thread, json!({ "titling": false }))];
+            return vec![titling_changed(thread, false)];
         }
         match self.store.set_thread_title(thread, &title, TitleBy::Model, unix_now()) {
-            Ok(true) => vec![thread_updated(thread, json!({ "title": title, "titling": false }))],
+            Ok(true) => vec![thread_updated(
+                thread,
+                ThreadChange {
+                    title: Some(title),
+                    titling: Some(false),
+                    ..ThreadChange::default()
+                },
+            )],
             Ok(false) => Vec::new(),
             Err(err) => {
                 store_failed(log, &err);
@@ -882,14 +900,13 @@ impl Service {
     /// watches the thread list is told why none was written.
     fn title_failed(&mut self, ask: &TitleAsk, why: &str, log: &mut Log) -> Vec<Broadcast> {
         let _ = log.write(Event::Harness, &format!("no title for {}: {why}", ask.thread_id));
-        let mut broadcasts = vec![thread_updated(&ask.thread_id, json!({ "titling": false }))];
+        let mut broadcasts = vec![titling_changed(&ask.thread_id, false)];
         if ask.asked {
             broadcasts.push(Broadcast {
                 thread_id: super::wire::THREAD_LIST_SUBSCRIPTION.to_string(),
-                message: json!({
-                    "event": "title-failed",
-                    "thread": ask.thread_id,
-                    "message": format!("No title was written: {why}"),
+                message: to_wire(&WireEvent::TitleFailed {
+                    thread: ask.thread_id.clone(),
+                    message: format!("No title was written: {why}"),
                 }),
             });
         }
@@ -916,7 +933,7 @@ impl Service {
             .collect();
         let mut broadcasts = Vec::new();
         if !ids.is_empty() || self.titles.waiting.len() < waited {
-            broadcasts.push(thread_updated(thread, json!({ "titling": false })));
+            broadcasts.push(titling_changed(thread, false));
         }
         for id in ids {
             if let Some(run) = self.titles.runs.get_mut(&id) {

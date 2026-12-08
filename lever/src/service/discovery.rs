@@ -2,7 +2,9 @@
 //! settling, retry backoff, and on-demand history import for unopened
 //! discovered threads.
 
-use super::wire::{Broadcast, Effects, PeerReply, error_json, initial_title, store_failed, unix_now};
+use super::wire::{
+    Effects, PeerReply, ThreadChange, error_json, initial_title, store_failed, thread_updated, unix_now,
+};
 use super::{HarnessKey, Service};
 use crate::discovery::{self, DiscoveryRunner, DiscoverySchedule, KnownSessions, PassEnd, SessionDiscoverer};
 use crate::factory;
@@ -12,7 +14,7 @@ use crate::settings;
 use crate::sys;
 use crate::watcher::StoreWatcher;
 use crowbar_protocol::lever::HarnessInstanceConfig;
-use serde_json::{Value, json};
+use serde_json::Value;
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::os::fd::RawFd;
 use std::time::{Duration, Instant};
@@ -782,14 +784,13 @@ impl Service {
                         {
                             Ok(true) => {
                                 let title = session.title.as_deref().unwrap_or(&cur_title);
-                                broadcasts.push(Broadcast {
-                                    thread_id: tid.clone(),
-                                    message: json!({
-                                        "event": "thread-updated",
-                                        "thread": tid,
-                                        "title": title,
-                                    }),
-                                });
+                                broadcasts.push(thread_updated(
+                                    &tid,
+                                    ThreadChange {
+                                        title: Some(title.to_string()),
+                                        ..ThreadChange::default()
+                                    },
+                                ));
                             }
                             Ok(false) => {}
                             Err(err) => store_failed(log, &err),
@@ -819,15 +820,14 @@ impl Service {
                     ) {
                         Ok(()) => {
                             settled = true;
-                            broadcasts.push(Broadcast {
-                                thread_id: tid.clone(),
-                                message: json!({
-                                    "event": "thread-updated",
-                                    "thread": tid,
-                                    "title": title,
-                                    "instance": instance_id,
-                                }),
-                            });
+                            broadcasts.push(thread_updated(
+                                &tid,
+                                ThreadChange {
+                                    title: Some(title.to_string()),
+                                    instance: Some(instance_id.to_string()),
+                                    ..ThreadChange::default()
+                                },
+                            ));
                         }
                         Err(err) => {
                             store_failed(log, &err);
@@ -1004,18 +1004,14 @@ impl Service {
         let is_resumed = resumed_reply.get("reply").and_then(Value::as_str) == Some("resumed");
 
         if is_resumed {
-            let mut upd = json!({
-                "event": "thread-updated",
-                "thread": thread_id,
-                "title": resumed_reply["title"],
-            });
-            if let Some(model) = resumed_reply.get("model").and_then(Value::as_str) {
-                upd["model"] = json!(model);
-            }
-            effects.broadcasts.push(Broadcast {
-                thread_id: thread_id.to_string(),
-                message: upd,
-            });
+            effects.broadcasts.push(thread_updated(
+                thread_id,
+                ThreadChange {
+                    title: resumed_reply["title"].as_str().map(str::to_string),
+                    model: resumed_reply.get("model").and_then(Value::as_str).map(str::to_string),
+                    ..ThreadChange::default()
+                },
+            ));
         }
 
         let mut remaining_resumes = Vec::new();

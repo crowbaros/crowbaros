@@ -312,10 +312,6 @@ pub(super) fn commands_wire(commands: &[HarnessCommand]) -> Vec<CommandInfo> {
         .collect()
 }
 
-pub(super) fn commands_json(commands: &[HarnessCommand]) -> Vec<Value> {
-    commands_wire(commands).iter().map(to_wire).collect()
-}
-
 pub(super) fn thread_summary_wire(t: &ThreadSummary, harness_name: Option<String>) -> wire::ThreadSummary {
     wire::ThreadSummary {
         archived: t.archived,
