@@ -34,7 +34,7 @@ This workspace also holds:
 
 ## Build and test
 
-From this directory (builds and tests both `crowbar-lever` and `crowbar-agent`):
+From this directory (builds and tests `crowbar-lever`, and the terminal client as a program against it; the client's own unit tests are `cargo test -p crowbar-agent`):
 
 ```sh
 cargo fmt --check
