@@ -19,7 +19,6 @@ use serde_json::Value;
 use std::{
     collections::HashMap,
     path::{Path, PathBuf},
-    process::Command,
     sync::Arc,
     time::Duration,
 };
@@ -141,15 +140,7 @@ impl LauncherClient {
         use std::io::{BufRead, BufReader, Read, Write};
         use std::os::unix::net::UnixStream;
         let stamp = chrono::Local::now().format("%Y%m%d-%H%M%S").to_string();
-        let Some(path) = &self.socket else {
-            let home = std::env::var_os("HOME").context("No home directory")?;
-            return Ok(crowbar_fs::screenshot::save(
-                Path::new(&home),
-                &stamp,
-                png.len() as u64,
-                &mut &png[..],
-            )?);
-        };
+        let path = self.socket.as_deref().context("No launcher service")?;
         let mut socket = UnixStream::connect(path)?;
         socket.set_write_timeout(Some(Duration::from_secs(10)))?;
         socket.set_read_timeout(Some(Duration::from_secs(10)))?;
@@ -175,16 +166,7 @@ impl LauncherClient {
         if !crowbar_fs::screenshot::valid_filename(name) {
             bail!("Invalid screenshot filename");
         }
-        if self.is_configured() {
-            self.request::<Done>(&Request::OpenScreenshot { name: name.to_owned() })?;
-        } else {
-            let home = std::env::var_os("HOME").context("No home directory")?;
-            Command::new("gio")
-                .arg("open")
-                .arg(Path::new(&home).join("Pictures/Screenshots").join(name))
-                .spawn()?;
-        }
-        Ok(())
+        self.done(&Request::OpenScreenshot { name: name.to_owned() })
     }
 
     /// Reads the person's saved appearance preferences through the launcher
@@ -412,6 +394,7 @@ mod tests {
     use serde_json::json;
     use std::io::{BufRead, BufReader, Write};
     use std::os::unix::net::UnixListener;
+    use std::process::Command;
 
     #[test]
     fn a_launch_with_no_launcher_service_is_refused() {
@@ -1261,6 +1244,23 @@ mod tests {
             assert_eq!(stamp.len(), 15, "{stamp}");
             assert_eq!(followed, png);
         }
+    }
+
+    #[test]
+    fn with_no_launcher_service_a_screenshot_is_neither_saved_nor_opened() {
+        let client = LauncherClient::default();
+        assert_eq!(
+            told(client.save_screenshot(b"\x89PNG\r\n\x1a\n")),
+            Err("No launcher service".to_string())
+        );
+        assert_eq!(
+            told(client.open_screenshot("screenshot-20261204-132244.png")),
+            Err("No launcher service".to_string())
+        );
+        assert_eq!(
+            told(client.open_screenshot("../notes.png")),
+            Err("Invalid screenshot filename".to_string())
+        );
     }
 
     const SAVED_APPEARANCE_READERS: &str = include_str!(concat!(
