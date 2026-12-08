@@ -19,9 +19,16 @@ pub fn xbps_query_path() -> PathBuf {
     }
 }
 
-fn split_pkgver(id: &str) -> Result<(&str, &str), ActionError> {
+/// The name and the version of a `<name>-<version>` package identifier,
+/// split at its last hyphen, when `is_name` takes the name and the version
+/// is not empty.
+pub fn split_package_identifier(id: &str, is_name: impl Fn(&str) -> bool) -> Option<(&str, &str)> {
     id.rsplit_once('-')
-        .filter(|(name, version)| is_valid_xbps_package_name(name) && !version.is_empty())
+        .filter(|(name, version)| is_name(name) && !version.is_empty())
+}
+
+pub(super) fn split_pkgver(id: &str) -> Result<(&str, &str), ActionError> {
+    split_package_identifier(id, is_valid_xbps_package_name)
         .ok_or_else(|| ActionError::corrupt_state(format!("Invalid XBPS package identifier: '{id}'.")))
 }
 

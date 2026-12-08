@@ -77,9 +77,7 @@ fn check_output(program: &str, out: std::process::Output) -> Result<String, Stri
 }
 
 fn split_id(id: &str) -> Result<(&str, &str), String> {
-    id.rsplit_once('-')
-        .filter(|(name, v)| valid_name(name) && !v.is_empty())
-        .ok_or_else(|| format!("Invalid XBPS package identifier: {id}"))
+    software::split_package_identifier(id, valid_name).ok_or_else(|| format!("Invalid XBPS package identifier: {id}"))
 }
 
 pub fn search(query: &str) -> Result<Vec<SearchHit>, String> {
@@ -312,6 +310,33 @@ mod tests {
     impl Drop for TempDir {
         fn drop(&mut self) {
             let _ = fs::remove_dir_all(&self.0);
+        }
+    }
+
+    #[test]
+    fn an_identifier_splits_at_its_last_hyphen_into_a_name_of_any_length_and_a_version() {
+        let long = format!("{}-1.0_1", "a".repeat(129));
+        for (id, split) in [
+            ("ripgrep-14.1.1_1", Some(("ripgrep", "14.1.1_1"))),
+            ("font-util-1.4.1_1", Some(("font-util", "1.4.1_1"))),
+            ("foo-1.0-rc1", Some(("foo-1.0", "rc1"))),
+            ("gtk+3-3.24.43_1", Some(("gtk+3", "3.24.43_1"))),
+            (long.as_str(), Some((&long[..129], "1.0_1"))),
+            ("ripgrep", None),
+            ("", None),
+            ("-1.0", None),
+            ("ripgrep-", None),
+            ("-", None),
+            ("-ripgrep-1.0", None),
+            ("rip grep-1.0", None),
+            ("rip/grep-1.0", None),
+            ("ripgr\u{e9}p-1.0", None),
+        ] {
+            assert_eq!(
+                split_id(id),
+                split.ok_or(format!("Invalid XBPS package identifier: {id}")),
+                "{id:?}"
+            );
         }
     }
 

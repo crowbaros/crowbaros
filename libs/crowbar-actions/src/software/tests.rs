@@ -29,6 +29,49 @@ impl Drop for TempSocket {
 }
 
 #[test]
+fn an_identifier_splits_at_its_last_hyphen_when_the_rule_it_is_given_takes_the_name() {
+    let long = format!("{}-1.0_1", "a".repeat(129));
+    let longest = format!("{}-1.0_1", "a".repeat(128));
+    for (id, split) in [
+        ("ripgrep-14.1.1_1", Some(("ripgrep", "14.1.1_1"))),
+        ("font-util-1.4.1_1", Some(("font-util", "1.4.1_1"))),
+        ("foo-1.0-rc1", Some(("foo-1.0", "rc1"))),
+        ("gtk+3-3.24.43_1", Some(("gtk+3", "3.24.43_1"))),
+        (longest.as_str(), Some((&longest[..128], "1.0_1"))),
+        (long.as_str(), None),
+        ("ripgrep", None),
+        ("", None),
+        ("-1.0", None),
+        ("ripgrep-", None),
+        ("-", None),
+        ("-ripgrep-1.0", None),
+        ("rip grep-1.0", None),
+        ("rip/grep-1.0", None),
+        ("ripgr\u{e9}p-1.0", None),
+    ] {
+        assert_eq!(
+            split_package_identifier(id, is_valid_xbps_package_name),
+            split,
+            "{id:?}"
+        );
+        match (xbps::split_pkgver(id), split) {
+            (Ok(parts), Some(expected)) => assert_eq!(parts, expected, "{id:?}"),
+            (Err(error), None) => {
+                assert_eq!(error.kind, ErrorKind::CorruptState, "{id:?}");
+                assert_eq!(error.message, format!("Invalid XBPS package identifier: '{id}'."));
+            }
+            (got, expected) => panic!("{id:?}: {got:?}, expected {expected:?}"),
+        }
+    }
+    assert_eq!(
+        split_package_identifier(&long, |name| name.len() == 129),
+        Some((&long[..129], "1.0_1"))
+    );
+    assert_eq!(split_package_identifier("a-", |_| true), None);
+    assert_eq!(split_package_identifier("-1", |_| true), Some(("", "1")));
+}
+
+#[test]
 fn install_streams_output_and_returns_typed_result() {
     let sock = TempSocket::new("install");
     let listener = UnixListener::bind(&sock.0).unwrap();

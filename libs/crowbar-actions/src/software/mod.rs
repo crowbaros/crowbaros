@@ -8,8 +8,8 @@ mod xbps;
 
 pub use xbps::{
     install, install_at, needs_index, needs_index_with, parse_installed, parse_repos_need_index, parse_search,
-    parse_show, remove, remove_at, search, search_with, show, show_with, update, update_at, validate_search_limit,
-    xbps_query_path,
+    parse_show, remove, remove_at, search, search_with, show, show_with, split_package_identifier, update, update_at,
+    validate_search_limit, xbps_query_path,
 };
 
 use crate::error::ActionError;
