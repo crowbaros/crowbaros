@@ -1,14 +1,13 @@
 // SPDX-License-Identifier: MIT
 mod app;
+mod image_document;
+mod pdf_document;
 mod render;
+mod view_model;
+mod wallpaper;
 
 use app::{Viewer, is_pdf};
 use crowbar_ui::{FONT_MONO, FONT_UI, UiPalette, bootstrap_component_app, watch_component_theme};
-use crowbaros_viewer::view_model;
-use crowbaros_viewer::{
-    image_document::{self, LoadedImage, ViewState},
-    pdf_document::{PdfDocument, SearchHit},
-};
 use gpui::{
     Action, AnyElement, AnyWindowHandle, Bounds, ClipboardItem, Context, Entity, FocusHandle, Image, ImageFormat,
     KeyBinding, MouseButton, MouseDownEvent, MouseMoveEvent, ObjectFit, Pixels, Point, RenderImage, ScrollHandle,
@@ -19,6 +18,8 @@ use gpui_component::{
     Root,
     input::{InputState, RopeExt, Textarea, TextareaState},
 };
+use image_document::{LoadedImage, ViewState};
+use pdf_document::{PdfDocument, SearchHit};
 use std::{
     collections::BTreeMap,
     io::Cursor,

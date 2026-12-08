@@ -9,14 +9,14 @@ use std::path::PathBuf;
 /// One bounded batch belongs to a document generation, never to whichever
 /// document happens to be visible when a worker finishes.
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub struct PageRequest {
+pub(crate) struct PageRequest {
     generation: u64,
     serial: u64,
-    pub pages: Vec<usize>,
+    pub(crate) pages: Vec<usize>,
 }
 
 #[derive(Default)]
-pub struct PageCache<T> {
+pub(crate) struct PageCache<T> {
     generation: u64,
     serial: u64,
     pending: Option<PageRequest>,
@@ -27,7 +27,7 @@ pub struct PageCache<T> {
 }
 
 impl<T> PageCache<T> {
-    pub fn new() -> Self {
+    pub(crate) fn new() -> Self {
         Self {
             generation: 0,
             serial: 0,
@@ -39,7 +39,7 @@ impl<T> PageCache<T> {
         }
     }
 
-    pub fn reset(&mut self) -> Vec<T> {
+    pub(crate) fn reset(&mut self) -> Vec<T> {
         self.generation = self.generation.wrapping_add(1);
         self.wanted = 0..0;
         self.retained = 0..0;
@@ -48,7 +48,7 @@ impl<T> PageCache<T> {
         std::mem::take(&mut self.entries).into_values().collect()
     }
 
-    pub fn set_window(&mut self, wanted: Range<usize>, retained: Range<usize>) -> Vec<T> {
+    pub(crate) fn set_window(&mut self, wanted: Range<usize>, retained: Range<usize>) -> Vec<T> {
         self.wanted = wanted;
         self.retained = retained;
         self.failed.retain(|page| self.retained.contains(page));
@@ -64,7 +64,7 @@ impl<T> PageCache<T> {
             .collect()
     }
 
-    pub fn request(&mut self, batch_size: usize) -> Option<PageRequest> {
+    pub(crate) fn request(&mut self, batch_size: usize) -> Option<PageRequest> {
         if self.pending.is_some() {
             return None;
         }
@@ -89,7 +89,7 @@ impl<T> PageCache<T> {
 
     /// Release only this worker's slot. An old or duplicate completion cannot
     /// clear a newer request, and a previous document cannot populate this one.
-    pub fn finish(&mut self, request: &PageRequest) -> bool {
+    pub(crate) fn finish(&mut self, request: &PageRequest) -> bool {
         if self.pending.as_ref() != Some(request) {
             return false;
         }
@@ -99,29 +99,29 @@ impl<T> PageCache<T> {
 
     /// Return the displaced or unwanted raster so its GPU allocation can be
     /// released as well as its CPU pixels.
-    pub fn insert(&mut self, page: usize, value: T) -> Option<T> {
+    pub(crate) fn insert(&mut self, page: usize, value: T) -> Option<T> {
         if self.retained.contains(&page) {
             self.entries.insert(page, value)
         } else {
             Some(value)
         }
     }
-    pub fn fail(&mut self, page: usize) {
+    pub(crate) fn fail(&mut self, page: usize) {
         if self.retained.contains(&page) {
             self.failed.insert(page);
         }
     }
-    pub fn failed(&self, page: usize) -> bool {
+    pub(crate) fn failed(&self, page: usize) -> bool {
         self.failed.contains(&page)
     }
-    pub fn entries(&self) -> &BTreeMap<usize, T> {
+    pub(crate) fn entries(&self) -> &BTreeMap<usize, T> {
         &self.entries
     }
 }
 
 /// Thumbnail work follows the rail's viewport independently of the document
 /// page. At most fourteen small rasters survive, even for a huge window.
-pub fn thumbnail_windows(top: usize, count: usize, viewport_height: f32) -> (Range<usize>, Range<usize>) {
+pub(crate) fn thumbnail_windows(top: usize, count: usize, viewport_height: f32) -> (Range<usize>, Range<usize>) {
     if count == 0 {
         return (0..0, 0..0);
     }
@@ -136,14 +136,14 @@ pub fn thumbnail_windows(top: usize, count: usize, viewport_height: f32) -> (Ran
 
 /// The logical page is the anchor across a changed row height. Convert back
 /// from the list's pixel offset only for a real scroll, not for a zoom/layout.
-pub fn page_from_scroll(offset_y: f32, row_height: f32, count: usize) -> usize {
+pub(crate) fn page_from_scroll(offset_y: f32, row_height: f32, count: usize) -> usize {
     if !offset_y.is_finite() || !row_height.is_finite() || row_height <= 0.0 {
         return 0;
     }
     ((-offset_y / row_height).floor().max(0.0) as usize).min(count.saturating_sub(1))
 }
 
-pub fn pdf_layout(viewport_width: f32, zoom: f32, thumbnails: bool, text: bool) -> (f32, f32) {
+pub(crate) fn pdf_layout(viewport_width: f32, zoom: f32, thumbnails: bool, text: bool) -> (f32, f32) {
     let width =
         (viewport_width - if thumbnails { 192.0 } else { 40.0 } - if text { 320.0 } else { 0.0 }).max(200.0) * zoom;
     (width, width * 1.414 + 32.0)
@@ -151,14 +151,14 @@ pub fn pdf_layout(viewport_width: f32, zoom: f32, thumbnails: bool, text: bool) 
 
 /// Pages worth requesting around the page in view. This always contains at
 /// most four entries, even for an invalid index or a document with no pages.
-pub fn desired_pdf_pages(page: usize, count: usize) -> Range<usize> {
+pub(crate) fn desired_pdf_pages(page: usize, count: usize) -> Range<usize> {
     page_range(page, count, 1, 2)
 }
 
 /// Retain a little more than the request range so a short reverse scroll does
 /// not immediately rerender pages. The raster cache is bounded to six pages.
 #[cfg(test)]
-pub fn retained_pdf_pages(page: usize, count: usize) -> Range<usize> {
+pub(crate) fn retained_pdf_pages(page: usize, count: usize) -> Range<usize> {
     page_range(page, count, 2, 3)
 }
 
@@ -171,7 +171,7 @@ fn page_range(page: usize, count: usize, before: usize, after: usize) -> Range<u
 }
 
 /// Load every visible page plus neighbors without an unbounded raster cache.
-pub fn visible_pdf_pages(page: usize, count: usize, viewport_height: f32, row_height: f32) -> Range<usize> {
+pub(crate) fn visible_pdf_pages(page: usize, count: usize, viewport_height: f32, row_height: f32) -> Range<usize> {
     let visible = if viewport_height.is_finite() && row_height.is_finite() && row_height > 0.0 {
         (viewport_height.max(0.0) / row_height).ceil() as usize
     } else {
@@ -183,7 +183,7 @@ pub fn visible_pdf_pages(page: usize, count: usize, viewport_height: f32, row_he
 }
 
 /// Return a zero-based page for the one-based value the person enters.
-pub fn parse_page_number(value: &str, count: usize) -> Result<usize, String> {
+pub(crate) fn parse_page_number(value: &str, count: usize) -> Result<usize, String> {
     let page = value.trim().parse::<usize>().ok();
     match page {
         Some(page) if page > 0 && page <= count => Ok(page - 1),
@@ -194,7 +194,7 @@ pub fn parse_page_number(value: &str, count: usize) -> Result<usize, String> {
 
 /// Move through a finite search result list, wrapping at either end. A fresh
 /// search starts at the first match (or last when moving backwards).
-pub fn next_search_match(current: Option<usize>, count: usize, backwards: bool) -> Option<usize> {
+pub(crate) fn next_search_match(current: Option<usize>, count: usize, backwards: bool) -> Option<usize> {
     if count == 0 {
         return None;
     }
@@ -211,7 +211,7 @@ pub fn next_search_match(current: Option<usize>, count: usize, backwards: bool) 
 /// Percent-decoding is limited to URLs: a literal `%20` in a normal filename
 /// stays literal. Native non-UTF-8 names and percent-encoded Unix bytes survive.
 /// Remote hosts, other URL schemes, URL queries/fragments, and NULs are refused.
-pub fn parse_open_path(value: &OsStr) -> Result<PathBuf, String> {
+pub(crate) fn parse_open_path(value: &OsStr) -> Result<PathBuf, String> {
     if value.is_empty() {
         return Err("Enter an image or PDF path.".into());
     }

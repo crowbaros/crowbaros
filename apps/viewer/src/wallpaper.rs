@@ -63,11 +63,11 @@ fn sync_directory(dir: &Path) -> Result<(), String> {
         .map_err(|e| format!("The wallpaper changed, but saving the folder to disk failed: {e}"))
 }
 
-pub fn save(image: &LoadedImage, turns: u8) -> Result<(), String> {
+pub(crate) fn save(image: &LoadedImage, turns: u8) -> Result<(), String> {
     save_in(&config_dir()?, image, turns)
 }
 
-pub fn restore() -> Result<(), String> {
+pub(crate) fn restore() -> Result<(), String> {
     let dir = config_dir()?;
     match fs::remove_file(dir.join(wallpaper::FILE_NAME)) {
         Ok(()) => sync_directory(&dir),

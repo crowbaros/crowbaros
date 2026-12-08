@@ -632,9 +632,9 @@ impl Viewer {
         .into();
         let task = cx.background_executor().spawn(async move {
             if restore {
-                crowbaros_viewer::wallpaper::restore()
+                crate::wallpaper::restore()
             } else {
-                crowbaros_viewer::wallpaper::save(&image, turns)
+                crate::wallpaper::save(&image, turns)
             }
         });
         cx.spawn(async move |this, cx| {
@@ -699,6 +699,5 @@ pub(crate) fn readable_pdf_text(result: Result<String, String>) -> String {
 }
 
 pub(crate) fn is_pdf(path: &Path) -> bool {
-    path.extension().is_some_and(|s| s.eq_ignore_ascii_case("pdf"))
-        || crowbaros_viewer::pdf_document::has_pdf_header(path)
+    path.extension().is_some_and(|s| s.eq_ignore_ascii_case("pdf")) || crate::pdf_document::has_pdf_header(path)
 }

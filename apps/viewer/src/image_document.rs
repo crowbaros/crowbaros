@@ -6,9 +6,9 @@ use std::fs::{self, File};
 use std::io::{Cursor, Read, Seek, SeekFrom};
 use std::path::{Path, PathBuf};
 
-pub const MAX_PIXELS: u64 = 40_000_000;
-pub const MAX_SIDE: u32 = 16_384;
-pub const MAX_FILE_BYTES: u64 = 64 << 20;
+pub(crate) const MAX_PIXELS: u64 = 40_000_000;
+pub(crate) const MAX_SIDE: u32 = 16_384;
+pub(crate) const MAX_FILE_BYTES: u64 = 64 << 20;
 const HEADER_BYTES: u64 = 256 << 10;
 const MAX_SVG_BYTES: u64 = 4 << 20;
 const MAX_DECODE_BYTES: u64 = 160 << 20;
@@ -19,12 +19,12 @@ const MAX_SVG_SEGMENTS: usize = 200_000;
 const MAX_SVG_DEPTH: usize = 128;
 
 #[derive(Debug)]
-pub struct LoadedImage {
-    pub width: u32,
-    pub height: u32,
+pub(crate) struct LoadedImage {
+    pub(crate) width: u32,
+    pub(crate) height: u32,
     /// Straight-alpha RGBA8 pixels, with the file's EXIF orientation applied.
-    pub rgba: Vec<u8>,
-    pub metadata: Vec<(String, String)>,
+    pub(crate) rgba: Vec<u8>,
+    pub(crate) metadata: Vec<(String, String)>,
 }
 
 /// Open first and then inspect the descriptor, so replacing a regular path with
@@ -39,7 +39,7 @@ fn open_regular(path: &Path) -> Result<File, String> {
         })
 }
 
-pub fn check_dimensions(width: u32, height: u32) -> Result<(), String> {
+pub(crate) fn check_dimensions(width: u32, height: u32) -> Result<(), String> {
     if width == 0
         || height == 0
         || width > MAX_SIDE
@@ -83,7 +83,7 @@ fn reader(bytes: &[u8]) -> Result<BoundedReader<'_>, String> {
 }
 
 /// Inspect at most 256 KiB; this function never decodes a pixel buffer.
-pub fn header_dimensions(bytes: &[u8]) -> Result<(u32, u32), String> {
+pub(crate) fn header_dimensions(bytes: &[u8]) -> Result<(u32, u32), String> {
     let head = &bytes[..bytes.len().min(HEADER_BYTES as usize)];
     let dimensions = reader(head)?
         .reader
@@ -93,7 +93,7 @@ pub fn header_dimensions(bytes: &[u8]) -> Result<(u32, u32), String> {
     Ok(dimensions)
 }
 
-pub fn load_image(path: &Path) -> Result<LoadedImage, String> {
+pub(crate) fn load_image(path: &Path) -> Result<LoadedImage, String> {
     let mut file = open_regular(path)?;
     if path.extension().is_some_and(|ext| ext.eq_ignore_ascii_case("svg")) {
         let mut bytes = Vec::new();
@@ -294,7 +294,7 @@ fn validate_svg_render_tree(tree: &resvg::usvg::Tree) -> Result<(), String> {
     Ok(())
 }
 
-pub fn is_image_path(path: &Path) -> bool {
+pub(crate) fn is_image_path(path: &Path) -> bool {
     path.extension().and_then(|ext| ext.to_str()).is_some_and(|ext| {
         matches!(
             ext.to_ascii_lowercase().as_str(),
@@ -304,7 +304,7 @@ pub fn is_image_path(path: &Path) -> bool {
 }
 
 /// Deterministic filesystem-name order, preserving paths that are not UTF-8.
-pub fn sibling_images(path: &Path) -> Result<Vec<PathBuf>, String> {
+pub(crate) fn sibling_images(path: &Path) -> Result<Vec<PathBuf>, String> {
     let parent = path
         .parent()
         .filter(|p| !p.as_os_str().is_empty())
@@ -326,9 +326,9 @@ pub fn sibling_images(path: &Path) -> Result<Vec<PathBuf>, String> {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
-pub struct ViewState {
-    pub zoom: f32,
-    pub quarter_turns: u8,
+pub(crate) struct ViewState {
+    pub(crate) zoom: f32,
+    pub(crate) quarter_turns: u8,
 }
 
 impl Default for ViewState {
@@ -341,21 +341,21 @@ impl Default for ViewState {
 }
 
 impl ViewState {
-    pub fn actual_size(&mut self) {
+    pub(crate) fn actual_size(&mut self) {
         self.zoom = 1.0;
     }
 
-    pub fn zoom_by(&mut self, factor: f32) {
+    pub(crate) fn zoom_by(&mut self, factor: f32) {
         if factor.is_finite() && factor > 0.0 {
             self.zoom = (self.zoom * factor).clamp(0.01, 16.0);
         }
     }
 
-    pub fn rotate_clockwise(&mut self) {
+    pub(crate) fn rotate_clockwise(&mut self) {
         self.quarter_turns = (self.quarter_turns + 1) % 4;
     }
 
-    pub fn displayed_dimensions(&self, image: (u32, u32)) -> (f32, f32) {
+    pub(crate) fn displayed_dimensions(&self, image: (u32, u32)) -> (f32, f32) {
         let (width, height) = if self.quarter_turns.is_multiple_of(2) {
             image
         } else {
@@ -364,7 +364,7 @@ impl ViewState {
         (width as f32 * self.zoom, height as f32 * self.zoom)
     }
 
-    pub fn fit(&mut self, image: (u32, u32), viewport: (f32, f32)) {
+    pub(crate) fn fit(&mut self, image: (u32, u32), viewport: (f32, f32)) {
         if image.0 == 0
             || image.1 == 0
             || !viewport.0.is_finite()
