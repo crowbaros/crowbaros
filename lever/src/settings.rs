@@ -10,6 +10,7 @@
 use crate::harness::{self, HarnessConfig, HarnessDialect};
 use crate::watcher::{StoreWatcher, WatchSpec};
 use crowbar_fs::{ReadError, crowbar_config_path, read_regular_bounded, write_private_atomic, xdg_config_dir};
+pub use crowbar_protocol::lever::is_valid_instance_id;
 use crowbar_protocol::lever::{
     DEFAULT_CLAUDE_CODE_PROGRAM, DEFAULT_OPENCODE_PROGRAM, HarnessInstanceConfig, HarnessKind, InstanceModelsConfig,
     NewThreadStart, STARTING_MODES, SecretValue, TitleModel, expand_tilde,
@@ -228,17 +229,6 @@ impl LeverSettings {
     pub fn enabled_instances(&self) -> impl Iterator<Item = &HarnessInstanceConfig> {
         self.instances.iter().filter(|i| i.enabled)
     }
-}
-
-/// Validates an instance ID: 1..=64 ASCII `[a-zA-Z0-9_-]` starting with an
-/// alphanumeric character.
-pub fn is_valid_instance_id(id: &str) -> bool {
-    !id.is_empty()
-        && id.len() <= 64
-        && id.as_bytes()[0].is_ascii_alphanumeric()
-        && id
-            .bytes()
-            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_'))
 }
 
 fn is_valid_accent(accent: &str) -> bool {

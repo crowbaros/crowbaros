@@ -106,7 +106,7 @@ impl AddHarnessWizard {
                     self.error = Some(msg.clone());
                     return Err(msg);
                 }
-                if !is_valid_id(id) {
+                if !is_valid_instance_id(id) {
                     let msg =
                         "ID must be 1-64 letters, digits, '-' or '_', starting with a letter or digit.".to_string();
                     self.error = Some(msg.clone());

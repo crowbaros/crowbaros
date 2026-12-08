@@ -17,6 +17,7 @@ use crowbar_actions::vendor_apps::VendorAppDetails;
 use crowbar_protocol::lever::{
     AddedModel, EffortInfo, HarnessInstanceConfig, HarnessInstanceStatus, HarnessKind, InstanceModelsConfig,
     InstanceState, InstancesSnapshot, LastPick, NewThreadStart, Offer, SecretValue, StatusInfo, TitleModel,
+    is_valid_instance_id,
 };
 use std::collections::BTreeMap;
 
@@ -783,15 +784,6 @@ pub(crate) fn parse_hex_color(raw: &str) -> Option<u32> {
 
 pub(crate) fn is_valid_hex_color(raw: &str) -> bool {
     parse_hex_color(raw).is_some()
-}
-
-pub(crate) fn is_valid_id(id: &str) -> bool {
-    !id.is_empty()
-        && id.len() <= 64
-        && id.as_bytes()[0].is_ascii_alphanumeric()
-        && id
-            .bytes()
-            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_'))
 }
 
 pub(crate) fn slugify_id(name: &str) -> String {

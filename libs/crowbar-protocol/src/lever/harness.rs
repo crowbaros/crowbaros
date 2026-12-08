@@ -195,6 +195,17 @@ pub struct HarnessInstanceConfig {
     pub watch_paths: Vec<String>,
 }
 
+/// Whether `id` may name a harness instance: 1 to 64 ASCII letters, digits,
+/// `-` or `_`, the first a letter or a digit.
+pub fn is_valid_instance_id(id: &str) -> bool {
+    !id.is_empty()
+        && id.len() <= 64
+        && id.as_bytes()[0].is_ascii_alphanumeric()
+        && id
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_'))
+}
+
 pub(super) fn expand_tilde_from(raw: &str, home: Option<&OsStr>) -> PathBuf {
     let trimmed = raw.trim();
     if let Some(home) = home.filter(|v| !v.is_empty()) {
