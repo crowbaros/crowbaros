@@ -17,35 +17,21 @@ pub enum Operation {
 }
 
 impl Operation {
-    fn command(&self, preview: bool) -> Result<(&'static str, Vec<&str>), String> {
-        let (tool, mut args, target) = match self {
-            Self::Install(name) => ("/usr/bin/xbps-install", vec![], Some(name)),
-            Self::Remove(name) => ("/usr/bin/xbps-remove", vec!["-R"], Some(name)),
-            // -M fetches indexes in memory so unprivileged dry runs work with a read-only system index.
-            Self::Updates => (
-                "/usr/bin/xbps-install",
-                vec![if preview { "-M" } else { "-S" }, "-u"],
-                None,
-            ),
-        };
-        if preview {
-            args.push("-n");
+    fn validate(&self) -> Result<(), String> {
+        match self {
+            Self::Install(name) | Self::Remove(name) if !valid_name(name) => Err("Invalid package name".into()),
+            _ => Ok(()),
         }
-        if let Some(name) = target {
-            if !valid_name(name) {
-                return Err("Invalid package name".into());
-            }
-            args.extend(["--", name]);
-        }
-        Ok((tool, args))
     }
 
-    fn system_command(&self, preview: bool) -> Result<(&'static str, Vec<&str>), String> {
-        let (tool, mut args) = self.command(preview)?;
-        if matches!(self, Self::Install(_)) && software::needs_index().map_err(|e| e.message)? {
-            args.insert(0, if preview { "-M" } else { "-S" });
-        }
-        Ok((tool, args))
+    fn dry_run_command(&self) -> Result<(&'static str, Vec<&str>), String> {
+        self.validate()?;
+        Ok(match self {
+            Self::Install(name) => ("/usr/bin/xbps-install", vec!["-n", "--", name.as_str()]),
+            Self::Remove(name) => ("/usr/bin/xbps-remove", vec!["-R", "-n", "--", name.as_str()]),
+            // -M fetches indexes in memory so unprivileged dry runs work with a read-only system index.
+            Self::Updates => ("/usr/bin/xbps-install", vec!["-M", "-u", "-n"]),
+        })
     }
 
     pub fn title(&self) -> String {
@@ -209,7 +195,10 @@ fn summarize(text: &str, installed: &HashMap<String, (String, u64)>) -> Result<P
 }
 
 pub fn preview(op: &Operation) -> Result<Preview, String> {
-    let (tool, args) = op.system_command(true)?;
+    let (tool, mut args) = op.dry_run_command()?;
+    if matches!(op, Operation::Install(_)) && software::needs_index().map_err(|e| e.message)? {
+        args.insert(0, "-M");
+    }
     let text = output(tool, &args)?;
     let db =
         fs::read_to_string("/var/db/xbps/pkgdb-0.38.plist").map_err(|e| format!("Reading installed sizes: {e}"))?;
@@ -276,7 +265,7 @@ pub fn execute(op: &Operation, progress: impl FnMut(&str)) -> Result<(), String>
 
 /// Same as [`execute`] targeting an explicit root helper socket path (for tests).
 pub fn execute_at(socket: &Path, op: &Operation, mut progress: impl FnMut(&str)) -> Result<(), String> {
-    op.command(false)?;
+    op.validate()?;
     let res = match op {
         Operation::Install(name) => software::install_at(socket, std::slice::from_ref(name), None, |_, chunk| {
             progress(chunk);
@@ -496,18 +485,30 @@ esac
     }
 
     #[test]
-    fn only_valid_package_operands_reach_interactive_commands() {
+    fn only_valid_package_names_reach_a_dry_run_or_the_root_helper() {
+        let sock = PathBuf::from("/tmp/cb-sw-invalid-name-unused.sock");
         for name in ["--repository", "./tool", "-y", "a b", ""] {
-            assert!(Operation::Install(name.into()).command(false).is_err());
+            for op in [Operation::Install(name.into()), Operation::Remove(name.into())] {
+                assert_eq!(op.dry_run_command().unwrap_err(), "Invalid package name");
+                assert_eq!(execute_at(&sock, &op, |_| {}).unwrap_err(), "Invalid package name");
+            }
         }
-        for op in [
-            Operation::Updates,
-            Operation::Remove("test-thing".into()),
-            Operation::Install("libc++".into()),
-        ] {
-            assert!(op.command(true).unwrap().1.contains(&"-n"));
-            assert!(!op.command(false).unwrap().1.contains(&"-y"));
-        }
+    }
+
+    #[test]
+    fn each_operation_builds_its_dry_run_command() {
+        assert_eq!(
+            Operation::Updates.dry_run_command().unwrap(),
+            ("/usr/bin/xbps-install", vec!["-M", "-u", "-n"])
+        );
+        assert_eq!(
+            Operation::Remove("test-thing".into()).dry_run_command().unwrap(),
+            ("/usr/bin/xbps-remove", vec!["-R", "-n", "--", "test-thing"])
+        );
+        assert_eq!(
+            Operation::Install("libc++".into()).dry_run_command().unwrap(),
+            ("/usr/bin/xbps-install", vec!["-n", "--", "libc++"])
+        );
     }
 
     #[test]
