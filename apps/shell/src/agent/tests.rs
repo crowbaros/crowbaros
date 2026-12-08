@@ -4,7 +4,7 @@ use super::transport::{
     INIT_DEADLINE, load_saved_thread, save_active_thread, start, start_with_options, start_with_stream_clone,
 };
 use super::types::*;
-use super::wire::{MAX_FRAME, parse_lever_message, parse_turn, read_frame};
+use super::wire::{MAX_FRAME, parse_agent_event, parse_turn, read_frame};
 use crate::compositor;
 use crate::events;
 use crowbar_ipc::frames::encode_frame;
@@ -102,7 +102,7 @@ fn sample_status(harnesses: Vec<&str>) -> StatusInfo {
 #[test]
 fn parses_every_lever_surface_message() {
     assert_eq!(
-        parse_lever_message(&serde_json::json!({
+        parse_agent_event(&serde_json::json!({
             "reply": "status",
             "version": "0.1.0",
             "harness_started": true,
@@ -111,7 +111,7 @@ fn parses_every_lever_surface_message() {
             "models_chosen": true,
             "default_mode": "full-access"
         })),
-        Some(LeverMessage::Status(StatusInfo {
+        Some(AgentEvent::Status(StatusInfo {
             lever_version: "0.1.0".into(),
             harness_started: true,
             harnesses: vec!["OpenCode".into()],
@@ -126,7 +126,7 @@ fn parses_every_lever_surface_message() {
     );
 
     assert_eq!(
-        parse_lever_message(&serde_json::json!({
+        parse_agent_event(&serde_json::json!({
             "reply": "list",
             "threads": [{
                 "thread": "t-123",
@@ -142,7 +142,7 @@ fn parses_every_lever_surface_message() {
                 "mode": "plan"
             }]
         })),
-        Some(LeverMessage::List {
+        Some(AgentEvent::Threads {
             threads: vec![ThreadSummary {
                 archived: false,
                 thread: "t-123".into(),
@@ -162,11 +162,12 @@ fn parses_every_lever_surface_message() {
                 mode: Some("plan".into()),
                 unread: false,
                 titling: false,
-            }]
+            }],
+            finished: false,
         })
     );
 
-    let resumed = parse_lever_message(&serde_json::json!({
+    let resumed = parse_agent_event(&serde_json::json!({
         "reply": "resumed",
         "thread": "t-123",
         "title": "Check disk",
@@ -197,7 +198,7 @@ fn parses_every_lever_surface_message() {
         ]
     }));
     match resumed {
-        Some(LeverMessage::Resumed(r)) => {
+        Some(AgentEvent::Resumed(r)) => {
             assert_eq!(r.thread, "t-123");
             assert_eq!(r.model.as_deref(), Some("stub/stub-1"));
             assert_eq!(r.turns.len(), 4);
@@ -213,21 +214,18 @@ fn parses_every_lever_surface_message() {
     }
 
     assert_eq!(
-        parse_lever_message(&serde_json::json!({ "reply": "sent", "thread": "t-1", "turn": 1 })),
-        Some(LeverMessage::Sent {
+        parse_agent_event(&serde_json::json!({ "reply": "sent", "thread": "t-1", "turn": 1 })),
+        Some(AgentEvent::Sent {
             thread: "t-1".into(),
             turn: 1
         })
     );
+    assert_eq!(parse_agent_event(&serde_json::json!({ "reply": "ok" })), None);
     assert_eq!(
-        parse_lever_message(&serde_json::json!({ "reply": "ok" })),
-        Some(LeverMessage::Ok)
-    );
-    assert_eq!(
-        parse_lever_message(&serde_json::json!({
+        parse_agent_event(&serde_json::json!({
             "reply": "error", "code": "no-model", "message": "No Model is available."
         })),
-        Some(LeverMessage::Error {
+        Some(AgentEvent::Error {
             code: "no-model".into(),
             message: "No Model is available.".into(),
             request: None,
@@ -235,10 +233,10 @@ fn parses_every_lever_surface_message() {
     );
 
     assert_eq!(
-        parse_lever_message(&serde_json::json!({
+        parse_agent_event(&serde_json::json!({
             "event": "message", "thread": "t-1", "turn": 1, "text": "hello"
         })),
-        Some(LeverMessage::Message {
+        Some(AgentEvent::Message {
             thread: "t-1".into(),
             turn: 1,
             text: "hello".into(),
@@ -248,7 +246,7 @@ fn parses_every_lever_surface_message() {
         })
     );
     assert_eq!(
-        parse_lever_message(&serde_json::json!({
+        parse_agent_event(&serde_json::json!({
             "event": "message",
             "thread": "t-1",
             "turn": 2,
@@ -264,7 +262,7 @@ fn parses_every_lever_surface_message() {
                 "displays": [{ "name": "Virtual-1", "width": 1280, "height": 960, "x": 0, "y": 0, "scale": 120 }]
             }
         })),
-        Some(LeverMessage::Message {
+        Some(AgentEvent::Message {
             thread: "t-1".into(),
             turn: 2,
             text: "what is focused?".into(),
@@ -274,21 +272,21 @@ fn parses_every_lever_surface_message() {
         })
     );
     assert_eq!(
-        parse_lever_message(&serde_json::json!({
+        parse_agent_event(&serde_json::json!({
             "event": "text", "thread": "t-1", "turn": 1, "text": "hi"
         })),
-        Some(LeverMessage::Text {
+        Some(AgentEvent::Text {
             thread: "t-1".into(),
             turn: 1,
             text: "hi".into()
         })
     );
     assert_eq!(
-        parse_lever_message(&serde_json::json!({
+        parse_agent_event(&serde_json::json!({
             "event": "act", "thread": "t-1", "turn": 1,
             "act": "act-a", "kind": "edit", "title": "Edit main.rs", "state": "working", "detail": "src/main.rs"
         })),
-        Some(LeverMessage::Act {
+        Some(AgentEvent::Act {
             thread: "t-1".into(),
             turn: 1,
             act: Act {
@@ -302,10 +300,10 @@ fn parses_every_lever_surface_message() {
         })
     );
     assert_eq!(
-        parse_lever_message(&serde_json::json!({
+        parse_agent_event(&serde_json::json!({
             "event": "note", "thread": "t-1", "turn": 1, "note": "note-a", "text": "New session"
         })),
-        Some(LeverMessage::Note {
+        Some(AgentEvent::Note {
             thread: "t-1".into(),
             turn: 1,
             note: Note {
@@ -315,10 +313,10 @@ fn parses_every_lever_surface_message() {
         })
     );
     assert_eq!(
-        parse_lever_message(&serde_json::json!({
+        parse_agent_event(&serde_json::json!({
             "event": "thread-updated", "thread": "t-1", "title": "Inspect workspace"
         })),
-        Some(LeverMessage::ThreadUpdated {
+        Some(AgentEvent::ThreadUpdated {
             model: None,
             effort: None,
             cwd: None,
@@ -328,32 +326,32 @@ fn parses_every_lever_surface_message() {
         })
     );
     assert_eq!(
-        parse_lever_message(&serde_json::json!({ "event": "done", "thread": "t-1", "turn": 1 })),
-        Some(LeverMessage::Done {
+        parse_agent_event(&serde_json::json!({ "event": "done", "thread": "t-1", "turn": 1 })),
+        Some(AgentEvent::Done {
             thread: "t-1".into(),
             turn: 1
         })
     );
     assert_eq!(
-        parse_lever_message(&serde_json::json!({ "event": "stopped", "thread": "t-1", "turn": 1 })),
-        Some(LeverMessage::Stopped {
+        parse_agent_event(&serde_json::json!({ "event": "stopped", "thread": "t-1", "turn": 1 })),
+        Some(AgentEvent::Stopped {
             thread: "t-1".into(),
             turn: 1
         })
     );
     assert_eq!(
-        parse_lever_message(&serde_json::json!({
+        parse_agent_event(&serde_json::json!({
             "event": "failed", "thread": "t-1", "turn": 1, "message": "provider failed"
         })),
-        Some(LeverMessage::Failed {
+        Some(AgentEvent::Failed {
             thread: "t-1".into(),
             turn: 1,
             message: "provider failed".into()
         })
     );
     assert_eq!(
-        parse_lever_message(&serde_json::json!({ "event": "interrupted", "thread": "t-1", "turn": 1 })),
-        Some(LeverMessage::Interrupted {
+        parse_agent_event(&serde_json::json!({ "event": "interrupted", "thread": "t-1", "turn": 1 })),
+        Some(AgentEvent::Interrupted {
             thread: "t-1".into(),
             turn: 1
         })
@@ -1239,6 +1237,64 @@ fn surface_client_stays_connected_when_resume_returns_storage_error() {
 }
 
 #[test]
+fn an_error_that_becomes_no_event_is_still_the_answer_to_a_resume_at_connect() {
+    let dir = short_temp_dir("cs-lever-resume-quiet-err");
+    let sock = dir.join("surface");
+    let listener = UnixListener::bind(&sock).unwrap();
+    let quiet = serde_json::json!({ "reply": "error", "code": "no-wait", "message": "There is no wait w-1." });
+    assert_eq!(parse_agent_event(&quiet), None);
+
+    let server = std::thread::spawn(move || {
+        let (mut peer, _) = listener.accept().unwrap();
+        peer.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
+        assert_eq!(read_frame(&mut peer).unwrap(), serde_json::json!({ "version": 1 }));
+        peer.write_all(&encode_frame(&serde_json::json!({ "version": 1 })))
+            .unwrap();
+        assert_eq!(read_frame(&mut peer).unwrap()["op"], "status");
+        peer.write_all(&encode_frame(&serde_json::json!({
+            "reply": "status",
+            "version": "0.1.0",
+            "harness_started": false,
+            "harnesses": [{ "id": "h1", "name": "OpenCode" }],
+            "free_hosted_models": false
+        })))
+        .unwrap();
+        assert_eq!(read_frame(&mut peer).unwrap()["op"], "list");
+        peer.write_all(&encode_frame(&serde_json::json!({
+            "reply": "list",
+            "threads": [{
+                "thread": "t-1",
+                "title": "One",
+                "cwd": "/tmp",
+                "started": 1,
+                "updated": 2,
+                "turns": 1,
+                "state": "done",
+                "working": false
+            }]
+        })))
+        .unwrap();
+        assert_eq!(read_frame(&mut peer).unwrap()["op"], "resume");
+        peer.write_all(&encode_frame(&quiet)).unwrap();
+        assert_eq!(read_frame(&mut peer).unwrap()["op"], "watch");
+    });
+
+    let (tx, mut rx) = events::channel();
+    let _sender = start(sock.clone(), tx.carrying());
+    let mut state = AgentState::new(true);
+    run_with_deadline(&mut rx, &tx, Duration::from_secs(5), |ev| {
+        state.apply(ev, true);
+        state.connected
+    });
+
+    server.join().unwrap();
+    let _ = std::fs::remove_dir_all(&dir);
+    assert!(state.connected);
+    assert_eq!(state.thread, None);
+    assert_eq!(state.error.as_deref(), Some("There is no wait w-1."));
+}
+
+#[test]
 fn surface_client_recovers_when_resume_frame_exceeds_max_frame() {
     let dir = short_temp_dir("cs-lever-oversize");
     let sock = dir.join("surface");
@@ -1945,13 +2001,13 @@ fn activity(working: &[&str], waiting: &[&str]) -> AgentEvent {
 #[test]
 fn parses_requests_modes_and_activity() {
     assert_eq!(
-        parse_lever_message(&serde_json::json!({
+        parse_agent_event(&serde_json::json!({
             "event": "request", "thread": "t-1", "turn": 2, "request": "r-1", "act": "act-1",
             "kind": "edit", "title": "Edit notes.txt", "detail": "-old\n+new", "path": "/home/crowbar/notes.txt",
             "answers": [{ "answer": "once", "name": "Allow once" }, { "answer": "no", "name": "Reject" }],
             "state": "waiting"
         })),
-        Some(LeverMessage::Request {
+        Some(AgentEvent::Request {
             thread: "t-1".into(),
             turn: 2,
             request: Request {
@@ -1979,27 +2035,27 @@ fn parses_requests_modes_and_activity() {
             },
         })
     );
-    match parse_lever_message(&serde_json::json!({
+    match parse_agent_event(&serde_json::json!({
         "event": "request", "thread": "t-1", "turn": 2, "request": "r-1", "kind": "command",
         "title": "ls", "detail": "ls", "answers": [], "state": "answered", "answer": "always"
     })) {
-        Some(LeverMessage::Request { request, .. }) => {
+        Some(AgentEvent::Request { request, .. }) => {
             assert_eq!(request.state, RequestState::Answered);
             assert_eq!(request.answer.as_deref(), Some("always"));
         }
         other => panic!("expected Request, got {other:?}"),
     }
-    match parse_lever_message(&serde_json::json!({
+    match parse_agent_event(&serde_json::json!({
         "event": "request", "thread": "t-1", "turn": 2, "request": "r-1", "kind": "command",
         "title": "ls", "detail": "ls", "answers": [], "state": "withdrawn"
     })) {
-        Some(LeverMessage::Request { request, .. }) => {
+        Some(AgentEvent::Request { request, .. }) => {
             assert_eq!(request.state, RequestState::Withdrawn);
         }
         other => panic!("expected Request, got {other:?}"),
     }
 
-    match parse_lever_message(&serde_json::json!({
+    match parse_agent_event(&serde_json::json!({
         "reply": "resumed", "thread": "t-1", "title": "", "cwd": "/tmp", "mode": "full-access",
         "working": true,
         "turns": [{
@@ -2009,7 +2065,7 @@ fn parses_requests_modes_and_activity() {
                            "answers": [{ "answer": "once", "name": "Allow once" }], "state": "waiting" }]
         }, { "turn": 2, "message": "old", "answer": "", "state": "done", "acts": [], "notes": [] }]
     })) {
-        Some(LeverMessage::Resumed(r)) => {
+        Some(AgentEvent::Resumed(r)) => {
             assert_eq!(r.mode.as_deref(), Some("full-access"));
             assert_eq!(r.turns[0].mode.as_deref(), Some("ask-first"));
             assert_eq!(r.turns[0].requests.len(), 1);
@@ -2021,10 +2077,10 @@ fn parses_requests_modes_and_activity() {
     }
 
     assert_eq!(
-        parse_lever_message(&serde_json::json!({
+        parse_agent_event(&serde_json::json!({
             "event": "thread-updated", "thread": "t-1", "mode": "plan"
         })),
-        Some(LeverMessage::ThreadUpdated {
+        Some(AgentEvent::ThreadUpdated {
             model: None,
             effort: None,
             cwd: None,
@@ -2034,13 +2090,13 @@ fn parses_requests_modes_and_activity() {
         })
     );
     assert_eq!(
-        parse_lever_message(&serde_json::json!({
+        parse_agent_event(&serde_json::json!({
             "reply": "models", "supported": true, "models": [{ "id": "stub/stub-1", "name": "Stub One" }],
             "default": "stub/stub-1", "free_hosted_models": false,
             "modes": [{ "id": "ask-first", "name": "Ask first" }, { "id": "full-access", "name": "Full access" },
                       { "id": "plan", "name": "Plan" }]
         })),
-        Some(LeverMessage::Models(Offer {
+        Some(AgentEvent::Offer(Offer {
             instance: None,
             supported: true,
             models: vec![ModelInfo {
@@ -2071,32 +2127,30 @@ fn parses_requests_modes_and_activity() {
         }))
     );
     assert_eq!(
-        parse_lever_message(&serde_json::json!({ "reply": "models", "supported": false, "models": [] })),
-        Some(LeverMessage::Models(Offer::default()))
+        parse_agent_event(&serde_json::json!({ "reply": "models", "supported": false, "models": [] })),
+        Some(AgentEvent::Offer(Offer::default()))
     );
     assert_eq!(
-        parse_lever_message(&serde_json::json!({ "reply": "mode-set", "thread": "t-1", "mode": "full-access" })),
-        Some(LeverMessage::ModeSet {
+        parse_agent_event(&serde_json::json!({ "reply": "mode-set", "thread": "t-1", "mode": "full-access" })),
+        Some(AgentEvent::ModeSet {
             thread: "t-1".into(),
             mode: "full-access".into()
         })
     );
     assert_eq!(
-        parse_lever_message(&serde_json::json!({ "reply": "default-mode", "mode": "full-access" })),
-        Some(LeverMessage::DefaultMode {
-            mode: "full-access".into()
-        })
+        parse_agent_event(&serde_json::json!({ "reply": "default-mode", "mode": "full-access" })),
+        Some(AgentEvent::DefaultMode("full-access".into()))
     );
     assert_eq!(
-        parse_lever_message(&serde_json::json!({ "reply": "activity", "working": ["t-1"], "waiting": [] })),
-        Some(LeverMessage::Activity {
+        parse_agent_event(&serde_json::json!({ "reply": "activity", "working": ["t-1"], "waiting": [] })),
+        Some(AgentEvent::Activity {
             working: vec!["t-1".into()],
             waiting: Vec::new()
         })
     );
     assert_eq!(
-        parse_lever_message(&serde_json::json!({ "event": "activity", "working": [], "waiting": ["t-2"] })),
-        Some(LeverMessage::Activity {
+        parse_agent_event(&serde_json::json!({ "event": "activity", "working": [], "waiting": ["t-2"] })),
+        Some(AgentEvent::Activity {
             working: Vec::new(),
             waiting: vec!["t-2".into()]
         })
@@ -3144,7 +3198,7 @@ fn levels(ids: &[&str]) -> Vec<EffortInfo> {
 #[test]
 fn parses_models_with_their_providers_efforts_and_commands() {
     assert_eq!(
-        parse_lever_message(&serde_json::json!({
+        parse_agent_event(&serde_json::json!({
             "reply": "models", "supported": true, "default": "acme/small", "modes": [],
             "models": [
                 { "id": "acme/small", "name": "Small", "provider": "acme", "provider_name": "Acme" },
@@ -3152,7 +3206,7 @@ fn parses_models_with_their_providers_efforts_and_commands() {
                 { "name": "a Model with no ID" }
             ]
         })),
-        Some(LeverMessage::Models(Offer {
+        Some(AgentEvent::Offer(Offer {
             instance: None,
             supported: true,
             models: vec![
@@ -3180,11 +3234,11 @@ fn parses_models_with_their_providers_efforts_and_commands() {
         }))
     );
     assert_eq!(
-        parse_lever_message(&serde_json::json!({
+        parse_agent_event(&serde_json::json!({
             "reply": "efforts", "model": "acme/small",
             "efforts": [{ "id": "low", "name": "Low" }, { "id": "default" }]
         })),
-        Some(LeverMessage::Efforts {
+        Some(AgentEvent::Efforts {
             instance: None,
             model: "acme/small".into(),
             efforts: vec![
@@ -3208,8 +3262,8 @@ fn parses_models_with_their_providers_efforts_and_commands() {
         { "name": "review", "description": "review changes", "hint": "commit, branch, or pr" }
     ]);
     assert_eq!(
-        parse_lever_message(&serde_json::json!({ "reply": "commands", "known": false, "commands": [] })),
-        Some(LeverMessage::Commands {
+        parse_agent_event(&serde_json::json!({ "reply": "commands", "known": false, "commands": [] })),
+        Some(AgentEvent::Commands {
             thread: None,
             instance: None,
             commands: Vec::new(),
@@ -3217,10 +3271,10 @@ fn parses_models_with_their_providers_efforts_and_commands() {
         })
     );
     assert_eq!(
-        parse_lever_message(
+        parse_agent_event(
             &serde_json::json!({ "reply": "commands", "known": true, "thread": "t-1", "commands": listed })
         ),
-        Some(LeverMessage::Commands {
+        Some(AgentEvent::Commands {
             thread: Some("t-1".into()),
             instance: None,
             commands: vec![review.clone()],
@@ -3228,8 +3282,8 @@ fn parses_models_with_their_providers_efforts_and_commands() {
         })
     );
     assert_eq!(
-        parse_lever_message(&serde_json::json!({ "event": "commands", "thread": "t-1", "commands": listed })),
-        Some(LeverMessage::Commands {
+        parse_agent_event(&serde_json::json!({ "event": "commands", "thread": "t-1", "commands": listed })),
+        Some(AgentEvent::Commands {
             thread: Some("t-1".into()),
             instance: None,
             commands: vec![review.clone()],
@@ -3237,8 +3291,8 @@ fn parses_models_with_their_providers_efforts_and_commands() {
         })
     );
     assert_eq!(
-        parse_lever_message(&serde_json::json!({ "event": "commands", "commands": listed })),
-        Some(LeverMessage::Commands {
+        parse_agent_event(&serde_json::json!({ "event": "commands", "commands": listed })),
+        Some(AgentEvent::Commands {
             thread: None,
             instance: None,
             commands: vec![review],
@@ -3246,22 +3300,22 @@ fn parses_models_with_their_providers_efforts_and_commands() {
         })
     );
     assert_eq!(
-        parse_lever_message(&serde_json::json!({ "reply": "model-set", "thread": "t-1", "model": "acme/large" })),
-        Some(LeverMessage::ModelSet {
+        parse_agent_event(&serde_json::json!({ "reply": "model-set", "thread": "t-1", "model": "acme/large" })),
+        Some(AgentEvent::ModelSet {
             thread: "t-1".into(),
             model: "acme/large".into()
         })
     );
     assert_eq!(
-        parse_lever_message(&serde_json::json!({ "reply": "effort-set", "thread": "t-1", "effort": null })),
-        Some(LeverMessage::EffortSet {
+        parse_agent_event(&serde_json::json!({ "reply": "effort-set", "thread": "t-1", "effort": null })),
+        Some(AgentEvent::EffortSet {
             thread: "t-1".into(),
             effort: None
         })
     );
     assert_eq!(
-        parse_lever_message(&serde_json::json!({ "event": "thread-updated", "thread": "t-1", "model": "acme/large" })),
-        Some(LeverMessage::ThreadUpdated {
+        parse_agent_event(&serde_json::json!({ "event": "thread-updated", "thread": "t-1", "model": "acme/large" })),
+        Some(AgentEvent::ThreadUpdated {
             thread: "t-1".into(),
             title: None,
             cwd: None,
@@ -3271,10 +3325,10 @@ fn parses_models_with_their_providers_efforts_and_commands() {
         })
     );
     assert_eq!(
-        parse_lever_message(
+        parse_agent_event(
             &serde_json::json!({ "event": "thread-updated", "thread": "t-1", "cwd": "/home/crowbar/Projects/demo" })
         ),
-        Some(LeverMessage::ThreadUpdated {
+        Some(AgentEvent::ThreadUpdated {
             thread: "t-1".into(),
             title: None,
             cwd: Some("/home/crowbar/Projects/demo".into()),
@@ -3284,24 +3338,24 @@ fn parses_models_with_their_providers_efforts_and_commands() {
         })
     );
     assert_eq!(
-        parse_lever_message(
+        parse_agent_event(
             &serde_json::json!({ "reply": "project-made", "thread": "t-1", "cwd": "/home/crowbar/Projects/demo", "created": true })
         ),
-        Some(LeverMessage::ProjectMade {
+        Some(AgentEvent::ProjectMade {
             thread: "t-1".into(),
             cwd: "/home/crowbar/Projects/demo".into(),
             created: true,
         })
     );
     assert_eq!(
-        parse_lever_message(&serde_json::json!({
+        parse_agent_event(&serde_json::json!({
             "reply": "dirs",
             "path": "/home/crowbar/Code",
             "home": "/home/crowbar",
             "parent": "/home/crowbar",
             "entries": [{ "name": "demo", "path": "/home/crowbar/Code/demo" }]
         })),
-        Some(LeverMessage::Dirs(DirListing {
+        Some(AgentEvent::Dirs(DirListing {
             path: "/home/crowbar/Code".into(),
             home: "/home/crowbar".into(),
             parent: Some("/home/crowbar".into()),
@@ -3312,8 +3366,8 @@ fn parses_models_with_their_providers_efforts_and_commands() {
         }))
     );
     assert_eq!(
-        parse_lever_message(&serde_json::json!({ "event": "thread-updated", "thread": "t-1", "effort": null })),
-        Some(LeverMessage::ThreadUpdated {
+        parse_agent_event(&serde_json::json!({ "event": "thread-updated", "thread": "t-1", "effort": null })),
+        Some(AgentEvent::ThreadUpdated {
             thread: "t-1".into(),
             title: None,
             cwd: None,
@@ -3323,8 +3377,8 @@ fn parses_models_with_their_providers_efforts_and_commands() {
         })
     );
     assert_eq!(
-        parse_lever_message(&serde_json::json!({ "event": "thread-updated", "thread": "t-1", "effort": "high" })),
-        Some(LeverMessage::ThreadUpdated {
+        parse_agent_event(&serde_json::json!({ "event": "thread-updated", "thread": "t-1", "effort": "high" })),
+        Some(AgentEvent::ThreadUpdated {
             thread: "t-1".into(),
             title: None,
             cwd: None,
@@ -3333,7 +3387,7 @@ fn parses_models_with_their_providers_efforts_and_commands() {
             effort: Some(Some("high".into())),
         })
     );
-    let Some(LeverMessage::Resumed(record)) = parse_lever_message(&serde_json::json!({
+    let Some(AgentEvent::Resumed(record)) = parse_agent_event(&serde_json::json!({
         "reply": "resumed", "thread": "t-1", "title": "", "cwd": "/", "working": false,
         "model": "acme/small", "effort": "high",
         "turns": [{ "turn": 1, "message": "hi", "answer": "", "state": "done", "started": 100, "ended": 112 }]
@@ -4357,7 +4411,7 @@ fn first_summon_choice_blocks_sending_until_free_models_or_sign_in_catalog_arriv
     assert!(state.needs_model_choice());
     assert!(!state.can_send());
 
-    let offer_msg = parse_lever_message(&serde_json::json!({
+    let offer_msg = parse_agent_event(&serde_json::json!({
         "event": "models",
         "supported": true,
         "models": [{ "id": "acme/small", "name": "Small", "provider": "acme", "provider_name": "Acme" }],
@@ -4366,14 +4420,14 @@ fn first_summon_choice_blocks_sending_until_free_models_or_sign_in_catalog_arriv
         "modes": [{ "id": "ask-first", "name": "Ask first" }]
     }))
     .unwrap();
-    state.apply(offer_msg.into_agent_event().unwrap(), true);
+    state.apply(offer_msg, true);
     assert!(!state.needs_model_choice());
     assert!(!state.list_view);
     assert!(state.can_send());
     assert_eq!(state.models.len(), 1);
     assert_eq!(state.models[0].id, "acme/small");
 
-    let second_offer = parse_lever_message(&serde_json::json!({
+    let second_offer = parse_agent_event(&serde_json::json!({
         "event": "models",
         "supported": true,
         "models": [
@@ -4385,7 +4439,7 @@ fn first_summon_choice_blocks_sending_until_free_models_or_sign_in_catalog_arriv
         "modes": [{ "id": "ask-first", "name": "Ask first" }]
     }))
     .unwrap();
-    state.apply(second_offer.into_agent_event().unwrap(), true);
+    state.apply(second_offer, true);
     assert_eq!(state.models.len(), 2);
     assert_eq!(state.models[1].id, "other/tiny");
 
@@ -4394,7 +4448,7 @@ fn first_summon_choice_blocks_sending_until_free_models_or_sign_in_catalog_arriv
         "Could not reach the Model right now. Check your connection and try again."
     );
 
-    let unsupported = parse_lever_message(&serde_json::json!({
+    let unsupported = parse_agent_event(&serde_json::json!({
         "event": "models",
         "supported": false,
         "models": [],
@@ -4403,7 +4457,7 @@ fn first_summon_choice_blocks_sending_until_free_models_or_sign_in_catalog_arriv
         "modes": []
     }))
     .unwrap();
-    state.apply(unsupported.into_agent_event().unwrap(), true);
+    state.apply(unsupported, true);
     assert!(state.offer_known);
     assert!(state.offer_unsupported);
     assert!(!state.no_models_available());
@@ -4430,7 +4484,7 @@ fn subagent_keeps_thread_working_after_turn_ends_and_request_drives_waiting_mark
         },
         false,
     );
-    let sub_start = parse_lever_message(&serde_json::json!({
+    let sub_start = parse_agent_event(&serde_json::json!({
         "event": "subagent",
         "thread": "t-1",
         "turn": 1,
@@ -4440,7 +4494,7 @@ fn subagent_keeps_thread_working_after_turn_ends_and_request_drives_waiting_mark
         "started": 100
     }))
     .unwrap();
-    state.apply(sub_start.into_agent_event().unwrap(), false);
+    state.apply(sub_start, false);
     state.apply(
         AgentEvent::Done {
             thread: "t-1".into(),
@@ -4455,7 +4509,7 @@ fn subagent_keeps_thread_working_after_turn_ends_and_request_drives_waiting_mark
     assert!(!state.mode_locked(), "and the mode may change");
     assert_eq!(state.mark, Mark::Working);
 
-    let sub_prompt = parse_lever_message(&serde_json::json!({
+    let sub_prompt = parse_agent_event(&serde_json::json!({
         "event": "subagent-text",
         "thread": "t-1",
         "turn": 1,
@@ -4464,8 +4518,8 @@ fn subagent_keeps_thread_working_after_turn_ends_and_request_drives_waiting_mark
         "text": "Read .env"
     }))
     .unwrap();
-    state.apply(sub_prompt.into_agent_event().unwrap(), false);
-    let sub_act = parse_lever_message(&serde_json::json!({
+    state.apply(sub_prompt, false);
+    let sub_act = parse_agent_event(&serde_json::json!({
         "event": "subagent-act",
         "thread": "t-1",
         "turn": 1,
@@ -4476,8 +4530,8 @@ fn subagent_keeps_thread_working_after_turn_ends_and_request_drives_waiting_mark
         "state": "working"
     }))
     .unwrap();
-    state.apply(sub_act.into_agent_event().unwrap(), false);
-    let sub_req = parse_lever_message(&serde_json::json!({
+    state.apply(sub_act, false);
+    let sub_req = parse_agent_event(&serde_json::json!({
         "event": "request",
         "thread": "t-1",
         "turn": 1,
@@ -4494,13 +4548,13 @@ fn subagent_keeps_thread_working_after_turn_ends_and_request_drives_waiting_mark
         "state": "waiting"
     }))
     .unwrap();
-    state.apply(sub_req.into_agent_event().unwrap(), false);
+    state.apply(sub_req, false);
     assert!(state.waiting());
     assert_eq!(state.mark, Mark::Waiting);
     assert_eq!(state.turns[0].requests[0].subagent.as_deref(), Some("sub-1"));
     assert_eq!(state.begin_answer("r-sub-1", "once").as_deref(), Some("t-1"));
 
-    let req_done = parse_lever_message(&serde_json::json!({
+    let req_done = parse_agent_event(&serde_json::json!({
         "event": "request",
         "thread": "t-1",
         "turn": 1,
@@ -4518,11 +4572,11 @@ fn subagent_keeps_thread_working_after_turn_ends_and_request_drives_waiting_mark
         "answer": "once"
     }))
     .unwrap();
-    state.apply(req_done.into_agent_event().unwrap(), false);
+    state.apply(req_done, false);
     assert_eq!(state.mark, Mark::Working);
 
     for chunk in ["All ", "clear."] {
-        let txt = parse_lever_message(&serde_json::json!({
+        let txt = parse_agent_event(&serde_json::json!({
             "event": "subagent-text",
             "thread": "t-1",
             "turn": 1,
@@ -4531,9 +4585,9 @@ fn subagent_keeps_thread_working_after_turn_ends_and_request_drives_waiting_mark
             "text": chunk
         }))
         .unwrap();
-        state.apply(txt.into_agent_event().unwrap(), false);
+        state.apply(txt, false);
     }
-    let sub_done = parse_lever_message(&serde_json::json!({
+    let sub_done = parse_agent_event(&serde_json::json!({
         "event": "subagent",
         "thread": "t-1",
         "turn": 1,
@@ -4544,7 +4598,7 @@ fn subagent_keeps_thread_working_after_turn_ends_and_request_drives_waiting_mark
         "ended": 105
     }))
     .unwrap();
-    state.apply(sub_done.into_agent_event().unwrap(), false);
+    state.apply(sub_done, false);
     assert!(!state.working());
     assert!(!state.subagent_working());
     assert_eq!(state.mark, Mark::Done);
@@ -4558,7 +4612,7 @@ fn subagent_keeps_thread_working_after_turn_ends_and_request_drives_waiting_mark
 }
 
 fn lever_event(value: serde_json::Value) -> AgentEvent {
-    parse_lever_message(&value).unwrap().into_agent_event().unwrap()
+    parse_agent_event(&value).unwrap()
 }
 
 #[test]
@@ -4934,30 +4988,30 @@ fn lever_s_waits_and_each_change_to_them_are_read_and_a_wait_s_turn_is_not_the_p
         "next": 1_796_457_600, "set": 1_796_450_000, "turns": 2
     });
     assert_eq!(
-        parse_lever_message(&serde_json::json!({ "reply": "waits", "waits": [wait.clone()] })),
-        Some(LeverMessage::Waits(vec![a_wait("w-1", "t-1", None)]))
+        parse_agent_event(&serde_json::json!({ "reply": "waits", "waits": [wait.clone()] })),
+        Some(AgentEvent::Waits(vec![a_wait("w-1", "t-1", None)]))
     );
     let mut held = wait.clone();
     held["held"] = serde_json::json!("stop");
     assert_eq!(
-        parse_lever_message(&serde_json::json!({ "event": "wait", "state": "held", "wait": held })),
-        Some(LeverMessage::Wait {
+        parse_agent_event(&serde_json::json!({ "event": "wait", "state": "held", "wait": held })),
+        Some(AgentEvent::WaitChanged {
             ended: false,
             wait: a_wait("w-1", "t-1", Some("stop")),
         })
     );
     assert_eq!(
-        parse_lever_message(&serde_json::json!({ "event": "wait", "state": "ended", "why": "came", "wait": wait })),
-        Some(LeverMessage::Wait {
+        parse_agent_event(&serde_json::json!({ "event": "wait", "state": "ended", "why": "came", "wait": wait })),
+        Some(AgentEvent::WaitChanged {
             ended: true,
             wait: a_wait("w-1", "t-1", None),
         })
     );
-    match parse_lever_message(&serde_json::json!({
+    match parse_agent_event(&serde_json::json!({
         "event": "message", "thread": "t-1", "turn": 3, "text": "[A wait you set came: Every day.]",
         "origin": "wait", "wait": "w-1"
     })) {
-        Some(LeverMessage::Message {
+        Some(AgentEvent::Message {
             from_wait,
             from_harness,
             ..
@@ -5057,16 +5111,14 @@ fn a_wait_s_turn_leaves_the_person_s_send_where_it_was() {
 
 #[test]
 fn ending_a_wait_that_already_ended_disturbs_nothing() {
-    let msg = parse_lever_message(&serde_json::json!({
+    let msg = parse_agent_event(&serde_json::json!({
         "reply": "error", "code": "no-wait", "message": "There is no wait w-1."
-    }))
-    .unwrap();
-    assert_eq!(msg.into_agent_event(), None);
-    let other = parse_lever_message(&serde_json::json!({
+    }));
+    assert_eq!(msg, None);
+    let other = parse_agent_event(&serde_json::json!({
         "reply": "error", "code": "working", "message": "This thread is already working on a turn."
-    }))
-    .unwrap();
-    assert!(matches!(other.into_agent_event(), Some(AgentEvent::Error { .. })));
+    }));
+    assert!(matches!(other, Some(AgentEvent::Error { .. })));
 }
 
 #[test]
@@ -5399,7 +5451,7 @@ fn claude_question_plan_rendering_and_pending_mode_switch_reset() {
     };
     use std::collections::BTreeMap;
 
-    let msg = parse_lever_message(&serde_json::json!({
+    let msg = parse_agent_event(&serde_json::json!({
         "event": "request",
         "thread": "t-q",
         "turn": 1,
@@ -5422,7 +5474,7 @@ fn claude_question_plan_rendering_and_pending_mode_switch_reset() {
     }))
     .unwrap();
     let req = match msg {
-        LeverMessage::Request { request, .. } => request,
+        AgentEvent::Request { request, .. } => request,
         other => panic!("unexpected {other:?}"),
     };
     assert_eq!(

@@ -4,13 +4,13 @@
 use anyhow::Result;
 use crowbar_ipc::frames::{self, FrameError};
 use crowbar_protocol::lever::{
-    ActWire, Event as WireEvent, NoteWire, QueuedWire, Reply as WireReply, RequestWire, ServerMessage,
+    ActWire, Event as WireEvent, NoteWire, QueuedWire, Reply as WireReply, RequestWire, ResumedWire, ServerMessage,
     ShareRequestWire, SteerWire, SubagentEventWire, SubagentWire, TurnWire,
 };
 use std::os::unix::net::UnixStream;
 
 use super::types::{
-    Act, ActState, EffortInfo, LeverMessage, Note, Queued, Request, RequestState, ResumedThread, ShareRequest,
+    Act, ActState, AgentEvent, EffortInfo, Note, Queued, Request, RequestState, ResumedThread, ShareRequest,
     StatusInfo, Steer, Subagent, SubagentState, Turn, TurnState, calm_turn_error,
 };
 
@@ -20,26 +20,32 @@ pub(super) const SURFACE_VERSION: u32 = frames::VERSION_1;
 /// `resume` replies carrying long threads are not truncated).
 pub(super) const MAX_FRAME: usize = frames::LARGE_MAX_FRAME;
 
-/// Reads one framed message from `stream` and decodes it directly into a
-/// [`LeverMessage`] without an intermediate `serde_json::Value` clone.
-pub(super) fn read_lever_message(stream: &mut UnixStream) -> Result<Option<LeverMessage>> {
+/// Reads one framed message from `stream` and decodes it directly into an
+/// [`AgentEvent`] without an intermediate `serde_json::Value` clone.
+pub(super) fn read_agent_event(stream: &mut UnixStream) -> Result<Option<AgentEvent>> {
     let body = frames::read_frame_bytes(stream, MAX_FRAME).map_err(frame_error_to_anyhow)?;
-    decode_lever_message(&body)
+    decode_agent_event(&body)
 }
 
-/// Decodes raw UTF-8 JSON frame bytes directly into an optional [`LeverMessage`].
+/// Decodes raw UTF-8 JSON frame bytes into the [`AgentEvent`] they become,
+/// if any.
+pub(super) fn decode_agent_event(bytes: &[u8]) -> Result<Option<AgentEvent>> {
+    Ok(decode_server_message(bytes)?.and_then(agent_event))
+}
+
+/// Decodes raw UTF-8 JSON frame bytes directly into an optional [`ServerMessage`].
 ///
 /// Invalid JSON returns an error (matching the transport's framing contract).
 /// Valid JSON objects that are unrecognized or unsupported return `Ok(None)`
 /// and log at debug level.
-pub(super) fn decode_lever_message(bytes: &[u8]) -> Result<Option<LeverMessage>> {
+pub(super) fn decode_server_message(bytes: &[u8]) -> Result<Option<ServerMessage>> {
     match serde_json::from_slice::<ServerMessage>(bytes) {
         Ok(msg) => {
             if msg.is_unknown() {
                 log::debug!("Ignoring unrecognized Lever message variant");
                 return Ok(None);
             }
-            Ok(from_server_message(msg))
+            Ok(Some(msg))
         }
         Err(err) => {
             // Parse Value on error to reject invalid JSON/UTF-8 while ignoring unknown schemas.
@@ -58,17 +64,17 @@ pub(super) fn read_frame(stream: &mut UnixStream) -> Result<serde_json::Value> {
     frames::read_frame(stream, MAX_FRAME).map_err(frame_error_to_anyhow)
 }
 
-/// Translates one message from Lever's surface socket into a [`LeverMessage`]
-/// using `crowbar-protocol`'s typed [`ServerMessage`] schema.
+/// Translates one message from Lever's surface socket into the [`AgentEvent`]
+/// it becomes, using `crowbar-protocol`'s typed [`ServerMessage`] schema.
 #[cfg(test)]
-pub(crate) fn parse_lever_message(msg: &serde_json::Value) -> Option<LeverMessage> {
+pub(crate) fn parse_agent_event(msg: &serde_json::Value) -> Option<AgentEvent> {
     match ServerMessage::try_from_value(msg) {
         Ok(parsed) => {
             if parsed.is_unknown() {
                 log::debug!("Ignoring unrecognized Lever message variant");
                 return None;
             }
-            from_server_message(parsed)
+            agent_event(parsed)
         }
         Err(err) => {
             log::debug!("Ignoring undecodable Lever message: {err}");
@@ -77,34 +83,53 @@ pub(crate) fn parse_lever_message(msg: &serde_json::Value) -> Option<LeverMessag
     }
 }
 
-pub(super) fn from_server_message(msg: ServerMessage) -> Option<LeverMessage> {
+pub(super) fn status_from_wire(status: crowbar_protocol::lever::StatusInfo) -> StatusInfo {
+    let harness_ids = status.harnesses.iter().map(|h| h.id.clone()).collect();
+    let harnesses = status.harnesses.into_iter().map(|h| h.name).collect();
+    StatusInfo {
+        lever_version: status.lever_version,
+        harness_started: status.harness_started,
+        harnesses,
+        harness_ids,
+        free_hosted_models: status.free_hosted_models,
+        models_chosen: status.models_chosen,
+        default_mode: status.default_mode,
+        new_thread: status.new_thread,
+        last_pick: status.last_pick,
+        settings_error: status.settings_error,
+    }
+}
+
+pub(super) fn resumed_from_wire(resumed: ResumedWire) -> ResumedThread {
+    ResumedThread {
+        thread: resumed.thread,
+        title: resumed.title,
+        cwd: resumed.cwd,
+        instance: resumed.instance,
+        harness_name: resumed.harness_name,
+        model: resumed.model,
+        effort: resumed.effort,
+        mode: resumed.mode,
+        working: resumed.working,
+        turns: resumed.turns.into_iter().map(turn_from_wire).collect(),
+    }
+}
+
+/// The one translation of Lever's messages: what each reply or event is to
+/// the Agent's state, or `None` for one the shell has no use for.
+pub(super) fn agent_event(msg: ServerMessage) -> Option<AgentEvent> {
     match msg {
         ServerMessage::Reply(reply) => match reply {
-            WireReply::Status(status) => {
-                let harness_ids = status.harnesses.iter().map(|h| h.id.clone()).collect();
-                let harnesses = status.harnesses.into_iter().map(|h| h.name).collect();
-                Some(LeverMessage::Status(StatusInfo {
-                    lever_version: status.lever_version,
-                    harness_started: status.harness_started,
-                    harnesses,
-                    harness_ids,
-                    free_hosted_models: status.free_hosted_models,
-                    models_chosen: status.models_chosen,
-                    default_mode: status.default_mode,
-                    new_thread: status.new_thread,
-                    last_pick: status.last_pick,
-                    settings_error: status.settings_error,
-                }))
-            }
-            WireReply::Models(offer) => Some(LeverMessage::Models(offer)),
+            WireReply::Status(status) => Some(AgentEvent::Status(status_from_wire(status))),
+            WireReply::Models(offer) => Some(AgentEvent::Offer(offer)),
             WireReply::FreeModels {
                 enabled, models_chosen, ..
-            } => Some(LeverMessage::FreeModels { enabled, models_chosen }),
+            } => Some(AgentEvent::FreeModels { enabled, models_chosen }),
             WireReply::Efforts {
                 instance,
                 model,
                 efforts,
-            } => Some(LeverMessage::Efforts {
+            } => Some(AgentEvent::Efforts {
                 instance,
                 model,
                 efforts: efforts
@@ -120,60 +145,54 @@ pub(super) fn from_server_message(msg: ServerMessage) -> Option<LeverMessage> {
                 instance,
                 commands,
                 known,
-            } => Some(LeverMessage::Commands {
+            } => Some(AgentEvent::Commands {
                 thread,
                 instance,
                 commands,
                 known,
             }),
-            WireReply::ModelSet { thread, model } => Some(LeverMessage::ModelSet { thread, model }),
-            WireReply::EffortSet { thread, effort } => Some(LeverMessage::EffortSet { thread, effort }),
-            WireReply::ModeSet { thread, mode } => Some(LeverMessage::ModeSet { thread, mode }),
-            WireReply::DefaultMode { mode } => Some(LeverMessage::DefaultMode { mode }),
-            WireReply::Instances(snapshot) => Some(LeverMessage::Instances(snapshot)),
-            WireReply::Activity { working, waiting } => Some(LeverMessage::Activity { working, waiting }),
-            WireReply::List { threads } => Some(LeverMessage::List { threads }),
-            WireReply::Resumed(resumed) => Some(LeverMessage::Resumed(ResumedThread {
-                thread: resumed.thread,
-                title: resumed.title,
-                cwd: resumed.cwd,
-                instance: resumed.instance,
-                harness_name: resumed.harness_name,
-                model: resumed.model,
-                effort: resumed.effort,
-                mode: resumed.mode,
-                working: resumed.working,
-                turns: resumed.turns.into_iter().map(turn_from_wire).collect(),
-            })),
-            WireReply::Sent { thread, turn } => Some(LeverMessage::Sent { thread, turn }),
-            WireReply::Steered { thread, turn } => Some(LeverMessage::SteerTaken { thread, turn }),
-            WireReply::Queued { thread, turn, .. } => Some(LeverMessage::QueueTaken { thread, turn }),
-            WireReply::Archived { thread, .. } => Some(LeverMessage::Lifecycle {
+            WireReply::ModelSet { thread, model } => Some(AgentEvent::ModelSet { thread, model }),
+            WireReply::EffortSet { thread, effort } => Some(AgentEvent::EffortSet { thread, effort }),
+            WireReply::ModeSet { thread, mode } => Some(AgentEvent::ModeSet { thread, mode }),
+            WireReply::DefaultMode { mode } => Some(AgentEvent::DefaultMode(mode)),
+            WireReply::Instances(snapshot) => Some(AgentEvent::Instances(snapshot)),
+            WireReply::Activity { working, waiting } => Some(AgentEvent::Activity { working, waiting }),
+            WireReply::List { threads } => Some(AgentEvent::Threads {
+                threads,
+                finished: false,
+            }),
+            WireReply::Resumed(resumed) => Some(AgentEvent::Resumed(resumed_from_wire(resumed))),
+            WireReply::Sent { thread, turn } => Some(AgentEvent::Sent { thread, turn }),
+            WireReply::Steered { thread, turn } => Some(AgentEvent::SteerTaken { thread, turn }),
+            WireReply::Queued { thread, turn, .. } => Some(AgentEvent::QueueTaken { thread, turn }),
+            WireReply::Archived { thread, .. } => Some(AgentEvent::Lifecycle {
                 thread,
                 deleted: false,
                 warning: None,
             }),
-            WireReply::Deleted { thread, warning } => Some(LeverMessage::Lifecycle {
+            WireReply::Deleted { thread, warning } => Some(AgentEvent::Lifecycle {
                 thread,
                 deleted: true,
                 warning,
             }),
-            WireReply::ProjectMade { thread, cwd, created } => Some(LeverMessage::ProjectMade { thread, cwd, created }),
-            WireReply::Dirs(listing) => Some(LeverMessage::Dirs(listing)),
-            WireReply::Ok => Some(LeverMessage::Ok),
+            WireReply::ProjectMade { thread, cwd, created } => Some(AgentEvent::ProjectMade { thread, cwd, created }),
+            WireReply::Dirs(listing) => Some(AgentEvent::Dirs(listing)),
+            WireReply::Ok => None,
             // Refused `archive`/`delete` names its target thread, which may belong to a row rather than the open thread.
             WireReply::Error {
                 code,
                 message,
                 thread: Some(thread),
                 ..
-            } => Some(LeverMessage::EndRefused { thread, code, message }),
+            } => Some(AgentEvent::EndRefused { thread, code, message }),
+            // Ignore `no-wait`: a wait ending just before the click is already removed by its `wait` event.
+            WireReply::Error { code, .. } if code == "no-wait" => None,
             WireReply::Error {
                 code, message, request, ..
-            } => Some(LeverMessage::Error { code, message, request }),
-            WireReply::Waits { waits } => Some(LeverMessage::Waits(waits)),
-            WireReply::Transcript { thread, markdown } => Some(LeverMessage::Transcript { thread, markdown }),
-            WireReply::ThreadRefused { thread, message, .. } => Some(LeverMessage::RowRefused { thread, message }),
+            } => Some(AgentEvent::Error { code, message, request }),
+            WireReply::Waits { waits } => Some(AgentEvent::Waits(waits)),
+            WireReply::Transcript { thread, markdown } => Some(AgentEvent::Transcript { thread, markdown }),
+            WireReply::ThreadRefused { thread, message, .. } => Some(AgentEvent::RowRefused { thread, message }),
             WireReply::TitleModel { .. }
             | WireReply::McpTools { .. }
             | WireReply::McpResult { .. }
@@ -183,20 +202,20 @@ pub(super) fn from_server_message(msg: ServerMessage) -> Option<LeverMessage> {
             | WireReply::Unknown => None,
         },
         ServerMessage::Event(event) => match event {
-            WireEvent::Activity { working, waiting } => Some(LeverMessage::Activity { working, waiting }),
-            WireEvent::Models(offer) => Some(LeverMessage::Models(offer)),
+            WireEvent::Activity { working, waiting } => Some(AgentEvent::Activity { working, waiting }),
+            WireEvent::Models(offer) => Some(AgentEvent::Offer(offer)),
             WireEvent::FreeModels {
                 enabled, models_chosen, ..
-            } => Some(LeverMessage::FreeModels { enabled, models_chosen }),
-            WireEvent::Instances(snapshot) => Some(LeverMessage::Instances(snapshot)),
-            WireEvent::Threads { threads, finished } => Some(LeverMessage::Threads { threads, finished }),
-            WireEvent::TitleFailed { thread, message } => Some(LeverMessage::RowRefused { thread, message }),
-            WireEvent::Deleted { thread } => Some(LeverMessage::Lifecycle {
+            } => Some(AgentEvent::FreeModels { enabled, models_chosen }),
+            WireEvent::Instances(snapshot) => Some(AgentEvent::Instances(snapshot)),
+            WireEvent::Threads { threads, finished } => Some(AgentEvent::Threads { threads, finished }),
+            WireEvent::TitleFailed { thread, message } => Some(AgentEvent::RowRefused { thread, message }),
+            WireEvent::Deleted { thread } => Some(AgentEvent::Lifecycle {
                 thread,
                 deleted: true,
                 warning: None,
             }),
-            WireEvent::Archived { thread, archived } => archived.then_some(LeverMessage::Lifecycle {
+            WireEvent::Archived { thread, archived } => archived.then_some(AgentEvent::Lifecycle {
                 thread,
                 deleted: false,
                 warning: None,
@@ -205,7 +224,7 @@ pub(super) fn from_server_message(msg: ServerMessage) -> Option<LeverMessage> {
                 thread,
                 instance,
                 commands,
-            } => Some(LeverMessage::Commands {
+            } => Some(AgentEvent::Commands {
                 thread,
                 instance,
                 commands,
@@ -219,7 +238,7 @@ pub(super) fn from_server_message(msg: ServerMessage) -> Option<LeverMessage> {
                 model,
                 effort,
                 ..
-            } => Some(LeverMessage::ThreadUpdated {
+            } => Some(AgentEvent::ThreadUpdated {
                 thread,
                 title,
                 cwd,
@@ -233,7 +252,7 @@ pub(super) fn from_server_message(msg: ServerMessage) -> Option<LeverMessage> {
                 text,
                 context,
                 origin,
-            } => Some(LeverMessage::Message {
+            } => Some(AgentEvent::Message {
                 thread,
                 turn,
                 text,
@@ -241,42 +260,40 @@ pub(super) fn from_server_message(msg: ServerMessage) -> Option<LeverMessage> {
                 from_harness: origin.as_deref() == Some("harness"),
                 from_wait: origin.as_deref() == Some("wait"),
             }),
-            WireEvent::TurnContext { thread, turn, context } => {
-                Some(LeverMessage::TurnContext { thread, turn, context })
-            }
-            WireEvent::TurnShares { thread, turn, shares } => Some(LeverMessage::TurnShares { thread, turn, shares }),
-            WireEvent::Text { thread, turn, text } => Some(LeverMessage::Text { thread, turn, text }),
-            WireEvent::Steered { thread, turn, steer } => Some(LeverMessage::Steered {
+            WireEvent::TurnContext { thread, turn, context } => Some(AgentEvent::TurnContext { thread, turn, context }),
+            WireEvent::TurnShares { thread, turn, shares } => Some(AgentEvent::TurnShares { thread, turn, shares }),
+            WireEvent::Text { thread, turn, text } => Some(AgentEvent::Text { thread, turn, text }),
+            WireEvent::Steered { thread, turn, steer } => Some(AgentEvent::Steered {
                 thread,
                 turn,
                 steer: steer_from_wire(steer, 0),
             }),
-            WireEvent::Queued { thread, turn, queued } => Some(LeverMessage::Queued {
+            WireEvent::Queued { thread, turn, queued } => Some(AgentEvent::Queued {
                 thread,
                 turn,
                 queued: queued_from_wire(queued),
             }),
-            WireEvent::Act { thread, turn, act } => Some(LeverMessage::Act {
+            WireEvent::Act { thread, turn, act } => Some(AgentEvent::Act {
                 thread,
                 turn,
                 act: act_from_wire(act),
             }),
-            WireEvent::Note { thread, turn, note } => Some(LeverMessage::Note {
+            WireEvent::Note { thread, turn, note } => Some(AgentEvent::Note {
                 thread,
                 turn,
                 note: note_from_wire(note),
             }),
-            WireEvent::Request { thread, turn, request } => Some(LeverMessage::Request {
+            WireEvent::Request { thread, turn, request } => Some(AgentEvent::Request {
                 thread,
                 turn,
                 request: request_from_wire(request),
             }),
-            WireEvent::ShareRequest { thread, turn, request } => Some(LeverMessage::ShareRequest {
+            WireEvent::ShareRequest { thread, turn, request } => Some(AgentEvent::ShareRequest {
                 thread,
                 turn,
                 request: share_request_from_wire(request),
             }),
-            WireEvent::Subagent { thread, turn, subagent } => Some(LeverMessage::Subagent {
+            WireEvent::Subagent { thread, turn, subagent } => Some(AgentEvent::Subagent {
                 thread,
                 turn,
                 subagent: subagent_from_event_wire(subagent),
@@ -287,7 +304,7 @@ pub(super) fn from_server_message(msg: ServerMessage) -> Option<LeverMessage> {
                 subagent,
                 role,
                 text,
-            } => Some(LeverMessage::SubagentText {
+            } => Some(AgentEvent::SubagentText {
                 thread,
                 turn,
                 subagent,
@@ -299,17 +316,17 @@ pub(super) fn from_server_message(msg: ServerMessage) -> Option<LeverMessage> {
                 turn,
                 subagent,
                 act,
-            } => Some(LeverMessage::SubagentAct {
+            } => Some(AgentEvent::SubagentAct {
                 thread,
                 turn,
                 subagent,
                 act: act_from_wire(act),
             }),
-            WireEvent::Done { thread, turn } => Some(LeverMessage::Done { thread, turn }),
-            WireEvent::Stopped { thread, turn } => Some(LeverMessage::Stopped { thread, turn }),
-            WireEvent::Failed { thread, turn, message } => Some(LeverMessage::Failed { thread, turn, message }),
-            WireEvent::Interrupted { thread, turn } => Some(LeverMessage::Interrupted { thread, turn }),
-            WireEvent::Wait { state, wait, .. } => Some(LeverMessage::Wait {
+            WireEvent::Done { thread, turn } => Some(AgentEvent::Done { thread, turn }),
+            WireEvent::Stopped { thread, turn } => Some(AgentEvent::Stopped { thread, turn }),
+            WireEvent::Failed { thread, turn, message } => Some(AgentEvent::Failed { thread, turn, message }),
+            WireEvent::Interrupted { thread, turn } => Some(AgentEvent::Interrupted { thread, turn }),
+            WireEvent::Wait { state, wait, .. } => Some(AgentEvent::WaitChanged {
                 ended: state == "ended",
                 wait,
             }),
@@ -492,14 +509,14 @@ mod tests {
     use super::*;
 
     #[test]
-    fn decode_lever_message_rejects_invalid_utf8_in_json_strings() {
+    fn decode_agent_event_rejects_invalid_utf8_in_json_strings() {
         assert!(
-            decode_lever_message(br#"{"event":"future-thing","v":1}"#)
+            decode_agent_event(br#"{"event":"future-thing","v":1}"#)
                 .unwrap()
                 .is_none()
         );
         let bad = b"{\"event\":\"future-thing\",\"text\":\"\xff\"}";
-        assert!(decode_lever_message(bad).is_err());
+        assert!(decode_agent_event(bad).is_err());
     }
 
     #[test]
@@ -507,13 +524,13 @@ mod tests {
         let refused =
             br#"{"reply":"error","code":"no-thread","message":"This thread no longer exists.","thread":"t-2"}"#;
         assert!(matches!(
-            decode_lever_message(refused).unwrap(),
-            Some(LeverMessage::EndRefused { thread, code, .. }) if thread == "t-2" && code == "no-thread"
+            decode_agent_event(refused).unwrap(),
+            Some(AgentEvent::EndRefused { thread, code, .. }) if thread == "t-2" && code == "no-thread"
         ));
         let other = br#"{"reply":"error","code":"no-thread","message":"This thread no longer exists."}"#;
         assert!(matches!(
-            decode_lever_message(other).unwrap(),
-            Some(LeverMessage::Error { code, .. }) if code == "no-thread"
+            decode_agent_event(other).unwrap(),
+            Some(AgentEvent::Error { code, .. }) if code == "no-thread"
         ));
     }
 }
