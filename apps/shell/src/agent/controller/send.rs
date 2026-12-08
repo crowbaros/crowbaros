@@ -64,7 +64,7 @@ impl AgentController {
                             effort: self.state.last_effort.clone(),
                         }));
                     }
-                    if !known && self.asked_efforts.insert(model.clone()) {
+                    if !known && self.fetches.ask_efforts_once(model.clone()) {
                         effects.push(AgentEffect::SendLeverCommand(AgentCommand::FetchEfforts {
                             instance: Some(instance),
                             model: model.clone(),
@@ -106,7 +106,7 @@ impl AgentController {
                             effort: self.state.last_effort.clone(),
                         }));
                     }
-                    if !known && self.asked_efforts.insert(model.clone()) {
+                    if !known && self.fetches.ask_efforts_once(model.clone()) {
                         effects.push(AgentEffect::SendLeverCommand(AgentCommand::FetchEfforts {
                             instance: self.state.active_instance().map(str::to_string),
                             model: model.clone(),
@@ -192,7 +192,7 @@ impl AgentController {
                 }
             }
             Run::Settings => {
-                self.picker_open = false;
+                self.fetches.picker_put_away();
                 if typed || self.current_draft.starts_with('/') {
                     self.set_composer_text("", effects);
                 }

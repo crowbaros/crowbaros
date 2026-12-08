@@ -11,6 +11,7 @@
 
 mod actions;
 mod desktop;
+mod fetches;
 mod fulcrum;
 mod questions;
 mod send;
@@ -18,6 +19,9 @@ mod shares;
 mod types;
 
 use desktop::Desktop;
+use fetches::CatalogFetches;
+#[cfg(test)]
+pub(crate) use fetches::should_reset_offer_on_menu_close;
 use shares::Shares;
 pub(crate) use types::*;
 use types::{DEFAULT_COMPOSER_PLACEHOLDER, PendingQuestionState, QueuedAsk, SavedQuestionProgress};
@@ -26,7 +30,7 @@ use std::collections::{BTreeMap, HashMap, HashSet};
 
 use super::state::AgentState;
 use super::types::{AgentCommand, AgentEvent, DirListing, ListSnapshot, draft_after_send};
-use crate::agent::slash::{self, Menu, MenuKind, Wants};
+use crate::agent::slash::{self, Menu, MenuKind};
 use crate::compositor::Snapshot;
 
 /// Deep in-process MVU controller owning all Agent domain and drawer UI state.
@@ -65,23 +69,14 @@ pub(crate) struct AgentController {
     said_of: Option<String>,
     provider: Option<String>,
     effort_after: Option<String>,
-    seen_catalog_epoch: u64,
     last_menu_kind: Option<MenuKind>,
-    asked_offer: bool,
-    asked_instances: bool,
-    asked_instance_offers: HashSet<String>,
-    /// The picker of Model, effort, and mode is up.
-    picker_open: bool,
     desktop: Desktop,
     shares: Shares,
+    fetches: CatalogFetches,
     /// The person stopped the Agent's hands and Fulcrum has not yet reported
     /// `stopped: true`, so an earlier `stopped: false` still in flight must
     /// not clear the stop.
     stop_unconfirmed: bool,
-    asked_efforts: HashSet<String>,
-    asked_commands: Option<Option<String>>,
-    /// Lever was asked where the person's home is, on this connection.
-    asked_home: bool,
     was_choosing: bool,
     pending_question: Option<PendingQuestionState>,
     saved_question_progress: HashMap<String, SavedQuestionProgress>,
@@ -118,18 +113,11 @@ impl AgentController {
             said_of: None,
             provider: None,
             effort_after: None,
-            seen_catalog_epoch,
             last_menu_kind: None,
-            asked_offer: false,
-            asked_instances: false,
-            asked_instance_offers: HashSet::new(),
-            picker_open: false,
             desktop: Desktop::new(),
             shares: Shares::new(),
+            fetches: CatalogFetches::new(seen_catalog_epoch),
             stop_unconfirmed: false,
-            asked_efforts: HashSet::new(),
-            asked_commands: None,
-            asked_home: false,
             was_choosing,
             pending_question: None,
             saved_question_progress: HashMap::new(),
@@ -324,14 +312,8 @@ impl AgentController {
         self.said_of = None;
         self.provider = None;
         self.effort_after = None;
-        self.seen_catalog_epoch = self.state.catalog_epoch;
         self.last_menu_kind = None;
-        self.asked_offer = false;
-        self.asked_instances = false;
-        self.asked_instance_offers.clear();
-        self.asked_efforts.clear();
-        self.asked_commands = None;
-        self.picker_open = false;
+        self.fetches.drawer_reset(&self.state);
         self.shares.close_share_menu();
         self.was_choosing = self.state.needs_first_run_card();
     }
@@ -902,22 +884,13 @@ impl AgentController {
                 }
             }
             AgentIntent::PickerOpened => {
-                self.picker_open = true;
+                self.fetches.picker_opened();
                 self.shares.close_share_menu();
-                self.ask_for_picker(&mut effects);
+                self.fetches.ask_for_picker(&mut self.state, &mut effects);
                 effects.push(AgentEffect::NotifyDrawer);
             }
             AgentIntent::PickerClosed => {
-                self.picker_open = false;
-                if self.state.modes_error.is_some() || self.state.models.is_empty() || self.state.modes.is_empty() {
-                    self.asked_offer = false;
-                }
-                if self.state.instances.is_empty() {
-                    self.asked_instances = false;
-                }
-                self.asked_instance_offers
-                    .retain(|id| self.state.instance_offers.contains_key(id));
-                self.asked_efforts.retain(|m| self.state.efforts.contains_key(m));
+                self.fetches.picker_closed(&self.state);
                 effects.push(AgentEffect::NotifyDrawer);
             }
             AgentIntent::Pick(run) => {
@@ -1053,56 +1026,6 @@ impl AgentController {
         }
     }
 
-    /// Asks Lever for what the open picker lists and does not have yet:
-    /// what the harness offers, and the effort levels of the thread's
-    /// Model. Each is asked for once.
-    fn ask_for_picker(&mut self, effects: &mut Vec<AgentEffect>) {
-        if !(self.state.configured && self.state.connected && !self.state.no_harness) {
-            return;
-        }
-        if !self.asked_instances && self.state.instances.is_empty() {
-            self.asked_instances = true;
-            effects.push(AgentEffect::SendLeverCommand(AgentCommand::FetchInstances));
-        }
-        if !self.asked_offer && !self.state.offer_known {
-            self.asked_offer = true;
-            if self.state.ask_offer() {
-                effects.push(AgentEffect::SendLeverCommand(AgentCommand::FetchModes {
-                    instance: self.state.active_instance().map(str::to_string),
-                    refresh: false,
-                }));
-            }
-        }
-        let active = self.state.active_instance().map(str::to_string);
-        let extra_instances: Vec<String> = self
-            .state
-            .enabled_instances()
-            .into_iter()
-            .map(|i| i.config.id.clone())
-            .filter(|id| {
-                Some(id.as_str()) != active.as_deref()
-                    && !self.state.instance_offers.contains_key(id)
-                    && !self.asked_instance_offers.contains(id)
-            })
-            .collect();
-        for inst_id in extra_instances {
-            self.asked_instance_offers.insert(inst_id.clone());
-            effects.push(AgentEffect::SendLeverCommand(AgentCommand::FetchModes {
-                instance: Some(inst_id),
-                refresh: false,
-            }));
-        }
-        if let Some(model) = self.state.shown_model()
-            && !self.state.efforts.contains_key(&model)
-            && self.asked_efforts.insert(model.clone())
-        {
-            effects.push(AgentEffect::SendLeverCommand(AgentCommand::FetchEfforts {
-                instance: self.state.active_instance().map(str::to_string),
-                model,
-            }));
-        }
-    }
-
     fn reconcile_ui(&mut self, effects: &mut Vec<AgentEffect>) {
         let needs_choice = self.state.needs_first_run_card();
         if self.was_choosing && !needs_choice {
@@ -1130,23 +1053,9 @@ impl AgentController {
             }
         }
 
-        if self.seen_catalog_epoch != self.state.catalog_epoch {
-            self.seen_catalog_epoch = self.state.catalog_epoch;
-            self.asked_offer = false;
-            self.asked_instance_offers.clear();
-            if self.state.instances.is_empty() {
-                self.asked_instances = false;
-            }
-            self.asked_efforts.clear();
-            self.asked_commands = None;
-            self.asked_home = false;
-        }
+        self.fetches.catalog_changed(&self.state);
 
-        // Fetch one `ListDirs` per connection so Lever reports `home` for `~` path formatting.
-        if self.state.configured && self.state.connected && !self.asked_home && self.project.browse_home.is_none() {
-            self.asked_home = true;
-            effects.push(AgentEffect::SendLeverCommand(AgentCommand::ListDirs { path: None }));
-        }
+        self.fetches.ask_where_home_is(&self.state, &self.project, effects);
 
         let menu = self.menu();
         let menu_kind = menu.as_ref().map(|m| m.kind);
@@ -1154,15 +1063,7 @@ impl AgentController {
             if self.last_menu_kind == Some(MenuKind::Models) {
                 self.provider = None;
             }
-            if should_reset_offer_on_menu_close(self.last_menu_kind, &self.state) {
-                self.asked_offer = false;
-            }
-            if self.last_menu_kind == Some(MenuKind::Efforts) {
-                self.asked_efforts.retain(|m| self.state.efforts.contains_key(m));
-            }
-            if self.last_menu_kind == Some(MenuKind::Commands) && self.state.harness_commands().is_empty() {
-                self.asked_commands = None;
-            }
+            self.fetches.menu_closed(self.last_menu_kind, &self.state);
             self.last_menu_kind = menu_kind;
         }
 
@@ -1175,65 +1076,11 @@ impl AgentController {
             self.list_for = list_for;
         }
 
-        // Prefetch models only when a harness is already running so human model names load without cold-starting it.
-        if self.state.configured
-            && !self.asked_offer
-            && self.state.connected
-            && self.state.harness_started
-            && !self.state.offer_known
-        {
-            self.asked_offer = true;
-            if self.state.ask_offer() {
-                effects.push(AgentEffect::SendLeverCommand(AgentCommand::FetchModes {
-                    instance: self.state.active_instance().map(str::to_string),
-                    refresh: false,
-                }));
-            }
-        }
+        self.fetches.prefetch_offer(&mut self.state, effects);
 
-        // Re-check picker fetches while open as offers and models arrive asynchronously.
-        if self.picker_open {
-            self.ask_for_picker(effects);
-        }
+        self.fetches.ask_for_open_picker(&mut self.state, effects);
 
-        if let Some(menu) = &menu
-            && self.state.configured
-        {
-            match &menu.wants {
-                Some(Wants::Offer) if !self.asked_offer => {
-                    self.asked_offer = true;
-                    if self.state.ask_offer() {
-                        effects.push(AgentEffect::SendLeverCommand(AgentCommand::FetchModes {
-                            instance: self.state.active_instance().map(str::to_string),
-                            refresh: false,
-                        }));
-                    }
-                }
-                Some(Wants::Efforts(model)) if self.asked_efforts.insert(model.clone()) => {
-                    effects.push(AgentEffect::SendLeverCommand(AgentCommand::FetchEfforts {
-                        instance: self.state.active_instance().map(str::to_string),
-                        model: model.clone(),
-                    }));
-                }
-                _ => {}
-            }
-            if menu.kind == MenuKind::Commands
-                && self.state.connected
-                && !self.state.no_harness
-                && self.asked_commands.as_ref() != Some(&self.state.thread)
-            {
-                self.asked_commands = Some(self.state.thread.clone());
-                effects.push(AgentEffect::SendLeverCommand(AgentCommand::FetchCommands {
-                    thread: self.state.thread.clone(),
-                    instance: self
-                        .state
-                        .thread
-                        .is_none()
-                        .then(|| self.state.active_instance().map(str::to_string))
-                        .flatten(),
-                }));
-            }
-        }
+        self.fetches.ask_for_menu(&mut self.state, &menu, effects);
 
         let list_open = menu.is_some();
         let rail_open = menu.as_ref().is_some_and(|m| !m.rail.is_empty());
@@ -1307,17 +1154,6 @@ pub(crate) fn reconcile_draft_on_sent(
             None
         }
     }
-}
-
-/// Whether closing `closed` should reset `asked_offer`.
-pub(crate) fn should_reset_offer_on_menu_close(closed: Option<MenuKind>, state: &AgentState) -> bool {
-    if closed == Some(MenuKind::Models) {
-        return true;
-    }
-    matches!(
-        closed,
-        Some(MenuKind::Modes | MenuKind::DefaultModes | MenuKind::Efforts)
-    ) && (state.modes_error.is_some() || state.models.is_empty() || state.modes.is_empty())
 }
 
 /// Identity key for the open slash menu used to reset highlight to `menu.start()`.

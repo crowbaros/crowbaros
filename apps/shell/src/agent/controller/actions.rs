@@ -86,7 +86,7 @@ impl AgentController {
                 self.expanded_context.clear();
                 self.opened_turns.clear();
                 self.expanded_subagents.clear();
-                self.asked_commands = None;
+                self.fetches.forget_commands();
                 self.provider = None;
                 self.effort_after = None;
                 effects.push(AgentEffect::ResetScroll);
