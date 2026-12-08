@@ -117,7 +117,9 @@ CrowbarOS organizes its Rust crates into two Cargo workspaces:
   by its edge rules and nowhere else. `deny.toml` restricts only crates from
   outside the workspace (`gpui-pre`, and the vendor-app installer's HTTP and
   archive crates `ureq`, `backhand`, `liblzma`, `ruzstd`, which only
-  `crowbar-vendor-apps` may use), and each of those `wrappers` lists must
+  `crowbar-vendor-apps` may use, with the `crowbar` command's tests, which
+  pack the releases they install from, naming three of them), and each of
+  those `wrappers` lists must
   name exactly the root workspace crates that depend on that crate, or the
   test fails. Only the programs that install may depend on
   `crowbar-vendor-apps`: the `crowbar` command, Packages, and Lever Settings.
@@ -125,6 +127,9 @@ CrowbarOS organizes its Rust crates into two Cargo workspaces:
   `crowbar-actions`, Base, and Lever, so the shell, the launcher, the root
   helper, and Lever cannot link the installer
   ([ADR 0069](adr/0069-the-vendor-app-installer-is-a-crate-of-its-own-above-the-actions-library.md)).
+  The installer is a library alone: `crowbar vendor-apps` is the one command
+  that installs a vendor app at a terminal
+  ([ADR 0070](adr/0070-the-crowbar-command-is-the-one-way-to-install-a-vendor-app-from-a-terminal.md)).
   Over Cargo's resolved graph, the test also fails when any other workspace
   crate reaches one of the installer's four crates by any chain of
   dependencies. It also holds
