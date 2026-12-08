@@ -140,34 +140,6 @@ impl Service {
         }
     }
 
-    /// The threads with a wait on a file that outlasts its turn.
-    pub(super) fn later_file_threads(&self) -> HashSet<String> {
-        self.later
-            .live
-            .values()
-            .filter(|live| matches!(live.on, On::Event(EventMatcher::FileChanged { .. })))
-            .map(|live| live.thread_id.clone())
-            .collect()
-    }
-
-    /// Whether a wait on a service is set.
-    pub(super) fn later_has_service_wait(&self) -> bool {
-        self.later
-            .live
-            .values()
-            .any(|live| matches!(&live.on, On::Event(m) if m.is_service()))
-    }
-
-    /// The scopes of the project files the waits that outlast their turn hold.
-    pub(super) fn later_file_owners(&self) -> HashSet<String> {
-        self.later
-            .live
-            .iter()
-            .filter(|(_, live)| matches!(live.on, On::Event(EventMatcher::FileChanged { .. })))
-            .map(|(id, _)| id.clone())
-            .collect()
-    }
-
     /// Watches the files of each wait on one whose folders are not watched,
     /// as after a restart when its folder was not there, and reads what
     /// Base and the projects say changed.
@@ -716,7 +688,7 @@ impl Service {
                 }
             }
             On::Event(m) if m.is_service() => {
-                if let Err(msg) = self.ensure_services_report() {
+                if let Err(msg) = self.waits.machine.ensure_services_report() {
                     return fail(msg);
                 }
             }

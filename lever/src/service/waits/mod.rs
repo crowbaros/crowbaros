@@ -46,6 +46,30 @@ use std::os::fd::RawFd;
 use std::time::{Duration, Instant};
 
 impl Service {
+    /// Whether Lever reads the service report now: while a turn works, so a
+    /// wait in it hears what changed since it began, or while a wait on a
+    /// service is set.
+    fn wants_services_report(&self) -> bool {
+        self.turns.any_turn_works() || self.waits.has_service_wait() || self.later.has_service_wait()
+    }
+
+    /// When Lever next tries again to read the service report.
+    pub(super) fn machine_next_timeout(&self) -> Option<Duration> {
+        self.waits.machine.next_timeout(self.wants_services_report())
+    }
+
+    /// Keeps reading what a wait needs from Base and the projects, and lets
+    /// the rest go.
+    pub(super) fn sync_machine_sources(&mut self) {
+        let wants_report = self.wants_services_report();
+        let later = self.later.file_owners();
+        let mut waiting: HashSet<String> = self.waits.file_threads();
+        waiting.extend(self.later.file_threads());
+        let mut wanted: HashSet<String> = self.waits.file_owners();
+        wanted.extend(later.iter().cloned());
+        self.waits.machine.sync_sources(wants_report, &later, &waiting, &wanted);
+    }
+
     /// Returns all pollable descriptors held by active waits, active draw waits,
     /// and per-thread `crowbar_agent_context_v1` watchers.
     pub fn wait_poll_fds(&self) -> Vec<RawFd> {
@@ -420,7 +444,7 @@ impl Service {
         let mut file_owner = None;
         match &spec.matcher {
             m if m.is_service() => {
-                if let Err(msg) = self.ensure_services_report() {
+                if let Err(msg) = self.waits.machine.ensure_services_report() {
                     return refuse(self, &spec.matcher, msg);
                 }
             }

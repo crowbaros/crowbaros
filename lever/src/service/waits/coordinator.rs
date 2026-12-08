@@ -238,6 +238,15 @@ impl WaitCoordinator {
         self.next_seq
     }
 
+    /// The events from Base and the projects, with what numbers each new one.
+    pub(in super::super) fn machine_with_seq(&mut self) -> (&mut MachineEvents, impl FnMut() -> u64 + '_) {
+        let next_seq = &mut self.next_seq;
+        (&mut self.machine, move || {
+            *next_seq += 1;
+            *next_seq
+        })
+    }
+
     pub(in super::super) fn has_work_for_thread(&self, thread_id: &str) -> bool {
         self.active.iter().any(|w| w.thread_id == thread_id)
             || self.active_draws.iter().any(|w| w.thread_id == thread_id)

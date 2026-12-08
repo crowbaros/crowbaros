@@ -106,6 +106,31 @@ impl LaterWaits {
             .filter_map(|live| live.pidfd.as_ref().map(PidFd::raw_fd))
             .collect()
     }
+
+    /// The threads with a wait on a file that outlasts its turn.
+    pub(in super::super) fn file_threads(&self) -> HashSet<String> {
+        self.live
+            .values()
+            .filter(|live| matches!(live.on, On::Event(EventMatcher::FileChanged { .. })))
+            .map(|live| live.thread_id.clone())
+            .collect()
+    }
+
+    /// Whether a wait on a service is set.
+    pub(in super::super) fn has_service_wait(&self) -> bool {
+        self.live
+            .values()
+            .any(|live| matches!(&live.on, On::Event(m) if m.is_service()))
+    }
+
+    /// The scopes of the project files the waits that outlast their turn hold.
+    pub(in super::super) fn file_owners(&self) -> HashSet<String> {
+        self.live
+            .iter()
+            .filter(|(_, live)| matches!(live.on, On::Event(EventMatcher::FileChanged { .. })))
+            .map(|(id, _)| id.clone())
+            .collect()
+    }
 }
 
 pub(super) fn parse_on(record: &WaitRecord) -> Option<On> {

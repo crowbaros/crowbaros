@@ -18,6 +18,7 @@
 //! many of each thread's files', before a wait takes them.
 
 use super::Service;
+use super::record::Recorded;
 use super::wire::{RequestOutcome, error_outcome, ok_reply, unix_now};
 use crate::log::{Event, Log};
 use crate::project_files::{FileChange, ProjectFiles};
@@ -150,6 +151,349 @@ impl MachineEvents {
     pub(super) fn has_file_scope(&self, owner: &str) -> bool {
         self.scopes.contains_key(owner)
     }
+
+    /// Starts reading the report, when Lever was given one. It fails closed:
+    /// a wait on a service is refused while Lever cannot read it.
+    pub(super) fn ensure_services_report(&mut self) -> Result<(), String> {
+        let Some(path) = self.report_path.clone() else {
+            return Err("Service events are not available: Lever was not given Base's service report.".to_string());
+        };
+        if self.report.is_none() {
+            // Stamp report_tried before early returns so any failure backs off until REPORT_RETRY.
+            self.report_tried = Some(Instant::now());
+        }
+        // Check staleness even when already watching so an abandoned report fails closed.
+        let age = std::fs::metadata(&path)
+            .and_then(|m| m.modified())
+            .map_err(|e| format!("Service events are not available right now: {}: {e}", path.display()))?
+            .elapsed()
+            .unwrap_or_default();
+        if age > REPORT_STALE {
+            return Err(format!(
+                "Service events are not available right now: Base's service report was last written {} s ago.",
+                age.as_secs()
+            ));
+        }
+        if self.report.is_some() {
+            return Ok(());
+        }
+        let watcher = ReportWatcher::open(&path)
+            .map_err(|e| format!("Service events are not available right now: {}: {e}", path.display()))?;
+        self.last_report = service_report::read(&path)
+            .ok()
+            .map(|text| service_report::parse(&text));
+        self.report = Some(watcher);
+        Ok(())
+    }
+
+    fn drain_services_report(&mut self, alloc_seq: &mut dyn FnMut() -> u64) {
+        let Some(watcher) = self.report.as_ref() else {
+            return;
+        };
+        if !watcher.changed() {
+            return;
+        }
+        let Ok(text) = service_report::read(watcher.path()) else {
+            return;
+        };
+        let now = service_report::parse(&text);
+        let (changes, kept) = match self.last_report.take() {
+            Some(before) => (
+                service_report::changes(&before, &now),
+                service_report::merge(before, now),
+            ),
+            None => (Vec::new(), now),
+        };
+        self.last_report = Some(kept);
+        for (name, change) in changes {
+            let seq = alloc_seq();
+            push_bounded(
+                &mut self.services,
+                Sequenced {
+                    seq,
+                    event: MachineEvent::Service { name, change },
+                },
+            );
+        }
+    }
+
+    fn sync_services_report(&mut self, wants_report: bool) {
+        if wants_report {
+            let due = self.report_tried.is_none_or(|at| at.elapsed() >= REPORT_RETRY);
+            if self.report.is_none() && due {
+                let _ = self.ensure_services_report();
+            }
+        } else if self.report.is_some() {
+            self.report = None;
+            self.last_report = None;
+            // Clear report_tried so the next turn reads immediately without waiting for REPORT_RETRY.
+            self.report_tried = None;
+        }
+    }
+
+    /// When Lever next tries again to read the service report.
+    pub(super) fn next_timeout(&self, wants_report: bool) -> Option<Duration> {
+        (self.report_path.is_some() && self.report.is_none() && wants_report).then(|| {
+            self.report_tried
+                .map_or(Duration::ZERO, |at| REPORT_RETRY.saturating_sub(at.elapsed()))
+        })
+    }
+
+    /// Watches what a wait on `rel` under `thread_id`'s project folder
+    /// covers, for `owner`.
+    pub(super) fn add_file_scope(
+        &mut self,
+        owner: &str,
+        thread_id: &str,
+        root: PathBuf,
+        rel: Option<&str>,
+    ) -> Result<(), String> {
+        // Re-validate path on every scope attach (e.g. after restart) in case a directory became a symlink.
+        project_path(&root, rel)?;
+        let (dir, mut recursive) = scope_dir(&root, rel);
+        let files = match self.files {
+            Some(ref mut f) => f,
+            None => self
+                .files
+                .insert(ProjectFiles::new().map_err(|e| format!("Lever cannot watch files: {e}"))?),
+        };
+        files.add_scope(owner, &dir, recursive)?;
+        if !recursive {
+            // Re-check scope_dir after watching parent in case the target directory was created in between.
+            let (again, folder) = scope_dir(&root, rel);
+            if folder {
+                files.add_scope(owner, &again, true)?;
+                recursive = true;
+            }
+        }
+        // Probe existence after installing the watch so subsequent changes arrive as events.
+        let present = std::fs::symlink_metadata(root.join(rel.unwrap_or(""))).is_ok();
+        self.scopes.insert(
+            owner.to_string(),
+            FileScope {
+                thread_id: thread_id.to_string(),
+                root,
+                want: rel.map(str::to_string),
+                recursive,
+                present,
+            },
+        );
+        Ok(())
+    }
+
+    fn sync_file_scopes(&mut self, later: &HashSet<String>, waiting: &HashSet<String>, wanted: &HashSet<String>) {
+        // Only persistent later-waits re-watch lost scopes.
+        self.lost_scopes.retain(|owner| later.contains(owner));
+        let gone: Vec<String> = self.scopes.keys().filter(|o| !wanted.contains(*o)).cloned().collect();
+        for owner in gone {
+            self.scopes.remove(&owner);
+            if let Some(files) = self.files.as_mut() {
+                files.remove_scope(&owner);
+            }
+        }
+        if self.files.as_ref().is_some_and(ProjectFiles::is_empty) {
+            self.files = None;
+        }
+        self.file_events.retain(|thread, _| waiting.contains(thread));
+    }
+
+    /// Stops watching the files of `thread_id`'s waits: its project moved.
+    /// The waits that outlast their turn watch the new folder again.
+    pub(super) fn forget_thread_file_scopes(&mut self, thread_id: &str) {
+        let owners: Vec<String> = self
+            .scopes
+            .iter()
+            .filter(|(_, s)| s.thread_id == thread_id)
+            .map(|(o, _)| o.clone())
+            .collect();
+        for owner in owners {
+            self.scopes.remove(&owner);
+            if let Some(files) = self.files.as_mut() {
+                files.remove_scope(&owner);
+            }
+            self.lost_scopes.insert(owner);
+        }
+        self.file_events.remove(thread_id);
+    }
+
+    fn drain_project_files(
+        &mut self,
+        alloc_seq: &mut dyn FnMut() -> u64,
+        project_root: &dyn Fn(&str) -> Result<PathBuf, String>,
+    ) -> bool {
+        let Some(files) = self.files.as_mut() else {
+            return false;
+        };
+        let drained = files.drain();
+        let more = drained.more;
+        let mut changed = drained.events;
+        for (ev, owners) in &changed {
+            for owner in owners {
+                if let Some(scope) = self.scopes.get_mut(owner)
+                    && !scope.recursive
+                    && scope
+                        .want
+                        .as_deref()
+                        .is_some_and(|want| scope.root.join(want) == ev.path)
+                {
+                    scope.present = ev.change != FileChange::Removed;
+                }
+            }
+        }
+        for (owner, dir, folder) in drained.lost {
+            // Synthesize a Removed event when a watched folder disappears (for the folder or a present target file inside it).
+            let path = match self.scopes.get(&owner) {
+                // Ignore folder removal when the target file inside it never existed.
+                Some(FileScope { present: false, .. }) if !folder => {
+                    self.lost_scopes.insert(owner);
+                    continue;
+                }
+                Some(FileScope {
+                    root, want: Some(want), ..
+                }) if !folder => root.join(want),
+                _ => dir,
+            };
+            changed.push((
+                crate::project_files::FileEvent {
+                    path,
+                    change: FileChange::Removed,
+                },
+                vec![owner.clone()],
+            ));
+            self.lost_scopes.insert(owner);
+        }
+        // Promote non-recursive parent watches to recursive once the target directory is created.
+        let mut made: Vec<(String, String, String)> = Vec::new();
+        for (ev, owners) in &changed {
+            if ev.change != FileChange::Created {
+                continue;
+            }
+            for owner in owners {
+                if let Some(scope) = self.scopes.get(owner)
+                    && !scope.recursive
+                    && let Some(want) = &scope.want
+                    && scope.root.join(want) == ev.path
+                    && !made.iter().any(|(o, _, _)| o == owner)
+                    && std::fs::symlink_metadata(&ev.path).is_ok_and(|m| m.is_dir())
+                {
+                    // Once per wait, however often the batch made it.
+                    made.push((owner.clone(), scope.thread_id.clone(), want.clone()));
+                }
+            }
+        }
+        if changed.is_empty() {
+            // Drop lost scopes even when changed is empty so their waits can re-watch.
+            self.forget_lost_scopes();
+            return more;
+        }
+        // Ignore events from an old project root after the thread moved.
+        let mut roots: HashMap<String, Option<PathBuf>> = HashMap::new();
+        for (ev, owners) in changed {
+            let mut threads: HashMap<(String, PathBuf), Vec<Option<String>>> = HashMap::new();
+            for scope in owners.iter().filter_map(|o| self.scopes.get(o)) {
+                threads
+                    .entry((scope.thread_id.clone(), scope.root.clone()))
+                    .or_default()
+                    .push(scope.want.clone());
+            }
+            if threads.is_empty() {
+                continue;
+            }
+            let seq = alloc_seq();
+            for ((thread_id, root), wants) in threads {
+                let current = roots
+                    .entry(thread_id.clone())
+                    .or_insert_with(|| project_root(&thread_id).ok());
+                if current.as_deref() != Some(root.as_path()) {
+                    continue;
+                }
+                let Some(rel) = ev
+                    .path
+                    .strip_prefix(&root)
+                    .ok()
+                    .and_then(Path::to_str)
+                    .filter(|r| !r.is_empty())
+                else {
+                    continue;
+                };
+                // Buffer only events matching at least one wait so noise cannot evict relevant events.
+                if !wants.iter().any(|want| file_wanted(want.as_deref(), rel)) {
+                    continue;
+                }
+                push_bounded(
+                    self.file_events.entry(thread_id).or_default(),
+                    Sequenced {
+                        seq,
+                        event: MachineEvent::File {
+                            path: rel.to_string(),
+                            change: ev.change,
+                        },
+                    },
+                );
+            }
+        }
+        for (owner, thread_id, want) in made {
+            // Record in lost_scopes on watch failure (parent watch was replaced) so later-waits retry.
+            if project_root(&thread_id)
+                .and_then(|root| self.add_file_scope(&owner, &thread_id, root, Some(&want)))
+                .is_err()
+            {
+                self.lost_scopes.insert(owner);
+            }
+        }
+        self.forget_lost_scopes();
+        more
+    }
+
+    fn forget_lost_scopes(&mut self) {
+        let lost: Vec<String> = self.lost_scopes.iter().cloned().collect();
+        for owner in lost {
+            if !self.files.as_ref().is_some_and(|f| f.has_scope(&owner)) {
+                self.scopes.remove(&owner);
+            }
+        }
+    }
+
+    /// Reads what Base and the projects say changed.
+    pub(super) fn drain_sources(
+        &mut self,
+        alloc_seq: &mut dyn FnMut() -> u64,
+        project_root: &dyn Fn(&str) -> Result<PathBuf, String>,
+    ) {
+        self.drain_services_report(alloc_seq);
+        self.drain_project_files(alloc_seq, project_root);
+    }
+
+    /// Reads all that waits, even past one wake's bound, so what changed
+    /// before now is told before now: as when a Stop's hold lifts.
+    pub(super) fn drain_sources_fully(
+        &mut self,
+        alloc_seq: &mut dyn FnMut() -> u64,
+        project_root: &dyn Fn(&str) -> Result<PathBuf, String>,
+    ) {
+        self.drain_services_report(alloc_seq);
+        // Cap iterations so a continuously changing directory cannot starve the loop.
+        for _ in 0..64 {
+            if !self.drain_project_files(alloc_seq, project_root) {
+                break;
+            }
+        }
+    }
+
+    /// Keeps reading what a wait needs, and lets the rest go: the service
+    /// report while `wants_report`, and the files of the scopes in `wanted`.
+    /// `later` are the scopes of the waits that outlast their turn, and
+    /// `waiting` the threads with a wait on a file.
+    pub(super) fn sync_sources(
+        &mut self,
+        wants_report: bool,
+        later: &HashSet<String>,
+        waiting: &HashSet<String>,
+        wanted: &HashSet<String>,
+    ) {
+        self.sync_services_report(wants_report);
+        self.sync_file_scopes(later, waiting, wanted);
+    }
 }
 
 /// The event as a wait returns it.
@@ -268,107 +612,6 @@ impl Service {
         self.waits.machine.report_path = Some(path);
     }
 
-    /// Whether Lever reads the service report now: while a turn works, so a
-    /// wait in it hears what changed since it began, or while a wait on a
-    /// service is set.
-    fn wants_report(&self) -> bool {
-        self.turns.any_turn_works() || self.waits.has_service_wait() || self.later_has_service_wait()
-    }
-
-    /// Starts reading the report, when Lever was given one. It fails closed:
-    /// a wait on a service is refused while Lever cannot read it.
-    pub(super) fn ensure_services_report(&mut self) -> Result<(), String> {
-        let machine = &mut self.waits.machine;
-        let Some(path) = machine.report_path.clone() else {
-            return Err("Service events are not available: Lever was not given Base's service report.".to_string());
-        };
-        if machine.report.is_none() {
-            // Stamp report_tried before early returns so any failure backs off until REPORT_RETRY.
-            machine.report_tried = Some(Instant::now());
-        }
-        // Check staleness even when already watching so an abandoned report fails closed.
-        let age = std::fs::metadata(&path)
-            .and_then(|m| m.modified())
-            .map_err(|e| format!("Service events are not available right now: {}: {e}", path.display()))?
-            .elapsed()
-            .unwrap_or_default();
-        if age > REPORT_STALE {
-            return Err(format!(
-                "Service events are not available right now: Base's service report was last written {} s ago.",
-                age.as_secs()
-            ));
-        }
-        if machine.report.is_some() {
-            return Ok(());
-        }
-        let watcher = ReportWatcher::open(&path)
-            .map_err(|e| format!("Service events are not available right now: {}: {e}", path.display()))?;
-        machine.last_report = service_report::read(&path)
-            .ok()
-            .map(|text| service_report::parse(&text));
-        machine.report = Some(watcher);
-        Ok(())
-    }
-
-    fn drain_services_report(&mut self) {
-        let Some(watcher) = self.waits.machine.report.as_ref() else {
-            return;
-        };
-        if !watcher.changed() {
-            return;
-        }
-        let Ok(text) = service_report::read(watcher.path()) else {
-            return;
-        };
-        let now = service_report::parse(&text);
-        let (changes, kept) = match self.waits.machine.last_report.take() {
-            Some(before) => (
-                service_report::changes(&before, &now),
-                service_report::merge(before, now),
-            ),
-            None => (Vec::new(), now),
-        };
-        self.waits.machine.last_report = Some(kept);
-        for (name, change) in changes {
-            let seq = self.waits.alloc_seq();
-            push_bounded(
-                &mut self.waits.machine.services,
-                Sequenced {
-                    seq,
-                    event: MachineEvent::Service { name, change },
-                },
-            );
-        }
-    }
-
-    fn sync_services_report(&mut self) {
-        if self.wants_report() {
-            let due = self
-                .waits
-                .machine
-                .report_tried
-                .is_none_or(|at| at.elapsed() >= REPORT_RETRY);
-            if self.waits.machine.report.is_none() && due {
-                let _ = self.ensure_services_report();
-            }
-        } else if self.waits.machine.report.is_some() {
-            self.waits.machine.report = None;
-            self.waits.machine.last_report = None;
-            // Clear report_tried so the next turn reads immediately without waiting for REPORT_RETRY.
-            self.waits.machine.report_tried = None;
-        }
-    }
-
-    /// When Lever next tries again to read the service report.
-    pub(super) fn machine_next_timeout(&self) -> Option<Duration> {
-        let machine = &self.waits.machine;
-        (machine.report_path.is_some() && machine.report.is_none() && self.wants_report()).then(|| {
-            machine
-                .report_tried
-                .map_or(Duration::ZERO, |at| REPORT_RETRY.saturating_sub(at.elapsed()))
-        })
-    }
-
     /// `notified`: the shell was given a notification by `app`.
     pub(super) fn handle_notified(&mut self, raw: &str, log: &mut Log) -> RequestOutcome {
         let app = crowbar_protocol::notifications::clean_text(raw, MAX_APP_NAME, false);
@@ -400,253 +643,45 @@ impl Service {
 
     /// The project folder of `thread_id`, as Lever watches it.
     pub(super) fn thread_project_root(&self, thread_id: &str) -> Result<PathBuf, String> {
-        let meta = self
-            .recorded()
-            .meta(thread_id)
-            .map_err(|e| format!("Lever could not read the thread: {e}"))?
-            .ok_or_else(|| "Lever has no record of this thread.".to_string())?;
-        project_root(&meta.cwd)
+        project_root_of(&self.recorded(), thread_id)
     }
 
     /// Watches what a wait on `rel` under `thread_id`'s project folder
     /// covers, for `owner`.
     pub(super) fn add_file_scope(&mut self, owner: &str, thread_id: &str, rel: Option<&str>) -> Result<(), String> {
         let root = self.thread_project_root(thread_id)?;
-        // Re-validate path on every scope attach (e.g. after restart) in case a directory became a symlink.
-        project_path(&root, rel)?;
-        let (dir, mut recursive) = scope_dir(&root, rel);
-        let machine = &mut self.waits.machine;
-        let files = match machine.files {
-            Some(ref mut f) => f,
-            None => machine
-                .files
-                .insert(ProjectFiles::new().map_err(|e| format!("Lever cannot watch files: {e}"))?),
-        };
-        files.add_scope(owner, &dir, recursive)?;
-        if !recursive {
-            // Re-check scope_dir after watching parent in case the target directory was created in between.
-            let (again, folder) = scope_dir(&root, rel);
-            if folder {
-                files.add_scope(owner, &again, true)?;
-                recursive = true;
-            }
-        }
-        // Probe existence after installing the watch so subsequent changes arrive as events.
-        let present = std::fs::symlink_metadata(root.join(rel.unwrap_or(""))).is_ok();
-        machine.scopes.insert(
-            owner.to_string(),
-            FileScope {
-                thread_id: thread_id.to_string(),
-                root,
-                want: rel.map(str::to_string),
-                recursive,
-                present,
-            },
-        );
-        Ok(())
-    }
-
-    fn sync_file_scopes(&mut self) {
-        let later = self.later_file_owners();
-        let mut waiting: HashSet<String> = self.waits.file_threads();
-        waiting.extend(self.later_file_threads());
-        let mut wanted: HashSet<String> = self.waits.file_owners();
-        wanted.extend(later.iter().cloned());
-        let machine = &mut self.waits.machine;
-        // Only persistent later-waits re-watch lost scopes.
-        machine.lost_scopes.retain(|owner| later.contains(owner));
-        let gone: Vec<String> = machine
-            .scopes
-            .keys()
-            .filter(|o| !wanted.contains(*o))
-            .cloned()
-            .collect();
-        for owner in gone {
-            machine.scopes.remove(&owner);
-            if let Some(files) = machine.files.as_mut() {
-                files.remove_scope(&owner);
-            }
-        }
-        if machine.files.as_ref().is_some_and(ProjectFiles::is_empty) {
-            machine.files = None;
-        }
-        machine.file_events.retain(|thread, _| waiting.contains(thread));
+        self.waits.machine.add_file_scope(owner, thread_id, root, rel)
     }
 
     /// Stops watching the files of `thread_id`'s waits: its project moved.
     /// The waits that outlast their turn watch the new folder again.
     pub(super) fn forget_thread_file_scopes(&mut self, thread_id: &str) {
-        let machine = &mut self.waits.machine;
-        let owners: Vec<String> = machine
-            .scopes
-            .iter()
-            .filter(|(_, s)| s.thread_id == thread_id)
-            .map(|(o, _)| o.clone())
-            .collect();
-        for owner in owners {
-            machine.scopes.remove(&owner);
-            if let Some(files) = machine.files.as_mut() {
-                files.remove_scope(&owner);
-            }
-            machine.lost_scopes.insert(owner);
-        }
-        machine.file_events.remove(thread_id);
-    }
-
-    fn drain_project_files(&mut self) -> bool {
-        let Some(files) = self.waits.machine.files.as_mut() else {
-            return false;
-        };
-        let drained = files.drain();
-        let more = drained.more;
-        let mut changed = drained.events;
-        for (ev, owners) in &changed {
-            for owner in owners {
-                if let Some(scope) = self.waits.machine.scopes.get_mut(owner)
-                    && !scope.recursive
-                    && scope
-                        .want
-                        .as_deref()
-                        .is_some_and(|want| scope.root.join(want) == ev.path)
-                {
-                    scope.present = ev.change != FileChange::Removed;
-                }
-            }
-        }
-        for (owner, dir, folder) in drained.lost {
-            // Synthesize a Removed event when a watched folder disappears (for the folder or a present target file inside it).
-            let path = match self.waits.machine.scopes.get(&owner) {
-                // Ignore folder removal when the target file inside it never existed.
-                Some(FileScope { present: false, .. }) if !folder => {
-                    self.waits.machine.lost_scopes.insert(owner);
-                    continue;
-                }
-                Some(FileScope {
-                    root, want: Some(want), ..
-                }) if !folder => root.join(want),
-                _ => dir,
-            };
-            changed.push((
-                crate::project_files::FileEvent {
-                    path,
-                    change: FileChange::Removed,
-                },
-                vec![owner.clone()],
-            ));
-            self.waits.machine.lost_scopes.insert(owner);
-        }
-        // Promote non-recursive parent watches to recursive once the target directory is created.
-        let mut made: Vec<(String, String, String)> = Vec::new();
-        for (ev, owners) in &changed {
-            if ev.change != FileChange::Created {
-                continue;
-            }
-            for owner in owners {
-                if let Some(scope) = self.waits.machine.scopes.get(owner)
-                    && !scope.recursive
-                    && let Some(want) = &scope.want
-                    && scope.root.join(want) == ev.path
-                    && !made.iter().any(|(o, _, _)| o == owner)
-                    && std::fs::symlink_metadata(&ev.path).is_ok_and(|m| m.is_dir())
-                {
-                    // Once per wait, however often the batch made it.
-                    made.push((owner.clone(), scope.thread_id.clone(), want.clone()));
-                }
-            }
-        }
-        if changed.is_empty() {
-            // Drop lost scopes even when changed is empty so their waits can re-watch.
-            self.forget_lost_scopes();
-            return more;
-        }
-        // Ignore events from an old project root after the thread moved.
-        let mut roots: HashMap<String, Option<PathBuf>> = HashMap::new();
-        for (ev, owners) in changed {
-            let mut threads: HashMap<(String, PathBuf), Vec<Option<String>>> = HashMap::new();
-            for scope in owners.iter().filter_map(|o| self.waits.machine.scopes.get(o)) {
-                threads
-                    .entry((scope.thread_id.clone(), scope.root.clone()))
-                    .or_default()
-                    .push(scope.want.clone());
-            }
-            if threads.is_empty() {
-                continue;
-            }
-            let seq = self.waits.alloc_seq();
-            for ((thread_id, root), wants) in threads {
-                let current = roots
-                    .entry(thread_id.clone())
-                    .or_insert_with(|| self.thread_project_root(&thread_id).ok());
-                if current.as_deref() != Some(root.as_path()) {
-                    continue;
-                }
-                let Some(rel) = ev
-                    .path
-                    .strip_prefix(&root)
-                    .ok()
-                    .and_then(Path::to_str)
-                    .filter(|r| !r.is_empty())
-                else {
-                    continue;
-                };
-                // Buffer only events matching at least one wait so noise cannot evict relevant events.
-                if !wants.iter().any(|want| file_wanted(want.as_deref(), rel)) {
-                    continue;
-                }
-                push_bounded(
-                    self.waits.machine.file_events.entry(thread_id).or_default(),
-                    Sequenced {
-                        seq,
-                        event: MachineEvent::File {
-                            path: rel.to_string(),
-                            change: ev.change,
-                        },
-                    },
-                );
-            }
-        }
-        for (owner, thread_id, want) in made {
-            // Record in lost_scopes on watch failure (parent watch was replaced) so later-waits retry.
-            if self.add_file_scope(&owner, &thread_id, Some(&want)).is_err() {
-                self.waits.machine.lost_scopes.insert(owner);
-            }
-        }
-        self.forget_lost_scopes();
-        more
-    }
-
-    fn forget_lost_scopes(&mut self) {
-        let lost: Vec<String> = self.waits.machine.lost_scopes.iter().cloned().collect();
-        for owner in lost {
-            if !self.waits.machine.files.as_ref().is_some_and(|f| f.has_scope(&owner)) {
-                self.waits.machine.scopes.remove(&owner);
-            }
-        }
+        self.waits.machine.forget_thread_file_scopes(thread_id);
     }
 
     /// Reads what Base and the projects say changed.
     pub(super) fn drain_machine_sources(&mut self) {
-        self.drain_services_report();
-        self.drain_project_files();
+        let (waits, recorded) = self.waits_beside_record();
+        let (machine, mut alloc_seq) = waits.machine_with_seq();
+        machine.drain_sources(&mut alloc_seq, &|thread_id| project_root_of(&recorded, thread_id));
     }
 
     /// Reads all that waits, even past one wake's bound, so what changed
     /// before now is told before now: as when a Stop's hold lifts.
     pub(super) fn drain_machine_sources_fully(&mut self) {
-        self.drain_services_report();
-        // Cap iterations so a continuously changing directory cannot starve the loop.
-        for _ in 0..64 {
-            if !self.drain_project_files() {
-                break;
-            }
-        }
+        let (waits, recorded) = self.waits_beside_record();
+        let (machine, mut alloc_seq) = waits.machine_with_seq();
+        machine.drain_sources_fully(&mut alloc_seq, &|thread_id| project_root_of(&recorded, thread_id));
     }
+}
 
-    /// Keeps reading what a wait needs, and lets the rest go.
-    pub(super) fn sync_machine_sources(&mut self) {
-        self.sync_services_report();
-        self.sync_file_scopes();
-    }
+/// The project folder of `thread_id`, as Lever watches it.
+fn project_root_of(recorded: &Recorded<'_>, thread_id: &str) -> Result<PathBuf, String> {
+    let meta = recorded
+        .meta(thread_id)
+        .map_err(|e| format!("Lever could not read the thread: {e}"))?
+        .ok_or_else(|| "Lever has no record of this thread.".to_string())?;
+    project_root(&meta.cwd)
 }
 
 #[cfg(test)]

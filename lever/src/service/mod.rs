@@ -427,6 +427,11 @@ impl Service {
         Recorded::new(&self.store, &self.journal, &self.turns)
     }
 
+    /// The in-turn waits, with a thread's record to read beside them.
+    fn waits_beside_record(&mut self) -> (&mut waits::WaitCoordinator, Recorded<'_>) {
+        (&mut self.waits, Recorded::new(&self.store, &self.journal, &self.turns))
+    }
+
     /// What writes a thread's record.
     fn record(&mut self) -> Recorder<'_> {
         Recorder::new(&self.store, &mut self.journal, &mut self.turns)
