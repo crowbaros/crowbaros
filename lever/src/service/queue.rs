@@ -46,8 +46,7 @@ impl Service {
         wanted: Wanted<'_>,
         log: &mut Log,
     ) -> RequestOutcome {
-        // A harness that cannot steer this session has the message wait behind
-        // the turn. So does a thread whose subagent asks, for every harness (ADR 0037).
+        // Queue if the harness cannot steer or a subagent request is waiting (all harnesses, ADR 0037).
         if !self.thread_harness(thread_id).is_some_and(|h| h.can_steer(session_id))
             || self.turns.has_waiting_subagent_request(thread_id)
         {
@@ -64,7 +63,6 @@ impl Service {
                 log,
             );
         }
-        // The turn runs in the mode, Model, and effort it began with.
         if wanted.changes(meta) {
             return error_outcome("working", STEER_CHANGES_MESSAGE);
         }
@@ -95,13 +93,7 @@ impl Service {
         } else {
             AttachedSharePayload::default()
         };
-        // If another steer with desktop context is already in flight on this
-        // session, send a fresh lean baseline instead of a delta against the
-        // older confirmed snapshot AND invalidate the session's cached
-        // snapshot for all overlapping steers. Harnesses like OpenCode process
-        // concurrent steer RPCs in separate async tasks and may apply them out
-        // of dispatch order, so forgetting the cache guarantees the next turn
-        // always re-baselines cleanly.
+        // Send a fresh baseline and invalidate cached context on overlapping steers (e.g. OpenCode out-of-order RPCs).
         let overlapped = self.turns.has_pending_context_steer(thread_id, session_id);
         let delta_base = (!overlapped).then_some(session_id);
         let ambient = self.ambient_desktop_context(is_person, thread_id, delta_base);
@@ -111,11 +103,7 @@ impl Service {
             (None, Some(s)) => Some(s.clone()),
             (None, None) => None,
         };
-        // Commit the steering reservation before sending the RPC so a failed
-        // write or commit never dispatches a steer to the harness. If the steer
-        // is not taken and falls back to the queue, ambient context is computed
-        // freshly at drain time from `from_surface`, while explicit one-shot
-        // shares stay bound to the send-time attachment in memory.
+        // Persist steering reservation before RPC so store errors never dispatch; drain recomputes ambient context via from_surface.
         let has_explicit_shares =
             attached.prompt.is_some() || !attached.images.is_empty() || !attached.audits.is_empty();
         let queued = match self.store.insert_queued(
@@ -222,8 +210,6 @@ impl Service {
         wanted: Wanted<'_>,
         log: &mut Log,
     ) -> RequestOutcome {
-        // A queued message goes in the thread's mode, Model, and effort as
-        // they are when it goes.
         if wanted.changes(meta) {
             return error_outcome("working", STEER_CHANGES_MESSAGE);
         }
@@ -294,10 +280,7 @@ impl Service {
             ..
         } = pending;
         let to = if stopped { "dropped" } else { "queued" };
-        // A share-attached send took its FreshBaseline capture for the queued
-        // next turn, not for the turn still running; drop the thread's cached
-        // capture sessions immediately so the active turn never gets a false
-        // "unchanged" for pixels sitting in `queued_shares`.
+        // Drop cached capture sessions so the active turn never gets a false "unchanged" against queued FreshBaseline frames.
         if !share_images.is_empty() {
             self.drop_thread_capture_sessions(&thread_id);
         }
@@ -351,9 +334,7 @@ impl Service {
         let had_shares = attached_shares
             .as_ref()
             .is_some_and(|a| a.prompt.is_some() || !a.images.is_empty() || !a.audits.is_empty());
-        // A share-attached send took its FreshBaseline capture for the queued
-        // next turn, not for the turn still running; drop cached sessions so
-        // the active turn cannot get a false "unchanged" for queued pixels.
+        // Drop cached capture sessions so the active turn never gets a false "unchanged" against queued FreshBaseline frames.
         if attached_shares.as_ref().is_some_and(|a| !a.images.is_empty()) {
             self.drop_thread_capture_sessions(thread_id);
         }
@@ -394,8 +375,6 @@ impl Service {
     /// Tells who watches a thread of a message that now waits behind `turn`,
     /// or was dropped there, and answers `peer_id` with `queued`.
     fn announce_queued(&mut self, peer_id: Option<u64>, thread_id: &str, turn: u64, queued: &QueuedRecord) -> Effects {
-        // A thread with no turn working goes on with what waits as soon as
-        // nothing else holds it.
         if queued.state == "queued" && !self.turns.working_turns.contains_key(thread_id) {
             self.turns.drain_wanted.insert(thread_id.to_string());
         }
@@ -503,20 +482,15 @@ impl Service {
         let mut broadcasts = Vec::new();
         let wanted: Vec<String> = self.turns.drain_wanted.iter().cloned().collect();
         for thread_id in wanted {
-            // A turn works: its end says whether what waits goes.
             if self.turns.working_turns.contains_key(&thread_id) {
                 self.turns.drain_wanted.remove(&thread_id);
                 continue;
             }
-            // Never drain queued messages into an archived or deleted thread
-            // (archiving ends the thread's processes and must not respawn a harness).
+            // Stop draining archived threads so we never respawn their ended harness.
             if self.store.is_thread_archived(&thread_id).unwrap_or(false) {
                 self.turns.drain_wanted.remove(&thread_id);
                 continue;
             }
-            // A change of the session, a delete, a message the harness has yet
-            // to say it took, and a subagent's waiting request each hold what
-            // waits until they end (ADR 0037).
             if self.session_change_pending(&thread_id)
                 || self.turns.has_pending_steer(&thread_id)
                 || self.turns.has_waiting_subagent_request(&thread_id)
@@ -534,8 +508,7 @@ impl Service {
                 self.turns.drain_wanted.remove(&thread_id);
                 continue;
             };
-            // Marked as going first, so a record that takes no more writes
-            // after the turn begins never sends it twice.
+            // Mark "going" before sending so a later store failure cannot replay the message.
             match self.store.set_queued_state(&thread_id, &queued.id, "queued", "going") {
                 Ok(true) => {}
                 Ok(false) => continue,
@@ -544,9 +517,6 @@ impl Service {
                     continue;
                 }
             }
-            // Compute ambient desktop context freshly at drain time for
-            // messages queued from the Agent's surface, while preserving any
-            // explicit send-time Share payload held in memory for this item.
             let is_person = !(queued.from_surface || queued.context.is_some());
             let queued_share = self.turns.queued_shares.remove(&queued.id);
             let effective_share = match queued_share.clone() {
@@ -566,7 +536,6 @@ impl Service {
             let value = json!({ "op": "send", "thread": thread_id, "text": queued.text });
             let outcome = self.send_message_with_shares(0, is_person, &value, true, effective_share, log);
             if outcome.reply.as_ref().is_none_or(|r| r["reply"] != "sent") {
-                // It waits still, and is tried again at the next pass.
                 if let Some(share) = queued_share {
                     self.turns.queued_shares.insert(queued.id.clone(), share);
                 }
@@ -603,7 +572,6 @@ impl Service {
         };
         let pending = self.turns.pending_steers.remove(at);
         if taken.is_err() {
-            // One the harness did not take waits behind the turn.
             return self.queue_untaken(pending, log);
         }
         if let Err(err) = self.store.forget_queued(&pending.queued.id) {
@@ -614,8 +582,7 @@ impl Service {
             self.turns
                 .remember_desktop_context(&thread_id, &pending.session_id, seq, snapshot);
         }
-        // The message still goes to who is watching. The turn's end says
-        // that not all of it was saved.
+        // Broadcast even if insert_steer failed; could_not_save marks the turn unsaved.
         let context_json = pending.context.as_ref().map(Value::to_string);
         let shares_json = (!pending.shares.is_empty())
             .then(|| serde_json::to_string(&pending.shares).ok())

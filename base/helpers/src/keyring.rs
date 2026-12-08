@@ -152,8 +152,7 @@ pub fn unlock(as_person: &dyn Fn(&str) -> Result<Command, String>, password: &[u
     }
 }
 
-// The real daemon is driven by Base's boot checks, in the guest, and never
-// by these tests, which must not start a keyring or a bus on the host.
+// Real daemon runs in guest boot checks; these unit tests must never start a keyring or host bus.
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -168,7 +167,6 @@ mod tests {
     fn the_bus_answer_says_whether_the_login_keyring_is_unlocked() {
         assert_eq!(login_from(true, &reply("false")), Ok(Login::Unlocked));
         assert_eq!(login_from(true, &reply("true")), Ok(Login::Locked));
-        // A daemon with no login keyring yet.
         for error in ["UnknownMethod", "UnknownObject"] {
             let output = format!("Error org.freedesktop.DBus.Error.{error}: Object does not exist at path “{LOGIN}”\n");
             assert_eq!(login_from(false, &output), Ok(Login::Locked), "{error}");
@@ -177,7 +175,6 @@ mod tests {
             login_from(false, "Error org.freedesktop.Secret.Error.NoSuchObject: no such\n"),
             Ok(Login::Locked)
         );
-        // Not an answer about the keyring.
         assert!(login_from(true, "   variant       string \"boolean false\"\n").is_err());
         assert!(login_from(false, &reply("false")).is_err());
         let bus_down = login_from(
@@ -208,7 +205,6 @@ mod tests {
         let (status, output) = run(cat, Some(b"secret"), true, TIMEOUT).unwrap();
         assert!(status.success());
         assert_eq!(output, "secret.\nsaid\n");
-        // A program that leaves a process behind, as a daemon does.
         let mut leaves = Command::new("/bin/sh");
         leaves.args(["-c", "cat >/dev/null; sleep 3 & exit 0"]);
         let start = Instant::now();

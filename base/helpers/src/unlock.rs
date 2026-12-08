@@ -134,8 +134,7 @@ pub fn answer(
         authority.pause();
         return (request::refusal("Wrong password"), None);
     }
-    // The keyring opens only with the desktop: before an unlock, nothing
-    // reads a secret, so a compositor that refuses leaves it locked too.
+    // Unlock the keyring only after the compositor unlocks; nothing reads secrets while locked.
     match authority.tell_compositor("unlock") {
         Ok(()) => (json!({"ok": true}), Some(password)),
         Err(error) => (request::refusal(error), None),
@@ -239,8 +238,7 @@ impl Authority for System {
         Arc::new(|password: &Password| {
             let person = sys::require(sys::account_by_uid(crate::PERSON_UID), "for the person")?;
             let locale = app::system_locale(std::path::Path::new(app::LOCALE));
-            // As the person, in the environment the launcher gives apps and
-            // the session bus, so the daemon is as one the bus starts.
+            // Run in the launcher/session-bus environment so the daemon matches a bus-started one.
             let as_person = |program: &str| {
                 let mut command = app::app_command(program, &person, &locale);
                 sys::run_as(&mut command, &person).map_err(|e| e.to_string())?;
@@ -433,7 +431,6 @@ mod tests {
         fake.hold = Some(Arc::new(std::sync::Mutex::new(heard)));
         let asker = std::thread::spawn(move || {
             let reply = ask_socket(&path, "crowbar");
-            // The keyring waits until the shell has read its answer.
             answered.send(()).unwrap();
             reply
         });
@@ -462,12 +459,9 @@ mod tests {
             let release = release.clone();
             std::thread::spawn(move || {
                 let first = ask_socket(&path, "crowbar");
-                // The desktop locked again and the person typed it again,
-                // while the first keyring unlock still runs.
                 let second = ask_socket(&path, "crowbar");
                 if second.is_none() {
-                    // Unanswered, as when the first keyring unlock holds
-                    // the helper: let it go, so the test fails, not hangs.
+                    // Unblock held keyring threads on failure so the test fails instead of hanging.
                     let _ = release.send(());
                     let _ = release.send(());
                 }
@@ -477,12 +471,8 @@ mod tests {
         let opener = KeyringOpener::default();
         let first = serve_one(&listener, crate::sys::uid(), &mut fake, &opener);
         let second = serve_one(&listener, crate::sys::uid(), &mut fake, &opener);
-        // Both unlocks were answered while the first keyring unlock is held.
         let opened_by_then = opened.lock().unwrap().len();
-        // The first keyring unlock is held until the second unlock has been
-        // served whole: the second's reply goes before it asks the opener.
-        // One release for the first and one for the third below; a keyring
-        // unlock the second started would take one, and not hang the test.
+        // Send permits for first and third unlocks (or a buggy second unlock so the test fails without hanging).
         let _ = release.send(());
         let _ = release.send(());
         let (first_reply, second_reply) = asker.join().unwrap();
@@ -492,7 +482,6 @@ mod tests {
         assert!(second.is_none(), "a second keyring unlock started beside the first");
         first.unwrap().join().unwrap();
         assert_eq!(fake.opened(), ["crowbar"]);
-        // The first has ended, so the next unlock unlocks the keyring again.
         let asker = std::thread::spawn(move || ask_socket(&path, "crowbar"));
         let third = serve_one(&listener, crate::sys::uid(), &mut fake, &opener);
         assert_eq!(asker.join().unwrap(), Some(json!({"ok": true})));
@@ -501,7 +490,6 @@ mod tests {
         assert_eq!(fake.told, ["unlock", "unlock", "unlock"]);
     }
 
-    /// A keyring unlock that panics leaves the opener free for the next.
     #[test]
     fn a_keyring_unlock_that_panics_does_not_keep_the_next_from_running() {
         let opener = KeyringOpener::default();
@@ -617,8 +605,7 @@ mod tests {
     /// goes unread, and closing with it unread may reset the connection.
     fn ask_socket(path: &std::path::Path, password: &str) -> Option<serde_json::Value> {
         let mut stream = UnixStream::connect(path).unwrap();
-        // Longer than any helper here takes to answer, and shorter than a
-        // test run, so a helper that does not answer fails the test.
+        // Bound read wait so a stalled helper fails the test instead of hanging.
         stream.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
         writeln!(stream, "{}", json!({ "password": password })).ok()?;
         let mut reply = String::new();
@@ -650,7 +637,6 @@ mod tests {
                 .iter()
                 .all(|(reply, _)| reply.as_ref().unwrap()["error"] == "Wrong password")
         );
-        // Each wrong password is paused for before the next is heard.
         assert!(waits[2].1 >= std::time::Duration::from_millis(900), "{waits:?}");
         assert_eq!(fake.pauses, 3);
     }

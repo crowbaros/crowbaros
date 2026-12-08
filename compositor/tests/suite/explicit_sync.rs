@@ -304,11 +304,9 @@ fn an_apps_commit_does_not_wait_out_of_the_reserve() {
             .unwrap();
         synced.client.roundtrip().unwrap();
     }
-    // The buffer of the commit that will take the held one's place: its
-    // descriptors are sent while there is room.
+    // Pre-create buffer before tightening the descriptor limit below.
     let later = dmabuf_buffer(&mut first.client, BLUE);
     first.client.roundtrip().unwrap();
-    // Room for one more descriptor before the reserve.
     let before = compositor.with(|state| {
         let held = state.descriptors_held();
         state.set_descriptor_limit(held + limits::RESERVE + 1);
@@ -328,8 +326,6 @@ fn an_apps_commit_does_not_wait_out_of_the_reserve() {
         "a held commit's eventfd is not counted"
     );
 
-    // No room is left: the next app's commit is applied now, with its
-    // acquire point not signalled, and the app goes on.
     commit(&mut second).unwrap();
     compositor.wait_until_still();
     assert_eq!(
@@ -343,10 +339,7 @@ fn an_apps_commit_does_not_wait_out_of_the_reserve() {
         "the commit that could not wait was not applied"
     );
 
-    // The shell then takes from its reserve. A commit in the held one's
-    // place still waits, on the eventfd it takes the place of. Its points
-    // are past the held commit's release point, which is signalled as the
-    // held commit's buffer will never be shown.
+    // Replacing the held commit reuses its eventfd and supersedes release point 2, so use points 3/4.
     compositor.with(move |state| state.set_descriptor_limit(before + limits::RESERVE));
     point(&mut first.client, first.syncobj_surface, first.timeline, true, 3);
     point(&mut first.client, first.syncobj_surface, first.timeline, false, 4);

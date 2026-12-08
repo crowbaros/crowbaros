@@ -30,7 +30,6 @@ fn button(compositor: &Compositor, button: u32, pressed: bool) {
     compositor.with(move |state| state.pointer_button(button, pressed, 0));
 }
 
-/// The size and states of a toplevel's last configure.
 fn last_configure(client: &mut Client, window: &Toplevel) -> (i32, i32, Vec<u32>) {
     client.roundtrip().unwrap();
     let event = client
@@ -125,7 +124,6 @@ fn a_move_asked_for_with_no_button_held_does_nothing() {
 fn super_and_the_right_button_resize_from_the_nearest_corner() {
     let compositor = Compositor::start();
     let (mut client, window) = window(&compositor);
-    // The bottom-right quarter of a window at 48,48 of 200x100.
     compositor.pointer(200, 130);
 
     compositor.key(KEY_SUPER, true);

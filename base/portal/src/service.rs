@@ -76,8 +76,7 @@ pub fn serve(connection: Connection, name: &str, mut watcher: Watcher, interval:
         Some(4),
     )
     .map_err(|e| format!("The backend could not watch its name: {e}"))?;
-    // The first backend keeps the name: a second one started by mistake
-    // gives up rather than waiting behind it.
+    // Use DoNotQueue so a duplicate backend fails immediately instead of queuing.
     let reply = connection
         .request_name_with_flags(name, RequestNameFlags::DoNotQueue.into())
         .map_err(|e| format!("The backend could not take the name {name}: {e}"))?;
@@ -100,8 +99,7 @@ pub fn serve(connection: Connection, name: &str, mut watcher: Watcher, interval:
         }
     });
 
-    // Waits until the name is lost, as it is when the bus ends, or the bus
-    // closes the connection, which ends the iterator.
+    // Block until NameLost or the bus closes the connection, which ends the iterator.
     let _ = lost.into_iter().next();
     eprintln!("crowbar-portal: the session bus is gone, or took {name}; stopping");
     Ok(())
@@ -142,8 +140,7 @@ mod tests {
                 eprintln!("skipped: this test starts a dbus-daemon; set {OPT_IN}=1 to run it");
                 return None;
             }
-            // Asked for, a bus test that cannot start its bus fails, so it
-            // never passes without running.
+            // Fail loudly when opted in so missing dbus-daemon never causes a silent false pass.
             assert!(Path::new(DAEMON).exists(), "{OPT_IN}=1, and there is no {DAEMON} here");
             let unique = SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_nanos();
             let dir = std::env::temp_dir().join(format!("crowbar-portal-bus-{}-{unique}", std::process::id()));
@@ -282,7 +279,6 @@ mod tests {
         assert_eq!(next(), (APPEARANCE.to_string(), COLOR_SCHEME.to_string(), 2));
         assert_eq!(scheme_from(read(APPEARANCE, COLOR_SCHEME).unwrap()), 2);
 
-        // Warm Paper is light too: no signal. Dark again is one.
         bus.save("warm-paper");
         std::thread::sleep(QUICK * 10);
         bus.save("dark");
@@ -292,7 +288,6 @@ mod tests {
             "more than one signal for one change"
         );
 
-        // The backend ends when its bus does.
         drop(client);
         drop(bus);
         let deadline = Instant::now() + PATIENCE;

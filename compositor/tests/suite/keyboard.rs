@@ -70,8 +70,6 @@ fn the_keys_go_to_the_window_that_was_clicked_and_to_no_other() {
     let compositor = Compositor::start();
     let mut first = client_with_window(&compositor, "c1");
     let mut second = client_with_window(&compositor, "c2");
-    // The first window is at 48,48 and the second at 80,80. Each click
-    // lands where only one of them is.
     compositor.click(60, 60);
     first.take_keys().unwrap();
     second.take_keys().unwrap();
@@ -98,8 +96,6 @@ fn a_click_on_nothing_leaves_the_keyboard_where_it_is() {
     assert_eq!(keys_only(client.take_keys().unwrap()), [(KEY_A, true), (KEY_A, false)]);
 }
 
-/// When the window with the keyboard closes, the keyboard returns to the
-/// window that had it before.
 #[test]
 fn the_keyboard_of_a_window_that_closed_returns_to_the_previous_window() {
     let compositor = Compositor::start();

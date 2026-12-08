@@ -56,7 +56,7 @@ fn human_key(compositor: &Compositor) {
 }
 
 fn grant(compositor: &Compositor, control: &mut Control, kind: &str, target: &str) {
-    // A window that opened since may have taken the keyboard from the drawer.
+    // Re-focus the drawer in case a newly opened window took the keyboard.
     assert_eq!(ask_reply(control, r#"{"op":"focus_agent"}"#), r#"{"reply":"ok"}"#);
     human_key(compositor);
     assert_eq!(
@@ -179,7 +179,6 @@ fn unwatched(events: &[BridgeEvent]) -> Vec<&str> {
 fn a_read_under_a_window_share_is_given_the_tree_and_then_each_change() {
     let mut w = world();
     grant(&w.compositor, &mut w.control, "window", &w.id);
-    // Nothing is watched before a thread reads.
     assert!(w.lever.take_bridge_events().unwrap().is_empty());
 
     let read = w.reader.read(&w.id).unwrap();
@@ -198,13 +197,11 @@ fn a_read_under_a_window_share_is_given_the_tree_and_then_each_change() {
         panic!("one watch: {events:?}");
     };
     assert_eq!(window_id, &w.id);
-    // The process that owns the window: this test's, whose thread runs the app.
     assert_eq!(*pid, std::process::id());
     assert_eq!(title, "Notes");
     assert_eq!(*alike, 1);
     assert_eq!(*geometry, (0, 0, 300, 200));
     assert_eq!(*surface, (300, 200));
-    // The reader waits until the bridge gives the tree.
     assert!(w.reader.take(read, SHORT).unwrap().is_empty());
 
     assert_eq!(
@@ -219,7 +216,6 @@ fn a_read_under_a_window_share_is_given_the_tree_and_then_each_change() {
     );
     assert_eq!(events.last(), Some(&TreeEvent::Done(3)));
 
-    // A change: the button is renamed and disabled, the field goes.
     let mut button = small_tree()[1].clone();
     button.name = "Save as".into();
     button.states |= crowbar_agent_tree_v1::state::DISABLED;
@@ -233,11 +229,9 @@ fn a_read_under_a_window_share_is_given_the_tree_and_then_each_change() {
         vec![TreeEvent::Removed(3), TreeEvent::Node(button), TreeEvent::Done(2)]
     );
 
-    // A second reader is given the tree as it is now.
     let again = w.reader.read(&w.id).unwrap();
     let events = w.reader.take(again, SHORT).unwrap();
     assert_eq!(nodes(&events).iter().map(|n| n.id).collect::<Vec<_>>(), vec![1, 2]);
-    // The window was already watched: the bridge is not asked again.
     assert!(watched(&w.lever.take_bridge_events().unwrap()).is_empty());
 }
 
@@ -247,7 +241,6 @@ fn a_read_is_refused_without_a_share_or_while_locked_and_a_lock_ends_one() {
     let read = w.reader.read(&w.id).unwrap();
     let (reason, message) = refusal(&w.reader.take(read, SHORT).unwrap()).expect("refused");
     assert_eq!(reason, crowbar_agent_tree_v1::reason::NOT_SHARED, "{message}");
-    // Nothing was asked of the bridge for a window no share lets it see.
     assert!(w.lever.take_bridge_events().unwrap().is_empty());
 
     let missing = w.reader.read("0xfffff").unwrap();
@@ -270,7 +263,6 @@ fn a_read_is_refused_without_a_share_or_while_locked_and_a_lock_ends_one() {
     let locked = w.reader.read(&w.id).unwrap();
     let (reason, _) = refusal(&w.reader.take(locked, SHORT).unwrap()).expect("refused");
     assert_eq!(reason, crowbar_agent_tree_v1::reason::LOCKED);
-    // A change for a window Fulcrum no longer watches is refused.
     assert_eq!(
         w.lever.give_tree(&w.id, &small_tree(), &[], 0).unwrap(),
         UpdateOutcome::Refused(
@@ -296,7 +288,6 @@ fn ending_the_share_or_closing_the_window_ends_the_read_and_drops_the_tree() {
 
     grant(&w.compositor, &mut w.control, "window", &w.id);
     let read = w.reader.read(&w.id).unwrap();
-    // The tree was dropped: the bridge is asked again.
     assert_eq!(watched(&w.lever.take_bridge_events().unwrap()), vec![w.id.as_str()]);
     w.lever.give_tree(&w.id, &small_tree(), &[], 0).unwrap();
     w.reader.take(read, SHORT).unwrap();
@@ -322,7 +313,6 @@ fn a_use_share_and_yolo_mode_while_unlocked_cover_the_tree() {
     w.lever.take_bridge_events().unwrap();
     w.lever.give_tree(&w.id, &small_tree(), &[], 0).unwrap();
     assert_eq!(nodes(&w.reader.take(read, SHORT).unwrap()).len(), 3);
-    // YOLO mode never reaches past the lock.
     assert_eq!(ask_reply(&mut w.control, r#"{"op":"lock"}"#), r#"{"reply":"ok"}"#);
     let (reason, _) = refusal(&w.reader.take(read, SHORT).unwrap()).expect("ended");
     assert_eq!(reason, crowbar_agent_tree_v1::reason::LOCKED);
@@ -339,11 +329,9 @@ fn a_tree_past_its_bound_or_malformed_is_refused_and_the_tree_is_kept() {
 
     let too_large = crowbar_agent_tree_update_v1::reason::TOO_LARGE;
     let invalid = crowbar_agent_tree_update_v1::reason::INVALID_REQUEST;
-    // One node too many.
     let mut many = vec![TreeNode::new(1, 0, 0, "window", "Notes")];
     many.extend((2..=limits::TREE_NODES as u32 + 1).map(|id| TreeNode::new(id, 1, id, "button", "")));
     assert!(matches!(w.lever.give_tree(&w.id, &many, &[], 0).unwrap(), UpdateOutcome::Refused(r, _) if r == too_large));
-    // Within the count, past the bytes.
     let mut wide = vec![TreeNode::new(1, 0, 0, "window", "Notes")];
     wide.extend((2..=600u32).map(|id| {
         let mut node = TreeNode::new(id, 1, id, "paragraph", "");
@@ -365,13 +353,10 @@ fn a_tree_past_its_bound_or_malformed_is_refused_and_the_tree_is_kept() {
         matches!(w.lever.give_tree(&w.id, &[second_root], &[], 0).unwrap(), UpdateOutcome::Refused(r, _) if r == invalid)
     );
 
-    // Each was refused whole: the reader heard nothing, and a new one is
-    // given the tree as it was.
     assert!(w.reader.take(read, SHORT).unwrap().is_empty());
     let again = w.reader.read(&w.id).unwrap();
     assert_eq!(nodes(&w.reader.take(again, SHORT).unwrap()), small_tree());
 
-    // A node whose parent went goes with it, and the reader hears both.
     let mut deeper = TreeNode::new(4, 2, 0, "image", "icon");
     deeper.rect = (32, 80, 16, 16);
     w.lever.give_tree(&w.id, &[deeper], &[], 0).unwrap();
@@ -390,7 +375,6 @@ fn a_tree_past_its_bound_or_malformed_is_refused_and_the_tree_is_kept() {
 #[test]
 fn the_bridge_hears_each_windows_process_title_and_geometry_and_their_changes() {
     let mut w = world();
-    // A second window of the same process.
     let second = w
         .app
         .open_toplevel("Notes", "org.example.Notes", (200, 150), 0xff22_cc44)
@@ -425,8 +409,6 @@ fn the_bridge_hears_each_windows_process_title_and_geometry_and_their_changes() 
             _ => None,
         })
         .collect();
-    // One process, one title, two windows of it titled alike, two sizes:
-    // what the bridge matches a tree by.
     assert_eq!(
         watches,
         vec![
@@ -447,7 +429,6 @@ fn the_bridge_hears_each_windows_process_title_and_geometry_and_their_changes() 
         ]
     );
 
-    // A new title is told again.
     w.app
         .request(
             second.toplevel,
@@ -478,18 +459,15 @@ fn with_no_bridge_or_no_tree_a_read_is_unavailable_with_the_reason() {
     let (reason, message) = refusal(&w.reader.take(read, SHORT).unwrap()).expect("refused");
     assert_eq!(reason, crowbar_agent_tree_v1::reason::UNAVAILABLE);
     assert_eq!(message, "the window's app is not on the accessibility bus");
-    // Still watched: a read now is told the same at once.
     let again = w.reader.read(&w.id).unwrap();
     assert_eq!(
         refusal(&w.reader.take(again, SHORT).unwrap()).map(|r| r.0),
         Some(crowbar_agent_tree_v1::reason::UNAVAILABLE)
     );
-    // When the app comes onto the bus, the bridge gives its tree.
     let late = w.reader.read(&w.id).unwrap();
     let _ = w.reader.take(late, SHORT).unwrap();
     w.lever.give_tree(&w.id, &small_tree(), &[], 0).unwrap();
 
-    // Without the bridge, every read is unavailable.
     let live = w.reader.read(&w.id).unwrap();
     w.reader.take(live, SHORT).unwrap();
     w.lever.unbind_tree_bridge().unwrap();
@@ -519,7 +497,6 @@ fn a_reads_first_tree_is_a_take_and_a_one_time_share_allows_one_read() {
     assert!(!w.compositor.with(|s| s.has_active_capture_outline()));
     w.lever.give_tree(&w.id, &small_tree(), &[], 0).unwrap();
     let events = w.reader.take(read, SHORT).unwrap();
-    // The tree, and then the read ends: the share was for one read.
     assert_eq!(nodes(&events), small_tree());
     let (reason, message) = refusal(&events).expect("the read ends");
     assert_eq!(reason, crowbar_agent_tree_v1::reason::NOT_SHARED, "{message}");
@@ -527,9 +504,7 @@ fn a_reads_first_tree_is_a_take_and_a_one_time_share_allows_one_read() {
         events.iter().position(|e| matches!(e, TreeEvent::Done(_)))
             < events.iter().position(|e| matches!(e, TreeEvent::Refused(..)))
     );
-    // It was a take: the window's brief outline is drawn.
     assert!(w.compositor.with(|s| s.has_active_capture_outline()));
-    // And the share is spent: the next read is refused.
     let again = w.reader.read(&w.id).unwrap();
     assert_eq!(
         refusal(&w.reader.take(again, SHORT).unwrap()).map(|r| r.0),
@@ -546,8 +521,7 @@ fn a_change_committed_in_the_same_turn_as_a_lock_reaches_no_reader() {
     w.reader.take(read, SHORT).unwrap();
     let mut renamed = small_tree()[1].clone();
     renamed.name = "Secret after the lock".into();
-    // Hold the compositor's loop while the lock and then the change arrive,
-    // so that it takes both in one turn, the lock first.
+    // Pause the event loop so lock and tree update arrive in the same turn.
     let compositor = &w.compositor;
     let control = &mut w.control;
     let lever = &mut w.lever;
@@ -587,7 +561,6 @@ fn a_window_no_one_reads_is_dropped_after_a_while_and_read_again_on_the_next_rea
     w.lever.give_tree(&w.id, &small_tree(), &[], 0).unwrap();
     w.reader.take(read, SHORT).unwrap();
     w.lever.take_bridge_events().unwrap();
-    // Reading again while another reads keeps it.
     let second = w.reader.read(&w.id).unwrap();
     w.reader.stop(read).unwrap();
     std::thread::sleep(Duration::from_millis(400));
@@ -606,7 +579,6 @@ fn a_replacing_change_is_the_whole_tree_and_removed_names_one_node() {
     let mut w = world();
     grant(&w.compositor, &mut w.control, "window", &w.id);
     let read = w.reader.read(&w.id).unwrap();
-    // root 1 -> A 2 -> B 3 -> C 4
     let tree = vec![
         TreeNode::new(1, 0, 0, "window", "Notes"),
         TreeNode::new(2, 1, 0, "group", "A"),
@@ -615,7 +587,6 @@ fn a_replacing_change_is_the_whole_tree_and_removed_names_one_node() {
     ];
     w.lever.give_tree(&w.id, &tree, &[], 0).unwrap();
     w.reader.take(read, SHORT).unwrap();
-    // A goes, and B moves to the root, taking C with it.
     let moved = TreeNode::new(3, 1, 0, "group", "B");
     assert_eq!(
         w.lever.give_tree(&w.id, std::slice::from_ref(&moved), &[2], 0).unwrap(),
@@ -627,7 +598,6 @@ fn a_replacing_change_is_the_whole_tree_and_removed_names_one_node() {
         vec![TreeEvent::Removed(2), TreeEvent::Node(moved), TreeEvent::Done(0)]
     );
 
-    // The whole tree again, after the bridge lost track: what it leaves out goes.
     let whole = vec![
         TreeNode::new(1, 0, 0, "window", "Notes"),
         TreeNode::new(7, 1, 0, "button", "Save"),
@@ -664,7 +634,6 @@ fn reads_are_capped_and_a_tree_that_does_not_come_is_said_so() {
         refusal(&w.reader.take(over, SHORT).unwrap()).map(|r| r.0),
         Some(crowbar_agent_tree_v1::reason::BUSY)
     );
-    // No tree came in time: each waiting read is told.
     let (reason, message) = refusal(&w.reader.take(reads[0], Duration::from_secs(2)).unwrap()).expect("refused");
     assert_eq!(reason, crowbar_agent_tree_v1::reason::UNAVAILABLE);
     assert!(message.contains("in time"), "{message}");
@@ -678,7 +647,6 @@ fn a_one_time_share_left_behind_keeps_no_read_going_once_its_lasting_share_ends(
     let read = w.reader.read(&w.id).unwrap();
     w.lever.give_tree(&w.id, &small_tree(), &[], 0).unwrap();
     assert_eq!(nodes(&w.reader.take(read, SHORT).unwrap()).len(), 3);
-    // The use share ends; a one-time share for the window is left.
     revoke(&mut w.control, "use_window", &w.id);
     let mut renamed = small_tree()[1].clone();
     renamed.name = "Secret after the share".into();
@@ -706,7 +674,6 @@ fn changes_the_bridge_left_open_for_a_window_never_block_its_next() {
         UpdateOutcome::Applied(3)
     );
     assert_eq!(nodes(&w.reader.take(read, SHORT).unwrap()).len(), 3);
-    // A superseded change still gets its answer, once: it is refused.
     assert!(matches!(
         w.lever.commit_tree_update(first).unwrap(),
         UpdateOutcome::Refused(r, m) if r == crowbar_agent_tree_update_v1::reason::NOT_WATCHED && m.contains("superseded")
@@ -722,8 +689,6 @@ fn a_change_begun_for_a_window_no_longer_watched_is_never_applied_to_a_new_watch
     let read = w.reader.read(&w.id).unwrap();
     w.lever.give_tree(&w.id, &small_tree(), &[], 0).unwrap();
     w.reader.take(read, SHORT).unwrap();
-    // A change left open, then the window goes unwatched, and a late change
-    // is begun for it.
     let mut stale = small_tree()[1].clone();
     stale.name = "Stale".into();
     let open = w.lever.abandon_tree_update(&w.id, &stale).unwrap();
@@ -732,7 +697,6 @@ fn a_change_begun_for_a_window_no_longer_watched_is_never_applied_to_a_new_watch
     let id = w.id.clone();
     assert!(!w.compositor.with(move |s| s.tree_is_watched(&id)));
     let late = w.lever.abandon_tree_update(&w.id, &stale).unwrap();
-    // Watched again: neither is applied to the new tree.
     let again = w.reader.read(&w.id).unwrap();
     for update in [open, late] {
         assert!(matches!(
@@ -748,7 +712,6 @@ fn a_change_begun_for_a_window_no_longer_watched_is_never_applied_to_a_new_watch
 #[test]
 fn a_threads_own_window_is_read_with_no_share_and_while_locked_with_no_take() {
     let mut w = world();
-    // A window the thread opened, on its own socket.
     let mut own = crate::common::connect(&w.socket).unwrap();
     let _window = own
         .open_toplevel("Agent page", "org.example.Page", (300, 200), 0xff33_6699)
@@ -766,7 +729,6 @@ fn a_threads_own_window_is_read_with_no_share_and_while_locked_with_no_take() {
     w.lever.give_tree(&id, &small_tree(), &[], 0).unwrap();
     assert_eq!(nodes(&w.reader.take(read, SHORT).unwrap()).len(), 3);
     assert_eq!(ask_reply(&mut w.control, r#"{"op":"lock"}"#), r#"{"reply":"ok"}"#);
-    // Locked: still read, and changes still come.
     let mut renamed = small_tree()[1].clone();
     renamed.name = "Saved".into();
     assert_eq!(
@@ -778,7 +740,6 @@ fn a_threads_own_window_is_read_with_no_share_and_while_locked_with_no_take() {
     assert!(refusal(&events).is_none(), "{events:?}");
     let again = w.reader.read(&id).unwrap();
     assert_eq!(nodes(&w.reader.take(again, SHORT).unwrap()).len(), 3);
-    // The person's window is still refused.
     let theirs = w.reader.read(&w.id).unwrap();
     assert_eq!(
         refusal(&w.reader.take(theirs, SHORT).unwrap()).map(|r| r.0),

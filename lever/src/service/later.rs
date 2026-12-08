@@ -503,7 +503,7 @@ fn parse_set_wait(args: &Value, now: i64) -> Result<NewWait, String> {
                 return Err("A wait on the clock may be set at most a year ahead.".to_string());
             }
             let what = match every {
-                // When it next comes is the wait's `next`.
+                // The next trigger time is carried separately in the wait's `next` field.
                 Some(every) => format_every(every),
                 None => format!("At {}", format_utc(next_at)),
             };
@@ -586,6 +586,9 @@ fn parse_set_wait(args: &Value, now: i64) -> Result<NewWait, String> {
 /// set, at every five minutes, and its times stay on their grid: one turn
 /// that started late does not make the next too soon.
 fn comes_too_often(kind: &str, fired: &[i64], now: i64) -> bool {
+    const {
+        assert!(MIN_EVERY_SECS >= MIN_TURN_GAP_SECS && (3600 / MIN_EVERY_SECS) as usize <= MAX_TURNS_PER_HOUR);
+    }
     kind != "time"
         && (fired.last().is_some_and(|last| now - last < MIN_TURN_GAP_SECS) || fired.len() >= MAX_TURNS_PER_HOUR)
 }
@@ -618,23 +621,20 @@ impl Service {
                 self.later.pending.insert(record.id.clone());
             }
         }
-        // A Stop outlasts a restart: no wait is set on a stopped thread
-        // until the person's next message to it.
+        // Restore stopped threads so a Stop outlasts restarts until the person's next message.
         match self.store.waits_stopped_threads() {
             Ok(threads) => self.later.stopped.extend(threads),
             Err(err) => store_failed(log, &err),
         }
     }
 
-    /// Starts watching what `record` waits on.
     fn watch_later_wait(&mut self, record: &WaitRecord) {
         let Some(on) = parse_on(record) else {
             return;
         };
         let pidfd = match &on {
             On::Process { pid, start_time, .. } => {
-                // The process ID may have been given to another process while
-                // Lever was not running.
+                // Reject recycled PIDs whose start_time changed while Lever was not running.
                 if start_time.is_some() && sys::start_time(*pid) != *start_time {
                     None
                 } else {
@@ -659,8 +659,7 @@ impl Service {
                 started_turn: None,
             },
         );
-        // After a restart, its files are watched again; what changed while
-        // Lever was not running is not known.
+        // Re-watch file waits on startup (changes while Lever was stopped are unknown).
         if let Some(path) = file
             && !self.waits.machine.has_file_scope(&record.id)
             && self
@@ -679,7 +678,7 @@ impl Service {
         if self.later.live.values().all(|l| l.started_turn.is_none()) {
             return;
         }
-        // All of it, past one wake's bound: a turn's burst of writes is its own.
+        // Drain unboundedly so a turn's whole burst of writes is marked as its own.
         self.drain_machine_sources_fully();
         let seq = self.waits.current_seq();
         let working: HashMap<String, u64> = self
@@ -730,8 +729,7 @@ impl Service {
     /// as after a restart when its folder was not there, and reads what
     /// Base and the projects say changed.
     fn watch_later_machine(&mut self) {
-        // A wait whose folder went, or whose thread moved project, is tried
-        // again at once; what ended keeps no mark.
+        // Retry lost scopes immediately and drop retry state for ended waits.
         let lost = std::mem::take(&mut self.waits.machine.lost_scopes);
         for owner in &lost {
             self.later.files_tried.remove(owner);
@@ -760,9 +758,7 @@ impl Service {
                 self.later.files_tried.insert(id.clone(), Instant::now());
             } else {
                 self.later.files_tried.remove(&id);
-                // What changed before its folders were first watched is none
-                // of its. Watched again after its folder went, what it heard
-                // before, as that folder going, is still its own.
+                // Advance seen_seq only on initial watch so a re-watched lost folder keeps its removal event.
                 let seq = self.waits.current_seq();
                 if !lost.contains(&id)
                     && let Some(live) = self.later.live.get_mut(&id)
@@ -793,8 +789,7 @@ impl Service {
                 && record.held.is_none()
                 && let Some(next) = record.next_at
             {
-                // The clock may be set forward meanwhile: Lever looks again at
-                // least each minute.
+                // Re-check at least every minute in case the system clock jumps forward.
                 take(Duration::from_secs((next - now).max(0) as u64).min(CLOCK_LOOK));
             }
             if let On::Event(m) = &live.on
@@ -809,7 +804,6 @@ impl Service {
                 take(WATCHER_RETRY.saturating_sub(since));
             }
         }
-        // A wait whose files Lever could not watch is tried again.
         for (id, live) in &self.later.live {
             if let On::Event(EventMatcher::FileChanged { .. }) = live.on
                 && !self.waits.machine.has_file_scope(id)
@@ -818,13 +812,10 @@ impl Service {
                 take(FILES_RETRY.saturating_sub(since));
             }
         }
-        // An event the record did not take is offered again.
         if self.later.live.values().any(|live| live.unsaved.is_some()) {
             take(START_RETRY);
         }
-        // A wait whose event came starts its turn when its thread is free,
-        // and what frees a thread wakes Lever: only a turn that could not
-        // start is tried again on the clock.
+        // Only waits in start_retry need a timer; other pending waits wake when their thread frees.
         for id in &self.later.pending {
             if let Some(at) = self.later.start_retry.get(id) {
                 take(at.saturating_duration_since(Instant::now()));
@@ -838,7 +829,6 @@ impl Service {
     pub(super) fn run_later_waits(&mut self, log: &mut Log) -> Vec<Broadcast> {
         self.load_later_waits(log);
         if self.later.live.is_empty() {
-            // What no wait needs any more is let go.
             self.sync_machine_sources();
             return Vec::new();
         }
@@ -880,9 +870,8 @@ impl Service {
             }
             self.later.watcher_tried.insert(tid.clone(), Instant::now());
             if self.ensure_thread_context_watcher(&tid).is_ok() {
-                // Events before the watcher was made are none of the wait's.
+                // Advance seen_seq to skip events emitted before the thread's watcher existed.
                 let seq = self.waits.current_seq();
-                // Its other waits keep what they have not looked at yet.
                 for live in self
                     .later
                     .live
@@ -921,8 +910,7 @@ impl Service {
                     })
                     .collect();
                 let last = events.last().map(|(seq, _)| *seq);
-                // What comes while an event waits for the thread adds nothing
-                // to it, nor what changes while the wait's own turn works.
+                // Still advance seen_seq while skipping matches during pending/own-turn work so those events are dropped.
                 let found = (!pending && !own_turn_works)
                     .then(|| events.into_iter().find(|(_, p)| !p.is_null()).map(|(_, p)| p))
                     .flatten();
@@ -934,7 +922,7 @@ impl Service {
             On::Event(matcher) => {
                 let events = self.waits.window_events_after(&live.thread_id, live.seen_seq);
                 let last = events.last().map(|(seq, _)| *seq);
-                // What comes while an event waits for the thread adds nothing to it.
+                // Still advance seen_seq while skipping matches during pending work so those events are dropped.
                 let found = (!pending)
                     .then(|| {
                         events
@@ -976,8 +964,6 @@ impl Service {
                             }),
                         }
                     }
-                    // Lever could not watch it after it started again: it
-                    // ended while Lever was not running.
                     None => json!({
                         "matched": true,
                         "event": "process_exited",
@@ -1016,8 +1002,7 @@ impl Service {
             }
         };
         if record.held.is_some() || self.later.stopped.contains(&record.thread_id) {
-            // Nothing runs after the person said stop. A schedule moves on
-            // to its next time.
+            // Held/stopped waits drop events, except repeating schedules still advance next_at.
             if let (Some(On::Time { every: Some(every) }), Some(at)) =
                 (self.later.live.get(id).map(|l| &l.on), record.next_at)
                 && let Err(err) = self
@@ -1029,12 +1014,10 @@ impl Service {
             return Vec::new();
         }
         if record.pending.is_some() {
-            // One event waits for the thread already; this one adds nothing.
             return Vec::new();
         }
         if let Err(err) = self.store.set_wait_pending(id, Some(&event.to_string())) {
             store_failed(log, &err);
-            // Kept, and offered again shortly.
             if let Some(live) = self.later.live.get_mut(id) {
                 live.unsaved = Some(event);
             }
@@ -1047,7 +1030,6 @@ impl Service {
         }
     }
 
-    /// Whether a wait's turn may start on its thread now.
     fn thread_free_for_wait(&self, thread_id: &str) -> bool {
         !self.thread_busy(thread_id)
             && !self.has_queued(thread_id)
@@ -1055,11 +1037,10 @@ impl Service {
             && !self.turns.has_waiting_request(thread_id)
             && !self.turns.has_working_subagent(thread_id)
             && !self.discovery.is_loading_history(thread_id)
-            // A message of the person's whose capture is being taken goes first.
+            // Yield to any user message awaiting an async capture.
             && !self.captures.has_work_for_thread(thread_id)
     }
 
-    /// Starts the turn of each wait that came whose thread is free.
     fn start_later_turns(&mut self, log: &mut Log) -> Vec<Broadcast> {
         let mut broadcasts = Vec::new();
         let mut ids: Vec<String> = self.later.pending.iter().cloned().collect();
@@ -1088,24 +1069,21 @@ impl Service {
                 self.later.pending.remove(&id);
                 continue;
             }
-            // An archived thread's waits are ended with it; one the record
-            // kept, as when Lever stopped in between, starts nothing.
+            // End waits for archived threads (e.g. archived while Lever was stopped) instead of starting a turn.
             match self.store.is_thread_archived(&record.thread_id) {
                 Ok(true) => {
                     broadcasts.extend(self.end_thread_waits(&record.thread_id, log));
                     continue;
                 }
                 Ok(false) => {}
-                // A record that cannot be read now ends nothing; this one
-                // comes again when it is next looked at.
+                // On store read error, leave the wait intact and drop only from pending.
                 Err(err) => {
                     store_failed(log, &err);
                     self.later.pending.remove(&id);
                     continue;
                 }
             }
-            // One turn at a time on a thread: a second wait's goes after it.
-            // What frees the thread wakes Lever, so no retry is due till then.
+            // Serialize one wait turn per thread and drop timer retry since freeing the thread wakes Lever.
             if started_threads.contains(&record.thread_id) || !self.thread_free_for_wait(&record.thread_id) {
                 self.later.start_retry.remove(&id);
                 continue;
@@ -1142,9 +1120,7 @@ impl Service {
                 (Some(On::Time { every: Some(every) }), Some(at)) => Some(next_after(at, *every, now)),
                 _ => None,
             };
-            // The record is told the event is taken before the turn begins,
-            // so a Lever that stops in between never starts a second turn
-            // for it. A turn that does not begin gives it back.
+            // Mark the wait consumed in SQLite before starting the turn so a crash never double-fires; restore on failure.
             let taken = if ends {
                 self.store.delete_wait(&id).map(|_| None)
             } else {
@@ -1166,7 +1142,6 @@ impl Service {
                 .filter(|r| r["reply"] == "sent")
                 .and_then(|r| r["turn"].as_u64());
             let Some(turn) = sent_turn else {
-                // It keeps its event, and is tried again.
                 let restored = if ends {
                     self.store.insert_wait(&record)
                 } else {
@@ -1224,7 +1199,6 @@ impl Service {
             subscribe: None,
             broadcasts: Vec::new(),
         };
-        // A Stop holds every wait: none is set after one.
         if self.later.stopped.contains(thread_id)
             || self.turns.held_stops.contains(thread_id)
             || self
@@ -1262,7 +1236,7 @@ impl Service {
             if !self.cgroups.pid_belongs_to_thread(thread_id, pid, harness_pid, &others) {
                 return fail(format!("Process {pid} is not running in this thread's control group."));
             }
-            // Its start time tells it from a process given its ID later.
+            // Capture start_time to distinguish this process from later PID reuse.
             let Some(start_time) = sys::start_time(pid) else {
                 return fail(format!(
                     "Lever could not read when process {pid} started. It may have ended already."
@@ -1531,8 +1505,7 @@ impl Service {
             return Vec::new();
         }
         let mut broadcasts = Vec::new();
-        // What passed while they were held is settled while they are still
-        // held, so a Lever that stops in between starts no turn for it.
+        // Mark already-passed waits as HELD_PASSED before lifting so a crash mid-lift cannot fire them.
         for record in &held {
             let on = self.later.live.get(&record.id).map(|l| &l.on);
             let gone = match on {
@@ -1545,8 +1518,6 @@ impl Service {
                 _ => false,
             };
             if gone {
-                // It can never come now. It stays listed as passed, and
-                // starts nothing, until the person or the Agent ends it.
                 if record.held.as_deref() != Some(HELD_PASSED) {
                     match self.store.hold_wait(&record.id, HELD_PASSED, now) {
                         Ok(Some(passed)) => broadcasts.push(wait_event(&passed, "held", None)),
@@ -1565,8 +1536,7 @@ impl Service {
                 store_failed(log, &err);
             }
         }
-        // Window events Fulcrum sent while they were held are none of theirs,
-        // whether or not Lever has read them yet.
+        // Drain events emitted while held before advancing seen_seq so held waits ignore them.
         self.drain_thread_watchers();
         self.drain_machine_sources_fully();
         let seq = self.waits.current_seq();
@@ -1628,14 +1598,12 @@ mod tests {
     #[test]
     fn a_schedule_is_bounded_where_it_is_set_and_other_waits_by_how_often_they_start_turns() {
         let now = 10_000;
-        // A schedule every five minutes whose last turn started late is not too often.
         assert!(!comes_too_often("time", &[now - 30], now));
         assert!(!comes_too_often(
             "time",
             &(0..12).map(|n| now - 3000 + n * 240).collect::<Vec<_>>(),
             now
         ));
-        // Any other wait: one turn a minute, twelve an hour.
         assert!(comes_too_often("window_opened", &[now - 30], now));
         assert!(!comes_too_often("window_opened", &[now - 61], now));
         assert!(comes_too_often(

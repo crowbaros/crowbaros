@@ -126,7 +126,6 @@ fn the_person_lists_every_window_but_the_shells() {
     assert!(two.focused, "the newest window has the keyboard");
     assert!(windows.iter().all(|window| window.app_id != AGENT_APP_ID));
 
-    // The Agent's surface is out of reach, by its ID as by any other.
     let mut control = Control::connect(&compositor);
     let snapshot = reply(&mut control, r#"{"op":"snapshot"}"#);
     let agent_id = snapshot
@@ -173,18 +172,15 @@ fn the_person_shows_moves_focuses_and_closes_windows() {
     assert_eq!(workspace(&compositor), 3);
     assert_eq!(person.show_workspace(1).unwrap(), Answer::Done);
 
-    // Moving leaves the workspace that shows where it is.
     assert_eq!(person.move_window(&one_id, 2).unwrap(), Answer::Done);
     assert_eq!(window(&mut person, "one").workspace, 2);
     assert_eq!(workspace(&compositor), 1);
 
-    // Focusing shows the window's workspace and gives it the keyboard.
     assert_eq!(person.focus_window(&one_id).unwrap(), Answer::Done);
     assert_eq!(workspace(&compositor), 2);
     assert!(window(&mut person, "one").focused);
     assert_eq!(listed(&mut person).0, 2);
 
-    // Closing asks the window, as its own close would.
     assert_eq!(person.close_window(&two_id).unwrap(), Answer::Done);
     app.roundtrip().unwrap();
     assert!(
@@ -214,7 +210,6 @@ fn a_thread_never_moves_the_keyboard_while_the_person_types() {
     let two_id = id_of(&mut person, "two");
     assert!(window(&mut person, "two").focused);
 
-    // A key held down in the window with the keyboard is typing.
     compositor.key(KEY_A, true);
     assert!(compositor.with(|state| state.person_is_typing()));
     for answer in [
@@ -236,29 +231,23 @@ fn a_thread_never_moves_the_keyboard_while_the_person_types() {
     app.roundtrip().unwrap();
     assert!(app.take_event(two.toplevel, "close").is_none());
 
-    // A close may open a window of the app's own that takes the keyboard,
-    // so a thread's close waits for quiet even where the window has none.
+    // Closing an unfocused window may open a confirmation dialog, so it still checks typing.
     assert_eq!(thread.close_window(&one_id).unwrap().name(), "typing");
 
-    // What leaves the keyboard where it is goes ahead.
     assert_eq!(thread.move_window(&one_id, 3).unwrap(), Answer::Done);
     assert_eq!(thread.focus_window(&two_id).unwrap(), Answer::Done);
     assert_eq!(thread.move_window(&one_id, 1).unwrap(), Answer::Done);
 
-    // Held past the quiet period, it is still typing.
     std::thread::sleep(QUIET + Duration::from_millis(100));
     assert_eq!(thread.focus_window(&one_id).unwrap().name(), "typing");
 
-    // Let go, the person still types until the quiet period passes.
     compositor.key(KEY_A, false);
     assert_eq!(thread.focus_window(&one_id).unwrap().name(), "typing");
 
-    // The person's own call is their own hand.
     compositor.key(KEY_A, true);
     compositor.key(KEY_A, false);
     assert_eq!(person.focus_window(&one_id).unwrap(), Answer::Done);
     assert!(window(&mut person, "one").focused);
-    // So is the shell's bar, on its own channel.
     let mut control = Control::connect(&compositor);
     assert_eq!(
         reply(&mut control, &format!(r#"{{"op":"focus_window","id":"{two_id}"}}"#)),
@@ -270,7 +259,6 @@ fn a_thread_never_moves_the_keyboard_while_the_person_types() {
     assert_eq!(thread.focus_window(&one_id).unwrap(), Answer::Done);
     assert!(window(&mut person, "one").focused);
 
-    // Super, which Fulcrum keeps, and the pointer are not typing.
     compositor.key(KEY_LEFTMETA, true);
     compositor.key(KEY_LEFTMETA, false);
     compositor.click(5, 5);
@@ -342,7 +330,6 @@ fn a_window_a_thread_moves_onto_a_display_it_uses_is_under_that_use_share() {
 
     let mut harness = LeverOpsHarness::connect(&compositor.agent_wayland_socket()).unwrap();
 
-    // The person shares the use of the display, on workspace 1, by hand.
     assert_eq!(reply(&mut control, r#"{"op":"focus_agent"}"#), r#"{"reply":"ok"}"#);
     shell.roundtrip().unwrap();
     compositor.with(|state| state.handle_key_from(InputSource::Human, 28, true, 1));
@@ -406,7 +393,6 @@ fn a_threads_process_on_the_persons_actions_socket_is_held_to_that_threads_rules
         "typing",
         "a process in a thread's control group was taken for the person"
     );
-    // A connection made before Fulcrum knew where threads live is the person's.
     assert_eq!(before.focus_window(&one_id).unwrap(), Answer::Done);
     compositor.key(KEY_A, false);
 }
@@ -422,8 +408,6 @@ fn a_thread_never_hides_the_window_the_keys_go_back_to_while_the_person_types_in
     let one_id = id_of(&mut person, "one");
     assert!(window(&mut person, "one").focused);
 
-    // The launcher takes the keyboard, and the person types into it. When it
-    // goes, the keys go back to one.
     let mut shell = compositor.shell();
     shell.listen_to_keyboard().unwrap();
     let _launcher = shell
@@ -487,7 +471,6 @@ fn no_surface_but_an_apps_window_is_in_reach() {
     let _agent = shell
         .open_toplevel("Agent", AGENT_APP_ID, (300, 300), 0xff10_2030)
         .unwrap();
-    // The lock screen, drawn while the desktop is locked, stays after it.
     compositor.with(|state| state.lock("test"));
     shell
         .open_layer(
@@ -533,7 +516,6 @@ fn a_thread_never_hides_the_window_the_keys_go_back_to_while_the_person_types_to
     let mut person = person(&compositor);
     let one_id = id_of(&mut person, "one");
 
-    // The person opens the Agent's drawer and types to the Agent.
     let mut shell = compositor.shell();
     shell.listen_to_keyboard().unwrap();
     let _drawer = shell
@@ -566,8 +548,6 @@ fn a_thread_never_hides_the_window_the_keys_go_back_to_while_the_person_types_to
     }
     assert_eq!(workspace(&compositor), 1);
 
-    // The shell destroys the drawer before it asks for `unfocus_agent`. In
-    // between, one is still where the keys go back to.
     shell
         .request(_drawer.layer_surface, zwlr_layer_surface_v1::Request::Destroy)
         .unwrap();
@@ -579,7 +559,6 @@ fn a_thread_never_hides_the_window_the_keys_go_back_to_while_the_person_types_to
         assert_eq!(answer.name(), "typing", "{answer:?}");
     }
 
-    // Put away, the drawer gives the keys back to one.
     assert_eq!(reply(&mut control, r#"{"op":"unfocus_agent"}"#), r#"{"reply":"ok"}"#);
     assert!(window(&mut person, "one").focused);
 }
@@ -595,7 +574,6 @@ fn stacked(control: &mut Control) -> Vec<String> {
         .collect()
 }
 
-/// Whether a window in a snapshot wants attention.
 fn wants_attention(control: &mut Control, title: &str) -> bool {
     let snapshot = reply(control, r#"{"op":"snapshot"}"#);
     let at = snapshot
@@ -623,8 +601,6 @@ fn a_window_of_the_persons_an_app_a_thread_starts_opens_never_takes_their_keyboa
     let socket = lever.create_thread_socket("t-1").unwrap();
     let mut thread = WindowsClient::connect(&socket.path).unwrap();
 
-    // The thread says it is starting an app for the person, who is typing
-    // when the app's window maps on their socket.
     assert_eq!(thread.starting_app().unwrap(), Answer::Done);
     compositor.key(KEY_A, true);
     let mut started = compositor.app();
@@ -636,14 +612,10 @@ fn a_window_of_the_persons_an_app_a_thread_starts_opens_never_takes_their_keyboa
     compositor.key(KEY_A, false);
     assert_eq!(keys_heard(&mut typer), vec![KEY_A, KEY_A], "the person's keys moved");
     assert!(keys_heard(&mut started).is_empty());
-    // It opens beneath the window the keys go to, so the person still sees
-    // what they type into, and it wants attention.
     assert_eq!(stacked(&mut control), ["opened", "typed-in"]);
     assert!(wants_attention(&mut control, "opened"));
     assert!(!wants_attention(&mut control, "typed-in"));
 
-    // Once the person has stopped typing, a window that maps takes the
-    // keyboard as any new window does.
     std::thread::sleep(QUIET + Duration::from_millis(100));
     let mut later = compositor.app();
     later.listen_to_keyboard().unwrap();
@@ -671,8 +643,6 @@ fn without_a_thread_starting_an_app_a_new_window_takes_the_keyboard_while_the_pe
     let socket = lever.create_thread_socket("t-1").unwrap();
     let mut thread = WindowsClient::connect(&socket.path).unwrap();
 
-    // The hold a thread's start gives lapses: past it, the person's own
-    // window opens as on any desktop.
     assert_eq!(thread.starting_app().unwrap(), Answer::Done);
     std::thread::sleep(Duration::from_millis(400));
     compositor.key(KEY_A, true);

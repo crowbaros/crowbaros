@@ -142,8 +142,7 @@ pub fn collect() -> Result<StorageReport, String> {
         .map_err(|_| "Could not read the mount information returned by findmnt.")?;
     // The helper mounts a private second view of the same device here.
     mounts.filesystems.retain(|v| v.target != "/run/crowbar-storage/top");
-    // Btrfs assigns each subvolume a distinct st_dev, even for nested
-    // subvolumes that do not appear as separate entries in the mount table.
+    // Btrfs gives each subvolume a distinct st_dev even without a separate mount entry.
     let shared_home = fs::metadata("/")
         .and_then(|root| fs::metadata("/home").map(|home| root.dev() == home.dev()))
         .ok();

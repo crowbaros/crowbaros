@@ -49,7 +49,6 @@ fn a_window_opens_inside_the_usable_area_and_the_next_one_steps_down() {
         Some(BLUE),
         "the second window was not on top, 32 down"
     );
-    // The frame, then the background.
     assert_eq!(screen.pixel(x - 1, y), Some(crowbar_compositor::FRAME_UNFOCUSED));
     assert_eq!(
         screen.pixel(x - crowbar_compositor::FRAME_WIDTH - 1, y),
@@ -109,7 +108,6 @@ fn the_window_geometry_is_what_is_placed() {
         [crowbar_compositor::geometry::Rect::new(x, y, 80, 40)]
     );
     let screen = compositor.screen(0);
-    // The shadow, outside the geometry, is drawn too.
     assert_eq!(screen.pixel(x - 10, y - 10), Some(GREEN));
     assert_eq!(screen.pixel(x - 11, y - 10), Some(crowbar_compositor::BACKGROUND));
 }
@@ -134,7 +132,6 @@ fn a_null_buffer_unmaps_and_the_client_starts_again_from_its_first_commit() {
     client.roundtrip().unwrap();
     assert!(compositor.with(|state| state.window_rects()).is_empty());
 
-    // A buffer straight away is a buffer before a configure.
     let buffer = client.shm_buffer((50, 50), RED).unwrap();
     client.show(window.surface, Some(&buffer)).unwrap();
     assert!(client.roundtrip().is_err());
@@ -201,13 +198,11 @@ fn bare_toplevel(client: &mut Client) -> Toplevel {
 #[test]
 fn the_xdg_shell_errors() {
     let compositor = Compositor::start();
-    // A buffer before the first configure.
     refused(&compositor, xdg_surface::error::UNCONFIGURED_BUFFER, |client| {
         let window = bare_toplevel(client);
         let buffer = client.shm_buffer((10, 10), RED).unwrap();
         client.show(window.surface, Some(&buffer)).unwrap();
     });
-    // A commit before the xdg_surface has a role.
     refused(&compositor, xdg_surface::error::NOT_CONSTRUCTED, |client| {
         let wm_base = client.bind(xdg_wm_base::NAME, 6).unwrap();
         let surface = client.create_surface().unwrap();
@@ -223,7 +218,6 @@ fn the_xdg_shell_errors() {
             .unwrap();
         client.request(surface, wl_surface::Request::Commit).unwrap();
     });
-    // An acknowledgement of a serial never sent.
     refused(&compositor, xdg_surface::error::INVALID_SERIAL, |client| {
         let window = bare_toplevel(client);
         client
@@ -233,14 +227,12 @@ fn the_xdg_shell_errors() {
             )
             .unwrap();
     });
-    // The xdg_surface destroyed before its toplevel.
     refused(&compositor, xdg_surface::error::DEFUNCT_ROLE_OBJECT, |client| {
         let window = bare_toplevel(client);
         client
             .request(window.xdg_surface, xdg_surface::Request::Destroy)
             .unwrap();
     });
-    // The wm_base destroyed before its surfaces.
     refused(&compositor, xdg_wm_base::error::DEFUNCT_SURFACES, |client| {
         bare_toplevel(client);
         let wm_base = client.bind(xdg_wm_base::NAME, 6).unwrap();
@@ -257,7 +249,6 @@ fn the_xdg_shell_errors() {
             .unwrap();
         client.request(wm_base, xdg_wm_base::Request::Destroy).unwrap();
     });
-    // A surface with a role already.
     refused(&compositor, xdg_wm_base::error::ROLE, |client| {
         let parent = client.create_surface().unwrap();
         let child = client.create_surface().unwrap();
@@ -274,7 +265,6 @@ fn the_xdg_shell_errors() {
             )
             .unwrap();
     });
-    // A toplevel as its own ancestor.
     refused(&compositor, xdg_toplevel::error::INVALID_PARENT, |client| {
         let a = bare_toplevel(client);
         let b = bare_toplevel(client);
@@ -373,8 +363,6 @@ fn a_popup_shows_where_its_positioner_puts_it_and_goes_with_its_parent() {
     let compositor = Compositor::start();
     let mut client = client(&compositor);
     let window = client.open_toplevel("menu", "test.menu", (200, 100), RED).unwrap();
-    // Anchored at the bottom-left corner of a 20x10 rectangle at (30,40), and
-    // laid out down and to the right from it.
     let (surface, _, popup_object) = popup(&mut client, &window, (30, 40, 20, 10), (60, 30));
     let configure = client
         .take_event(popup_object, "configure")
@@ -397,7 +385,6 @@ fn a_popup_shows_where_its_positioner_puts_it_and_goes_with_its_parent() {
     assert_eq!(screen.pixel(x + 30, y + 50), Some(BLUE));
     assert_eq!(screen.pixel(x + 29, y + 50), Some(RED));
 
-    // The window goes: its popup is told it is done.
     client.request(window.toplevel, xdg_toplevel::Request::Destroy).unwrap();
     client
         .request(window.xdg_surface, xdg_surface::Request::Destroy)
@@ -462,11 +449,8 @@ fn super_w_asks_only_the_focused_window_to_close() {
         r#"{"reply":"ok"}"#,
         "Super+W also sent a launcher event"
     );
-    // Asking a window to close does not forcibly unmap it before the client responds.
     assert_eq!(compositor.with(|state| state.window_rects().len()), 2);
 
-    // Once the client closes its window, the previous window regains focus,
-    // so Right Super + W asks it to close without clicking it first.
     second.request(two.toplevel, xdg_toplevel::Request::Destroy).unwrap();
     second.request(two.xdg_surface, xdg_surface::Request::Destroy).unwrap();
     second.request(two.surface, wl_surface::Request::Destroy).unwrap();
@@ -480,7 +464,6 @@ fn super_w_asks_only_the_focused_window_to_close() {
         "Right Super+W did not ask the newly focused previous window to close"
     );
 
-    // Once no window remains, Super+W does nothing.
     first.request(one.toplevel, xdg_toplevel::Request::Destroy).unwrap();
     first.request(one.xdg_surface, xdg_surface::Request::Destroy).unwrap();
     first.request(one.surface, wl_surface::Request::Destroy).unwrap();
@@ -500,8 +483,6 @@ fn super_w_ignored_on_layer_focus_or_lock() {
     app.roundtrip().unwrap();
     app.take_keys().unwrap();
 
-    // While an exclusive layer (e.g. launcher) holds the keyboard, Super+W does not close
-    // the window underneath or the layer itself.
     let mut shell = compositor.shell();
     shell.listen_to_keyboard().unwrap();
     let launcher = shell
@@ -536,14 +517,12 @@ fn super_w_ignored_on_layer_focus_or_lock() {
         "the layer surface heard W"
     );
 
-    // Closing the layer returns focus to the window.
     shell
         .request(launcher.layer_surface, zwlr_layer_surface_v1::Request::Destroy)
         .unwrap();
     shell.request(launcher.surface, wl_surface::Request::Destroy).unwrap();
     shell.roundtrip().unwrap();
 
-    // While locked, Super+W is withheld and does not close the window underneath.
     assert_eq!(control.ask(r#"{"op":"lock"}"#), r#"{"event":"locked"}"#);
     assert_eq!(control.message(), r#"{"reply":"ok"}"#);
     let _lock = shell
@@ -607,7 +586,6 @@ fn super_w_asks_the_window_to_close_with_another_modifier_held_too() {
     }
 }
 
-/// The width and height of a toplevel's last `xdg_toplevel.configure`.
 fn last_configure_size(client: &mut Client, window: &Toplevel) -> (i32, i32) {
     client.roundtrip().unwrap();
     let event = client
@@ -661,14 +639,10 @@ fn a_new_window_whose_offset_would_cross_an_edge_opens_fully_inside_the_usable_a
     let frame = crowbar_compositor::FRAME_WIDTH;
 
     let mut app = client(&compositor);
-    // Open several windows so the cascade offset pushes the next window well
-    // past the top-left corner of the usable area.
     for i in 0..5 {
         app.open_toplevel(&format!("w{i}"), "test.cascade", (100, 60), RED)
             .unwrap();
     }
-    // At the 6th cascade step (48 + 32 * 5 = 208), a 1150x650 window would
-    // reach x = 1358 (> 1280) and y = 902 (> 800) without clamping.
     app.open_toplevel("picker", "test.picker", (1150, 650), BLUE).unwrap();
 
     let rects = compositor.with(|state| state.window_rects());
@@ -695,7 +669,6 @@ fn a_dialog_whose_parent_is_near_an_edge_opens_fully_inside_the_usable_area() {
     let mut app = client(&compositor);
     let parent = app.open_toplevel("parent", "test.parent", (200, 120), RED).unwrap();
 
-    // Drag the parent near the bottom-right edge of the display.
     let start = compositor.with(|state| state.window_rects()[0]);
     compositor.pointer(start.x + 10, start.y + 10);
     compositor.key(KEY_SUPER, true);
@@ -704,8 +677,6 @@ fn a_dialog_whose_parent_is_near_an_edge_opens_fully_inside_the_usable_area() {
     compositor.with(|state| state.pointer_button(0x110, false, 0));
     compositor.key(KEY_SUPER, false);
 
-    // Centering a 500x400 dialog over the parent would cross both the right
-    // and bottom edges.
     app.open_toplevel_then("dialog", "test.dialog", (500, 400), BLUE, |client, window| {
         client.request(
             window.toplevel,
@@ -731,8 +702,6 @@ fn a_new_window_larger_than_the_usable_area_opens_at_its_top_left_and_is_sized_t
     let fit_h = usable.height - 2 * frame;
 
     let mut app = client(&compositor);
-    // Larger on both axes: placed at the top-left of the usable area (inside
-    // its frame) and configured to fit.
     let both = app.open_toplevel("both", "test.both", (1400, 900), RED).unwrap();
     let bounds = app
         .take_event(both.toplevel, "configure_bounds")
@@ -753,8 +722,6 @@ fn a_new_window_larger_than_the_usable_area_opens_at_its_top_left_and_is_sized_t
     );
     assert_inside_usable(both_rect, usable);
 
-    // Taller only: pinned to the top edge of the usable area and sized to fit
-    // vertically while keeping its width.
     let tall = app.open_toplevel("tall", "test.tall", (500, 900), GREEN).unwrap();
     assert_eq!(last_configure_size(&mut app, &tall), (500, fit_h));
     app.redraw(&tall, (500, 900), GREEN).unwrap();
@@ -763,8 +730,6 @@ fn a_new_window_larger_than_the_usable_area_opens_at_its_top_left_and_is_sized_t
     assert_eq!((tall_rect.width, tall_rect.height), (500, fit_h));
     assert_inside_usable(tall_rect, usable);
 
-    // Wider only: pinned to the left edge of the usable area and sized to fit
-    // horizontally while keeping its height.
     let wide = app.open_toplevel("wide", "test.wide", (1400, 300), BLUE).unwrap();
     assert_eq!(last_configure_size(&mut app, &wide), (fit_w, 300));
     app.redraw(&wide, (1400, 300), BLUE).unwrap();
@@ -773,8 +738,6 @@ fn a_new_window_larger_than_the_usable_area_opens_at_its_top_left_and_is_sized_t
     assert_eq!((wide_rect.width, wide_rect.height), (fit_w, 300));
     assert_inside_usable(wide_rect, usable);
 
-    // An oversized dialog whose parent does not have focus is still placed at
-    // the top-left of the usable area and configured to fit.
     let unfocused_parent = both;
     let dialog = app
         .open_toplevel_then("big-dialog", "test.dialog", (1400, 900), RED, |client, window| {
@@ -814,8 +777,6 @@ fn an_oversized_new_window_respects_min_and_max_size_hints_and_handles_refusal()
 
     let mut app = client(&compositor);
 
-    // Minimum width larger than usable area, minimum height smaller: shrink
-    // width down to min_width (not below it) and fit height to the usable area.
     let partial_min = app
         .open_toplevel_then("partial-min", "test.min", (1500, 900), RED, |client, window| {
             client.request(
@@ -831,9 +792,6 @@ fn an_oversized_new_window_respects_min_and_max_size_hints_and_handles_refusal()
     let rect = compositor.with(|state| *state.window_rects().last().unwrap());
     assert_eq!((rect.x, rect.y), (usable.x + frame, usable.y + frame));
 
-    // Minimum larger than usable area on both axes and already at its minimum:
-    // kept at the top-left of the usable area and not asked to shrink below
-    // its minimum.
     let fixed_large = app
         .open_toplevel_then("fixed-large", "test.min", (1400, 900), GREEN, |client, window| {
             client.request(
@@ -852,8 +810,6 @@ fn an_oversized_new_window_respects_min_and_max_size_hints_and_handles_refusal()
         crowbar_compositor::geometry::Rect::new(usable.x + frame, usable.y + frame, 1400, 900)
     );
 
-    // Maximum size smaller than usable area: the fitted configure honours
-    // max_size instead of exceeding it.
     let capped_max = app
         .open_toplevel_then("capped-max", "test.max", (1400, 900), BLUE, |client, window| {
             client.request(
@@ -867,8 +823,6 @@ fn an_oversized_new_window_respects_min_and_max_size_hints_and_handles_refusal()
         .unwrap();
     assert_eq!(last_configure_size(&mut app, &capped_max), (1000, 600));
 
-    // A client that refuses the resize configure stays anchored at the
-    // top-left of the usable area and remains served.
     let stubborn = app
         .open_toplevel("stubborn", "test.stubborn", (1400, 900), RED)
         .unwrap();
@@ -925,7 +879,6 @@ fn lever_settings_opens_beside_the_drawer_or_has_it_put_away() {
     compositor.pointer(200, 200);
     let mut app = client(&compositor);
 
-    // It fits beside the drawer: it opens centred there, and the drawer stays.
     app.open_toplevel(
         "Lever Settings",
         crowbar_compositor::LEVER_SETTINGS_APP_ID,
@@ -949,8 +902,6 @@ fn lever_settings_opens_beside_the_drawer_or_has_it_put_away() {
         "the drawer stays where the window fits beside it"
     );
 
-    // Too wide for the room beside the drawer: it opens centred on the
-    // display, and the shell is asked to put the drawer away.
     let wide = beside.width + 40;
     app.open_toplevel(
         "Lever Settings",
@@ -975,7 +926,6 @@ fn lever_settings_opens_beside_the_drawer_or_has_it_put_away() {
         "the drawer must not cover the window"
     );
 
-    // Another app's window leaves the drawer be.
     app.open_toplevel("Other", "test.other", (1100, 480), RED).unwrap();
     assert!(!asked_to_put_agent_away(&mut control));
 }
@@ -992,7 +942,6 @@ fn lever_settings_opens_centred_on_the_display_the_pointer_is_on() {
         (first, second)
     });
 
-    // Pointer on the first display: opens centred in its usable area.
     compositor.pointer(200, 200);
     let mut app = client(&compositor);
     app.open_toplevel(
@@ -1014,7 +963,6 @@ fn lever_settings_opens_centred_on_the_display_the_pointer_is_on() {
         )
     );
 
-    // Pointer on the second display: opens centred on that display instead.
     compositor.pointer(1280 + 300, 200);
     app.open_toplevel(
         "Lever Settings",
@@ -1035,7 +983,6 @@ fn lever_settings_opens_centred_on_the_display_the_pointer_is_on() {
         )
     );
 
-    // Other windows still cascade normally on the pointer's display.
     app.open_toplevel("Other", "test.other", (200, 120), RED).unwrap();
     let other_rect = compositor.with(|state| *state.window_rects().last().unwrap());
     assert_ne!(other_rect.x, second_usable.x + (second_usable.width - 200) / 2);

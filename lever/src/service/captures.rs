@@ -507,9 +507,7 @@ impl Service {
         };
         let c = coords.expect("map_capture_rect requires coords");
         let snapshot = self.fetch_capture_snapshot();
-        // Prefer the window's live logical dimensions from Fulcrum's snapshot
-        // so a resize since the last capture cannot silently crop the wrong
-        // region; refuse cleanly if the crop now falls outside the live bounds.
+        // Use Fulcrum's live logical bounds so a post-capture resize refuses out-of-bounds crops cleanly.
         let norm_id = normalize_window_id(&id);
         let (live_logical_w, live_logical_h) = snapshot
             .as_ref()
@@ -1099,8 +1097,7 @@ impl Service {
                         }
                     }
                     let outcome = if let Some(err_outcome) = failed_outcome {
-                        // Drop any cached baselines established earlier in this batch
-                        // because the message and its attached images were never sent.
+                        // Drop baselines cached earlier in this batch because the message was never sent.
                         self.drop_thread_capture_sessions(&thread_id);
                         err_outcome
                     } else {
@@ -1120,9 +1117,6 @@ impl Service {
                         {
                             self.drop_thread_capture_sessions(&thread_id);
                         }
-                        // The person's message went, with its capture: it lifts
-                        // the hold a Stop put on the thread's waits (ADR 0058).
-                        // One that never goes lifts nothing.
                         if lifts_hold {
                             out = self.lift_holds_on_message(out, log);
                         }
@@ -1148,9 +1142,7 @@ impl Service {
     }
 
     fn finish_cancelled_capture(&mut self, kind: PendingCaptureKind, reason: &str, effects: &mut Effects) {
-        // The worker may have already captured and cached a baseline frame that
-        // will never reach the harness; drop this thread's cached sessions so the
-        // next capture does not falsely reply "unchanged".
+        // Drop cached baselines because the worker may have cached a frame the harness never received.
         let cancelled_thread = match &kind {
             PendingCaptureKind::McpShare { thread_id, .. }
             | PendingCaptureKind::McpZoom { thread_id, .. }
@@ -1169,8 +1161,7 @@ impl Service {
             } => {
                 if let Some(ctx) = answer_share {
                     let had_waiting = if let Some(waiting) = self.turns.waiting_shares.remove(&ctx.request_id) {
-                        // Answered while it waited: the act's cancelling
-                        // does not undo the person's answer or share.
+                        // Cancelling the act does not undo the person's share answer already received.
                         let answered = self.answered_card_event(waiting, &ctx.answer);
                         effects.broadcasts.push(answered);
                         true
@@ -1222,8 +1213,7 @@ impl Service {
                             false,
                             Some(reason),
                         ));
-                        // Answered while it waited: the act's cancelling
-                        // does not undo the person's answer or share.
+                        // Cancelling the act does not undo the person's share answer already received.
                         let answered = self.answered_card_event(waiting, &ctx.answer);
                         effects.broadcasts.push(answered);
                         true
@@ -1340,8 +1330,7 @@ impl Service {
                         subscribe: None,
                     });
                 }
-                // The person answered a card that still waited: the capture
-                // failing after it does not undo their answer or their grant.
+                // Post-answer capture failure does not undo the person's share answer or grant.
                 Err(err) => {
                     let text = act_failed_text(kind, false, err);
                     let message = match self.answer_card_after_failed_act(&ctx.request_id, &ctx.answer, text) {
@@ -1367,7 +1356,6 @@ impl Service {
             return;
         }
 
-        // Initial MCP tool call (not from answer-share).
         match res {
             Ok(outcome) => {
                 let (text, image, audit) = match outcome {

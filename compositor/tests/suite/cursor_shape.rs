@@ -90,7 +90,6 @@ fn the_compositor_draws_the_themes_arrow_as_its_own_pointer() {
 
     let screen = screen(&compositor);
 
-    // The hotspot, the middle of 16 square, is at the pointer.
     assert_eq!(screen.pixel(293, 293), Some(ARROW));
     assert_eq!(screen.pixel(306, 306), Some(ARROW));
     assert_ne!(screen.pixel(309, 309), Some(ARROW));
@@ -108,12 +107,10 @@ fn a_shape_the_client_names_is_drawn_while_the_pointer_is_on_it() {
     client.roundtrip().unwrap();
     assert_eq!(screen(&compositor).pixel(100, 100), Some(TEXT), "the I-beam");
 
-    // A shape the theme has not is the arrow.
     set_shape(&mut client, device, shape::ZOOM_IN);
     client.roundtrip().unwrap();
     assert_eq!(screen(&compositor).pixel(100, 100), Some(ARROW));
 
-    // Off the window, the compositor's own pointer comes back.
     set_shape(&mut client, device, shape::TEXT);
     client.roundtrip().unwrap();
     compositor.pointer(600, 600);

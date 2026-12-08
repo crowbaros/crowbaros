@@ -36,8 +36,7 @@ fn start_shell(compositor: &Compositor, binary: &str, log: &Path) -> Child {
     Command::new(binary)
         .env("WAYLAND_SOCKET", wayland.as_raw_fd().to_string())
         .env("CROWBAR_SHELL_CONTROL_FD", control.as_raw_fd().to_string())
-        // GPUI picks its Wayland backend by this name. It connects to
-        // WAYLAND_SOCKET.
+        // GPUI picks its Wayland backend by WAYLAND_DISPLAY while connecting via WAYLAND_SOCKET.
         .env("WAYLAND_DISPLAY", "wayland-unused")
         .env_remove("HYPRLAND_INSTANCE_SIGNATURE")
         .env("RUST_LOG", "crowbaros_shell=info")
@@ -49,7 +48,6 @@ fn start_shell(compositor: &Compositor, binary: &str, log: &Path) -> Child {
         .unwrap()
 }
 
-/// The shell's layers that show on an output.
 fn layers(compositor: &Compositor) -> usize {
     compositor.with(|state| {
         if state.outputs().is_empty() {
@@ -76,7 +74,6 @@ fn wait_for(what: &str, shell: &mut Child, log: &Path, mut probe: impl FnMut() -
     }
 }
 
-/// Waits up to `timeout` for the shell to stop.
 fn stops_within(shell: &mut Child, timeout: Duration) -> Option<ExitStatus> {
     let deadline = Instant::now() + timeout;
     while Instant::now() < deadline {
@@ -94,9 +91,7 @@ fn the_shell_waits_for_an_output_and_draws_again_on_it() {
         eprintln!("CROWBAR_SHELL does not name the shell's binary: skipped");
         return;
     };
-    // At 1.5, as a 4K monitor may be: as the output goes, the scale the
-    // shell is told drops to 1, which made GPUI resize a window it had
-    // already destroyed.
+    // 1.5x scale triggers GPUI's scale-drop resize path when the output is removed.
     let compositor = Compositor::start_with(own_uid(), own_uid(), |state| {
         let output = state.add_output("TEST-1", OUTPUT_SIZE, 60_000);
         state.set_output_scale(output, 180).unwrap();
@@ -108,8 +103,6 @@ fn the_shell_waits_for_an_output_and_draws_again_on_it() {
         layers(&compositor) == 3
     });
 
-    // The only output goes away. The compositor closes the shell's layers,
-    // and the shell stops cleanly for its service to start it again.
     let number = compositor.with(|state| state.outputs()[0].number);
     compositor.with(move |state| state.remove_output(number));
     let status = stops_within(&mut shell, Duration::from_secs(10));
@@ -123,7 +116,6 @@ fn the_shell_waits_for_an_output_and_draws_again_on_it() {
         "the shell did not stop cleanly once its layers were closed ({status:?}):\n{said}"
     );
 
-    // Started again with no output, it waits, and makes no layer.
     let second_log = compositor.dir.join("shell-2.log");
     let mut shell = start_shell(&compositor, &binary, &second_log);
     let stopped = stops_within(&mut shell, Duration::from_secs(3));
@@ -136,7 +128,6 @@ fn the_shell_waits_for_an_output_and_draws_again_on_it() {
     let made = compositor.with(|state| state.layer_rects_by_namespace().len());
     assert_eq!(made, 0, "the shell made layers with no output");
 
-    // The output comes back, and the shell draws its layers on it.
     compositor.with(|state| {
         let output = state.add_output("TEST-1", OUTPUT_SIZE, 60_000);
         state.set_output_scale(output, 180).unwrap();

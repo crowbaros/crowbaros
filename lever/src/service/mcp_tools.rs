@@ -450,9 +450,7 @@ impl Service {
                     !is_subagent && (meta_session.is_some() || !self.turns.has_working_subagent(&thread_id));
                 if can_remember && let Some(sid) = caller_session_id.as_deref() {
                     if self.turns.has_pending_context_steer(&thread_id, sid) {
-                        // A context-bearing steer is still in flight on this session and
-                        // may be applied by the harness after this tool result; keep the
-                        // session invalidated so the next turn re-baselines cleanly.
+                        // Keep session baseline invalidated while a context-bearing steer is still in flight.
                         self.turns.mark_overlapping_steers_ambiguous(&thread_id, sid);
                     } else {
                         let seq = self.turns.next_desktop_context_seq();
@@ -756,8 +754,7 @@ impl Service {
                 } else if let Err(msg) = require_active_main_turn("This turn was stopped.") {
                     return mcp_error(&msg);
                 }
-                // An action that changes the system as root waits on the
-                // person's ask over the Agent's surface (ADR 0054, #566).
+                // Root-mutating actions gate on an interactive root ask over the Agent's surface (ADR 0054, #566).
                 if action.needs_root && action.mutates {
                     let args = match arguments {
                         Value::Null => json!({}),
@@ -790,8 +787,7 @@ impl Service {
                     return mcp_error(&format!("{} arguments must be a JSON object.", action.tool_name));
                 }
                 let cgroup_dir = self.cgroups.prepare_thread_group(&thread_id, log);
-                // Every action runs with the thread's own Wayland socket, so
-                // one that reaches Fulcrum does so as this thread.
+                // Run every action with the thread's own Wayland socket so Fulcrum attributes it to this thread.
                 let wayland_display = self.thread_wayland_socket(&thread_id, log);
                 self.sync_fulcrum_wayland_generation();
                 let turn = self.turns.working_turns.get(&thread_id).map(|t| t.turn);
@@ -849,12 +845,10 @@ impl Service {
                 ("storage-error", err)
             })?;
 
-        // A wait on a file hears the new project folder, not the old one.
+        // Drop old-project file watch scopes so file waits follow the new project folder.
         self.forget_thread_file_scopes(thread_id);
 
-        // Any active turn on the old session must no longer clear `needs_handoff`
-        // when it emits output or finishes: the flag in SQLite now belongs to
-        // this newer move, not the old session's handoff.
+        // Prevent the active turn on the old session from clearing SQLite's new needs_handoff flag.
         if let Some(active) = self.turns.working_turns.get_mut(thread_id) {
             active.handoff_pending = false;
         }

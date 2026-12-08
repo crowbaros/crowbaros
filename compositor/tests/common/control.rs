@@ -60,7 +60,6 @@ impl Control {
         self.stream.write_all(&frame)
     }
 
-    /// What comes next from the compositor.
     fn next(&mut self) -> Next {
         let mut length = [0u8; 4];
         match self.stream.read(&mut length[..1]) {
@@ -145,8 +144,6 @@ impl Control {
 
 enum Next {
     Frame(String),
-    /// The compositor closed the connection.
     Closed,
-    /// Nothing came before the read gave up, and the connection is open.
     Nothing,
 }

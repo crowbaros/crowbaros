@@ -119,8 +119,7 @@ fn a_global_the_compositor_gains_later_is_bound_by_every_client() {
             connect().interfaces().iter().any(|name| name == later),
             "{who} was not offered {later}"
         );
-        // A client that connected first was not told about the new global,
-        // so for that client its number is one to guess.
+        // Pre-existing client never received the new global, so it must guess its number.
         let bound = before
             .unadvertised(last)
             .into_iter()
@@ -141,13 +140,10 @@ fn a_global_the_compositor_gains_later_is_bound_by_every_client() {
 fn a_program_that_is_neither_the_shell_nor_the_person_finds_no_wayland_socket() {
     let compositor = Compositor::start_trusting(another_uid(), another_uid());
 
-    // Nothing where a compositor with a public socket would put it: Base
-    // links the apps' socket into the person's runtime directory, not the
-    // compositor.
+    // Base symlinks the apps socket into XDG_RUNTIME_DIR; Fulcrum creates nothing there.
     let public: Vec<_> = std::fs::read_dir(runtime_dir()).unwrap().collect();
     assert!(public.is_empty(), "something was made in XDG_RUNTIME_DIR: {public:?}");
 
-    // The compositor made its five sockets and the empty threads directory.
     let mut made: Vec<String> = std::fs::read_dir(&compositor.dir)
         .unwrap()
         .map(|entry| entry.unwrap().file_name().into_string().unwrap())
@@ -155,7 +151,6 @@ fn a_program_that_is_neither_the_shell_nor_the_person_finds_no_wayland_socket() 
     made.sort();
     assert_eq!(made, ["actions", "agent-wl", "apps", "control", "shell", "threads"]);
 
-    // None is a way in.
     let control = compositor.dir.join("control");
     let agent_wl = compositor.agent_wayland_socket();
     let actions = compositor.person_actions_socket();
@@ -195,7 +190,6 @@ fn an_app_cannot_bind_layer_shell() {
             .any(|offered| offered == "zwlr_layer_shell_v1"),
         "an app was offered layer shell"
     );
-    // With its real number, which the app cannot learn but could guess.
     assert_eq!(
         compositor.app().guess(layer_shell, "zwlr_layer_shell_v1", 1).unwrap(),
         Guess::Refused,
@@ -207,7 +201,7 @@ fn an_app_cannot_bind_layer_shell() {
 /// apps: an app that is handed their paths is refused on its user ID.
 #[test]
 fn an_app_that_is_given_the_shells_sockets_is_refused_on_its_user_id() {
-    // This process is the person, and not the shell.
+    // Process runs as apps_uid (person), not shell_uid.
     let compositor = Compositor::start_trusting(another_uid(), own_uid());
     let client = compositor.app();
     assert!(!client.interfaces().is_empty());

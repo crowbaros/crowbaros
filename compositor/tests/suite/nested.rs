@@ -44,13 +44,11 @@ fn the_nested_desktop_is_a_window_on_the_host() {
             .map(|output| (output.name.clone(), output.size))
             .collect::<Vec<_>>()
     });
-    // The window maps on the host with the nested compositor's first frame.
     wait_for("the nested window on the host", || {
         host.with(|state| state.window_requests().len()) == 1
     });
     let titles = host.with(|state| state.window_requests());
 
-    // The host left the size to the nested compositor, which took its own.
     assert_eq!(outputs, [("NESTED-1".to_string(), (1280, 800))]);
     assert_eq!(
         (titles[0].title.as_str(), titles[0].app_id.as_str()),
@@ -68,14 +66,11 @@ fn a_client_of_the_nested_compositor_shows_on_the_host_and_hears_its_keys() {
         .open_toplevel("inner", "test.inner", (300, 200), 0xff20_60a0)
         .unwrap();
 
-    // The client's window, at 48,48 in the nested desktop, which is at
-    // 48,48 on the host's.
     let inside = 2 * WINDOW_AT + 20;
     wait_for("the client's window on the host's screen", || {
         host.screen(0).pixel(inside, inside) == Some(0xff20_60a0)
     });
 
-    // A click on it through the host gives it the nested keyboard.
     host.click(inside, inside);
     host.key(KEY_A, true);
     host.key(KEY_A, false);

@@ -289,8 +289,6 @@ pub struct Subagent {
 }
 
 impl Subagent {
-    /// What the subagent has answered: its messages that are no prompt, in
-    /// the order they came.
     fn answered(&self) -> impl Iterator<Item = &str> {
         self.messages
             .iter()
@@ -310,7 +308,6 @@ impl Subagent {
     pub fn parts(&self) -> TurnParts<'_> {
         let said: Vec<&str> = self.answered().collect();
         let whole: usize = said.iter().map(|text| text.len()).sum();
-        // What was said between two places, a piece for each message.
         let between = |from: usize, to: usize| {
             let mut start = 0;
             let mut pieces = Vec::new();
@@ -330,8 +327,6 @@ impl Subagent {
                 answer: between(0, whole).into_iter().map(AnswerPart::Text).collect(),
             };
         }
-        // A place the answer does not have, or one inside a letter, falls
-        // where the act before it did.
         let place = |from: usize, at: usize| {
             let at = at.min(whole);
             let mut start = 0;
@@ -852,7 +847,6 @@ pub fn action_request_for(
         heading = format!("Start {name}");
         app = Some(id);
     }
-    // In the order the catalog lists them, then any it does not.
     let mut names: Vec<String> = action
         .input_schema
         .get("properties")
@@ -887,7 +881,6 @@ pub fn action_request_for(
     }
 }
 
-/// `reduced_motion` as `Reduced motion`.
 fn field_label(name: &str) -> String {
     let words = name.replace(['_', '-'], " ");
     let mut chars = words.trim().chars();
@@ -1067,8 +1060,6 @@ pub struct TurnParts<'a> {
     pub answer: Vec<AnswerPart<'a>>,
 }
 
-/// Words as they show apart from what is around them: without the blank
-/// lines at their ends, and nothing where they are blank.
 fn words(text: &str) -> Option<&str> {
     let text = text.trim_matches(['\n', '\r']);
     (!text.trim().is_empty()).then_some(text)
@@ -1097,9 +1088,7 @@ impl Turn {
         let mut steers = self.steered.iter().peekable();
         let mut from = 0;
         for act in &self.acts {
-            // An act with no place falls where the one before it did.
             let at = act.at.map_or(from, |at| place(from, at));
-            // A message the harness took before the act shows before it.
             while let Some(steer) = steers.next_if(|steer| place(from, steer.at) < at) {
                 let taken = place(from, steer.at);
                 work.extend(words(&whole[from..taken]).map(WorkPart::Said));
@@ -1136,7 +1125,6 @@ impl Turn {
         let mut parts = Vec::new();
         let mut from = 0;
         for steer in &self.steered {
-            // Past what the record kept of the answer, it shows at its end.
             let at = crowbar_ipc::protocol::steer_offset(&self.answer, from, steer.at);
             if at > from {
                 parts.push(AnswerPart::Text(&self.answer[from..at]));
@@ -1783,9 +1771,7 @@ impl LeverMessage {
             LeverMessage::Stopped { thread, turn } => Some(AgentEvent::Stopped { thread, turn }),
             LeverMessage::Failed { thread, turn, message } => Some(AgentEvent::Failed { thread, turn, message }),
             LeverMessage::Interrupted { thread, turn } => Some(AgentEvent::Interrupted { thread, turn }),
-            // End on a wait that had already ended, as one that came just
-            // before the click: its `wait` event has taken it off the list,
-            // and the reply is nobody's error.
+            // Ignore `no-wait`: a wait ending just before the click is already removed by its `wait` event.
             LeverMessage::Error { code, .. } if code == "no-wait" => None,
             LeverMessage::Error { code, message, request } => Some(AgentEvent::Error { code, message, request }),
             LeverMessage::Ok => None,

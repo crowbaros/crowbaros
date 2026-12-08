@@ -141,7 +141,6 @@ fn feedback_says_what_the_compositor_takes_on_which_device() {
         )
     };
     assert_eq!([entry(0), entry(16)], [(XR24, LINEAR), (AR24, LINEAR)]);
-    // The client can only read the table.
     assert!(rustix::io::pwrite(table, &[0], 0).is_err(), "the table can be written");
     assert!(matches!(&events[1].args[..], [Arg::Array(device)] if *device == TEST_DEVICE.to_ne_bytes()));
     assert!(matches!(&events[4].args[..], [Arg::Array(indices)] if *indices == [0, 0, 1, 0]));

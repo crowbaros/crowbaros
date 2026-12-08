@@ -109,8 +109,7 @@ impl Workflow {
 }
 
 impl Packages {
-    // All read-only requests may be abandoned. A reply can only update the
-    // page that requested it, including when the same query is submitted twice.
+    // Drop stale or superseded replies (even for duplicate queries) via generation.
     fn request<T: Send + 'static>(
         &mut self,
         page: Page,
@@ -787,8 +786,7 @@ impl Packages {
                                                 cx,
                                                 move |app, w, cx| {
                                                     if is_installed {
-                                                        // Route removal through Details so one stray click in the
-                                                        // list never removes an installed app immediately.
+                                                        // Open Details before removing so one stray list click cannot uninstall immediately.
                                                         app.vendor_details(op_name.clone(), w, cx);
                                                     } else {
                                                         app.run_vendor_op(

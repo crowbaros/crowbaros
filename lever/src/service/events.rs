@@ -244,8 +244,7 @@ impl Service {
     }
 
     fn on_initialize_failed(&mut self, key: &HarnessKey, message: &str, log: &mut Log) -> Effects {
-        // What the harness said goes to the turns it fails, which are the
-        // person's, and not into the log.
+        // Route the harness message only to the turns it fails, not the log.
         let _ = log.write(Event::Error, "the harness could not be initialized");
         let mut effects = Effects::default();
         if let Some(tid) = key.thread_id()
@@ -397,8 +396,6 @@ impl Service {
         {
             self.apply_model_catalog(inst_id, cat, false, log, &mut effects);
         }
-        // Across separate per-thread harness processes of the same instance,
-        // ensure no two threads ever share or steal a live or loading session ID.
         let scope_instance = instance_id.as_deref().unwrap_or(crate::settings::OPENCODE_INSTANCE_ID);
         if self.session_owned_or_loading_elsewhere(scope_instance, thread_id, session_id) {
             if let Some(harness) = self.thread_harness_mut(thread_id) {
@@ -420,9 +417,7 @@ impl Service {
             }
             return effects;
         }
-        // The record must say the session is this thread's before Lever uses
-        // it. Otherwise the record could still give its ID to the thread that
-        // had it before, to load at a later start.
+        // Persist the session ID before use so a restart cannot hand it back to a prior thread.
         if let Err(err) = self.store.set_harness_session_id(thread_id, session_id) {
             store_failed(log, &err);
             if let Some(harness) = self.thread_harness_mut(thread_id) {
@@ -451,8 +446,7 @@ impl Service {
                 log,
             ));
         }
-        // The session is the thread's. The turn that waits for it is the one
-        // working now: the turn that first asked may have been stopped since.
+        // Re-read the waiting turn since the original turn may have been stopped while the session opened.
         let desired_model = self
             .turns
             .working_turns
@@ -697,10 +691,7 @@ impl Service {
                 .efforts
                 .insert(model, selector.options);
         }
-        // What the harness says the session is at is the thread's, once Lever
-        // has set the session to what the thread asks. A `set-effort` saved
-        // while idle stays pending until the next turn applies it, unless the
-        // session switched Models.
+        // Sync model/effort only after Lever's setup settles; keep idle pending effort unless the Model switched.
         if !self.settling(thread_id) {
             let mut model_changed = false;
             if let Some(model) = current_model {
@@ -718,9 +709,7 @@ impl Service {
                 effects.broadcasts.extend(self.mirror_effort(thread_id, log));
             }
         }
-        // The harness changed the session's mode itself: the thread is in that
-        // mode now. A turn that has yet to send its prompt sets its own mode on
-        // the session still, and keeps it.
+        // Adopt harness-initiated mode changes only after the turn's prompt has been sent.
         if let Some(mode) = current_mode {
             let prompt_sent = self.turns.working_turns.get(thread_id).is_none_or(|a| {
                 matches!(
@@ -728,8 +717,7 @@ impl Service {
                     TurnDispatch::PromptInFlight { .. } | TurnDispatch::HarnessStarted { .. }
                 )
             });
-            // While a mode Lever asked for settles, what the harness says the
-            // mode is goes by: how the change ends says what the thread's is.
+            // Ignore mode reports while a Lever-requested mode change is still settling.
             let settling_mode = self.catalog.has_mode_in_flight(thread_id);
             if prompt_sent && !settling_mode {
                 if let Some(active) = self.turns.working_turns.get_mut(thread_id) {
@@ -800,8 +788,7 @@ impl Service {
         self.catalog.pending_effort_threads.remove(thread_id);
         self.catalog.modes_in_flight.retain(|(t, _)| t != thread_id);
         let mut broadcasts = self.fail_turn(thread_id, turn, message, log);
-        // The thread is at the effort the harness has it at, not the one it
-        // refused, so the next turn does not ask for it again.
+        // Mirror the harness's actual effort so the next turn does not retry the rejected one.
         broadcasts.extend(self.mirror_effort(thread_id, log));
         Effects {
             broadcasts,
@@ -935,8 +922,7 @@ impl Service {
         else {
             return Effects::default();
         };
-        // Flush any buffered tail from a prior role on this subagent before
-        // appending the new role so message ordering stays exact.
+        // Flush any prior role's buffered tail first so message ordering stays exact.
         broadcasts.extend(self.flush_subagent_redactors(thread_id, turn, &sub.id, Some(role), log));
         let safe_text = self
             .turns
@@ -954,8 +940,7 @@ impl Service {
             .store
             .append_subagent_message(thread_id, &sub.id, role, &safe_text, unix_now())
         {
-            // Words that follow an act of the subagent's come with the
-            // break the record put before them.
+            // Prepend any post-act break inserted by the store.
             Ok(Some(lead)) => {
                 broadcasts.push(Broadcast {
                     thread_id: thread_id.to_string(),
@@ -1065,9 +1050,7 @@ impl Service {
                 replies: Vec::new(),
             };
         }
-        // The answer still goes to who is watching. The turn's end says that
-        // not all of it was saved. Words that follow an act come with the
-        // break the record put before them.
+        // Broadcast even if persistence failed (turn end flags unsaved) and prepend any post-act break.
         let lead = match self.store.append_answer(thread_id, turn, &safe_text, unix_now()) {
             Ok(lead) => lead,
             Err(err) => {
@@ -1102,8 +1085,7 @@ impl Service {
         detail: Option<&str>,
         log: &mut Log,
     ) -> Effects {
-        // A new act wakes a thread whose subagents ran; an update of an act
-        // goes to the turn the act is in.
+        // Only a new act (`is_new`) wakes an idle post-subagent thread; updates go to the existing turn.
         let mut broadcasts = Vec::new();
         let Some(turn) = self.turn_for_session_update(thread_id, is_new, &mut broadcasts, log) else {
             return Effects::default();
@@ -1185,7 +1167,6 @@ impl Service {
     }
 
     fn on_prompt_finished(&mut self, thread_id: &str, turn: u64, outcome: TurnOutcome, log: &mut Log) -> Effects {
-        // An answer for a turn that is not the one working ends nothing.
         if self
             .turns
             .working_turns
@@ -1237,8 +1218,6 @@ impl Service {
                         "turn": turn,
                     }),
                 });
-                // A harness that gave its session no title by the end of
-                // the thread's first turn has a Model write one.
                 if turn == 1 {
                     broadcasts.extend(self.ask_for_first_title(
                         thread_id,
@@ -1248,9 +1227,7 @@ impl Service {
                 }
             }
             TurnOutcome::Stopped => {
-                // Cancellation may have happened before the harness ingested
-                // the prompt into its session history; drop the cached ambient
-                // snapshot and capture sessions so the next turn re-baselines cleanly.
+                // Drop cached ambient/capture baselines so the next turn re-baselines if the prompt was never ingested.
                 self.turns.forget_desktop_context(thread_id);
                 self.drop_thread_capture_sessions(thread_id);
                 broadcasts.extend(self.end_turn(thread_id, turn, "stopped", None, log));
@@ -1264,8 +1241,7 @@ impl Service {
                 });
             }
             TurnOutcome::Failed(msg) => {
-                // If the turn failed, drop the cached ambient snapshot and
-                // capture sessions for this thread so the next retry re-baselines.
+                // Drop cached ambient/capture baselines so a retry re-baselines cleanly.
                 self.turns.forget_desktop_context(thread_id);
                 self.drop_thread_capture_sessions(thread_id);
                 broadcasts.extend(self.end_turn(thread_id, turn, "failed", Some(&msg), log));

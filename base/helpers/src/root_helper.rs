@@ -65,8 +65,7 @@ const FULCRUM_HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(5);
 const MAX_CONCURRENT_CONNECTIONS: usize = 16;
 const MAX_PACKAGES_PER_ACT: usize = 64;
 const MAX_BATCH_ACTS: usize = 32;
-/// Matches Fulcrum's `MAX_ACT_BYTES` (128 KiB) so oversized batches return a
-/// clear `invalid-input` before dialing Fulcrum.
+// Must match Fulcrum's MAX_ACT_BYTES (128 KiB) so oversized batches fail locally before dialing Fulcrum.
 const MAX_FULCRUM_ACT_BYTES: usize = 128 * 1024;
 const MAX_STDERR_TAIL_BYTES: usize = 4096;
 
@@ -268,8 +267,7 @@ impl ResolvedAct {
             Self::PowerRestart => ("/usr/bin/reboot", Vec::new()),
             Self::PowerOff => ("/usr/bin/poweroff", Vec::new()),
             Self::PowerSleep => ("/usr/bin/zzz", Vec::new()),
-            // `sv` waits for the service to reach its new state, up to its
-            // own seven seconds, and fails if it does not.
+            // sv waits up to 7s for the service to reach its target state and exits nonzero otherwise.
             Self::Service { verb, name } => (
                 "/usr/bin/sv",
                 vec![verb.as_str().into(), format!("{SERVICE_DIR}/{name}")],
@@ -464,7 +462,6 @@ impl ResolvedAct {
             RootAct::Action { thing, act, args } if thing == "services" && ServiceVerb::from_act(act).is_some() => {
                 let verb = ServiceVerb::from_act(act).unwrap_or(ServiceVerb::Start);
                 let name = parse_service_name(args, act)?;
-                // A service Base keeps up is refused here, before any ask.
                 if let Some(reason) = service_act_refusal(act, &name) {
                     return Err((RootErrorCode::PermissionDenied, reason));
                 }
@@ -1034,7 +1031,6 @@ impl Utf8ChunkDecoder {
                             self.pending.drain(..valid_up_to + invalid_len);
                         }
                         None => {
-                            // Incomplete trailing sequence: keep for the next read.
                             self.pending.drain(..valid_up_to);
                             break;
                         }
@@ -1119,8 +1115,7 @@ fn run_root_act_within(
     deadline: Option<Duration>,
 ) -> Result<Value, (RootErrorCode, String)> {
     let explicit = matches!(act, ResolvedAct::Command { .. });
-    // What `sv` and an explicit command say when they fail may be on stdout
-    // alone, and a caller in JSON mode never sees the output stream.
+    // sv and explicit commands may report failure reasons on stdout alone, which JSON callers otherwise miss.
     let says_why_on_stdout = matches!(act, ResolvedAct::Command { .. } | ResolvedAct::Service { .. });
     let Some((program, args)) = act.command_spec() else {
         return Err((RootErrorCode::Internal, "This act runs no command.".into()));
@@ -1135,8 +1130,7 @@ fn run_root_act_within(
         std::os::unix::process::CommandExt::process_group(&mut command, 0);
     }
     match act {
-        // An explicit command runs where it was asked to, with a plain root
-        // environment: nothing of the root helper's own, or of the caller's.
+        // Strip helper/caller env so explicit commands run in a clean root environment.
         ResolvedAct::Command { cwd, .. } => {
             command
                 .current_dir(cwd)
@@ -1149,7 +1143,6 @@ fn run_root_act_within(
             command.env("LC_ALL", "C");
         }
     }
-    // A caller gone since the last look (a Stop) starts nothing.
     if explicit && caller_gone() {
         return Err((
             RootErrorCode::Unavailable,
@@ -1197,16 +1190,13 @@ fn run_root_act_within(
     let t_err = stderr.map(|s| spawn_reader(Box::new(s), OutputStream::Stderr, tx.clone()));
     drop(tx);
 
-    // The act's exit is waited on apart from its output: a program that
-    // leaves a child holding its output open still ends, and the act lock
-    // with it, once the rest of its output is read or the drain runs out.
+    // Poll exit separately from pipe EOF so a child holding stdout/stderr open cannot stall ACT_LOCK.
     let mut stderr_scan = StderrScanner::default();
     let mut exited = None;
     let mut drain_until = None;
     let mut stopped = false;
     let mut timed_out = false;
     let mut readers_done = false;
-    // The end of what it said on stdout, whole lines across reads.
     let mut stdout_tail = String::new();
     loop {
         match rx.recv_timeout(Duration::from_millis(100)) {
@@ -1227,8 +1217,7 @@ fn run_root_act_within(
             }
             Err(std::sync::mpsc::RecvTimeoutError::Timeout) => {}
             Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => {
-                // Its output is closed, but it may run on: keep watching for
-                // its exit and for its caller going.
+                // Closed pipes do not imply process exit; keep polling until exit or Stop.
                 readers_done = true;
                 if exited.is_some() {
                     break;
@@ -1246,7 +1235,6 @@ fn run_root_act_within(
             break;
         }
         if explicit && !stopped && exited.is_none() && caller_gone() {
-            // The child leads its own process group: it and all it began end.
             sys::kill_process_group(child.id());
             stopped = true;
         }
@@ -1255,9 +1243,7 @@ fn run_root_act_within(
             timed_out = true;
         }
     }
-    // Readers still blocked when the drain ran out are left on purpose: a
-    // process outside the group may hold the pipe for as long as it lives,
-    // and joining them would hold the act lock with it.
+    // Skip joining readers still blocked after drain timeout so an open pipe outside the group cannot stall ACT_LOCK.
     if readers_done {
         if let Some(h) = t_out {
             let _ = h.join();
@@ -1298,8 +1284,7 @@ fn run_root_act_within(
         .take(512)
         .collect();
     let detail = failure_detail(act, detail, &last_stdout_line);
-    // XBPS can say it failed on stderr and still exit 0; another program's
-    // stderr is its own business, and its exit status says how it went.
+    // Only treat XBPS stderr markers as failures; explicit commands and sv report status via exit code.
     let stderr_failed = stderr_failed && !matches!(act, ResolvedAct::Command { .. } | ResolvedAct::Service { .. });
     if !status.success() || stderr_failed {
         let message = if detail.is_empty() {
@@ -1385,7 +1370,6 @@ pub fn attribute_caller(
     };
 
     match cgroup {
-        // Control group always wins over any tag (even an invalid or disagreeing one).
         CgroupCaller::Thread(tid) => Ok(CallerIdentity::Thread { thread_id: tid.clone() }),
         CgroupCaller::Lever => Ok(match parse_tag()? {
             Some(tid) => CallerIdentity::Thread {
@@ -1564,8 +1548,7 @@ fn word_for(
     backend: &dyn Backend,
     link: &mut CallerLink,
 ) -> Word {
-    // A thread's act, and any act from inside Lever's subtree, never takes
-    // a password.
+    // Never prompt for a password inside Lever's cgroup subtree, even if attributed as Person.
     let person = matches!(caller, CallerIdentity::Person) && link.outside_lever;
     if person && link.off_desktop {
         return Word::Password(take_password_word(canonical, backend, link));
@@ -1693,8 +1676,7 @@ fn execute_plan_behind_ask(
         return (reply, op, outcome);
     }
     let (reply, op, outcome) = run_approved_plan(plan, op, caller_closed, backend, emit_output);
-    // The audit line says which word let it run, and the wrong passwords
-    // before it, whether the act then went well or not.
+    // Record password auth and wrong-try count in the audit outcome even when the act fails.
     let outcome = match taking {
         Some(taking) if outcome == "ok" => taking.outcome(true),
         Some(taking) if taking.wrong > 0 => format!("{outcome}:password:wrong={}", taking.wrong),
@@ -1704,7 +1686,6 @@ fn execute_plan_behind_ask(
     (reply, op, outcome)
 }
 
-/// Carries out a plan the person said yes to, one act or batch at a time.
 fn run_approved_plan(
     plan: ResolvedPlan,
     op: String,
@@ -1713,12 +1694,9 @@ fn run_approved_plan(
     emit_output: &mut dyn FnMut(Option<OutputStream>, &str),
 ) -> (RootReply, String, String) {
     let _running = ACT_LOCK.lock().unwrap_or_else(|e| e.into_inner());
-    // The caller learns the act no longer waits on the ask: Lever then keeps
-    // it no more, so a restart never asks for it again.
+    // Emit Running once ACT_LOCK is held so Lever retires the pending ask before execution.
     emit_output(None, "");
-    // An act that waited for another to finish runs only if its caller is
-    // still there, having been told it begins: one withdrawn meanwhile (a
-    // Stop) was told nothing ran.
+    // Re-check caller_closed after acquiring ACT_LOCK so an act stopped while waiting never runs.
     if caller_closed() {
         return (
             RootReply::Error {
@@ -1744,7 +1722,6 @@ fn run_approved_plan(
             let total = acts.len();
             let mut results = Vec::with_capacity(total);
             for (idx, act) in acts.iter().enumerate() {
-                // A Stop lets the act under way finish, and starts no more.
                 if idx > 0 && caller_closed() {
                     return (
                         RootReply::Error {
@@ -1795,7 +1772,6 @@ pub fn serve_connection(stream: UnixStream, cred: PeerCred, expected_uid: u32, b
             op: "connect".to_string(),
             outcome: "refused:wrong_uid".to_string(),
         });
-        // Close immediately without reading or writing any bytes.
         return;
     }
 
@@ -1812,7 +1788,6 @@ pub fn serve_connection(stream: UnixStream, cred: PeerCred, expected_uid: u32, b
             return;
         }
     };
-    // Off the desktop: the caller came from a login, a text console or SSH.
     let off_desktop = match backend.peer_logged_in(&stream, cred.pid) {
         Ok(logged_in) => logged_in,
         Err(_) => {
@@ -1831,7 +1806,6 @@ pub fn serve_connection(stream: UnixStream, cred: PeerCred, expected_uid: u32, b
     let probe_stream = stream.try_clone().ok().map(|s| FramedStream::from_stream(s, 1));
     let mut framed = FramedStream::from_stream(stream, MAX_REQUEST_FRAME);
 
-    // Expect exact version-1 handshake before echoing version 1.
     let hello = match framed.read_frame_bytes_before(deadline) {
         Ok(bytes) => bytes,
         Err(err) => {
@@ -1914,9 +1888,7 @@ pub fn serve_connection(stream: UnixStream, cred: PeerCred, expected_uid: u32, b
         }
     };
 
-    // Threads' acts may hold no more than half the connections, waiting on
-    // their asks for as long as the person leaves the Agent's surface down:
-    // the person's own asks always have room.
+    // Cap thread acts at half the connection slots so waiting thread asks cannot starve the person.
     let _thread_act = if matches!(caller, CallerIdentity::Thread { .. })
         && matches!(request, RootRequest::Act { .. } | RootRequest::Batch { .. })
     {
@@ -1945,14 +1917,12 @@ pub fn serve_connection(stream: UnixStream, cred: PeerCred, expected_uid: u32, b
     };
 
     let caller_closed = || probe_stream.as_ref().is_some_and(FramedStream::is_peer_closed);
-    // Output and the password prompt both go to the caller on this stream.
     let framed = RefCell::new(framed);
     let mut client_broken = false;
     let mut emit_output = |stream: Option<OutputStream>, text: &str| {
         if client_broken {
             return;
         }
-        // `None` says the act begins; otherwise a chunk of its output.
         let frame = match stream {
             None => RootReply::Running,
             Some(_) if text.is_empty() => return,
@@ -1966,8 +1936,7 @@ pub fn serve_connection(stream: UnixStream, cred: PeerCred, expected_uid: u32, b
             .write_frame_before(&frame, Instant::now() + REPLY_TIMEOUT)
             .is_err()
         {
-            // Stop writing on the first error or timeout so a stalled caller
-            // cannot corrupt subsequent framing or stall XBPS per 4 KiB chunk.
+            // Latch write failures so a stalled caller neither corrupts stream framing nor stalls XBPS per chunk.
             client_broken = true;
         }
     };
@@ -1982,8 +1951,6 @@ pub fn serve_connection(stream: UnixStream, cred: PeerCred, expected_uid: u32, b
         if framed.write_frame_before(&ask, Instant::now() + REPLY_TIMEOUT).is_err() {
             return Taken::Gone;
         }
-        // The frame is read straight into a buffer zeroed when it drops, and
-        // the password out of it into another: neither is ever logged.
         match framed.read_secret_frame_before(MAX_PASSWORD_FRAME, Instant::now() + root_password::PASSWORD_TIMEOUT) {
             Ok(frame) => password_from_frame(frame.as_bytes()).map_or(Taken::Malformed, Taken::Password),
             Err(FrameError::TimedOut) => Taken::TimedOut,
@@ -2052,7 +2019,6 @@ pub fn serve_one(listener: &UnixListener, expected_uid: u32, backend: &dyn Backe
     serve_connection(stream, cred, expected_uid, backend);
 }
 
-/// Most threads' acts as root under way at once: half the connections.
 const MAX_THREAD_ACTS: usize = MAX_CONCURRENT_CONNECTIONS / 2;
 
 /// One thread's act's place among [`MAX_THREAD_ACTS`], given back when it ends.
@@ -2141,7 +2107,6 @@ pub fn main(args: &[String]) -> Result<(), String> {
                 continue;
             }
         };
-        // Reject wrong UIDs immediately on the accept loop without spawning a thread.
         if cred.uid != cfg.person_uid {
             backend.record(AuditEvent {
                 uid: cred.uid,
@@ -2407,8 +2372,6 @@ mod tests {
             thread_id: None,
         };
 
-        // crowbar-shell (UID 1001), root (UID 0), and another account (UID 1002, 2000)
-        // are all refused immediately before completing the handshake.
         for wrong_uid in [SHELL_UID, 0, OTHER_UID, 2000] {
             let cred = PeerCred {
                 pid: 4242,
@@ -2430,9 +2393,6 @@ mod tests {
                 .all(|e| e.outcome == "refused:wrong_uid" && e.caller.is_none())
         );
 
-        // Over a real Unix socket with real SO_PEERCRED, a mismatched expected_uid
-        // (simulating crowbar-shell or another account connecting to the person's socket)
-        // is refused without touching the backend.
         let sock = TempSocket::new("refuse");
         let listener = UnixListener::bind(&sock.0).unwrap();
         let req_clone = list_req.clone();
@@ -2458,8 +2418,6 @@ mod tests {
             gid: PERSON_UID,
         };
 
-        // 1. Process inside a thread's control group -> attributed to that thread,
-        //    even with no tag or a disagreeing tag (control group always wins).
         let thread_backend = FakeBackend::new("0::/crowbar-lever/threads/t-0123456789ab/worker\n");
         let reply = exchange_pair(
             person_cred,
@@ -2509,8 +2467,6 @@ mod tests {
             })
         );
 
-        // 2. Process outside Lever's control groups while threads/ exists -> always Person,
-        //    even if a thread_id tag was supplied.
         let person_backend = FakeBackend::new("0::/user.slice/user-1003.slice/session-1.scope\n");
         let reply_person = exchange_pair(
             person_cred,
@@ -2530,7 +2486,6 @@ mod tests {
         );
         assert_eq!(person_backend.events()[0].caller, Some(CallerIdentity::Person));
 
-        // 3. Lever's own leaf honors a valid thread_id tag, and defaults to Person when untagged.
         let lever_backend = FakeBackend::new("0::/crowbar-lever/lever\n");
         let reply_lever_tagged = exchange_pair(
             person_cred,
@@ -2567,7 +2522,6 @@ mod tests {
             }
         );
 
-        // 4. When thread control groups are unavailable (threads/ absent), a valid tag is honored.
         let mut fallback_backend = FakeBackend::new("0::/user.slice/user-1003.slice\n");
         fallback_backend.threads_dir_exists = false;
         let reply_fallback = exchange_pair(
@@ -2589,8 +2543,6 @@ mod tests {
             }
         );
 
-        // 5. Invalid thread_id tags are rejected when consulted (Lever leaf or fallback),
-        //    while ignored when cgroup attribution already decides (thread cgroup or person outside Lever).
         let bad_tag = exchange_pair(
             person_cred,
             PERSON_UID,
@@ -2795,7 +2747,6 @@ mod tests {
             }
         ));
 
-        // Wrong protocol version closes without answering.
         let (client_stream, server_stream) = UnixStream::pair().unwrap();
         let client = std::thread::spawn(move || {
             let deadline = Instant::now() + Duration::from_secs(2);
@@ -2805,7 +2756,6 @@ mod tests {
         serve_connection(server_stream, person_cred, PERSON_UID, &backend);
         assert!(client.join().unwrap().is_err());
 
-        // Malformed request JSON returns InvalidInput error.
         let (client_stream, server_stream) = UnixStream::pair().unwrap();
         let client = std::thread::spawn(move || {
             let deadline = Instant::now() + Duration::from_secs(2);
@@ -2980,7 +2930,6 @@ mod tests {
             thread_id: None,
         };
 
-        // 1. Fulcrum says `no` -> runs nothing.
         let (sock_no, fulcrum_no) = spawn_mock_fulcrum(|mut framed, req| {
             let FulcrumAskRequest::Ask { id, act, .. } = req else {
                 panic!("expected ask");
@@ -3008,9 +2957,6 @@ mod tests {
         ));
         assert!(backend_no.executed().is_empty(), "a no must run nothing");
 
-        // 2. Lost Fulcrum connection (EOF after ask) -> runs nothing. Fulcrum
-        // is gone, so the person's act takes their password instead, and a
-        // caller that gives none runs nothing.
         let (sock_drop, fulcrum_drop) = spawn_mock_fulcrum(|framed, _req| {
             drop(framed);
         });
@@ -3025,7 +2971,6 @@ mod tests {
             "a lost Fulcrum connection must run nothing"
         );
 
-        // 3. Mismatched act bytes in Fulcrum's `yes` -> runs nothing.
         let (sock_mismatch, fulcrum_mismatch) = spawn_mock_fulcrum(|mut framed, req| {
             let FulcrumAskRequest::Ask { id, .. } = req else {
                 panic!("expected ask");
@@ -3056,7 +3001,6 @@ mod tests {
             "a mismatched act must run nothing"
         );
 
-        // 4. Mismatched ask ID in Fulcrum's `yes` -> runs nothing.
         let (sock_id, fulcrum_id) = spawn_mock_fulcrum(|mut framed, req| {
             let FulcrumAskRequest::Ask { act, .. } = req else {
                 panic!("expected ask");
@@ -3218,7 +3162,6 @@ mod tests {
         };
         std::thread::scope(|scope| {
             let first = scope.spawn(move || exchange_stream(cred(9101), PERSON_UID, backend, batch).unwrap());
-            // The batch's first act is under way when the other caller's act is confirmed.
             while backend.executed().is_empty() {
                 std::thread::sleep(Duration::from_millis(5));
             }
@@ -3252,8 +3195,6 @@ mod tests {
             while backend.executed().is_empty() {
                 std::thread::sleep(Duration::from_millis(5));
             }
-            // The second is confirmed, waits for the first, and its caller
-            // goes (as a Stop makes Lever's go) before the first ends.
             let (client_stream, server_stream) = UnixStream::pair().unwrap();
             let client = scope.spawn(move || {
                 let deadline = Instant::now() + Duration::from_secs(3);
@@ -3366,7 +3307,6 @@ mod tests {
 
     #[test]
     fn a_threads_act_reaches_fulcrum_as_that_threads_and_runs_on_yes() {
-        // The control group names the thread; a disagreeing tag changes nothing.
         let (sock, fulcrum) = spawn_mock_fulcrum(|mut framed, req| {
             let FulcrumAskRequest::Ask {
                 id,
@@ -3407,7 +3347,6 @@ mod tests {
         assert_eq!(backend.asked_as(), vec![thread.clone()]);
         assert_eq!(backend.events()[0].caller, Some(thread));
 
-        // Lever's own leaf, calling on a thread's behalf, is attributed by its tag.
         let (sock, fulcrum) = spawn_mock_fulcrum(|mut framed, req| {
             let FulcrumAskRequest::Ask { id, thread, act, .. } = req else {
                 panic!("expected ask");
@@ -3506,8 +3445,6 @@ mod tests {
         let sock = TempSocket::new("restart");
         let path = sock.0.clone();
         let fulcrum = std::thread::spawn(move || {
-            // Fulcrum is not there when the thread asks. It comes up, takes the
-            // ask, and goes away before the person answers.
             std::thread::sleep(Duration::from_millis(300));
             let listener = UnixListener::bind(&path).unwrap();
             {
@@ -3523,7 +3460,6 @@ mod tests {
             }
             drop(listener);
             let _ = std::fs::remove_file(&path);
-            // The new Fulcrum gets the same act again, as the same thread's.
             std::thread::sleep(Duration::from_millis(200));
             let listener = UnixListener::bind(&path).unwrap();
             answer_yes_as_fulcrum(&listener, "t-0123456789ab")
@@ -3559,16 +3495,12 @@ mod tests {
         let sock = TempSocket::new("away");
         let mut person = FakeBackend::new("0::/user.slice/user-1003.slice\n");
         person.fulcrum_socket = Some(sock.0.clone());
-        // With Fulcrum away, the person's own act takes their password
-        // instead; a caller with no terminal hangs up, and nothing runs.
         let (_, reply) = exchange_stream(thread_cred(), PERSON_UID, &person, install_request("jq", None)).unwrap();
         assert!(matches!(&reply, RootReply::Password { wrong: false, .. }), "{reply:?}");
         assert_eq!(person.asked_as(), vec![CallerIdentity::Person]);
         assert!(person.executed().is_empty());
         assert_eq!(person.events()[0].outcome, "cancelled:caller_disconnected_at_password");
 
-        // A thread's ask waits for Fulcrum, never for a password, and ends
-        // when the thread's caller goes (as a Stop makes it go).
         let mut thread = FakeBackend::new("0::/crowbar-lever/threads/t-0123456789ab\n");
         thread.fulcrum_socket = Some(sock.0.clone());
         let (client_stream, server_stream) = UnixStream::pair().unwrap();
@@ -3653,7 +3585,6 @@ mod tests {
     fn off_the_desktop_the_persons_act_takes_their_password_and_raises_no_ask() {
         let mut backend = FakeBackend::new("0::/user.slice/user-1003.slice\n");
         backend.logged_in = true;
-        // Fulcrum would say yes, were it asked: it must not be.
         backend.ask_outcome = AskOutcome::Approved;
         let frames = at_terminal(
             &backend,
@@ -3796,7 +3727,6 @@ mod tests {
         assert!(matches!(frames.last(), Some(RootReply::Ok { .. })), "{frames:?}");
         assert_eq!(backend.events()[0].outcome, "ok");
 
-        // A no stays a no: it never turns into a password prompt.
         let mut backend = FakeBackend::new("0::/user.slice/user-1003.slice\n");
         backend.ask_outcome = AskOutcome::Refused;
         let frames = at_terminal(
@@ -3808,7 +3738,6 @@ mod tests {
         assert!(prompts(&frames).is_empty(), "{frames:?}");
         assert!(backend.executed().is_empty());
 
-        // Fulcrum there but refusing to show the ask is not Fulcrum away.
         let mut backend = FakeBackend::new("0::/user.slice/user-1003.slice\n");
         backend.ask_outcome = AskOutcome::FulcrumUnavailable("No root-owned system font to draw the ask".into());
         let frames = at_terminal(
@@ -3841,8 +3770,6 @@ mod tests {
 
     #[test]
     fn a_threads_act_never_falls_back_to_a_password() {
-        // Off the desktop, with Fulcrum away: the thread's ask waits for
-        // Fulcrum and never asks for a password, whatever its caller answers.
         let mut backend = FakeBackend::new("0::/crowbar-lever/threads/t-0123456789ab\n");
         backend.logged_in = true;
         backend.ask_outcome =
@@ -3874,7 +3801,6 @@ mod tests {
         assert_eq!(backend.password_pauses.load(Ordering::Relaxed), 0);
         assert_eq!(backend.events()[0].outcome, "cancelled:caller_disconnected");
 
-        // Fulcrum's yes alone runs a thread's act, off the desktop too.
         let mut backend = FakeBackend::new("0::/crowbar-lever/threads/t-0123456789ab\n");
         backend.logged_in = true;
         backend.ask_outcome = AskOutcome::Approved;
@@ -3891,10 +3817,6 @@ mod tests {
 
     #[test]
     fn a_caller_inside_levers_subtree_but_in_no_threads_group_never_takes_a_password() {
-        // A group a thread made beside its own, and one whose name is no
-        // thread's: attributed to the person for routing, as before, but
-        // the Agent's side, so off the desktop and with Fulcrum away it
-        // still never takes a password.
         for cgroup in [
             "0::/crowbar-lever/made-by-a-thread\n",
             "0::/crowbar-lever/threads/not.a.thread\n",
@@ -3941,7 +3863,6 @@ mod tests {
             seen.contains(std::str::from_utf8(MARKER).unwrap()) || seen.contains(&marker_hex)
         };
 
-        // Wrong, then a frame that is no password frame, holding it as text.
         let mut backend = FakeBackend::new("0::/user.slice/user-1003.slice\n");
         backend.logged_in = true;
         let frames = at_terminal(
@@ -3956,8 +3877,6 @@ mod tests {
         assert!(!frames.is_empty());
         assert!(!leaks(&backend, &frames), "{frames:?} {:?}", backend.events());
 
-        // Fulcrum away, then the right password and a run: Fulcrum was asked
-        // the act, and nothing of the password.
         let mut backend = FakeBackend::new("0::/user.slice/user-1003.slice\n");
         backend.stored_hash = crate::crypt::hash(MARKER).unwrap();
         backend.ask_outcome =
@@ -3993,7 +3912,6 @@ mod tests {
             format!("command: {program} 'two words' 'it'\\''s' --flag=x\nin: /")
         );
 
-        // A newline, tab, or backslash in a word cannot break or forge a line.
         let forged = ResolvedAct::resolve(
             &RootAct::Command {
                 argv: vec![
@@ -4012,8 +3930,6 @@ mod tests {
         assert!(text.contains("$'a\\tb\\\\n'"), "{text}");
         assert!(!text.contains('\t'), "{text}");
 
-        // An absolute program or directory an earlier step of a list makes
-        // need not be there before the ask: the step fails if it is not.
         assert!(
             ResolvedAct::resolve(
                 &RootAct::Command {
@@ -4078,15 +3994,12 @@ mod tests {
         let (code, message) = run_root_act(&failing, &|| false, &mut |_, _| {}).unwrap_err();
         assert_eq!(code, RootErrorCode::IoError);
         assert!(message.contains("nope"), "{message}");
-        // A program's own stderr is no failure while it exits 0.
         let noisy = ResolvedAct::Command {
             program: "/bin/sh".into(),
             args: vec!["-c".into(), "echo 'ERROR: only a word' >&2".into()],
             cwd: "/".into(),
         };
         assert!(run_root_act(&noisy, &|| false, &mut |_, _| {}).is_ok());
-        // What a failing program says on stdout alone, as `sv` does on a
-        // timeout, reaches the error a caller in JSON mode reads.
         let says_on_stdout = ResolvedAct::Command {
             program: "/bin/sh".into(),
             args: vec![
@@ -4105,8 +4018,6 @@ mod tests {
     /// never held for good (#587).
     #[test]
     fn an_act_past_its_deadline_is_ended_with_its_process_group() {
-        // A service act has a deadline and leads its own group, so the
-        // deadline reaches `sv` and the `check` program under it.
         let service = ResolvedAct::Service {
             verb: ServiceVerb::Start,
             name: "sshd".into(),
@@ -4117,8 +4028,6 @@ mod tests {
             assert_eq!(other.deadline(), None, "{other:?}");
         }
 
-        // What the deadline does: the program and what it began in its group
-        // both end.
         let dir = std::env::temp_dir().join(format!("cb-rh-deadline-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
         let pidfile = dir.join("child.pid");
@@ -4133,8 +4042,7 @@ mod tests {
             run_root_act_within(&hung, &|| false, &mut |_, _| {}, Some(Duration::from_millis(300))).unwrap_err();
         assert_eq!(code, RootErrorCode::IoError);
         assert!(message.contains("did not finish within"), "{message}");
-        // The pidfile check below proves the group was ended; this bound only
-        // says the act did not run on to the child's own end.
+        // Coarse upper bound only to show early abort; the pidfile check below proves group termination.
         assert!(started.elapsed() < Duration::from_secs(10), "{:?}", started.elapsed());
         let child: u32 = std::fs::read_to_string(&pidfile)
             .expect("the shell wrote its background child's pid before the deadline")
@@ -4186,9 +4094,7 @@ mod tests {
             cwd: "/".into(),
         };
         let (_, message) = run_root_act(&act, &|| false, &mut |_, _| {}).unwrap_err();
-        // An explicit command's own stderr comes first.
         assert!(message.contains("not ready"), "{message}");
-        // Split across reads, the stdout line is still whole.
         let quiet = ResolvedAct::Command {
             program: "/bin/sh".into(),
             args: vec![
@@ -4251,8 +4157,7 @@ mod tests {
                     deadline,
                 )
                 .unwrap();
-            // The person stops the thread while the install runs: once it
-            // has begun (the act lock is shared with other tests).
+            // Wait for Running before sleeping so parallel tests holding ACT_LOCK do not race the Stop.
             while framed.read_frame_before::<RootReply>(deadline).unwrap() != RootReply::Running {}
             std::thread::sleep(Duration::from_millis(100));
             drop(framed);
@@ -4665,7 +4570,6 @@ mod tests {
             }
         }
 
-        // A yes to another service's act is no yes to this one.
         let (sock, fulcrum) = spawn_mock_fulcrum(move |mut framed, req| {
             let FulcrumAskRequest::Ask { id, act, .. } = req else {
                 panic!("expected ask request, got {req:?}");
@@ -4760,7 +4664,6 @@ mod tests {
             let events = backend.events();
             assert!(events.iter().any(|e| e.outcome == "refused:kept_up"), "{events:?}");
 
-            // Starting one that is kept up still goes to the ask.
             let (_, reply) = exchange_stream(
                 person,
                 PERSON_UID,

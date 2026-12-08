@@ -22,8 +22,8 @@ fn read(path: impl AsRef<Path>) -> io::Result<String> {
     String::from_utf8(bytes).map_err(|_| io::Error::other("metric file is not UTF-8"))
 }
 
-/// Fixed system commands only; bounded output, deadline, and child reaping.
-fn command(program: &str, args: &[&str]) -> Result<String, String> {
+fn command(program: &'static str, args: &[&'static str]) -> Result<String, String> {
+    debug_assert!(program.starts_with('/'), "expected fixed absolute system binary path");
     let deadline = Instant::now() + Duration::from_secs(2);
     let mut child = Command::new(program)
         .args(args)
@@ -55,8 +55,7 @@ fn command(program: &str, args: &[&str]) -> Result<String, String> {
         }
     };
     let _ = reader.join();
-    // EOF is not proof of exit. Reap a normal command without killing it, but
-    // keep the original deadline if it closes stdout and then gets stuck.
+    // Stdout EOF does not guarantee exit; reap within the original deadline.
     let status = loop {
         match child.try_wait() {
             Ok(Some(status)) => break status,
@@ -75,7 +74,7 @@ fn command(program: &str, args: &[&str]) -> Result<String, String> {
         return Err("System command unavailable or permission denied".into());
     }
     let mut text = String::from_utf8_lossy(&data).trim().to_string();
-    // sv may report several services successfully and fail to inspect others.
+    // Keep partial stdout when a tool exits non-zero after reporting some status.
     if !status.success() {
         text.push_str("\nSome status could not be read.");
     }
@@ -260,8 +259,7 @@ impl Collector {
             self.details = details();
             self.details_at = Some(now);
         } else if include_details {
-            // One small file: the services keep up with Base's report, which
-            // it writes every five seconds, so a start or stop shows soon.
+            // Services status is a small file updated every 5s, so refresh it on every details sample.
             self.details.services = crate::services::read();
         }
         out.details = self.details.clone();

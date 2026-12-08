@@ -751,8 +751,7 @@ impl Service {
             },
             None => {
                 let Some(id) = self.default_opencode_instance_id() else {
-                    // Fall back to SQLite flag when no OpenCode instance exists
-                    // (keeps legacy single-stub tests working).
+                    // Fall back to the SQLite flag when no OpenCode instance exists for legacy single-stub tests.
                     if let Err(err) = self.store.set_free_hosted_models(enabled) {
                         store_failed(log, &err);
                         return error_outcome("storage-error", &err);

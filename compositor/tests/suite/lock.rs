@@ -96,8 +96,6 @@ fn locked_the_lock_screen_is_all_that_shows_and_all_that_hears() {
     assert_eq!(compositor.screen(0).pixel(60, 60), Some(BLUE));
     shell.take_keys().unwrap();
 
-    // A click or a chord moves nothing, and the lock screen takes text at
-    // once: the person types their password with nothing first.
     compositor.click(60, 60);
     compositor.chord(&[KEY_SUPER, KEY_2]);
     compositor.key(KEY_A, true);
@@ -108,12 +106,9 @@ fn locked_the_lock_screen_is_all_that_shows_and_all_that_hears() {
     assert!(pressed(&mut client).is_empty(), "a window heard a key while locked");
     assert_eq!(compositor.with(|state| state.workspace()), 1, "a chord acted");
 
-    // With no unlock authority, the shell's word unlocks.
     control.send(r#"{"op":"unlock"}"#);
     assert_eq!(control.message(), r#"{"event":"unlocked"}"#);
     assert_eq!(control.message(), r#"{"reply":"ok"}"#);
-    // The lock screen is the shell's to take down; the window has the
-    // keyboard back.
     compositor.key(KEY_A, true);
     compositor.key(KEY_A, false);
     client.roundtrip().unwrap();
@@ -142,7 +137,6 @@ fn super_l_locks_and_nothing_else_draws_on_another_display() {
         "the other display is not blank"
     );
 
-    // Super tapped alone does not open the launcher while locked.
     compositor.chord(&[KEY_SUPER]);
     control.send(r#"{"op":"snapshot"}"#);
     let reply = control.message();
@@ -189,7 +183,6 @@ fn the_session_locks_itself_when_idle_unless_a_shown_surface_inhibits_it() {
 /// How long the idle tests leave the session before it locks itself.
 const IDLE: Duration = Duration::from_millis(200);
 
-/// Turns the loop until the session is locked.
 fn turn_until_locked(state: &mut State) {
     let give_up = Instant::now() + Duration::from_secs(10);
     while !state.locked() {
@@ -213,8 +206,7 @@ fn the_loop_sleeps_once_the_session_locked_itself_and_unlock_starts_the_timer_ag
     turn_until_locked(&mut state);
     assert!(sleeps(&mut state), "the loop woke while the session was locked");
 
-    // The time without input counts from the unlock: the session was locked
-    // for longer than it takes to lock itself.
+    // Already idle > IDLE before unlock, so >= IDLE elapsed proves the timer reset on unlock.
     let unlocked = Instant::now();
     state.unlock();
     turn_until_locked(&mut state);
@@ -227,7 +219,6 @@ fn the_loop_sleeps_once_the_session_locked_itself_and_unlock_starts_the_timer_ag
 
 #[test]
 fn no_idle_timer_runs_while_the_session_is_locked_by_other_means() {
-    // Locked by a request, with the timer running.
     let mut state = State::new().unwrap();
     state.lock_after_idle(Some(IDLE));
     state.lock("test");
@@ -235,7 +226,6 @@ fn no_idle_timer_runs_while_the_session_is_locked_by_other_means() {
     state.unlock();
     turn_until_locked(&mut state);
 
-    // Locked before it is told to lock when idle.
     let mut state = State::new().unwrap();
     state.lock("test");
     state.lock_after_idle(Some(IDLE));
@@ -250,16 +240,12 @@ fn the_confirm_chord_neither_locks_nor_unlocks_and_no_client_hears_its_enter() {
     let mut control = Control::connect(&compositor);
     let mut client = focused_window(&compositor);
 
-    // Unlocked, the chord does not lock, and the window does not hear its
-    // Enter.
     compositor.chord(&[KEY_CTRL, KEY_ALT, KEY_ENTER]);
     client.roundtrip().unwrap();
     let keys = pressed(&mut client);
     assert!(!keys.contains(&KEY_ENTER), "a client heard the chord's Enter: {keys:?}");
     assert!(!compositor.with(|state| state.locked()), "the chord locked");
 
-    // Locked, it does not unlock, and the lock screen does not hear its
-    // Enter either.
     control.send(r#"{"op":"lock"}"#);
     assert_eq!(control.message(), r#"{"event":"locked"}"#);
     assert_eq!(control.message(), r#"{"reply":"ok"}"#);
@@ -275,8 +261,6 @@ fn the_confirm_chord_neither_locks_nor_unlocks_and_no_client_hears_its_enter() {
     );
     assert!(compositor.with(|state| state.locked()), "the chord unlocked");
 
-    // The shell hears no event of the chord: the next message answers its
-    // request.
     control.send(r#"{"op":"snapshot"}"#);
     let reply = control.message();
     assert!(reply.starts_with(r#"{"reply":"snapshot""#), "{reply}");
@@ -298,18 +282,15 @@ fn once_there_is_an_unlock_authority_only_its_word_unlocks() {
     let mut authority = Control::at(&with_authority(&compositor, own_uid()));
     let mut client = focused_window(&compositor);
 
-    // The authority locks, and hears no event: its reply is all it gets.
     authority.send(r#"{"op":"lock"}"#);
     assert_eq!(authority.message(), r#"{"reply":"ok"}"#);
     assert_eq!(control.message(), r#"{"event":"locked"}"#);
 
-    // The shell's word is not enough.
     control.send(r#"{"op":"unlock"}"#);
     let refused = control.message();
     assert!(refused.starts_with(r#"{"reply":"error""#), "{refused}");
     assert!(compositor.with(|state| state.locked()), "the shell unlocked");
 
-    // The authority may lock and unlock, and do nothing else.
     authority.send(r#"{"op":"snapshot"}"#);
     assert!(
         authority.message().starts_with(r#"{"reply":"error""#),
@@ -336,7 +317,7 @@ fn the_unlock_authority_takes_its_user_id_and_no_other() {
     let mut impostor = Control::silent(&with_authority(&compositor, another_uid()));
     compositor.with(|state| state.lock("test"));
 
-    // The compositor may have closed already, and a write then fails.
+    // Compositor may have closed the socket before write, making try_send fail.
     for message in [VERSION, r#"{"op":"unlock"}"#] {
         impostor.try_send(message).ok();
     }
@@ -367,7 +348,7 @@ fn the_unlock_authority_states_the_version_first_or_is_closed() {
         authority.try_send(r#"{"op":"unlock"}"#).ok();
         assert!(authority.closed_without_a_word(), "{first} was answered, or left open");
     }
-    // One line, as the unlock helper spoke before.
+    // Unframed newline JSON fails because its first 4 bytes decode as an oversized length.
     let mut authority = Control::silent(&path);
     authority.stream.write_all(b"{\"op\":\"unlock\"}\n").unwrap();
     assert!(authority.closed_without_a_word(), "a line was answered, or left open");
@@ -410,7 +391,6 @@ fn a_session_started_locked_shows_and_gives_nothing_before_the_lock_screen() {
     lock_screen(&mut shell);
     assert_eq!(compositor.screen(0).pixel(60, 60), Some(BLUE));
 
-    // The lock screen takes the person's keys as soon as it shows.
     shell.take_keys().unwrap();
     compositor.key(KEY_A, true);
     compositor.key(KEY_A, false);
@@ -463,7 +443,6 @@ impl Displays {
         });
     }
 
-    /// What each display shows.
     fn shown(&self, compositor: &Compositor) -> Vec<Option<Image>> {
         let displays = self.clone();
         compositor.with(move |state| {
@@ -488,7 +467,7 @@ fn with_held_flips() -> (Compositor, Displays, Client) {
         state.set_backend(backend);
     });
     let client = focused_window(&compositor);
-    // Until the desktop is still, every frame is shown.
+    // Flush initial frames until the desktop is idle.
     for _ in 0..5 {
         displays.flip(&compositor, None);
     }
@@ -507,8 +486,6 @@ fn a_lock_is_answered_only_once_every_display_shows_the_session_locked() {
         "the desktop did not show before the lock"
     );
 
-    // The suspend hook locks, and asks something else after: neither is
-    // answered while a display still shows the desktop.
     authority.send(r#"{"op":"lock"}"#);
     authority.send(r#"{"op":"snapshot"}"#);
     assert_eq!(authority.frame_within(Duration::from_millis(300)), None);
@@ -531,7 +508,6 @@ fn a_lock_is_answered_only_once_every_display_shows_the_session_locked() {
         );
     }
 
-    // Once the lock shows, a lock again is answered at once.
     authority.send(r#"{"op":"lock"}"#);
     assert_eq!(
         authority.frame_within(Duration::from_millis(300)).as_deref(),
@@ -546,8 +522,7 @@ fn a_display_that_never_shows_a_frame_holds_the_lock_reply_only_so_long() {
 
     let asked = Instant::now();
     authority.send(r#"{"op":"lock"}"#);
-    // The reply still comes, within the bound and well before the unlock
-    // helper gives up waiting for it, at five seconds.
+    // Reply must arrive well before the unlock helper's 5s timeout.
     assert_eq!(authority.message(), r#"{"reply":"ok"}"#);
     let waited = asked.elapsed();
     assert!(waited >= LOCK_SHOWN_WITHIN, "answered after {waited:?}");

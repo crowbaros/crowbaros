@@ -33,10 +33,9 @@ fn the_report_counts_commits_by_window_and_layer_and_the_frames_drawn() {
 
     let report = compositor.with(|state| state.commit_report());
 
-    // The spike's form, which CrowbarOS's desktop check reads.
+    // Format consumed by the lab desktop check.
     assert!(report.starts_with("commits so far: "), "{report}");
     assert!(report.contains("layer crowbaros-bar: 2"), "{report}");
-    // From the commit that mapped it.
     assert!(report.contains(" com.crowbaros.StudioSettings: 2"), "{report}");
     let frames: u64 = report.rsplit("frames=").next().unwrap().parse().unwrap();
     assert!(frames >= 1, "{report}");

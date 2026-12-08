@@ -869,7 +869,6 @@ mod tests {
         assert_eq!(state.async_state.value().unwrap().selected, 1);
         assert_eq!(state.footer_status(), "Display settings applied.");
 
-        // Draft edits and undo must also be blocked while a refresh is in flight.
         let prev = state.begin_refresh().unwrap();
         assert!(!state.set_scale(1, 180), "scale edit locked during refresh");
         assert!(
@@ -891,7 +890,6 @@ mod tests {
         assert!(state.begin_apply().is_none(), "apply locked during refresh");
         state.finish_refresh(fake.fetch_outputs(), prev.as_deref());
 
-        // Undo and failure handling
         let failing = FakeFulcrum {
             outputs: Mutex::new(Ok(vec![output("DP-1", 120)])),
             fail_apply: true,

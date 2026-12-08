@@ -52,7 +52,6 @@ impl Service {
                     }
                 }
                 broadcasts.extend(self.drop_queued(thread, None, log));
-                // A title being written for it is no longer wanted.
                 broadcasts.extend(self.end_title_runs_for(thread, log));
                 broadcasts.extend(self.withdraw_waiting_shares(|w| w.thread_id == thread, "This thread was archived."));
                 self.cancel_terminal_reads(|r| r.thread_id == thread, "This thread was archived.", true);
@@ -64,8 +63,7 @@ impl Service {
                 self.pending_peer_replies.extend(cancelled_actions);
                 self.captures.cancel_for_thread(thread, "This thread was archived.");
                 self.cleanup_thread_shares(thread);
-                // Archiving a thread ends its harness (if running) and every
-                // process in its control group / process group (ADR 0050).
+                // End the harness and every process in the thread's cgroup/process group (ADR 0050).
                 let ended = self.end_thread_processes(thread, "on thread archive", log);
                 broadcasts.extend(ended.broadcasts);
                 self.pending_peer_replies.extend(ended.replies);
@@ -98,11 +96,7 @@ impl Service {
                 "Stop this thread and wait for it to finish before deleting it.",
             );
         }
-        // Delete retired (pre-move) sessions first, then the thread's current
-        // session last, skipping any session ID currently owned by another live
-        // thread in the harness. Each succeeded delete is persisted in
-        // `finish_delete` so a partial failure never retries an already-deleted
-        // session.
+        // Queue retired sessions before the current session (skipping ones owned elsewhere); finish_delete checkpoints each.
         let instance_id = self.resolve_thread_instance(&meta);
         let scope_instance = instance_id.as_deref().unwrap_or(crate::settings::OPENCODE_INSTANCE_ID);
         let mut sessions: VecDeque<DeleteTarget> = VecDeque::new();
@@ -132,14 +126,10 @@ impl Service {
                 });
             }
         }
-        // The delete goes ahead from here. A title being written for the
-        // thread is no longer wanted, whether its record goes now or once
-        // its harness has deleted its session.
         let ended_titles = self.end_title_runs_for(thread, log);
         let mut outcome =
             self.delete_sessions_then_record(peer_id, thread, &meta, instance_id.as_deref(), sessions, log);
-        // That its title is no longer being written is said before that the
-        // thread is gone.
+        // Emit title-run-ended broadcasts before thread-deleted.
         let said = std::mem::replace(&mut outcome.broadcasts, ended_titles);
         outcome.broadcasts.extend(said);
         outcome
@@ -217,8 +207,7 @@ impl Service {
         if let Some(h) = self.thread_harness_mut(thread) {
             h.forget_session(thread);
         }
-        // Ending a thread ends its harness (if still running) and every
-        // process in its control group / process group (ADR 0050).
+        // End the harness and every process in the thread's cgroup/process group (ADR 0050).
         let ended = self.end_thread_processes(thread, "on thread delete", log);
         self.pending_peer_replies.extend(ended.replies);
         self.remove_thread_files(thread, log);
@@ -301,11 +290,7 @@ impl Service {
                 .as_ref()
                 .is_some_and(|t| t.retired)
         {
-            // A retired pre-move session that the harness cannot delete (for
-            // instance already removed) warns rather than making the thread
-            // impossible to delete. Leave its retirement row intact until
-            // `delete_record` commits so if deleting the current session also
-            // fails, a retry tries this session again and preserves the warning.
+            // Warn on retired-session delete errors instead of blocking delete; keep its row until delete_record so retries preserve the warning.
             let _ = self.turns.pending_deletes[i].in_flight.take();
             let _ = log.write(Event::Error, "could not delete a retired harness session");
             self.turns.pending_deletes[i].warning =
@@ -359,7 +344,6 @@ impl Service {
                 }
                 let mut dispatched = false;
                 while let Some(target) = pending.remaining.pop_front() {
-                    // Never delete a session ID that another thread in the same instance now owns.
                     if session_owned_by_other_in(&self.harnesses, &slot_instance, &pending.thread, &target.session_id) {
                         continue;
                     }

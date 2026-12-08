@@ -138,8 +138,7 @@ impl Notifications {
             if log_held {
                 log::warn!("NOTIFY held back id={id} app={app:?}: too many came at once");
             }
-            // An update held back leaves its card as it was: only a new
-            // notification is closed, as it is never drawn.
+            // Close only a held-back new notification; a held-back update leaves its card open.
             if id != replaces_id {
                 (self.closed)(id, CloseReason::Undefined);
             }
@@ -215,8 +214,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         let _ = closed.try_send((id, reason, Instant::now() + SIGNAL_DELAY));
     });
     let link = Link::start(socket, closed.clone());
-    // The app whose call started this service waits for the name; the shell
-    // should hear what it sends.
+    // Wait briefly for the shell before owning the bus name so D-Bus activation holds the first Notify.
     if !link.wait_connected(FIRST_SHELL) {
         log::info!("NOTIFY the shell is not there yet: serving, and dropping until it is");
     }
@@ -231,8 +229,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         .build()?;
     log::info!("NOTIFY serving name={NAME}");
     let connection = CONNECTION.get_or_init(|| connection);
-    // A service left on a bus that went would hold the shell's link against
-    // the one the next bus starts, so this one ends with its bus.
+    // Exit when the session bus closes so an orphaned instance cannot hold the shell socket.
     while !connection.is_closed() {
         std::thread::park_timeout(BUS_POLL);
     }
@@ -290,7 +287,6 @@ mod tests {
         let (service, seen) = service();
         let ids: Vec<u32> = (0..limits::APP_BURST).map(|_| send(&service, 0)).collect();
         assert_eq!(ids, [1, 2, 3, 4, 5]);
-        // With no shell, each was closed as never drawn.
         assert_eq!(seen.lock().unwrap().len(), 5);
         assert_eq!(send(&service, 3), 3);
         assert_eq!(seen.lock().unwrap().len(), 5, "an update held back closed its card");

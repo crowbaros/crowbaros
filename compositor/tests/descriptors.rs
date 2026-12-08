@@ -28,8 +28,7 @@ fn every_descriptor_the_compositor_opens_is_close_on_exec() {
     client.roundtrip().unwrap();
 
     let opened: Vec<i32> = open_descriptors().difference(&before).copied().collect();
-    // The event loop and its waker, the shell's and the apps' sockets, the
-    // control channel's, and each accepted connection, at the least.
+    // Event loop + waker, shell/apps/control sockets, and accepted connections.
     assert!(opened.len() >= 7, "only {} descriptors were opened", opened.len());
     for fd in opened {
         // Safety: the descriptor is open, and is only looked at.

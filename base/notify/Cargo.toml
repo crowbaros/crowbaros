@@ -14,8 +14,7 @@ path = "src/main.rs"
 crowbar-ipc = { path = "../../libs/crowbar-ipc" }
 env_logger = "0.11"
 log = "0.4"
-# async-io runs the bus connection on a thread of its own; the service
-# itself is written against the blocking API.
+# async-io runs the bus thread while the service uses the blocking API.
 zbus = { version = "5", default-features = false, features = ["async-io", "blocking-api"] }
 zvariant = "5"
 [dev-dependencies]

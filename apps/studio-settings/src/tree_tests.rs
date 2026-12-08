@@ -402,7 +402,6 @@ mod tests {
         cx.simulate_resize(size(px(980.), px(720.)));
         cx.run_until_parked();
 
-        // 1. Appearance (default page)
         let report = assert_window_tree(cx);
         assert_eq!(report.window_title.as_deref(), Some("Studio Settings"));
         assert!(report.find(Role::TabList, "Settings pages").is_some());
@@ -422,7 +421,6 @@ mod tests {
         assert!(report.find(Role::Button, "Save changes").unwrap().disabled);
         assert!(!report.find(Role::Button, "Close").unwrap().disabled);
 
-        // Click controls using places reported by the tree.
         click_control(cx, Role::RadioButton, "Theme: Light");
         click_control(cx, Role::Switch, "Studio Mode");
         let after_edit = assert_window_tree(cx);
@@ -439,7 +437,6 @@ mod tests {
         assert!(!after_edit.find(Role::Button, "Undo").unwrap().disabled);
         assert!(!after_edit.find(Role::Button, "Save changes").unwrap().disabled);
 
-        // Unsaved-close confirmation bar controls are also named and clickable.
         click_control(cx, Role::Button, "Close");
         let confirm = assert_window_tree(cx);
         assert!(confirm.find(Role::Button, "Keep editing").is_some());
@@ -453,7 +450,6 @@ mod tests {
         );
         assert!(reverted.find(Role::Button, "Undo").unwrap().disabled);
 
-        // 2. Displays — navigate by clicking the sidebar tab from the tree.
         click_control(cx, Role::Tab, "Displays");
         assert_eq!(cx.read(|cx| view.read(cx).page), PageId::Displays);
         let displays = assert_window_tree(cx);
@@ -477,7 +473,6 @@ mod tests {
         assert!(!displays_dirty.find(Role::Button, "Apply changes").unwrap().disabled);
         click_control(cx, Role::Button, "Undo");
 
-        // 3. Network (including typing into the masked passphrase prompt and toggling "Show passphrase").
         click_control(cx, Role::Tab, "Network");
         let network = assert_window_tree(cx);
         assert!(network.find(Role::Button, "Disconnect Wi-Fi").is_some());
@@ -514,7 +509,6 @@ mod tests {
         assert!(prompt.find(Role::Button, "Cancel").is_some());
         assert!(prompt.find(Role::Button, "Connect to CoffeeShop").is_some());
 
-        // Revealing the passphrase visually must still keep it as PasswordInput with no text in the tree.
         click_control(cx, Role::Button, "Show passphrase");
         let revealed_raw = capture_window_tree(cx).expect("tree update after Show passphrase");
         let revealed = assert_window_tree(cx);
@@ -537,7 +531,6 @@ mod tests {
             "secret must not appear anywhere in the tree after clicking Show passphrase"
         );
 
-        // 4. Sound
         click_control(cx, Role::Tab, "Sound");
         let sound_raw = capture_window_tree(cx).expect("tree update on Sound page");
         let sound = assert_window_tree(cx);
@@ -570,7 +563,6 @@ mod tests {
             Some(Toggled::True)
         );
 
-        // 5. Bluetooth
         click_control(cx, Role::Tab, "Bluetooth");
         let bt = assert_window_tree(cx);
         assert_eq!(
@@ -581,13 +573,11 @@ mod tests {
         assert!(bt.find(Role::Button, "Connect to Studio Headphones").is_some());
         assert!(bt.find(Role::Button, "Pair with Desk Mouse").is_some());
 
-        // 6. Input
         click_control(cx, Role::Tab, "Input");
         let input = assert_window_tree(cx);
         assert!(input.find(Role::RadioButton, "Keyboard layout: English (US)").is_some());
         assert!(input.find(Role::Switch, "Natural scrolling").is_some());
 
-        // 7. Power
         click_control(cx, Role::Tab, "Power");
         let power = assert_window_tree(cx);
         assert!(
@@ -597,17 +587,14 @@ mod tests {
         );
         assert!(power.find(Role::RadioButton, "Automatic suspend: Never").is_some());
 
-        // 8. Default Apps
         click_control(cx, Role::Tab, "Default Apps");
         let defaults = assert_window_tree(cx);
         assert!(defaults.find(Role::RadioButton, "Web Browser: Firefox").is_some());
 
-        // 9. About
         click_control(cx, Role::Tab, "About");
         let about = assert_window_tree(cx);
         assert!(about.find(Role::Button, "Refresh").is_some());
 
-        // 10. Storage
         click_control(cx, Role::Tab, "Storage");
         let storage = assert_window_tree(cx);
         assert!(storage.find(Role::TextInput, "Snapshot name").is_some());

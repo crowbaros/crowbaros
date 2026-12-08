@@ -37,9 +37,7 @@ enum Control {
     Confirm,
     Cancel,
     Close,
-    /// Start, stop, or restart the service whose name has this key, so a
-    /// button, its focus, and its press stay with that service when the list
-    /// changes under them.
+    /// Keyed by service-name hash so focus and clicks stay with the same service across list changes.
     Service(u64, ServiceAct),
 }
 
@@ -58,7 +56,6 @@ struct Monitor {
     selected: Option<(u32, u64)>,
     confirmation: Option<Process>,
     busy: bool,
-    /// A service act waits for the person's yes or runs: one at a time.
     service_busy: bool,
     focus: FocusHandle,
     controls: FocusPool<Control>,
@@ -306,9 +303,6 @@ impl Monitor {
         })
         .detach();
     }
-    /// Starts, stops, or restarts one service through its action. The root
-    /// helper raises Fulcrum's ask; Monitor waits off the UI thread and says
-    /// how it went.
     fn service_act(&mut self, key: u64, act: ServiceAct, cx: &mut Context<Self>) {
         if self.service_busy {
             return;
@@ -742,7 +736,6 @@ impl Monitor {
         let running = service.state == ServiceState::Run;
         let changeable = service_actions::can_change(&service.name);
         let mut buttons = div().flex().flex_shrink_0().gap_2();
-        // A name the service actions do not take gets no buttons at all.
         for act in [ServiceAct::Start, ServiceAct::Stop, ServiceAct::Restart]
             .into_iter()
             .filter(|_| changeable)

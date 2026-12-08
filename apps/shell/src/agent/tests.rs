@@ -100,7 +100,6 @@ fn sample_status(harnesses: Vec<&str>) -> StatusInfo {
 
 #[test]
 fn parses_every_lever_surface_message() {
-    // status
     assert_eq!(
         parse_lever_message(&serde_json::json!({
             "reply": "status",
@@ -125,7 +124,6 @@ fn parses_every_lever_surface_message() {
         }))
     );
 
-    // list
     assert_eq!(
         parse_lever_message(&serde_json::json!({
             "reply": "list",
@@ -167,7 +165,6 @@ fn parses_every_lever_surface_message() {
         })
     );
 
-    // resumed (with context, acts, notes, and failed/interrupted/stopped/working states)
     let resumed = parse_lever_message(&serde_json::json!({
         "reply": "resumed",
         "thread": "t-123",
@@ -214,7 +211,6 @@ fn parses_every_lever_surface_message() {
         other => panic!("expected Resumed, got {other:?}"),
     }
 
-    // sent, ok, error
     assert_eq!(
         parse_lever_message(&serde_json::json!({ "reply": "sent", "thread": "t-1", "turn": 1 })),
         Some(LeverMessage::Sent {
@@ -237,7 +233,6 @@ fn parses_every_lever_surface_message() {
         })
     );
 
-    // live events: message (without and with desktop context), text, act, note, thread-updated, done, stopped, failed, interrupted
     assert_eq!(
         parse_lever_message(&serde_json::json!({
             "event": "message", "thread": "t-1", "turn": 1, "text": "hello"
@@ -401,7 +396,6 @@ fn turn_streaming_acts_notes_and_mark_transitions_behind_drawer() {
         },
         true,
     );
-    // Act transitions pending -> working -> done in place by act ID.
     state.apply(
         AgentEvent::Act {
             thread: "t-abc".into(),
@@ -463,11 +457,9 @@ fn turn_streaming_acts_notes_and_mark_transitions_behind_drawer() {
         true,
     );
 
-    // Putting the drawer away stops nothing and keeps Working.
     assert!(!state.on_drawer_closed());
     assert_eq!(state.mark, Mark::Working);
 
-    // Answer finishes behind the drawer -> mark shows Done.
     state.apply(
         AgentEvent::Text {
             thread: "t-abc".into(),
@@ -501,7 +493,6 @@ fn turn_streaming_acts_notes_and_mark_transitions_behind_drawer() {
         Some("foot")
     );
 
-    // Summoning the drawer acknowledges Done -> Idle.
     assert!(state.on_drawer_opened());
     assert_eq!(state.mark, Mark::Idle);
 }
@@ -525,8 +516,6 @@ fn fullscreen_mark_overlay_visibility_and_output_rules() {
         ..Default::default()
     };
     assert_eq!(fullscreen_mark_overlay_output(Mark::Idle, None, &snap, false), None);
-    // YOLO mode or a root allowance keeps its sign over a fullscreen window
-    // while the Agent is idle.
     for sign in [RootSign::Yolo, RootSign::Allowance] {
         assert_eq!(
             fullscreen_mark_overlay_output(Mark::Idle, Some(sign), &snap, false).as_deref(),
@@ -581,7 +570,6 @@ fn rapid_send_guard_stopped_interrupted_failed_and_no_thread_recovery() {
         "while the turn works, Lever takes a message into it or has it wait"
     );
 
-    // Failure while drawer is put away leaves Mark::Done so the person notices.
     state.apply(
         AgentEvent::Message {
             thread: "t-1".into(),
@@ -607,8 +595,6 @@ fn rapid_send_guard_stopped_interrupted_failed_and_no_thread_recovery() {
         other => panic!("expected Failed, got {other:?}"),
     }
 
-    // Stopped turn transitions mark to Idle; Stop right after Sent (before Message)
-    // targets the new turn rather than the previous finished turn.
     state.apply(
         AgentEvent::Sent {
             thread: "t-1".into(),
@@ -639,7 +625,6 @@ fn rapid_send_guard_stopped_interrupted_failed_and_no_thread_recovery() {
     assert_eq!(state.current_turn(), None);
     assert_eq!(state.mark, Mark::Idle);
 
-    // Resuming a thread with `model: None` clears any previously held model.
     state.model = Some("stub/stub-1".into());
     state.apply(
         AgentEvent::Resumed(ResumedThread {
@@ -699,7 +684,6 @@ fn rapid_send_guard_stopped_interrupted_failed_and_no_thread_recovery() {
         state: TurnState::Stopped,
     });
 
-    // Interrupted turn behind drawer shows Done.
     state.apply(
         AgentEvent::Sent {
             thread: "t-1".into(),
@@ -728,7 +712,6 @@ fn rapid_send_guard_stopped_interrupted_failed_and_no_thread_recovery() {
     assert_eq!(state.turns[2].state, TurnState::Interrupted);
     assert_eq!(state.mark, Mark::Done);
 
-    // Lost thread clears stale state and unlocks composer.
     state.thread_mark = Mark::Working;
     state.apply(
         AgentEvent::Error {
@@ -743,7 +726,6 @@ fn rapid_send_guard_stopped_interrupted_failed_and_no_thread_recovery() {
     assert_eq!(state.mark, Mark::Idle);
     assert!(state.can_send());
 
-    // Numbers containing 401/403 must not be misclassified as sign-in errors.
     let token_err = "prompt is too long: 204031 tokens > 200000 maximum (140123 input)";
     assert_eq!(calm_turn_error(token_err), token_err);
     assert_eq!(
@@ -763,8 +745,6 @@ fn rapid_send_guard_stopped_interrupted_failed_and_no_thread_recovery() {
         );
     }
 
-    // Stopped behind a put-away drawer shows Done, and Disconnected resets
-    // both Mark and stale missing_model.
     state.apply(
         AgentEvent::Sent {
             thread: "t-9".into(),
@@ -825,8 +805,6 @@ fn surface_client_holds_connected_until_initial_status_and_reconnects_on_timeout
     let listener = UnixListener::bind(&sock).unwrap();
 
     let server = std::thread::spawn(move || {
-        // Attempt 1: handshake succeeds, status sends a 4-byte length header
-        // and stalls the payload past the deadline -> client must NOT emit Connected.
         let (mut slow, _) = listener.accept().unwrap();
         let v = read_frame(&mut slow).unwrap();
         assert_eq!(v, serde_json::json!({ "version": 1 }));
@@ -834,12 +812,11 @@ fn surface_client_holds_connected_until_initial_status_and_reconnects_on_timeout
             .unwrap();
         let req = read_frame(&mut slow).unwrap();
         assert_eq!(req["op"], "status");
-        // Send 4-byte header advertising 32 bytes, then stall the body past 180ms.
+        // Stall body past the 180ms init deadline.
         slow.write_all(&32u32.to_be_bytes()).unwrap();
         std::thread::sleep(Duration::from_millis(320));
         drop(slow);
 
-        // Attempt 2: answers status + empty list -> client reports Connected with status already populated.
         let (mut ok, _) = listener.accept().unwrap();
         let v = read_frame(&mut ok).unwrap();
         assert_eq!(v, serde_json::json!({ "version": 1 }));
@@ -931,7 +908,6 @@ fn surface_client_resumes_newest_thread_after_restart_and_streams_acts_and_stop(
         })))
         .unwrap();
 
-        // Fresh shell asks `list` and prefers a working thread over a newer idle one.
         assert_eq!(read_frame(&mut peer).unwrap()["op"], "list");
         peer.write_all(&encode_frame(&serde_json::json!({
             "reply": "list",
@@ -993,8 +969,6 @@ fn surface_client_resumes_newest_thread_after_restart_and_streams_acts_and_stop(
             })))
             .unwrap();
 
-        // After restoring the thread, the client asks to watch every
-        // thread's activity for the mark.
         assert_eq!(read_frame(&mut peer).unwrap(), serde_json::json!({ "op": "watch" }));
         peer.write_all(&encode_frame(&serde_json::json!({
             "reply": "activity", "working": [], "waiting": []
@@ -1008,7 +982,6 @@ fn surface_client_resumes_newest_thread_after_restart_and_streams_acts_and_stop(
             .unwrap();
         answer_waits(&mut peer);
 
-        // Client sends turn 2 and then stops it.
         let send_req = read_frame(&mut peer).unwrap();
         assert_eq!(send_req["op"], "send");
         assert_eq!(send_req["thread"], "t-existing");
@@ -1303,7 +1276,6 @@ fn surface_client_recovers_when_resume_frame_exceeds_max_frame() {
                 })))
                 .unwrap();
                 assert_eq!(read_frame(&mut peer).unwrap()["op"], "resume");
-                // Advertise a frame larger than MAX_FRAME (64 MiB + 1).
                 peer.write_all(&((MAX_FRAME as u32) + 1).to_be_bytes()).unwrap();
             }
         }
@@ -1352,7 +1324,6 @@ fn surface_client_restores_persisted_thread_over_newer_working_thread() {
             "free_hosted_models": false
         })))
         .unwrap();
-        // Client must resume its persisted `t-drawer` directly without falling back to `list`.
         let req = read_frame(&mut peer).unwrap();
         assert_eq!(req, serde_json::json!({ "op": "resume", "thread": "t-drawer" }));
         peer.write_all(&encode_frame(&serde_json::json!({
@@ -1421,7 +1392,6 @@ fn surface_client_preserves_saved_thread_across_storage_error_and_retries_it() {
     let listener = UnixListener::bind(&sock).unwrap();
 
     let server = std::thread::spawn(move || {
-        // Attempt 1: saved thread returns transient storage-error, then disconnects.
         {
             let (mut peer, _) = listener.accept().unwrap();
             peer.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
@@ -1450,7 +1420,6 @@ fn surface_client_preserves_saved_thread_across_storage_error_and_retries_it() {
             // Wait briefly so client emits Connected before disconnect.
             std::thread::sleep(Duration::from_millis(80));
         }
-        // Attempt 2: client must retry `t-drawer` (never falling back to `list`).
         {
             let (mut peer, _) = listener.accept().unwrap();
             peer.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
@@ -1524,7 +1493,6 @@ fn surface_client_recovers_when_resume_times_out_preserving_saved_thread() {
     let listener = UnixListener::bind(&sock).unwrap();
 
     let server = std::thread::spawn(move || {
-        // Attempt 1: status succeeds, resume stalls past deadline.
         {
             let (mut peer, _) = listener.accept().unwrap();
             peer.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
@@ -1544,7 +1512,6 @@ fn surface_client_recovers_when_resume_times_out_preserving_saved_thread() {
             );
             std::thread::sleep(Duration::from_millis(260));
         }
-        // Attempt 2: client skips resume for this reconnect and connects online with `t-drawer` preserved.
         {
             let (mut peer, _) = listener.accept().unwrap();
             peer.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
@@ -1621,11 +1588,9 @@ fn turn_finishing_during_disconnect_lights_done_on_reconnect() {
     );
     assert_eq!(state.mark, Mark::Working);
 
-    // Lever disconnects while turn is working -> mark clears to Idle while offline.
     state.apply(AgentEvent::Disconnected, false);
     assert_eq!(state.mark, Mark::Idle);
 
-    // Lever reconnects and resumes the thread now finished -> mark lights Done.
     state.apply(
         AgentEvent::Connected {
             status: sample_status(vec!["OpenCode"]),
@@ -1788,13 +1753,9 @@ fn preserved_thread_reconnect_unwedges_working_turn_and_keeps_done_memory() {
         "while the turn works, Lever takes a message into it or has it wait"
     );
 
-    // Disconnect while turn 1 is working.
     state.apply(AgentEvent::Disconnected, false);
     assert_eq!(state.mark, Mark::Idle);
 
-    // Reconnect hits transient storage-error on `resume("t-1")`.
-    // Preserves `t-1`, unwedges stale Working turn so `can_send()` is true,
-    // and retains working memory for a subsequent resume.
     state.apply(
         AgentEvent::Connected {
             status: sample_status(vec!["OpenCode"]),
@@ -1809,7 +1770,6 @@ fn preserved_thread_reconnect_unwedges_working_turn_and_keeps_done_memory() {
     assert!(state.can_send());
     assert_eq!(state.turns[0].state, TurnState::Interrupted);
 
-    // Later reconnect succeeds with turn 1 Done -> mark still lights Done!
     state.apply(
         AgentEvent::Connected {
             status: sample_status(vec!["OpenCode"]),
@@ -1862,7 +1822,6 @@ fn missing_saved_thread_starts_fresh_without_adopting_other_thread() {
     let listener = UnixListener::bind(&sock).unwrap();
 
     let server = std::thread::spawn(move || {
-        // Attempt 1: saved thread is gone (`no-thread`), then socket drops.
         {
             let (mut peer, _) = listener.accept().unwrap();
             peer.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
@@ -1890,8 +1849,6 @@ fn missing_saved_thread_starts_fresh_without_adopting_other_thread() {
             .unwrap();
             std::thread::sleep(Duration::from_millis(80));
         }
-        // Attempt 2: after reconnect, client STILL must NOT ask `list` to
-        // adopt an unrelated thread before the person sends a message.
         {
             let (mut peer, _) = listener.accept().unwrap();
             peer.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
@@ -2041,7 +1998,6 @@ fn parses_requests_modes_and_activity() {
         other => panic!("expected Request, got {other:?}"),
     }
 
-    // A resumed thread carries its mode, and each turn its mode and requests.
     match parse_lever_message(&serde_json::json!({
         "reply": "resumed", "thread": "t-1", "title": "", "cwd": "/tmp", "mode": "full-access",
         "working": true,
@@ -2137,7 +2093,6 @@ fn parses_requests_modes_and_activity() {
             waiting: Vec::new()
         })
     );
-    // The `activity` event names no thread of its own.
     assert_eq!(
         parse_lever_message(&serde_json::json!({ "event": "activity", "working": [], "waiting": ["t-2"] })),
         Some(LeverMessage::Activity {
@@ -2177,7 +2132,6 @@ fn a_request_after_its_turn_is_answered_and_stop_withdraws_it() {
     );
     assert!(!state.can_stop(), "nothing works and nothing waits");
 
-    // The harness asks after its turn ended, as a subagent's would.
     state.apply(
         AgentEvent::Request {
             thread: "t-1".into(),
@@ -2217,7 +2171,6 @@ fn a_request_waits_then_is_answered_or_withdrawn() {
         },
         true,
     );
-    // A request for a thread the drawer does not hold is not drawn here.
     assert!(!state.apply(
         AgentEvent::Request {
             thread: "t-other".into(),
@@ -2235,23 +2188,19 @@ fn a_request_waits_then_is_answered_or_withdrawn() {
         true,
     ));
     assert!(state.waiting());
-    // Before Lever's `activity` arrives, the drawer's own thread shows waiting.
     assert_eq!(state.mark, Mark::Waiting);
     assert_eq!(
         request_view(&state.turns[0].state, &state.turns[0].requests[0]),
         RequestView::Waiting
     );
 
-    // An answer the request does not offer is not sent.
     assert_eq!(state.begin_answer("r-1", "never"), None);
-    // Answering once marks it as sending, and a second click sends nothing.
     assert_eq!(state.begin_answer("r-1", "once").as_deref(), Some("t-1"));
     assert_eq!(
         request_view(&state.turns[0].state, &state.turns[0].requests[0]),
         RequestView::Sending("Allow once".into())
     );
     assert_eq!(state.begin_answer("r-1", "no"), None);
-    // Lever did not take it: the person can answer again.
     state.apply(
         AgentEvent::Error {
             code: "no-request".into(),
@@ -2267,7 +2216,6 @@ fn a_request_waits_then_is_answered_or_withdrawn() {
     );
     assert_eq!(state.begin_answer("r-1", "once").as_deref(), Some("t-1"));
 
-    // The same request ID comes again, answered.
     let mut answered = sample_request("r-1", RequestState::Answered);
     answered.answer = Some("once".into());
     state.apply(
@@ -2287,7 +2235,6 @@ fn a_request_waits_then_is_answered_or_withdrawn() {
     assert_eq!(state.mark, Mark::Working);
     assert_eq!(state.begin_answer("r-1", "once"), None);
 
-    // A second request is withdrawn, as Stop withdraws a turn's requests.
     state.apply(
         AgentEvent::Request {
             thread: "t-1".into(),
@@ -2311,16 +2258,12 @@ fn a_request_waits_then_is_answered_or_withdrawn() {
     );
     assert_eq!(state.mark, Mark::Working);
 
-    // One Lever says waits, waits, whether or not its turn still works:
-    // a harness may ask after its turn. Only one in a turn the drawer saw
-    // interrupted shows no answer controls.
     let waiting = sample_request("r-3", RequestState::Waiting);
     assert_eq!(request_view(&TurnState::Interrupted, &waiting), RequestView::Withdrawn);
     assert_eq!(request_view(&TurnState::Working, &waiting), RequestView::Waiting);
     assert_eq!(request_view(&TurnState::Done, &waiting), RequestView::Waiting);
     assert_eq!(request_view(&TurnState::Stopped, &waiting), RequestView::Waiting);
 
-    // An unnamed answer gets a plain name.
     assert_eq!(
         RequestAnswer {
             answer: "no".into(),
@@ -2376,7 +2319,6 @@ fn a_request_comes_back_with_its_thread_after_a_restart() {
     assert!(state.waiting());
     assert_eq!(state.mark, Mark::Waiting);
     assert_eq!(state.mode.as_deref(), Some("ask-first"));
-    // Summoning the drawer leaves it waiting.
     assert!(!state.on_drawer_opened());
     assert_eq!(state.mark, Mark::Waiting);
     assert!(state.mode_locked());
@@ -2387,49 +2329,38 @@ fn the_mark_follows_activity_waiting_over_working_over_done() {
     let mut state = connected_state(false);
     assert_eq!(state.mark, Mark::Idle);
 
-    // Lever's `watch` reply: nothing works.
     state.apply(activity(&[], &[]), false);
     assert_eq!(state.mark, Mark::Idle);
 
-    // A thread the drawer does not hold works (as one `crowbar-agent` runs):
-    // the mark shows it, and the drawer's own thread can still send.
     assert!(state.apply(activity(&["t-term"], &[]), false));
     assert_eq!(state.mark, Mark::Working);
     assert!(state.can_send());
 
-    // It asks: waiting outranks working.
     state.apply(activity(&["t-term"], &["t-term"]), false);
     assert_eq!(state.mark, Mark::Waiting);
-    // The drawer summoned and put away leaves it waiting.
     assert!(!state.on_drawer_opened());
     assert_eq!(state.mark, Mark::Waiting);
     assert!(!state.on_drawer_closed());
     assert_eq!(state.mark, Mark::Waiting);
 
-    // Answered, it works again; then it ends behind the put-away drawer.
     state.apply(activity(&["t-term"], &[]), false);
     assert_eq!(state.mark, Mark::Working);
     state.apply(activity(&[], &[]), false);
     assert_eq!(state.mark, Mark::Done);
-    // Summoning the drawer acknowledges it.
     assert!(state.on_drawer_opened());
     assert_eq!(state.mark, Mark::Idle);
 
-    // Work that ends with the drawer up leaves the mark idle.
     state.apply(activity(&["t-term"], &[]), true);
     assert_eq!(state.mark, Mark::Working);
     state.apply(activity(&[], &[]), true);
     assert_eq!(state.mark, Mark::Idle);
 
-    // New work clears a done no one has seen yet.
     state.apply(activity(&["t-a"], &[]), false);
     state.apply(activity(&[], &[]), false);
     assert_eq!(state.mark, Mark::Done);
     state.apply(activity(&["t-b"], &[]), false);
     assert_eq!(state.mark, Mark::Working);
 
-    // Once Lever watches, the drawer's own waiting request does not light the
-    // mark by itself: Lever's word for every thread does.
     state.apply(
         AgentEvent::Sent {
             thread: "t-1".into(),
@@ -2461,7 +2392,6 @@ fn the_mark_follows_activity_waiting_over_working_over_done() {
     state.apply(activity(&["t-b", "t-1"], &["t-1"]), false);
     assert_eq!(state.mark, Mark::Waiting);
 
-    // A lost connection forgets what Lever said until it says it again.
     state.apply(AgentEvent::Disconnected, false);
     assert_eq!(state.mark, Mark::Idle);
     assert!(state.working_threads.is_empty() && state.waiting_threads.is_empty());
@@ -2498,11 +2428,9 @@ fn the_mark_overlay_shows_waiting_over_a_fullscreen_window() {
 fn a_thread_keeps_its_mode_and_the_drawer_picks_one() {
     let mut state = connected_state(true);
     assert_eq!(state.default_mode.as_deref(), Some("ask-first"));
-    // The drawer's new thread shows the starting mode.
     assert_eq!(state.thread, None);
     assert_eq!(state.shown_mode().as_deref(), Some("ask-first"));
 
-    // Opening the menu asks for the modes once connected.
     assert!(state.ask_offer());
     assert!(state.modes_loading);
     state.apply(
@@ -2529,7 +2457,6 @@ fn a_thread_keeps_its_mode_and_the_drawer_picks_one() {
     assert!(!state.modes_loading);
     assert_eq!(state.modes.len(), 3);
 
-    // Picked for the new thread, it is held and goes with the first message.
     assert_eq!(state.pick_mode("plan"), ModePick::Pending);
     assert_eq!(state.shown_mode().as_deref(), Some("plan"));
     state.apply(
@@ -2552,7 +2479,6 @@ fn a_thread_keeps_its_mode_and_the_drawer_picks_one() {
         },
         true,
     );
-    // While the thread works, its mode does not change.
     assert!(state.mode_locked());
     assert_eq!(state.pick_mode("full-access"), ModePick::Refused);
     state.apply(
@@ -2569,7 +2495,6 @@ fn a_thread_keeps_its_mode_and_the_drawer_picks_one() {
             mode: "full-access".into()
         }
     );
-    // Lever's reply, and its `thread-updated`, set the thread's mode.
     state.apply(
         AgentEvent::ModeSet {
             thread: "t-1".into(),
@@ -2604,7 +2529,6 @@ fn a_thread_keeps_its_mode_and_the_drawer_picks_one() {
     );
     assert_eq!(state.mode.as_deref(), Some("plan"));
     assert_eq!(state.title.as_deref(), Some("Plan"));
-    // Another thread's mode is not this one's.
     state.apply(
         AgentEvent::ModeSet {
             thread: "t-2".into(),
@@ -2614,16 +2538,13 @@ fn a_thread_keeps_its_mode_and_the_drawer_picks_one() {
     );
     assert_eq!(state.mode.as_deref(), Some("plan"));
 
-    // The mode new threads start in.
     state.apply(AgentEvent::DefaultMode("full-access".into()), true);
     assert_eq!(state.default_mode.as_deref(), Some("full-access"));
-    // A status without one keeps it.
     let mut status = sample_status(vec!["OpenCode"]);
     status.default_mode = None;
     state.apply(AgentEvent::Status(status), true);
     assert_eq!(state.default_mode.as_deref(), Some("full-access"));
 
-    // Resuming another thread takes its mode.
     state.apply(
         AgentEvent::Resumed(ResumedThread {
             effort: None,
@@ -2641,7 +2562,6 @@ fn a_thread_keeps_its_mode_and_the_drawer_picks_one() {
     );
     assert_eq!(state.mode.as_deref(), Some("ask-first"));
 
-    // A new thread with no mode picked starts in the starting mode.
     state.apply(
         AgentEvent::Error {
             code: "no-thread".into(),
@@ -2661,7 +2581,6 @@ fn a_thread_keeps_its_mode_and_the_drawer_picks_one() {
     );
     assert_eq!(state.mode.as_deref(), Some("full-access"));
 
-    // `models` failing while the menu loads says so in the menu alone.
     assert!(state.ask_offer());
     state.apply(
         AgentEvent::Error {
@@ -2699,8 +2618,6 @@ fn request_detail_shows_a_command_as_it_is_and_an_edit_as_a_diff() {
             (DetailLine::Added, "+new line".to_string()),
         ]
     );
-    // A change Lever cut, as long as Lever makes one, shows whole: what
-    // it takes out and what it puts in.
     let mut cut: Vec<String> = (0..200).map(|i| format!("-old {i}")).collect();
     cut.push("… 250 more lines taken out".into());
     cut.extend((0..200).map(|i| format!("+new {i}")));
@@ -2709,7 +2626,6 @@ fn request_detail_shows_a_command_as_it_is_and_an_edit_as_a_diff() {
     assert_eq!(lines.len(), 402);
     assert_eq!(lines[201], (DetailLine::Added, "+new 0".to_string()));
     assert_eq!(lines[401], (DetailLine::Plain, "… 250 more lines put in".to_string()));
-    // Longer detail is cut, saying how much.
     let long: String = (0..450).map(|i| format!("{i}\n")).collect();
     let lines = request_detail_lines("command", &long);
     assert_eq!(lines.len(), 403);
@@ -2738,7 +2654,6 @@ fn surface_client_watches_answers_and_sets_modes() {
         assert_eq!(read_frame(&mut peer).unwrap()["op"], "list");
         peer.write_all(&encode_frame(&serde_json::json!({ "reply": "list", "threads": [] })))
             .unwrap();
-        // The shell asks to watch at connect, and never for `models`.
         assert_eq!(read_frame(&mut peer).unwrap(), serde_json::json!({ "op": "watch" }));
         peer.write_all(&encode_frame(&serde_json::json!({
             "reply": "activity", "working": [], "waiting": []
@@ -2752,7 +2667,6 @@ fn surface_client_watches_answers_and_sets_modes() {
             .unwrap();
         answer_waits(&mut peer);
 
-        // The person opens the mode menu.
         assert_eq!(read_frame(&mut peer).unwrap(), serde_json::json!({ "op": "models" }));
         peer.write_all(&encode_frame(&serde_json::json!({
             "reply": "models", "supported": true, "models": [], "default": null,
@@ -2760,7 +2674,6 @@ fn surface_client_watches_answers_and_sets_modes() {
             "modes": [{ "id": "ask-first", "name": "Ask first" }, { "id": "full-access", "name": "Full access" }]
         })))
         .unwrap();
-        // A new thread's first message carries the mode picked for it.
         assert_eq!(
             read_frame(&mut peer).unwrap(),
             serde_json::json!({ "op": "send", "thread": null, "text": "run it", "mode": "full-access" })
@@ -2825,7 +2738,6 @@ fn surface_client_watches_answers_and_sets_modes() {
     let mut step = 0;
     let mut saw_waiting = false;
     run_with_deadline(&mut rx, &tx, Duration::from_secs(10), |ev| {
-        // The drawer is put away throughout.
         state.apply(ev, false);
         if step == 0 && state.connected && state.watching {
             step = 1;
@@ -3017,7 +2929,6 @@ fn list_is_one_list_newest_first_and_hides_archived_work_without_losing_the_mark
         },
         true,
     );
-    // One list, in the order Lever gives, whatever folder a thread is in.
     assert_eq!(
         s.listed().map(|t| t.thread.as_str()).collect::<Vec<_>>(),
         vec!["new", "middle", "old"]
@@ -3081,7 +2992,6 @@ fn selecting_new_thread_clears_the_previous_threads_work_and_mode() {
     );
 }
 
-/// A harness instance as Lever reports it, signed in and on.
 fn harness_instance(id: &str, kind: &str, name: &str) -> crowbar_ipc::protocol::HarnessInstanceStatus {
     serde_json::from_value(serde_json::json!({
         "id": id, "kind": kind, "name": name, "program": "harness", "state": "signed-in",
@@ -3140,8 +3050,6 @@ fn the_picker_starts_with_the_harness_since_two_may_have_models_of_one_provider(
     };
     let names = |models: Option<&[ModelInfo]>| models.map(|list| list.iter().map(|m| m.id.clone()).collect::<Vec<_>>());
 
-    // A new thread: every harness that is on is on the rail, in Lever's
-    // order, and the picker opens on the one the thread would start on.
     assert_eq!(
         ids(state.picker_instances()),
         ["opencode", "claude-code", "claude-work"]
@@ -3152,8 +3060,6 @@ fn the_picker_starts_with_the_harness_since_two_may_have_models_of_one_provider(
         state.picker_instance(None).map(|inst| inst.config.id.clone()),
         starts_on
     );
-    // Turning to a harness lists its Models and not the other's, though
-    // both have them from the one provider.
     assert_eq!(
         state
             .picker_instance(Some("claude-code"))
@@ -3168,16 +3074,12 @@ fn the_picker_starts_with_the_harness_since_two_may_have_models_of_one_provider(
         names(state.offer_models("opencode")),
         Some(vec!["anthropic/claude-opus-5-5".to_string()])
     );
-    // Lever has yet to say what the third offers.
     assert_eq!(names(state.offer_models("claude-work")), None);
-    // A harness that is not on the rail is not turned to.
     assert_eq!(
         state.picker_instance(Some("gone")).map(|inst| inst.config.id.clone()),
         starts_on
     );
 
-    // A thread stays on its harness: the others are on its rail, to be
-    // seen, and only its own is turned to and picked from.
     state.thread = Some("t-1".into());
     state.thread_instance = Some("claude-code".into());
     assert_eq!(
@@ -3192,7 +3094,6 @@ fn the_picker_starts_with_the_harness_since_two_may_have_models_of_one_provider(
             .map(|inst| inst.config.id.as_str()),
         Some("claude-code")
     );
-    // A thread's harness that was switched off stays on its rail.
     state.instances[1].config.enabled = false;
     assert_eq!(
         ids(state.picker_instances()),
@@ -3201,8 +3102,6 @@ fn the_picker_starts_with_the_harness_since_two_may_have_models_of_one_provider(
     state.thread = None;
     assert_eq!(ids(state.picker_instances()), ["opencode", "claude-work"]);
     assert!(state.picker_offers("opencode"), "a new thread starts on any of them");
-    // A thread whose harness is gone has none to pick from, and the picker
-    // lists what the drawer holds.
     state.thread = Some("t-1".into());
     state.thread_instance = Some("removed".into());
     assert!(state.picker_instance(None).is_none());
@@ -3327,7 +3226,6 @@ fn parses_models_with_their_providers_efforts_and_commands() {
             known: true
         })
     );
-    // The event, for a thread and for the harness.
     assert_eq!(
         parse_lever_message(&serde_json::json!({ "event": "commands", "thread": "t-1", "commands": listed })),
         Some(LeverMessage::Commands {
@@ -3360,7 +3258,6 @@ fn parses_models_with_their_providers_efforts_and_commands() {
             effort: None
         })
     );
-    // `thread-updated` says a Model, cwd, and an effort or that there is none.
     assert_eq!(
         parse_lever_message(&serde_json::json!({ "event": "thread-updated", "thread": "t-1", "model": "acme/large" })),
         Some(LeverMessage::ThreadUpdated {
@@ -3435,7 +3332,6 @@ fn parses_models_with_their_providers_efforts_and_commands() {
             effort: Some(Some("high".into())),
         })
     );
-    // A record says when each turn began and ended.
     let Some(LeverMessage::Resumed(record)) = parse_lever_message(&serde_json::json!({
         "reply": "resumed", "thread": "t-1", "title": "", "cwd": "/", "working": false,
         "model": "acme/small", "effort": "high",
@@ -3476,7 +3372,6 @@ fn how_long_a_turn_worked_reads_as_seconds_minutes_and_hours() {
         steered: Vec::new(),
         queued: Vec::new(),
     };
-    // A working turn has worked until now, and an ended one until it ended.
     assert_eq!(turn.elapsed(130), Some(30));
     turn.state = TurnState::Done;
     assert_eq!(turn.elapsed(130), None);
@@ -3528,8 +3423,6 @@ fn a_thread_s_model_keeps_its_name_while_its_harness_s_offer_is_fetched_again() 
     state.apply(AgentEvent::Offer(claude), true);
     assert_eq!(state.model_label("opus"), "Opus 5.5");
 
-    // Something clears the drawer's offer, and Lever has not sent it again:
-    // the Model keeps the name it was given, not its ID.
     state.apply(
         AgentEvent::FreeModels {
             enabled: true,
@@ -3539,11 +3432,8 @@ fn a_thread_s_model_keeps_its_name_while_its_harness_s_offer_is_fetched_again() 
     );
     assert!(state.models.is_empty());
     assert_eq!(state.model_label("opus"), "Opus 5.5");
-    // Even where the harness's own cached offer was dropped too, as a change
-    // to the harness's settings or state drops it.
     state.instance_offers.clear();
     assert_eq!(state.model_label("opus"), "Opus 5.5");
-    // A Model no harness ever named still shows what its ID has.
     assert_eq!(state.model_label("gone/model-x"), "model-x");
 }
 
@@ -3551,8 +3441,6 @@ fn a_thread_s_model_keeps_its_name_while_its_harness_s_offer_is_fetched_again() 
 fn a_new_thread_starts_with_the_model_and_effort_last_picked() {
     let mut state = connected_state(true);
     state.list_view = false;
-    // With nothing picked, the drawer shows the harness's own Model once
-    // Lever has said it.
     assert_eq!(state.shown_model(), None);
     state.apply(AgentEvent::Offer(offer()), true);
     assert!(state.offer_known);
@@ -3561,7 +3449,6 @@ fn a_new_thread_starts_with_the_model_and_effort_last_picked() {
     assert_eq!(state.model_label("acme/large"), "Large");
     assert_eq!(state.model_label("gone/model-x"), "model-x");
 
-    // A pick for the thread that has not begun is held, and remembered.
     assert_eq!(state.pick_model("other/tiny"), SettingPick::Pending);
     assert_eq!(state.shown_model().as_deref(), Some("other/tiny"));
     state.apply(
@@ -3581,7 +3468,6 @@ fn a_new_thread_starts_with_the_model_and_effort_last_picked() {
         (Some("other/tiny"), Some("high"))
     );
 
-    // The first message begins the thread with them.
     assert_eq!(
         (
             state.new_thread_model().as_deref(),
@@ -3605,7 +3491,6 @@ fn a_new_thread_starts_with_the_model_and_effort_last_picked() {
         (None, None)
     );
 
-    // The next new thread starts with what was last picked.
     state.apply(
         AgentEvent::Message {
             thread: "t-1".into(),
@@ -3629,11 +3514,9 @@ fn a_new_thread_starts_with_the_model_and_effort_last_picked() {
         (state.shown_model().as_deref(), state.shown_effort().as_deref()),
         (Some("other/tiny"), Some("high"))
     );
-    // Another Model begins at its own effort.
     assert_eq!(state.pick_model("acme/large"), SettingPick::Pending);
     assert_eq!((state.shown_effort(), state.last_effort.clone()), (None, None));
 
-    // A Model the harness no longer offers is not asked for.
     state.select_thread(None);
     state.last_model = Some("gone/model".into());
     assert_eq!(state.new_thread_model(), None);
@@ -3680,7 +3563,6 @@ fn a_thread_shows_its_model_and_effort_as_soon_as_lever_says_them() {
     );
     assert!(state.apply(told(None, Some(None)), true));
     assert_eq!(state.shown_effort(), None);
-    // What is said of another thread is not this one's.
     let other = AgentEvent::ThreadUpdated {
         thread: "t-2".into(),
         title: None,
@@ -3691,7 +3573,6 @@ fn a_thread_shows_its_model_and_effort_as_soon_as_lever_says_them() {
     };
     assert!(!state.apply(other, true));
 
-    // ProjectMade and ThreadUpdated(cwd) move the thread's folder cleanly in both active state and list.
     state.threads.push(summary("t-1", "/home/crowbar", false));
     assert!(state.apply(
         AgentEvent::ProjectMade {
@@ -3717,7 +3598,6 @@ fn a_thread_shows_its_model_and_effort_as_soon_as_lever_says_them() {
     assert_eq!(state.cwd.as_deref(), Some("/home/crowbar/Code/demo"));
     assert_eq!(state.threads[0].cwd, "/home/crowbar/Code/demo");
 
-    // While the thread works its settings rest, and a pick is refused.
     assert_eq!(state.pick_model("other/tiny"), SettingPick::Refused);
     assert_eq!(state.pick_effort("low"), SettingPick::Refused);
     state.apply(
@@ -3763,7 +3643,6 @@ fn a_thread_shows_its_model_and_effort_as_soon_as_lever_says_them() {
     ));
     assert_eq!(state.shown_effort().as_deref(), Some("low"));
 
-    // Lever's refusals are said in the drawer's words.
     state.apply(
         AgentEvent::Error {
             code: "invalid-effort".into(),
@@ -3822,7 +3701,6 @@ fn a_thread_has_the_commands_its_session_named_and_else_the_harness_s() {
         },
         true,
     );
-    // Another thread's commands are not this one's.
     assert!(!state.apply(
         AgentEvent::Commands {
             thread: Some("t-2".into()),
@@ -3843,7 +3721,6 @@ fn a_thread_has_the_commands_its_session_named_and_else_the_harness_s() {
         true
     ));
     assert_eq!(state.harness_commands(), [named("deploy")]);
-    // A thread left takes its commands with it.
     state.apply(
         AgentEvent::Message {
             thread: "t-1".into(),
@@ -3983,7 +3860,6 @@ fn lever_status_supplies_new_thread_defaults_last_pick_and_active_harness_name()
     assert_eq!(state.last_effort.as_deref(), Some("high"));
     assert_eq!(state.active_harness_name(), "Work OpenCode");
 
-    // Explicit new_thread start overrides last_pick.
     let mut st2 = sample_status(vec!["Work OpenCode"]);
     st2.new_thread.model = Some("acme/small".into());
     st2.new_thread.effort = Some("low".into());
@@ -3992,7 +3868,6 @@ fn lever_status_supplies_new_thread_defaults_last_pick_and_active_harness_name()
     assert_eq!(state.last_model.as_deref(), Some("acme/small"));
     assert_eq!(state.last_effort.as_deref(), Some("low"));
 
-    // Resuming a thread sets its own harness name for UI labels.
     state.apply(
         AgentEvent::Resumed(ResumedThread {
             thread: "t-1".into(),
@@ -4030,8 +3905,6 @@ fn instances_snapshot_preserves_local_pick_when_unchanged_and_clears_when_server
     assert_eq!(state.default_mode.as_deref(), Some("full-access"));
     assert_eq!(state.last_model.as_deref(), Some("acme/large"));
 
-    // User picks a different model locally; an unrelated Instances snapshot
-    // carrying the unchanged server defaults must not overwrite the local pick.
     assert_eq!(state.pick_model("acme/small"), SettingPick::Pending);
     let unchanged = crowbar_ipc::protocol::InstancesSnapshot {
         instances: Vec::new(),
@@ -4049,8 +3922,6 @@ fn instances_snapshot_preserves_local_pick_when_unchanged_and_clears_when_server
     state.apply(AgentEvent::Instances(unchanged), true);
     assert_eq!(state.last_model.as_deref(), Some("acme/small"));
 
-    // When Lever clears new_thread defaults (and last_pick is empty), the
-    // shell resets default_mode to ask-first and clears last_model/last_effort.
     let cleared = crowbar_ipc::protocol::InstancesSnapshot {
         instances: Vec::new(),
         new_thread: Default::default(),
@@ -4091,7 +3962,6 @@ fn drawer_scopes_catalog_updates_to_active_instance_and_clears_stale_pick_on_swi
         true,
     );
 
-    // inst-a's offer populates the drawer's catalog.
     assert!(state.apply(
         AgentEvent::Offer(Offer {
             instance: Some("inst-a".into()),
@@ -4115,8 +3985,6 @@ fn drawer_scopes_catalog_updates_to_active_instance_and_clears_stale_pick_on_swi
     assert_eq!(state.models.len(), 1);
     assert!(state.steering);
 
-    // A background empty Offer, Efforts, and Commands from inst-b must NOT
-    // overwrite inst-a's catalog or block sends to t-a.
     assert!(!state.apply(
         AgentEvent::Offer(Offer {
             instance: Some("inst-b".into()),
@@ -4147,7 +4015,6 @@ fn drawer_scopes_catalog_updates_to_active_instance_and_clears_stale_pick_on_swi
     ));
     assert!(!state.efforts.contains_key("b/model-1"));
 
-    // Switching to a thread on inst-b resets the cached catalog and bumps catalog_epoch.
     let epoch_before = state.catalog_epoch;
     state.apply(
         AgentEvent::Resumed(ResumedThread {
@@ -4183,8 +4050,6 @@ fn threads_snapshot_keeps_optimistic_model_and_status_or_error_bumps_catalog_epo
     );
     assert_eq!(state.model.as_deref(), Some("acme/large"));
 
-    // A `threads` snapshot arriving before Lever persists the Model must
-    // not blank out the optimistic Model.
     state.apply(
         AgentEvent::Threads {
             threads: vec![ThreadSummary {
@@ -4213,8 +4078,6 @@ fn threads_snapshot_keeps_optimistic_model_and_status_or_error_bumps_catalog_epo
     );
     assert_eq!(state.model.as_deref(), Some("acme/large"));
 
-    // Toggling free hosted Models invalidates the cached catalog and bumps
-    // `catalog_epoch` so the drawer retries lookups.
     state.offer_known = true;
     state.efforts.insert("acme/large".into(), vec![]);
     let before = state.catalog_epoch;
@@ -4237,8 +4100,6 @@ fn threads_snapshot_keeps_optimistic_model_and_status_or_error_bumps_catalog_epo
     assert!(state.efforts.is_empty());
     assert_ne!(state.catalog_epoch, before);
 
-    // An error while loading the offer does NOT bump `catalog_epoch`
-    // (preventing tight retry loops) and sets a neutral error note.
     let before_err = state.catalog_epoch;
     assert!(state.ask_offer());
     state.apply(
@@ -4310,8 +4171,7 @@ fn transient_resume_recovery(leave_thread: bool) {
             serde_json::json!({"op":"resume","thread":"t-drawer"})
         );
         if leave_thread {
-            // Status follows Select(None) on the writer queue, so the
-            // selection has changed before this delayed reply is sent.
+            // Fence behind `Select(None)` on the writer queue so selection clears before the delayed reply.
             assert_eq!(read_frame(&mut peer).unwrap()["op"], "status");
         }
         peer.write_all(&encode_frame(&serde_json::json!({"reply":"resumed","thread":"t-drawer","title":"kept","cwd":"/tmp","working":true,
@@ -4474,7 +4334,6 @@ fn first_summon_choice_blocks_sending_until_free_models_or_sign_in_catalog_arriv
     assert!(state.needs_model_choice());
     assert!(!state.can_send());
 
-    // Choosing free hosted Models exits the choice screen into a fresh composer.
     state.apply(
         AgentEvent::FreeModels {
             enabled: true,
@@ -4487,7 +4346,6 @@ fn first_summon_choice_blocks_sending_until_free_models_or_sign_in_catalog_arriv
     assert!(!state.list_view);
     assert!(state.can_send());
 
-    // Turning free hosted Models back off with no provider returns to the choice screen.
     state.apply(
         AgentEvent::FreeModels {
             enabled: false,
@@ -4498,8 +4356,6 @@ fn first_summon_choice_blocks_sending_until_free_models_or_sign_in_catalog_arriv
     assert!(state.needs_model_choice());
     assert!(!state.can_send());
 
-    // A live `models` event from Lever after sign-in exits the choice screen
-    // with the new Models immediately, with no restart or reconnect.
     let offer_msg = parse_lever_message(&serde_json::json!({
         "event": "models",
         "supported": true,
@@ -4516,8 +4372,6 @@ fn first_summon_choice_blocks_sending_until_free_models_or_sign_in_catalog_arriv
     assert_eq!(state.models.len(), 1);
     assert_eq!(state.models[0].id, "acme/small");
 
-    // A later live `models` event after signing in to a second provider
-    // replaces the non-empty catalog immediately.
     let second_offer = parse_lever_message(&serde_json::json!({
         "event": "models",
         "supported": true,
@@ -4534,13 +4388,11 @@ fn first_summon_choice_blocks_sending_until_free_models_or_sign_in_catalog_arriv
     assert_eq!(state.models.len(), 2);
     assert_eq!(state.models[1].id, "other/tiny");
 
-    // Unreachable Model error wording stays calm.
     assert_eq!(
         calm_turn_error("Unable to connect. Is the computer able to access the url?"),
         "Could not reach the Model right now. Check your connection and try again."
     );
 
-    // An empty catalog with `supported: false` does not count as no Models available.
     let unsupported = parse_lever_message(&serde_json::json!({
         "event": "models",
         "supported": false,
@@ -4577,7 +4429,6 @@ fn subagent_keeps_thread_working_after_turn_ends_and_request_drives_waiting_mark
         },
         false,
     );
-    // Subagent starts during turn 1.
     let sub_start = parse_lever_message(&serde_json::json!({
         "event": "subagent",
         "thread": "t-1",
@@ -4589,7 +4440,6 @@ fn subagent_keeps_thread_working_after_turn_ends_and_request_drives_waiting_mark
     }))
     .unwrap();
     state.apply(sub_start.into_agent_event().unwrap(), false);
-    // Parent turn ends while the subagent is still working.
     state.apply(
         AgentEvent::Done {
             thread: "t-1".into(),
@@ -4604,7 +4454,6 @@ fn subagent_keeps_thread_working_after_turn_ends_and_request_drives_waiting_mark
     assert!(!state.mode_locked(), "and the mode may change");
     assert_eq!(state.mark, Mark::Working);
 
-    // Subagent streams prompt, act, and raises a request after parent turn ended.
     let sub_prompt = parse_lever_message(&serde_json::json!({
         "event": "subagent-text",
         "thread": "t-1",
@@ -4650,7 +4499,6 @@ fn subagent_keeps_thread_working_after_turn_ends_and_request_drives_waiting_mark
     assert_eq!(state.turns[0].requests[0].subagent.as_deref(), Some("sub-1"));
     assert_eq!(state.begin_answer("r-sub-1", "once").as_deref(), Some("t-1"));
 
-    // Request answered, subagent streams answer and finishes behind put-away drawer.
     let req_done = parse_lever_message(&serde_json::json!({
         "event": "request",
         "thread": "t-1",
@@ -4734,7 +4582,6 @@ fn a_turn_the_harness_begins_shows_as_its_own_reopens_and_takes_a_message() {
         true,
     );
 
-    // The harness goes on by itself after a subagent reports.
     state.apply(
         lever_event(
             serde_json::json!({ "event": "message", "thread": "t-1", "turn": 2, "text": "", "origin": "harness" }),
@@ -4750,7 +4597,6 @@ fn a_turn_the_harness_begins_shows_as_its_own_reopens_and_takes_a_message() {
         "Lever changes no setting while the harness's turn works"
     );
 
-    // Lever ends it when quiet, and the harness going on reopens it.
     state.apply(
         AgentEvent::Done {
             thread: "t-1".into(),
@@ -4767,7 +4613,6 @@ fn a_turn_the_harness_begins_shows_as_its_own_reopens_and_takes_a_message() {
     assert_eq!(state.turns.len(), 2);
     assert_eq!(state.turns[1].state, TurnState::Working);
 
-    // A turn read from Lever's record keeps where it came from.
     let rec = parse_turn(&serde_json::json!({
         "turn": 2, "message": "", "answer": "Reported.", "state": "done", "origin": "harness"
     }))
@@ -4863,7 +4708,6 @@ fn a_message_sent_while_the_turn_works_is_taken_into_it_or_waits_behind_it() {
         "a message sent while the turn works goes to Lever, whatever the harness"
     );
 
-    // One the harness cannot take waits behind the turn, with a way back.
     state.sending = true;
     state.apply(
         lever_event(serde_json::json!({ "reply": "queued", "thread": "t-1", "turn": 1, "queued": "q-1" })),
@@ -4893,7 +4737,6 @@ fn a_message_sent_while_the_turn_works_is_taken_into_it_or_waits_behind_it() {
     );
     assert!(state.turns[0].queued.is_empty(), "one taken back is gone");
 
-    // A harness that can steer takes one into the turn.
     state.apply(
         lever_event(serde_json::json!({
             "reply": "models", "supported": true, "models": [{ "id": "stub/stub-1", "name": "Stub One" }],
@@ -4929,7 +4772,6 @@ fn a_message_sent_while_the_turn_works_is_taken_into_it_or_waits_behind_it() {
         "it shows where the answer had come to when it was taken"
     );
 
-    // The record keeps each where it was taken.
     let rec = parse_turn(&serde_json::json!({
         "turn": 1, "message": "Look", "answer": "Looking. Took it.", "state": "stopped",
         "steered": [{ "text": "Also the docs", "at": 9 }],
@@ -4961,7 +4803,6 @@ fn a_message_sent_while_the_turn_works_is_taken_into_it_or_waits_behind_it() {
             AnswerPart::Text("Took it."),
         ]
     );
-    // A place the answer does not have shows the message after what it has.
     let mut odd = rec.clone();
     odd.steered[0].at = 400;
     assert_eq!(
@@ -5036,7 +4877,6 @@ fn format_context_summary_renders_deltas_clearly() {
         "Retitled: [0x3] \"draft.md\" → \"notes.md\" (com.crowbaros.Editor)"
     );
 
-    // TurnContext event updates the existing turn's context once dispatched.
     let mut state = AgentState::new(true);
     state.thread = Some("t-ctx".into());
     assert!(state.apply(
@@ -5062,7 +4902,6 @@ fn format_context_summary_renders_deltas_clearly() {
     assert_eq!(state.turns[0].context.as_ref(), Some(&ctx));
 }
 
-/// Answers the `waits` the surface asks for, watching, after it lists the threads.
 fn answer_waits(peer: &mut std::os::unix::net::UnixStream) {
     assert_eq!(
         read_frame(peer).unwrap(),
@@ -5142,7 +4981,6 @@ fn the_surface_keeps_every_wait_and_follows_each_change_until_lever_is_out_of_re
     assert_eq!(state.waits_note("t-1").as_deref(), Some("1 wait"));
     assert_eq!(state.waits_note("t-3"), None);
 
-    // One is set, one is held, and one ends.
     assert!(state.apply(
         AgentEvent::WaitChanged {
             ended: false,
@@ -5192,7 +5030,6 @@ fn the_surface_keeps_every_wait_and_follows_each_change_until_lever_is_out_of_re
         true
     ));
 
-    // Out of reach, the list is gone until Lever lists it again.
     state.apply(AgentEvent::Disconnected, true);
     assert!(state.waits.is_empty());
 }
@@ -5233,7 +5070,6 @@ fn ending_a_wait_that_already_ended_disturbs_nothing() {
 
 #[test]
 fn what_the_agent_says_before_an_act_is_work_and_after_its_last_act_the_answer() {
-    // As the screenshot had it: words, acts, words, acts, then the answer.
     let said = [
         "Chrome is open. I'll go to Wikipedia.",
         "My click missed. I'll retype it.",
@@ -5268,8 +5104,6 @@ fn what_the_agent_says_before_an_act_is_work_and_after_its_last_act_the_answer()
     );
     assert_eq!(parts.answer, vec![AnswerPart::Text(said[2])]);
 
-    // While the turn works, the words coming now are the answer until an
-    // act follows them, and a turn that works on after an act has none yet.
     let mut working = rec.clone();
     working.state = TurnState::Working;
     working.answer.truncate(second);
@@ -5285,8 +5119,6 @@ fn what_the_agent_says_before_an_act_is_work_and_after_its_last_act_the_answer()
     );
     assert!(parts.answer.is_empty());
 
-    // A turn that ended on an act has the last words before it as its
-    // answer: it never ends with none shown.
     working.state = TurnState::Stopped;
     let parts = working.parts();
     assert_eq!(
@@ -5322,7 +5154,6 @@ fn a_message_taken_into_the_turn_shows_among_its_work_or_in_its_answer_where_it_
             WorkPart::Act(&rec.acts[1]),
         ]
     );
-    // One taken where the last act began, or after it, is in the answer.
     assert_eq!(
         parts.answer,
         vec![
@@ -5336,7 +5167,6 @@ fn a_message_taken_into_the_turn_shows_among_its_work_or_in_its_answer_where_it_
 
 #[test]
 fn a_turn_whose_acts_have_no_place_shows_its_acts_then_every_word_as_its_answer() {
-    // A record kept before Lever marked where acts fall.
     let old = parse_turn(&serde_json::json!({
         "turn": 1, "message": "Look", "answer": "Looking. Found it.", "state": "done",
         "acts": [{ "act": "act-0", "kind": "read", "title": "README.md", "state": "done" }],
@@ -5347,8 +5177,6 @@ fn a_turn_whose_acts_have_no_place_shows_its_acts_then_every_word_as_its_answer(
     assert_eq!(parts.work, vec![WorkPart::Act(&old.acts[0])]);
     assert_eq!(parts.answer, old.answer_parts());
 
-    // A place the answer does not have, or one inside a letter, falls where
-    // the act before it did, and one past the answer's end at its end.
     let mut odd = old.clone();
     odd.steered.clear();
     odd.answer = "Né. Done.".into();
@@ -5385,7 +5213,6 @@ fn an_act_falls_where_the_answer_had_come_to_and_an_update_leaves_it_there() {
         event(serde_json::json!({ "event": "text", "thread": "t-1", "turn": 1, "text": "Looking." })),
         true,
     );
-    // Lever says where the act fell.
     state.apply(
         event(serde_json::json!({
             "event": "act", "thread": "t-1", "turn": 1, "act": "act-a", "kind": "read",
@@ -5393,8 +5220,6 @@ fn an_act_falls_where_the_answer_had_come_to_and_an_update_leaves_it_there() {
         })),
         true,
     );
-    // One it gives no place falls where the answer has come to here, and
-    // an update with none leaves the act where it was.
     state.apply(
         event(serde_json::json!({
             "event": "act", "thread": "t-1", "turn": 1, "act": "act-b", "kind": "read",
@@ -5466,8 +5291,6 @@ fn what_a_subagent_says_before_an_act_is_work_and_after_its_last_act_its_answer(
     );
     assert_eq!(parts.answer, vec![AnswerPart::Text("Né docs.")]);
 
-    // While it works, the words coming now are its answer until an act
-    // follows; one that ended on an act keeps the last words before it.
     let mut working = sub.clone();
     working.state = SubagentState::Working;
     working.messages.truncate(2);
@@ -5483,8 +5306,6 @@ fn what_a_subagent_says_before_an_act_is_work_and_after_its_last_act_its_answer(
         [WorkPart::Act(&working.acts[1]), WorkPart::Act(&working.acts[2])]
     );
 
-    // A place inside a letter, or before the act before it, falls where
-    // that act did, and one past the end at the end.
     let mut odd = sub.clone();
     odd.acts[1].at = Some(33);
     odd.acts[2].at = Some(400);
@@ -5500,8 +5321,6 @@ fn what_a_subagent_says_before_an_act_is_work_and_after_its_last_act_its_answer(
     );
     assert_eq!(parts.answer, vec![AnswerPart::Text("Né docs.")]);
 
-    // A subagent kept before Lever marked where its acts fall shows its
-    // acts, then each message it answered.
     let mut old = sub.clone();
     for act in &mut old.acts {
         act.at = None;
@@ -5549,8 +5368,6 @@ fn a_subagents_act_falls_where_its_answer_had_come_to_and_an_update_leaves_it_th
     };
     apply(text("prompt", "Check the layout"));
     apply(text("answer", "Reading it."));
-    // Lever says where the act fell; one it gives no place falls where the
-    // answer has come to here, and an update with none leaves it there.
     apply(act("act-a", "working", Some(11)));
     apply(act("act-b", "working", None));
     apply(text("answer", "\n\nFound two files."));
@@ -5635,7 +5452,6 @@ fn claude_question_plan_rendering_and_pending_mode_switch_reset() {
     assert_eq!(req.answer_name("reply"), "Answered");
     assert_eq!(req.answer_name("no"), "Skip");
 
-    // Plan and question details render as plain readable lines, never red/green diffs.
     let plan_lines = request_detail_lines("plan", "- Step one\n+ Step two");
     assert!(plan_lines.iter().all(|(kind, _)| *kind == DetailLine::Plain));
     let question_lines = request_detail_lines("question", "- Option A\n+ Option B");
@@ -5644,7 +5460,6 @@ fn claude_question_plan_rendering_and_pending_mode_switch_reset() {
     assert_eq!(edit_lines[0].0, DetailLine::Removed);
     assert_eq!(edit_lines[1].0, DetailLine::Added);
 
-    // Switching to an instance whose modes exclude pending_mode resets pending_mode.
     let mut state = AgentState::new(true);
     state.connected = true;
     state.apply(
@@ -5780,11 +5595,9 @@ fn claude_question_plan_rendering_and_pending_mode_switch_reset() {
     state.pick_mode("accept-edits");
     assert_eq!(state.pending_mode.as_deref(), Some("accept-edits"));
 
-    // Cached offer reset on instance switch.
     state.pick_instance_model("opencode", "gpt-5");
     assert_eq!(state.pending_mode, None);
 
-    // Non-cached Offer reset on instance switch.
     state.instance_offers.clear();
     state.pending_mode = Some("auto".into());
     state.apply(
@@ -5804,7 +5617,6 @@ fn claude_question_plan_rendering_and_pending_mode_switch_reset() {
     );
     assert_eq!(state.pending_mode, None);
 
-    // begin_answer_question works only for waiting question requests with non-empty responses.
     state.thread = Some("t-q".into());
     state.apply(
         AgentEvent::Message {
@@ -5852,12 +5664,10 @@ fn an_apps_start_card_names_the_app_and_what_it_opens() {
     assert!(!card.shows_detail);
     assert_eq!(card.app.as_deref(), Some("chromium.desktop"));
 
-    // A subagent's request, titled with the subagent's name before it.
     let card = action_request("Explore: crowbar_apps_start", r#"{"id":"chromium.desktop"}"#, names)
         .expect("a subagent's apps start is an action");
     assert_eq!(card.heading, "Start Chromium");
 
-    // Files, one to a line, and a field the card has never heard of.
     let card = action_request(
         "mcp__crowbar__apps_start",
         r#"{"id":"org.example.Viewer.desktop","files":["/home/crowbar/a.pdf","/home/crowbar/b.pdf"],"for":"person"}"#,
@@ -5895,8 +5705,6 @@ fn an_action_card_shows_its_fields_and_never_a_secret_one() {
     assert_eq!(card.fields, vec![field("Name", &["Home"]), field("Remember", &["Yes"])]);
     assert!(!card.shows_detail);
 
-    // What is not an input Lever wrote is drawn as it came, unless the
-    // action has a secret field, when it is not drawn at all.
     let card = action_request_for(&network, "Home hunter22", |_| None);
     assert!(card.fields.is_empty() && !card.shows_detail);
     let card = action_request("crowbar_appearance_set", "theme light", |_| None).unwrap();
