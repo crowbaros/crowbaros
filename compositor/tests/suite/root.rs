@@ -22,7 +22,6 @@ fn press_on_drawer(compositor: &Compositor) {
     compositor.click(drawer_rect().x + 20, 20);
 }
 
-/// The next `root` event the shell is sent, passing over every other.
 fn next_root_event(control: &mut Control) -> String {
     let deadline = std::time::Instant::now() + Duration::from_secs(3);
     while std::time::Instant::now() < deadline {
@@ -89,8 +88,6 @@ fn yolo_mode_turns_on_only_through_a_real_yes_and_off_with_one_act() {
     let (compositor, _socket) = start_with_root_helper(own_uid());
     let mut control = Control::connect(&compositor);
 
-    // With the Agent's surface away, or no press of the person's on it, the
-    // switch raises nothing.
     let away = control_reply(&mut control, r#"{"op":"ask_yolo_mode"}"#);
     assert!(away.contains("not shown"), "{away}");
     let _shell = open_drawer(&compositor);
@@ -99,7 +96,6 @@ fn yolo_mode_turns_on_only_through_a_real_yes_and_off_with_one_act() {
     assert!(stale.contains("real human input"), "{stale}");
     assert!(compositor.with(|s| s.ask_test_state()).is_none());
 
-    // The switch raises Fulcrum's own ask, which says what YOLO mode opens.
     press_on_drawer(&compositor);
     assert_eq!(
         control_reply(&mut control, r#"{"op":"ask_yolo_mode"}"#),
@@ -111,12 +107,9 @@ fn yolo_mode_turns_on_only_through_a_real_yes_and_off_with_one_act() {
     assert_eq!(shown.allow_rect, None);
     assert!(shown.act.contains("nothing asks"), "{}", shown.act);
     assert!(shown.act.contains("without a share"), "{}", shown.act);
-    // Each press is good for one ask.
     let again = control_reply(&mut control, r#"{"op":"ask_yolo_mode"}"#);
     assert!(again.contains("real human input"), "{again}");
 
-    // Neither the chord before the half second, nor the Agent's or a
-    // virtual input's chord, nor a click that is not real, turns it on.
     press_confirm_chord(&compositor, InputSource::Human);
     let ready = wait_for_ask_ready(&compositor);
     press_confirm_chord(&compositor, InputSource::Agent);
@@ -124,7 +117,6 @@ fn yolo_mode_turns_on_only_through_a_real_yes_and_off_with_one_act() {
     click_rect(&compositor, ready.yes_rect, InputSource::Agent);
     assert!(!compositor.with(|s| s.root_state()).yolo);
 
-    // Escape is a no.
     compositor.with(|s| {
         s.handle_key_from(InputSource::Human, KEY_ESC, true, 20);
         s.handle_key_from(InputSource::Human, KEY_ESC, false, 21);
@@ -132,13 +124,11 @@ fn yolo_mode_turns_on_only_through_a_real_yes_and_off_with_one_act() {
     wait_for_no_ask(&compositor);
     assert!(!compositor.with(|s| s.root_state()).yolo);
 
-    // A real yes turns it on, and the shell is told.
     turn_yolo_mode_on(&compositor, &mut control);
     assert_eq!(
         next_root_event(&mut control),
         r#"{"event":"root","yolo":true,"allowances":[]}"#
     );
-    // While it is on, the switch raises nothing more.
     press_on_drawer(&compositor);
     assert_eq!(
         control_reply(&mut control, r#"{"op":"ask_yolo_mode"}"#),
@@ -147,7 +137,6 @@ fn yolo_mode_turns_on_only_through_a_real_yes_and_off_with_one_act() {
     thread::sleep(Duration::from_millis(100));
     assert!(compositor.with(|s| s.ask_test_state()).is_none());
 
-    // It survives a lock, and while locked nothing is asked for.
     assert_eq!(control_reply(&mut control, r#"{"op":"lock"}"#), r#"{"reply":"ok"}"#);
     assert!(compositor.with(|s| s.root_state()).yolo);
     for ask in [
@@ -160,7 +149,6 @@ fn yolo_mode_turns_on_only_through_a_real_yes_and_off_with_one_act() {
     assert_eq!(control_reply(&mut control, r#"{"op":"unlock"}"#), r#"{"reply":"ok"}"#);
     assert!(compositor.with(|s| s.root_state()).yolo);
 
-    // One act turns it off, with no ask and no press.
     assert_eq!(
         control_reply(&mut control, r#"{"op":"yolo_mode_off"}"#),
         r#"{"reply":"ok"}"#
@@ -191,14 +179,12 @@ fn in_yolo_mode_every_act_as_root_passes_with_no_ask_locked_or_not_but_a_stop_st
     let reply = answered_at_once(&compositor, &mut rh);
     assert!(reply.contains(r#""decision":"yes""#), "{reply}");
 
-    // Locked, nothing is drawn, and acts as root go on.
     assert_eq!(control_reply(&mut control, r#"{"op":"lock"}"#), r#"{"reply":"ok"}"#);
     send_thread_ask(&mut rh, "t-2", THREAD, THREAD_ACT);
     let reply = answered_at_once(&compositor, &mut rh);
     assert!(reply.contains(r#""decision":"yes""#), "{reply}");
     assert_eq!(control_reply(&mut control, r#"{"op":"unlock"}"#), r#"{"reply":"ok"}"#);
 
-    // A Stop holds the Agent's hands in YOLO mode too.
     assert_eq!(
         control_reply(&mut control, r#"{"op":"stop_agent"}"#),
         r#"{"reply":"ok"}"#
@@ -214,7 +200,6 @@ fn in_yolo_mode_every_act_as_root_passes_with_no_ask_locked_or_not_but_a_stop_st
         r#"{"reply":"ok"}"#
     );
 
-    // Off, a thread's act asks again.
     assert_eq!(
         control_reply(&mut control, r#"{"op":"yolo_mode_off"}"#),
         r#"{"reply":"ok"}"#
@@ -235,7 +220,6 @@ fn a_yes_to_yolo_mode_lets_through_the_acts_that_wait() {
     );
     assert_eq!(wait_for_ask(&compositor).id, "yolo-mode");
 
-    // A thread's act and the person's come while YOLO mode's ask shows.
     let mut rh = RootHelperClient::connect(&socket);
     send_thread_ask(&mut rh, "t-1", THREAD, THREAD_ACT);
     send_person_ask(&mut rh, "p-1");
@@ -257,13 +241,10 @@ fn a_threads_root_allowance_lets_its_own_acts_through_and_no_other_threads() {
     let _lever = compositor.lever_wayland();
     let _shell = open_drawer(&compositor);
 
-    // A bad thread ID raises nothing.
     press_on_drawer(&compositor);
     let bad = control_reply(&mut control, r#"{"op":"ask_root_allowance","thread":"t 1"}"#);
     assert!(bad.contains("no valid thread"), "{bad}");
 
-    // Fulcrum's own ask names the thread and what the allowance opens; a no
-    // gives nothing.
     press_on_drawer(&compositor);
     assert_eq!(
         control_reply(
@@ -286,7 +267,6 @@ fn a_threads_root_allowance_lets_its_own_acts_through_and_no_other_threads() {
         format!(r#"{{"event":"root","yolo":false,"allowances":["{THREAD}"]}}"#)
     );
 
-    // Its acts pass, and another thread's still ask.
     let mut rh = RootHelperClient::connect(&socket);
     send_thread_ask(&mut rh, "a-1", THREAD, THREAD_ACT);
     let reply = answered_at_once(&compositor, &mut rh);
@@ -303,7 +283,6 @@ fn a_threads_root_allowance_lets_its_own_acts_through_and_no_other_threads() {
     });
     assert!(rh.recv().contains(r#""decision":"no""#));
     wait_for_no_ask(&compositor);
-    // The person's own act still asks too.
     send_person_ask(&mut rh, "p-1");
     assert_eq!(wait_for_ask(&compositor).id, "p-1");
     compositor.with(|s| {
@@ -313,13 +292,11 @@ fn a_threads_root_allowance_lets_its_own_acts_through_and_no_other_threads() {
     assert!(rh.recv().contains(r#""decision":"no""#));
     wait_for_no_ask(&compositor);
 
-    // It survives a lock, and its acts go on while locked.
     assert_eq!(control_reply(&mut control, r#"{"op":"lock"}"#), r#"{"reply":"ok"}"#);
     send_thread_ask(&mut rh, "a-2", THREAD, THREAD_ACT);
     assert!(answered_at_once(&compositor, &mut rh).contains(r#""decision":"yes""#));
     assert_eq!(control_reply(&mut control, r#"{"op":"unlock"}"#), r#"{"reply":"ok"}"#);
 
-    // One act turns it off, with no ask, and the thread asks again.
     assert_eq!(
         control_reply(
             &mut control,
@@ -341,7 +318,6 @@ fn a_root_allowance_ends_with_its_thread_and_when_lever_goes() {
     let mut control = Control::connect(&compositor);
     let _shell = open_drawer(&compositor);
 
-    // With no Lever, there is no thread to give one to.
     press_on_drawer(&compositor);
     let none = control_reply(
         &mut control,
@@ -354,15 +330,12 @@ fn a_root_allowance_ends_with_its_thread_and_when_lever_goes() {
     give_root_allowance(&compositor, &mut control, THREAD);
     give_root_allowance(&compositor, &mut control, OTHER_THREAD);
 
-    // The thread ends, or is archived or deleted: Lever ends its shares, and
-    // its root allowance goes with them.
     lever.revoke_thread_shares(THREAD).unwrap();
     lever.roundtrip().unwrap();
     assert_eq!(
         compositor.with(|s| s.root_state()).allowances,
         vec![OTHER_THREAD.to_string()]
     );
-    // An ask for one, open when its thread ends, is withdrawn.
     press_on_drawer(&compositor);
     assert_eq!(
         control_reply(
@@ -380,8 +353,6 @@ fn a_root_allowance_ends_with_its_thread_and_when_lever_goes() {
         vec![OTHER_THREAD.to_string()]
     );
 
-    // An ask for one that waits when Lever goes is withdrawn, and Lever
-    // going ends every allowance.
     press_on_drawer(&compositor);
     assert_eq!(
         control_reply(
@@ -395,7 +366,6 @@ fn a_root_allowance_ends_with_its_thread_and_when_lever_goes() {
     wait_for_no_ask(&compositor);
     assert!(compositor.with(|s| s.root_state()).allowances.is_empty());
 
-    // A new Lever starts with none.
     let mut lever = compositor.lever_wayland();
     lever.roundtrip().unwrap();
     assert!(compositor.with(|s| s.root_state()).allowances.is_empty());
@@ -407,7 +377,6 @@ fn allow_this_thread_on_a_waiting_ask_raises_fulcrums_ask_and_its_yes_lets_the_a
     let _lever = compositor.lever_wayland();
     let mut rh = RootHelperClient::connect(&socket);
 
-    // The person's own ask has no such control.
     send_person_ask(&mut rh, "p-1");
     assert_eq!(wait_for_ask(&compositor).allow_rect, None);
     compositor.with(|s| {
@@ -432,13 +401,10 @@ fn allow_this_thread_on_a_waiting_ask_raises_fulcrums_ask_and_its_yes_lets_the_a
         shown.hint_rect
     );
 
-    // The Agent's click on it raises nothing.
     click_rect(&compositor, allow, InputSource::Agent);
     thread::sleep(Duration::from_millis(50));
     assert_eq!(wait_for_ask(&compositor).id, "t-1");
 
-    // The person's click raises Fulcrum's ask, at once and with no wait; a
-    // no goes back to the act's ask, which waits its half second afresh.
     click_rect(&compositor, allow, InputSource::Human);
     let own = wait_for_ask(&compositor);
     assert_eq!(own.id, "root-allowance");
@@ -450,7 +416,6 @@ fn allow_this_thread_on_a_waiting_ask_raises_fulcrums_ask_and_its_yes_lets_the_a
     assert!(!back.ready);
     assert!(rh.try_recv(Duration::from_millis(100)).is_none());
 
-    // A yes gives the thread its allowance, and the act that waited passes.
     click_rect(&compositor, allow, InputSource::Human);
     let own = wait_for_ask_ready(&compositor);
     assert_eq!(own.id, "root-allowance");
@@ -484,7 +449,6 @@ fn in_yolo_mode_the_agent_uses_and_captures_any_window_with_no_share_but_nothing
     let sock = agent.harness.lever.create_thread_socket("t-yolo").unwrap();
     let mut t = crate::common::capture::ThreadWayland::connect(&sock.path).unwrap();
 
-    // With no share, nothing.
     let refused = agent.ask(&format!(
         r#"{{"op":"input_key","thread":"t-yolo","id":"{win_id}","key":"a"}}"#
     ));
@@ -493,7 +457,6 @@ fn in_yolo_mode_the_agent_uses_and_captures_any_window_with_no_share_but_nothing
     let _shell = open_drawer(&compositor);
     turn_yolo_mode_on(&compositor, &mut control);
 
-    // In YOLO mode, the Agent uses and captures the window with no share.
     let used = agent.ask(&format!(
         r#"{{"op":"input_key","thread":"t-yolo","id":"{win_id}","key":"a"}}"#
     ));
@@ -507,8 +470,6 @@ fn in_yolo_mode_the_agent_uses_and_captures_any_window_with_no_share_but_nothing
         "a take draws its outline"
     );
 
-    // Locked, YOLO mode stays on, and nothing of the person's is used or
-    // taken.
     assert_eq!(control_reply(&mut control, r#"{"op":"lock"}"#), r#"{"reply":"ok"}"#);
     let locked = agent.ask(&format!(
         r#"{{"op":"input_key","thread":"t-yolo","id":"{win_id}","key":"a"}}"#
@@ -519,7 +480,6 @@ fn in_yolo_mode_the_agent_uses_and_captures_any_window_with_no_share_but_nothing
     assert!(compositor.with(|s| s.root_state()).yolo);
     assert_eq!(control_reply(&mut control, r#"{"op":"unlock"}"#), r#"{"reply":"ok"}"#);
 
-    // Off with one act: the Agent needs a share again.
     assert_eq!(
         control_reply(&mut control, r#"{"op":"yolo_mode_off"}"#),
         r#"{"reply":"ok"}"#
@@ -550,7 +510,6 @@ fn a_root_allowance_lets_a_thread_act_as_root_and_nothing_else() {
     let _shell = open_drawer(&compositor);
     give_root_allowance(&compositor, &mut control, THREAD);
 
-    // Captures and the use of the person's windows keep their own shares.
     let refused = agent.ask(&format!(
         r#"{{"op":"input_key","thread":"{THREAD}","id":"{win_id}","key":"a"}}"#
     ));

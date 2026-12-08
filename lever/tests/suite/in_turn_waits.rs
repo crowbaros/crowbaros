@@ -84,14 +84,10 @@ fn wait_returns_on_window_opened_and_closed_in_ask_first_mode() {
     let mut lever = start_lever_with_fulcrum(&dir.0, &script, Some(&fulcrum.socket));
     let mut peer = handshake(&lever.person);
 
-    // Turn 1: wait for a `foot` window with "build" in its title to open.
-    // Runs in default `ask-first` mode and must NOT raise a permission request.
     let (tid, turn1) = send(&mut peer, None, "wait-open");
     fulcrum.wait_thread_watcher_bound(&tid);
-    // An unrelated window opens first — must not match.
     fulcrum.open_window("0x2", "com.crowbaros.Editor", "notes.md", 1);
     std::thread::sleep(Duration::from_millis(60));
-    // Now the matching window opens.
     fulcrum.open_window("0x4", "foot", "cargo build", 2);
 
     let events1 = turn_events(&mut peer, &tid, turn1);
@@ -113,10 +109,8 @@ fn wait_returns_on_window_opened_and_closed_in_ask_first_mode() {
             "workspace": 2
         })
     );
-    // Only desktop-context metadata is present (no contents or extra keys).
     assert_eq!(open_json["window"].as_object().unwrap().len(), 4);
 
-    // Turn 2: wait for the `foot` window to close.
     let (_, turn2) = send(&mut peer, Some(&tid), "wait-close");
     std::thread::sleep(Duration::from_millis(80));
     fulcrum.close_window("0x4");
@@ -232,7 +226,6 @@ fn wait_returns_on_thread_process_exited_with_status_and_blocks_other_threads() 
     let mut lever = start_lever_with_fulcrum(&dir.0, &script, None);
     let mut peer = handshake(&lever.person);
 
-    // 1. Detached process exits with exit code 42.
     let (tid, turn1) = send(&mut peer, None, "wait-exit-code");
     let events1 = turn_events(&mut peer, &tid, turn1);
     assert_eq!(events1.last().unwrap()["event"], "done");
@@ -246,7 +239,6 @@ fn wait_returns_on_thread_process_exited_with_status_and_blocks_other_threads() 
     assert_eq!(res1["process"]["exit_code"], 42);
     assert!(res1["process"]["signal"].is_null());
 
-    // 2. Direct child killed by SIGTERM reports signal 15 / SIGTERM.
     let (_, turn2) = send(&mut peer, Some(&tid), "wait-signal");
     wait_until("sig.pid written", || {
         std::fs::read_to_string(&pid_sig)
@@ -255,7 +247,6 @@ fn wait_returns_on_thread_process_exited_with_status_and_blocks_other_threads() 
             .is_some()
     });
     let sig_pid: u32 = std::fs::read_to_string(&pid_sig).unwrap().trim().parse().unwrap();
-    // Give the stub a moment to enter the wait call, then send SIGTERM.
     std::thread::sleep(Duration::from_millis(120));
     // SAFETY: sending SIGTERM to our test's spawned child process.
     unsafe {
@@ -272,7 +263,6 @@ fn wait_returns_on_thread_process_exited_with_status_and_blocks_other_threads() 
     assert_eq!(res2["process"]["signal"], libc::SIGTERM);
     assert_eq!(res2["process"]["signal_name"], "SIGTERM");
 
-    // 3. Another thread cannot wait on Thread A's process.
     let mut peer_a = handshake(&lever.person);
     let mut peer_b = handshake(&lever.person);
     let (tid_a, _) = send(&mut peer_a, None, "spawn-for-a");
@@ -398,13 +388,11 @@ fn window_event_does_not_reach_thread_that_cannot_see_that_window() {
     let mut peer_a = handshake(&lever.person);
     let mut peer_b = handshake(&lever.person);
 
-    // Both Thread A and Thread B wait for window `0x9` to open.
     let (tid_a, turn_a) = send(&mut peer_a, None, "wait-secret");
     let (tid_b, turn_b) = send(&mut peer_b, None, "wait-secret");
     fulcrum.wait_thread_watcher_bound(&tid_a);
     fulcrum.wait_thread_watcher_bound(&tid_b);
 
-    // Window `0x9` is visible ONLY in Thread A's desktop context (and hidden from Thread B).
     fulcrum.open_window_for_threads("0x9", "private-app", "only-for-a", 3, &[&tid_a]);
 
     let events_a = turn_events(&mut peer_a, &tid_a, turn_a);
@@ -462,13 +450,9 @@ fn stop_ends_an_in_progress_wait_immediately() {
     let mut admin = handshake(&lever.person);
 
     let (tid, turn) = send(&mut peer, None, "long-wait");
-    // Wait until the thread's context watcher is bound, proving Lever has
-    // received and parked the 30-second wait call.
     fulcrum.wait_thread_watcher_bound(&tid);
     std::thread::sleep(Duration::from_millis(50));
 
-    // While the wait is in progress the thread's record shows it, so the
-    // person can see what the thread waits for before it ends.
     let waiting = resume(&mut admin, &tid);
     let waits_in_progress: Vec<Value> = waiting["turns"][0]["acts"]
         .as_array()
@@ -611,8 +595,6 @@ fn wait_catches_fast_exiting_process_and_unfiltered_process_exit_and_stop_all() 
     let mut peer = handshake(&lever.person);
     let mut admin = handshake(&lever.person);
 
-    // 1. Process exits BEFORE `wait(on="process_exited", pid=...)` is called ->
-    //    subreaper buffer still delivers exit code 7 cleanly with no race.
     let (tid, turn1) = send(&mut peer, None, "fast-exit");
     let events1 = turn_events(&mut peer, &tid, turn1);
     assert_eq!(events1.last().unwrap()["event"], "done");
@@ -624,8 +606,6 @@ fn wait_catches_fast_exiting_process_and_unfiltered_process_exit_and_stop_all() 
     assert_eq!(res1["process"]["pid"], fast_pid);
     assert_eq!(res1["process"]["exit_code"], 7);
 
-    // 2. Unfiltered `wait(on="process_exited")` (no PID) matches the thread's
-    //    child process exiting with code 9.
     let (_, turn2) = send(&mut peer, Some(&tid), "unfiltered-exit");
     let events2 = turn_events(&mut peer, &tid, turn2);
     assert_eq!(events2.last().unwrap()["event"], "done");
@@ -635,7 +615,6 @@ fn wait_catches_fast_exiting_process_and_unfiltered_process_exit_and_stop_all() 
     assert_eq!(res2["matched"], true);
     assert_eq!(res2["process"]["exit_code"], 9);
 
-    // 3. `stop-all` ends an in-progress wait immediately too.
     let (_, turn3) = send(&mut peer, Some(&tid), "stop-all-wait");
     fulcrum.wait_thread_watcher_bound(&tid);
     std::thread::sleep(Duration::from_millis(50));
@@ -705,8 +684,6 @@ fn stop_ends_an_in_progress_window_drawn_wait_immediately() {
     let mut peer = handshake(&lever.person);
     let mut admin = handshake(&lever.person);
 
-    // 1. Legacy shorthand `wait(id, wait_ms=5000)` must not block Lever's loop
-    //    and must cancel immediately when Stop arrives.
     let (tid, turn1) = send(&mut peer, None, "draw-legacy");
     fulcrum.wait_draw_waits_started(1);
     let stop1 = Instant::now();
@@ -725,8 +702,6 @@ fn stop_ends_an_in_progress_window_drawn_wait_immediately() {
         fulcrum.draw_waits_destroyed() >= 1
     });
 
-    // 2. Explicit `wait(on="window_drawn", id, timeout_ms=5000)` must also
-    //    cancel immediately when Stop arrives.
     let (_, turn2) = send(&mut peer, Some(&tid), "draw-explicit");
     fulcrum.wait_draw_waits_started(2);
     let stop2 = Instant::now();
@@ -745,9 +720,6 @@ fn stop_ends_an_in_progress_window_drawn_wait_immediately() {
         fulcrum.draw_waits_destroyed() >= 2
     });
 
-    // 3. Even if the thread Wayland socket stalls BEFORE answering the
-    //    `wl_display.sync` handshake, `PendingDrawWait` parks off the request
-    //    loop so Stop still ends the wait immediately.
     fulcrum.set_stall_thread_handshake(true);
     let (_, turn3) = send(&mut peer, Some(&tid), "draw-explicit");
     fulcrum.wait_stalled_handshake();
@@ -771,8 +743,6 @@ fn stop_ends_an_in_progress_window_drawn_wait_immediately() {
 fn watcher_failure_fails_closed_and_never_delivers_manager_only_window_event() {
     let dir = TempDir::new();
     let fulcrum = FakeFulcrum::start(&dir.0, Vec::new());
-    // Simulate a thread socket that fails scoped context watcher setup while
-    // the manager context connection still sees all windows.
     fulcrum.set_omit_thread_context(true);
 
     let script = write_script(
@@ -805,7 +775,6 @@ fn watcher_failure_fails_closed_and_never_delivers_manager_only_window_event() {
     let mut peer = handshake(&lever.person);
 
     let (tid, turn) = send(&mut peer, None, "fail-closed");
-    // Open a manager-only window (visible to no thread) while the turn runs.
     fulcrum.open_window_for_threads("0x88", "private-app", "manager-only", 1, &[]);
 
     let events = turn_events(&mut peer, &tid, turn);
@@ -857,9 +826,6 @@ fn window_opened_before_first_wait_call_in_turn_still_matches() {
     let mut peer = handshake(&lever.person);
 
     let (tid, turn) = send(&mut peer, None, "open-then-wait");
-    // Lever primes the thread's scoped context watcher right before dispatching
-    // the turn's prompt, so it is already bound while the turn sleeps in
-    // `pause_ms` before its first `wait` call.
     fulcrum.wait_thread_watcher_bound(&tid);
     fulcrum.open_window("0x55", "foot", "launched early in turn", 1);
 
@@ -896,9 +862,7 @@ fn wait_observes_child_reaped_by_its_own_parent_and_respects_command_filter_on_i
                             "kind": "spawn",
                             "pid_file": dir.0.join("parent.pid").to_str().unwrap(),
                             "detach": false,
-                            // Parent shell spawns a child, records its PID, and
-                            // actively calls `wait $c` to reap it itself (so it
-                            // never becomes an orphan for Lever's subreaper).
+                            // Parent reaps $c via `wait` so it never orphans to Lever's subreaper.
                             "command": format!(
                                 "(sleep 0.45; exit 33) & c=$!; echo $c > '{}'; wait $c; sleep 0.5",
                                 pid_reaped.display()
@@ -949,8 +913,6 @@ fn wait_observes_child_reaped_by_its_own_parent_and_respects_command_filter_on_i
     let mut lever = start_lever_with_fulcrum(&dir.0, &script, None);
     let mut peer = handshake(&lever.person);
 
-    // 1. A child actively reaped by its own parent wakes `wait(on="process_exited")`
-    //    with exact exit code 33 via `pidfd` + `PIDFD_GET_INFO`.
     let (tid, turn1) = send(&mut peer, None, "parent-reaped");
     let events1 = turn_events(&mut peer, &tid, turn1);
     assert_eq!(events1.last().unwrap()["event"], "done");
@@ -962,8 +924,6 @@ fn wait_observes_child_reaped_by_its_own_parent_and_respects_command_filter_on_i
     assert_eq!(res1["process"]["pid"], expected_pid);
     assert_eq!(res1["process"]["exit_code"], 33);
 
-    // 2. An already-exited zombie PID whose command does not match `command`
-    //    must NOT fabricate a match; it must time out cleanly.
     let (_, turn2) = send(&mut peer, Some(&tid), "mismatch-immediate");
     let events2 = turn_events(&mut peer, &tid, turn2);
     assert_eq!(events2.last().unwrap()["event"], "done");
@@ -1025,14 +985,11 @@ fn stop_preempts_draw_wait_while_thread_socket_accept_queue_is_full() {
     let mut peer = handshake(&lever.person);
     let mut admin = handshake(&lever.person);
 
-    // Turn 1 establishes the thread's Wayland socket and context watcher.
     let (tid, turn1) = send(&mut peer, None, "prime-thread");
     let events1 = turn_events(&mut peer, &tid, turn1);
     assert_eq!(events1.last().unwrap()["event"], "done");
     let sock_path = fulcrum.thread_socket_path(&tid);
 
-    // Pause accepting on the thread socket and completely fill its accept queue
-    // so any blocking `UnixStream::connect` would hang indefinitely.
     fulcrum.set_pause_thread_accept(true);
     std::thread::sleep(Duration::from_millis(20));
     let _filled = fill_unix_accept_queue(&sock_path);
@@ -1060,9 +1017,6 @@ fn stop_preempts_draw_wait_while_thread_socket_accept_queue_is_full() {
 fn a_turn_starts_while_the_threads_socket_takes_no_connection() {
     let dir = TempDir::new();
     let fulcrum = FakeFulcrum::start(&dir.0, Vec::new());
-    // Lever connects its context watcher to the thread's socket before it
-    // dispatches the turn. A connection that waited for room in the socket's
-    // accept queue would hold Lever's loop, and every thread with it.
     fulcrum.set_new_thread_sockets_take_no_connection();
 
     let script = write_script(
@@ -1099,8 +1053,6 @@ fn a_turn_starts_while_the_threads_socket_takes_no_connection() {
 fn window_wait_reports_baseline_incomplete_when_turn_priming_failed() {
     let dir = TempDir::new();
     let fulcrum = FakeFulcrum::start(&dir.0, Vec::new());
-    // Fail scoped watcher priming when the turn is dispatched, while keeping
-    // prompt dispatch available.
     fulcrum.set_omit_thread_context(true);
 
     let script = write_script(
@@ -1133,8 +1085,6 @@ fn window_wait_reports_baseline_incomplete_when_turn_priming_failed() {
     let mut peer = handshake(&lever.person);
 
     let (tid, turn) = send(&mut peer, None, "late-bind");
-    // Open window 0x66 early in the turn while priming failed, then restore
-    // thread context availability before the stub's `wait` call runs.
     std::thread::sleep(Duration::from_millis(60));
     fulcrum.open_window("0x66", "foot", "opened-before-late-bind", 1);
     fulcrum.set_omit_thread_context(false);
@@ -1212,10 +1162,7 @@ fn wait_returns_a_process_that_starts_and_ends_between_two_looks_at_the_thread()
                             "kind": "spawn",
                             "pid_file": dir.0.join("parent.pid").to_str().unwrap(),
                             "detach": false,
-                            // The parent starts nothing until it is told to.
-                            // Then it runs a child that ends at once, waits
-                            // for it itself, and stays, so the child is never
-                            // Lever's to wait for.
+                            // FIFO gates launch until `wait` is parked; parent self-reaps so Lever only sees kernel exit events.
                             "command": format!(
                                 "read go < '{}'; sh -c 'echo $$ > \"$1\"; exit 7' sh '{}'; sleep 3",
                                 go.display(),
@@ -1242,8 +1189,7 @@ fn wait_returns_a_process_that_starts_and_ends_between_two_looks_at_the_thread()
     let mut peer = handshake(&lever.person);
 
     let (tid, turn) = send(&mut peer, None, "short-lived");
-    // Give the wait time to reach Lever, then tell the parent to go. The
-    // FIFO opens for writing once the parent has it open for reading.
+    // Opening the FIFO O_NONBLOCK for write succeeds only once the parent opens it for read.
     std::thread::sleep(Duration::from_millis(700));
     let mut fifo = None;
     wait_until("the parent to read its FIFO", || {

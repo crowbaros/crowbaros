@@ -155,8 +155,7 @@ pub fn ensure_contrast(fg: u32, bg: u32, min_ratio: f64) -> u32 {
     let white_ratio = contrast_ratio(0x00ff_ffff, bg);
     let black_ratio = contrast_ratio(0x0000_0000, bg);
 
-    // Prefer keeping fg on the same side of bg if that side can meet min_ratio;
-    // otherwise move toward whichever extreme (white or black) offers higher contrast.
+    // Preserve fg/bg polarity when that extreme meets min_ratio; otherwise pick the higher-contrast extreme.
     let go_lighter = if fg_lum >= bg_lum {
         if white_ratio >= min_ratio {
             true
@@ -202,7 +201,6 @@ pub fn ensure_contrast(fg: u32, bg: u32, min_ratio: f64) -> u32 {
         return best;
     }
 
-    // Fallback: binary search direct RGB mix toward pure white/black.
     let mut lo = 0.0_f64;
     let mut hi = 1.0_f64;
     let mut best_mix = target_extreme;

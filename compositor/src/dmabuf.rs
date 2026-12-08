@@ -253,8 +253,7 @@ impl State {
         let Some((table, size)) = &self.dmabufs.table else {
             return Ok(());
         };
-        // The table goes to the client as a descriptor of its own, which
-        // waits here until the client reads it.
+        // Reserve a descriptor for the format table fd until the client reads it.
         self.may_hold_descriptor(client_id).map_err(|over| ProtocolError {
             object: 1,
             code: wl_display::error::NO_MEMORY,
@@ -387,8 +386,7 @@ impl State {
                     ));
                 }
             },
-            // A newer version's request, which the dispatch does not let
-            // through.
+            // Unreachable for advertised versions; dispatch rejects newer versions.
             zwp_linux_buffer_params_v1::Request::SetSamplingDevice { .. } => {}
         }
         Ok(())
@@ -430,9 +428,7 @@ impl State {
                 format!("format {fourcc:#010x} is not in the format table"),
             ));
         }
-        // Planes from the first, with no gaps. How many a format has in a
-        // layout is the GPU's to say; with no GPU's import, both formats
-        // have one.
+        // Require contiguous planes starting at index 0; CPU fallback only supports 1-plane formats.
         let added = params.planes.iter().filter(|plane| plane.is_some()).count();
         let leading = params.planes.iter().take_while(|plane| plane.is_some()).count();
         if leading == 0 || leading != added || (!on_gpu && added != 1) {
@@ -488,7 +484,6 @@ impl State {
                 stride: planes[0].stride,
             }));
         }
-        // The CPU's copy: one plane of rows, in a format it reads.
         let readable = FORMATS.contains(&(fourcc, modifier))
             && planes.len() == 1
             && i64::from(planes[0].stride) >= i64::from(width) * 4;

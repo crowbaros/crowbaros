@@ -311,8 +311,6 @@ fn the_appimage_is_kept_at_a_fixed_name_and_its_entry_and_icons_put_it_in_the_la
         ]
     );
 
-    // The version is read from the AppImage as it is now, so it follows the
-    // app's own updater, which replaces the file in place.
     assert!(person.ok(&["--list"]).contains("t3-code  0.1.13"));
     std::fs::write(person.at(KEPT), appimage("0.1.14")).unwrap();
     assert!(person.ok(&["--list"]).contains("t3-code  0.1.14"));
@@ -437,8 +435,7 @@ fn an_icon_that_cannot_be_written_puts_back_the_entry_and_the_appimage_before() 
     person.stand_in.publish(appimage("0.1.13"), None);
     person.ok(&["t3-code"]);
     let entry_before = std::fs::read_to_string(person.at(ENTRY)).unwrap();
-    // A folder where the icon's temporary name goes, so the icon cannot be
-    // written after the new entry was.
+    // Block the icon temp path with a directory so writing the icon fails after the entry is written.
     std::fs::create_dir_all(
         person
             .at(ICON_64)
@@ -488,11 +485,9 @@ fn a_folder_put_where_an_icon_was_is_left_when_a_release_drops_that_icon() {
     let person = Person::new();
     person.stand_in.publish(appimage("0.1.13"), None);
     person.ok(&["t3-code"]);
-    // The 512 icon replaced by a folder holding something that is not the app's.
     std::fs::remove_file(person.at(ICON_512)).unwrap();
     std::fs::create_dir_all(person.at(ICON_512)).unwrap();
     std::fs::write(person.at(ICON_512).join("unrelated"), "someone's").unwrap();
-    // The next release has no 512 icon.
     person.stand_in.publish(appimage_with("0.1.14", &[64]), None);
     let out = person.ok(&["t3-code"]);
     assert!(out.contains("t3-code.png is not the file the app put there"), "{out}");
@@ -526,7 +521,6 @@ fn a_link_or_a_folder_where_a_kept_icon_goes_refuses_the_reinstall_and_both_stay
         person.ok(&["t3-code"]);
         let entry_before = std::fs::read_to_string(person.at(ENTRY)).unwrap();
         let theirs = persons_own_at_icon(&person, as_link);
-        // The next release has the 64 icon too.
         person.stand_in.publish(appimage("0.1.14"), None);
         let out = person.fails(&["t3-code"]);
         let now = if as_link { "a link" } else { "a folder" };

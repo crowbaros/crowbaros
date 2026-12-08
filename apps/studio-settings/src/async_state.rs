@@ -185,19 +185,16 @@ mod tests {
         assert_eq!(state.value(), Some(&vec![1, 2]));
         assert!(state.can_refresh());
 
-        // Subsequent refresh keeps Ready data visible until completion.
         assert!(state.begin_refresh());
         assert!(!state.is_initial_loading());
         assert!(state.is_loading());
         assert_eq!(state.value(), Some(&vec![1, 2]));
 
-        // Failed refresh keeps stale Ready data visible and exposes inline error.
         state.finish_load_failed("temporary error");
         assert!(!state.is_loading());
         assert_eq!(state.value(), Some(&vec![1, 2]));
         assert_eq!(state.error(), Some("temporary error"));
 
-        // Mutation busy-locking prevents overlapping mutations and refreshes.
         assert!(state.begin_mutation("Updating…"));
         assert!(state.busy);
         assert!(!state.can_refresh());
@@ -231,7 +228,6 @@ mod tests {
     fn refresh_and_mutation_are_mutually_exclusive_and_watcher_sync_preserves_busy() {
         let mut state: AsyncState<u32> = AsyncState::new();
 
-        // Refresh in flight blocks starting a mutation until refresh finishes.
         assert!(state.begin_refresh());
         assert!(!state.begin_mutation("Mutating during refresh…"));
         assert!(!state.busy && state.refreshing);
@@ -239,20 +235,17 @@ mod tests {
         assert_eq!(state.value(), Some(&42));
         assert!(!state.is_in_flight());
 
-        // Mutation in flight blocks starting a refresh or another mutation.
         assert!(state.begin_mutation("Mutating…"));
         assert!(!state.begin_refresh());
         assert!(!state.begin_mutation("Second mutation"));
         assert!(state.busy && !state.refreshing);
 
-        // Out-of-band watcher sync updates data without clearing busy or inline error.
         state.error = Some("keep me".into());
         state.sync_value(99);
         assert_eq!(state.value(), Some(&99));
         assert!(state.busy);
         assert_eq!(state.error(), Some("keep me"));
 
-        // Mutation completion supersedes synced value and unlocks refresh.
         state.finish_mutation_ok(100, "Done.");
         assert!(!state.is_in_flight());
         assert_eq!(state.value(), Some(&100));

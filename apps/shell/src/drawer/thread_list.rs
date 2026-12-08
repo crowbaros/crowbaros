@@ -266,7 +266,7 @@ impl AgentSurface {
                 .border_color(rgb(p.focus))
                 .flex()
                 .items_center()
-                // A press in the field moves its caret and opens nothing.
+                // Stop propagation so clicking inside the rename input does not open the thread.
                 .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
                 .child(div().flex_1().min_w_0().child(self.rename_input.clone()))
                 .child(tracked(&self.frame, "thread-rename".into(), in_thread_area))
@@ -383,7 +383,6 @@ impl AgentSurface {
                     this.open_thread_menu(menu_thread.clone(), event.position, w, cx);
                 }),
             )
-            // The keys a focused row takes: the menu, and the title.
             .on_key_down(cx.listener(move |this, event: &KeyDownEvent, w, cx| {
                 if this.renaming.is_some() || this.thread_menu.is_some() {
                     return;
@@ -401,7 +400,6 @@ impl AgentSurface {
             }))
             .on_action(cx.listener(move |this, _: &SendMessage, w, cx| {
                 cx.stop_propagation();
-                // Enter in the field a title is named in takes the title.
                 if this.renaming.is_some() {
                     this.finish_rename(true, w, cx);
                 } else if enabled {
@@ -479,9 +477,7 @@ impl AgentSurface {
                 model_name,
                 home,
                 state.waits_note(&thread.thread),
-                // The thread the drawer shows is being looked at, once it
-                // has opened, but for one the person marked unread while
-                // it was in front.
+                // Track looked_at separately from current so marking the active thread unread sticks.
                 controller.looked_at.as_deref() == Some(thread.thread.as_str()),
                 now,
             );
@@ -642,7 +638,6 @@ impl AgentSurface {
         true
     }
 
-    /// One item of a menu.
     fn menu_item(&self, entry: &MenuEntry, on: bool, opens: bool, p: Palette, cx: &mut Context<Self>) -> Stateful<Div> {
         let item = entry.item;
         let enabled = entry.enabled;
@@ -671,7 +666,7 @@ impl AgentSurface {
             .child(div().flex_1().min_w_0().text_ellipsis().child(entry.label))
             .when(opens, |d| d.child(icon("chevron-right", p.muted, 14.)))
             .child(tracked(&self.frame, format!("thread-menu:{}", item.id()), false))
-            // A press on the menu is the menu's, and closes nothing.
+            // Stop propagation so mousedown on a menu item does not trigger the backdrop close handler.
             .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
             .when(opens, |d| {
                 d.on_hover(cx.listener(|this, hovered: &bool, _, cx| {
@@ -814,8 +809,7 @@ impl AgentSurface {
         let Some(title) = title else {
             return;
         };
-        // A title cannot be given while Lever is out of reach, as the menu
-        // says: the field does not open to take one that would go nowhere.
+        // Refuse opening rename while Lever is disconnected so edits are not silently dropped.
         if !self.model.read(cx).agent.state().connected {
             return;
         }
@@ -827,7 +821,6 @@ impl AgentSurface {
         self.renaming = Some(thread);
         let field = self.rename_input.focus_handle(cx);
         if self.rename_blur.is_none() {
-            // Leaving the field takes what was typed, as Enter does.
             self.rename_blur = Some(cx.on_blur(&field, window, |this, window, cx| {
                 this.finish_rename(true, window, cx);
             }));
@@ -845,8 +838,7 @@ impl AgentSurface {
             window.focus(&self.focus, cx);
         }
         let title = self.rename_input.read(cx).text().to_string();
-        // A field left as it opened names nothing: a title a Model or the
-        // harness gave while it was open is not written over with the old one.
+        // Skip unchanged input so closing the field cannot overwrite a title updated while open.
         if take && title_was_typed(&self.rename_was, &title) {
             self.dispatch_intent(AgentIntent::Action(ThreadAction::Rename { thread, title }), window, cx);
         }
@@ -889,33 +881,23 @@ mod tests {
 
     #[test]
     fn a_menu_opens_at_the_pointer_and_stays_inside_the_surface() {
-        // Room to spare: it opens where the pointer is.
         assert_eq!(place_menu((100., 200.), (216., 210.), (900., 800.)), (100., 200.));
-        // Near the right and the foot of a narrow drawer it is brought in.
         assert_eq!(place_menu((400., 780.), (216., 210.), (420., 800.)), (196., 582.));
-        // It never starts off the surface's left or top.
         assert_eq!(place_menu((-20., -5.), (216., 210.), (420., 800.)), (8., 8.));
     }
 
     #[test]
     fn the_copy_menu_opens_beside_the_menu_or_over_it_where_there_is_no_room() {
         let size = (COPY_WIDTH, 102.);
-        // To the right in a wide surface, level with the Copy item.
         assert_eq!(place_copy_menu((100., 200.), 305., size, (900., 800.)), (312., 299.));
-        // To the left where the menu is against the right edge.
         assert_eq!(place_copy_menu((676., 200.), 305., size, (900., 800.)), (512., 299.));
-        // In a drawer too narrow for either, over the menu, under Copy.
         let (x, y) = place_copy_menu((100., 200.), 305., size, (420., 800.));
         assert_eq!((x, y), (124., 335.));
         assert!(x + COPY_WIDTH + MENU_EDGE <= 420.);
-        // Only with room beside the menu does it open as the pointer comes
-        // to Copy: over the menu, it would cover Archive and Delete on the
-        // pointer's way to them.
+        // Hover only opens beside the menu; overlapping it would cover Archive and Delete.
         assert_eq!(copy_menu_beside(100., COPY_WIDTH, 900.), Some(312.));
         assert_eq!(copy_menu_beside(676., COPY_WIDTH, 900.), Some(512.));
         assert_eq!(copy_menu_beside(100., COPY_WIDTH, 420.), None);
-        // A press on Copy never closes what the pointer's coming opened
-        // beside the menu, and opens and closes the one over it.
         assert!(copy_open_after_press(true, true));
         assert!(copy_open_after_press(true, false));
         assert!(copy_open_after_press(false, false));
@@ -947,7 +929,6 @@ mod tests {
             "spaces are not a new title"
         );
         assert!(title_was_typed("Fix the list", "Fix the thread list"));
-        // Emptied, it is the controller's to refuse, with a word to the person.
         assert!(title_was_typed("Fix the list", ""));
     }
 }

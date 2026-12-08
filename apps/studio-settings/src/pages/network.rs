@@ -155,8 +155,7 @@ impl NetworkPage {
         }
     }
 
-    /// Synchronizes palette and disabled state onto the shared [`TextInput`]
-    /// before render without triggering extra redraws while idle.
+    /// Updates palette and disabled state without calling `cx.notify()` on idle renders.
     fn sync_input(&self, palette: Palette, cx: &mut Context<Settings>) {
         let disabled = self.state.async_state.is_in_flight();
         self.passphrase_input.update(cx, |input, _| {
@@ -887,7 +886,6 @@ mod tests {
         );
         assert!(state.can_submit_passphrase(false, false));
 
-        // Start connect mutation -> busy locks out overlapping mutations & prompt edits.
         assert!(state.begin_mutation("Connecting to StudioNet…"));
         assert!(!state.can_submit_passphrase(false, false));
         assert!(!state.begin_mutation("Second op"));
@@ -905,7 +903,6 @@ mod tests {
         assert_eq!(state.async_state.error(), Some("Check the passphrase"));
         assert_eq!(state.footer_status(), "Wi-Fi connection failed.");
 
-        // Retry with valid passphrase succeeds and clears inline error.
         assert!(state.begin_mutation("Connecting to StudioNet…"));
         let ok = run_network_mutation(&backend, |b| {
             b.connect("/net/connman/iwd/0/2/net1", Some("correct-horse".into()))

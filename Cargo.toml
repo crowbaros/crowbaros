@@ -28,16 +28,14 @@ exclude = [
     "apps/gpui-probe",
 ]
 
-# The shell's GPUI: gpui-pre 0.3.15 with our patches.
-# apps/shell/packaging/prepare-gpui.py makes it.
+# Generated from gpui-pre 0.3.15 with local patches via apps/shell/packaging/prepare-gpui.py.
 [patch.crates-io]
 gpui-pre = { path = "apps/shell/gpui-source/gpui" }
 gpui-pre-linux = { path = "apps/shell/gpui-source/gpui_linux" }
 gpui-pre-wgpu = { path = "apps/shell/gpui-source/gpui_wgpu" }
 
 [profile.dev]
-# Line tables keep full file:line backtraces while cutting debug info size and link time.
-# CI overrides this with CARGO_PROFILE_DEV_DEBUG=0.
+# Line tables keep backtraces while cutting debug info size and link time (overridden in CI).
 debug = "line-tables-only"
 
 [profile.release]
@@ -45,3 +43,8 @@ opt-level = 2
 debug = 0
 lto = false
 codegen-units = 16
+
+[workspace.lints.clippy]
+dbg_macro = "deny"
+todo = "deny"
+unimplemented = "deny"

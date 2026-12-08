@@ -205,8 +205,7 @@ impl Store {
                 params![state, safe_error.as_deref(), now, thread_id, turn_number as i64],
             )
             .map_err(|e| format!("could not finish turn: {e}"))?;
-        // A turn that ended on its own is news until the person looks. One
-        // the person stopped, or a restart interrupted, is not.
+        // Only autonomous turn completions/failures mark the thread unread.
         if matches!(state, "done" | "failed") {
             self.conn
                 .execute("UPDATE threads SET unread = 1 WHERE id = ?1", params![thread_id])
@@ -376,7 +375,6 @@ impl Store {
             let new_title = safe_title.unwrap_or_else(|| "Act".to_string());
             let new_state = patch.state.unwrap_or("pending").to_string();
             let new_detail = safe_detail;
-            // The act falls where the turn's answer has come to.
             let at: Option<u64> = self
                 .conn
                 .query_row(
@@ -630,7 +628,6 @@ impl Store {
 
     /// Keeps a request that waits for the person, and gives it Lever's ID.
     pub fn insert_request(&self, request: &NewRequest<'_>, now: i64) -> Result<RequestRecord, String> {
-        // All of it, or none: a request the record holds is one Lever holds.
         let all = self
             .conn
             .unchecked_transaction()

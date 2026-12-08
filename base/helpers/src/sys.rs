@@ -314,8 +314,7 @@ pub mod tests {
         let path = dir.0.join("socket");
         std::fs::write(&path, "stale").unwrap();
         let gid = account_by_uid(uid()).unwrap().unwrap().gid;
-        // Only root may give the socket to root; a test that is not root
-        // keeps it, as chown(2) allows an owner to keep its own.
+        // Only root may chown to root; non-root tests keep their own UID as chown(2) allows.
         let owner = if uid() == 0 { 0 } else { uid() };
         let _listener = listen_as(&path, owner, gid).unwrap();
         let meta = std::fs::metadata(&path).unwrap();

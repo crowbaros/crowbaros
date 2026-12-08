@@ -59,7 +59,7 @@ pub fn palette_from_accent(accent: u32, appearance: Appearance) -> ThemeColors {
     colors.surface_elevated = hsl_to_rgb(h, neutral, if dark { 0.13 } else { 0.90 });
     let worst = colors.surface_elevated;
     let extreme = if dark { 0xffffff } else { 0 };
-    // Choose the correct side of the surfaces before adjusting for contrast.
+    // Seed lightness on the opposite side of `worst` so ensure_contrast preserves dark/light polarity.
     let accessible = |color, ratio| {
         let (_, s, _) = rgb_to_hsl(color);
         let (h, _, _) = rgb_to_hsl(color);

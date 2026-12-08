@@ -246,18 +246,14 @@ fn call_streaming_with(
     framed
         .write_frame_before(request, deadline)
         .map_err(|e| map_frame_error(e, "request"))?;
-    // Clear the handshake/request SO_RCVTIMEO so interactive asks and long
-    // package downloads never time out waiting for the person or XBPS.
+    // Clear SO_RCVTIMEO after handshake/request so interactive asks and long XBPS runs never time out.
     framed
         .set_read_timeout(None)
         .map_err(|e| ActionError::io(format!("Root helper failed clearing read timeout: {e}")))?;
     loop {
-        // While the terminal is held quiet, a signal ends the wait for the
-        // root helper's answer: the terminal is put back, and the program
-        // ends by the signal (`terminal::reraise_caught_signal`).
+        // Wait on helper fd and signal wake pipe so signals restore the terminal and abort cleanly.
         match prompt.wait_for_helper(framed_fd(&framed)) {
             Waited::Helper => {}
-            // Hanging up before the act begins runs nothing.
             Waited::Cancelled => {
                 prompt.done();
                 return Err(ActionError::permission_denied(
@@ -273,7 +269,7 @@ fn call_streaming_with(
             .read_frame::<RootReply>()
             .map_err(|e| map_frame_error(e, "reply"))?;
         let RootReply::Password { act, account, wrong } = reply else {
-            // Past the password, the terminal is the person's again.
+            // Restore the terminal once the helper moves past password prompts.
             prompt.done();
             match reply {
                 RootReply::Output { stream, text } => on_output(stream, &text),
@@ -282,9 +278,7 @@ fn call_streaming_with(
             }
             continue;
         };
-        // The password goes to the root helper alone: a socket named by
-        // `CROWBAR_ROOT_HELPER_SOCKET` that another account serves is never
-        // asked, and never sent it.
+        // Verify SO_PEERCRED UID before prompting so a non-root CROWBAR_ROOT_HELPER_SOCKET never sees a password.
         let peer = crowbar_ipc::peer_uid(&framed.raw_fd())
             .map_err(|e| ActionError::io(format!("Could not tell who serves the root helper's socket: {e}")))?;
         if peer != password_peer_uid {
@@ -292,7 +286,6 @@ fn call_streaming_with(
                 "The root helper's socket is served by user ID {peer}, not root, so no password was asked for or sent. Nothing ran."
             )));
         }
-        // Hanging up, on a cancel or with no terminal, runs nothing.
         let helper = framed_fd(&framed);
         let password = match prompt.ask(&act, &account, wrong, helper) {
             PasswordAnswer::Password(password) => password,
@@ -307,7 +300,7 @@ fn call_streaming_with(
                 return Err(interrupted());
             }
             PasswordAnswer::NoTerminal => return Err(no_terminal()),
-            // The root helper's own word, read next, says why.
+            // Helper already sent a reply frame (e.g. timeout/error); continue to read it.
             PasswordAnswer::HelperSpoke => {
                 prompt.done();
                 continue;
@@ -324,8 +317,7 @@ fn call_streaming_with(
 
 /// The root helper's socket, for the prompt to watch while it reads.
 fn framed_fd(framed: &FramedStream) -> BorrowedFd<'_> {
-    // SAFETY: the descriptor is the stream's own, open for as long as the
-    // borrow of `framed` lasts.
+    // SAFETY: `framed.raw_fd()` remains open for the borrow of `framed`.
     unsafe { BorrowedFd::borrow_raw(framed.raw_fd()) }
 }
 
@@ -624,9 +616,6 @@ mod tests {
 
     #[test]
     fn a_password_goes_to_a_root_helper_served_by_root_alone() {
-        // The stand-in runs as this test's account, not root: as one would
-        // at a socket `CROWBAR_ROOT_HELPER_SOCKET` names. It is never asked
-        // for the password, and never sent it.
         let sock = temp_socket("password-not-root");
         let helper = password_taking_helper(UnixListener::bind(&sock).unwrap(), b"test-only-pw");
         let asked = std::sync::atomic::AtomicBool::new(false);
@@ -669,8 +658,6 @@ mod tests {
         assert_eq!(err.kind, ErrorKind::PermissionDenied);
         assert!(err.message.contains("Cancelled"), "{}", err.message);
 
-        // A program that never said it may ask at its terminal, as an app:
-        // `password_for` asks nowhere.
         let _ = std::fs::remove_file(&sock);
         let helper = password_taking_helper(UnixListener::bind(&sock).unwrap(), b"test-only-pw");
         let err = call_streaming_with(
@@ -708,7 +695,6 @@ mod tests {
                 .write_frame_before(&json!({ "version": PROTOCOL_VERSION }), deadline)
                 .unwrap();
             let _req: RootRequest = framed.read_frame_before(deadline).unwrap();
-            // Sleep well past the 150 ms handshake timeout before emitting output and terminal reply.
             std::thread::sleep(Duration::from_millis(320));
             framed
                 .write_frame_before(

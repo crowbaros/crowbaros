@@ -113,7 +113,6 @@ impl From<FrameError> for io::Error {
     }
 }
 
-/// Encodes raw payload bytes with a 4-byte unsigned big-endian length prefix.
 fn encode_bytes(payload: &[u8]) -> Result<Vec<u8>, FrameError> {
     let len = u32::try_from(payload.len()).map_err(|_| FrameError::TooLong {
         len: payload.len(),
@@ -330,9 +329,7 @@ mod connect_sys {
                 continue;
             }
             if errno == Some(libc::EAGAIN) {
-                // On Linux, nonblocking AF_UNIX `connect` returns `EAGAIN` when
-                // the listener's backlog is full without starting an async
-                // connection; retry until the deadline instead of polling.
+                // Linux AF_UNIX nonblocking connect returns EAGAIN (not EINPROGRESS) on a full backlog; retry until deadline.
                 let remaining = deadline.saturating_duration_since(Instant::now());
                 if remaining.is_zero() {
                     return Err(FrameError::TimedOut);
@@ -396,7 +393,6 @@ mod connect_sys {
     }
 }
 
-/// Writes every byte of `buf` before the monotonic `deadline`.
 fn write_all_before(stream: &mut UnixStream, buf: &[u8], deadline: Instant) -> Result<(), FrameError> {
     let mut written = 0;
     while written < buf.len() {
@@ -420,7 +416,6 @@ fn write_all_before(stream: &mut UnixStream, buf: &[u8], deadline: Instant) -> R
     Ok(())
 }
 
-/// Fills `buf` from `stream` before the monotonic `deadline`.
 fn read_exact_before(stream: &mut UnixStream, buf: &mut [u8], deadline: Instant) -> Result<(), FrameError> {
     let mut read = 0;
     while read < buf.len() {
@@ -634,8 +629,6 @@ mod tests {
             Err(FrameError::TooLong { len: 10, limit: 4 })
         ));
 
-        // Bytes of a frame not asked for, already buffered, on a stream
-        // that is otherwise fine: refused as such, and nothing is read.
         let (a, b) = UnixStream::pair().unwrap();
         let mut early_sender = FramedStream::from_stream(a, 64);
         let mut early = FramedStream::from_stream(b, 64);
@@ -680,7 +673,6 @@ mod tests {
         assert_eq!(out, [json!({ "reply": "ok" }), json!({ "event": "done" })]);
         assert!(dec.is_empty());
 
-        // Oversized header is rejected as soon as 4 bytes arrive.
         let mut dec = FrameDecoder::new(32);
         dec.push(&100u32.to_be_bytes());
         assert_eq!(dec.next_frame(), Err(FrameTooLong { len: 100, limit: 32 }));
@@ -776,7 +768,7 @@ mod tests {
         let path = temp_sock("backlog");
         let _ = std::fs::remove_file(&path);
         let listener = UnixListener::bind(&path).unwrap();
-        // Clamp the listen backlog to 1 so a handful of unaccepted clients fill it.
+        // Shrink bind()'s default backlog to 1 so a few unaccepted clients fill it.
         // SAFETY: `listener` owns a valid listening socket fd.
         let rc = unsafe { libc::listen(listener.as_raw_fd(), 1) };
         assert_eq!(rc, 0);

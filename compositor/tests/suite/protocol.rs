@@ -21,7 +21,6 @@ fn refused(compositor: &Compositor, code: u32, send: impl FnOnce(&mut Client)) -
     assert!(result.is_err(), "the compositor accepted it");
     let error = client.error.clone().expect("a protocol error, not a closed socket");
     assert_eq!(error.code, code, "{error:?}");
-    // The compositor goes on serving everyone else.
     compositor.shell().roundtrip().unwrap();
     error.message
 }
@@ -91,7 +90,7 @@ fn an_opcode_the_interface_does_not_have_is_refused() {
 fn a_request_newer_than_the_objects_version_is_refused() {
     let compositor = Compositor::start();
     refused(&compositor, wl_display::error::INVALID_METHOD, |client| {
-        // wl_output.release is version 3; bind version 2.
+        // wl_output.release requires version 3.
         let output = client.bind(wl_output::NAME, 2).unwrap();
         client.request(output, wl_output::Request::Release).unwrap();
     });

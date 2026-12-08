@@ -58,8 +58,7 @@ def viewer_fixtures():
     for offset in offsets[1:]:
         pdf.extend(f'{offset:010} 00000 n \n'.encode())
     pdf.extend(f'trailer\n<< /Size {len(offsets)} /Root 1 0 R >>\nstartxref\n{xref}\n%%EOF\n'.encode())
-    # The second image has different dimensions, so sibling navigation cannot
-    # pass merely by keeping the first image on screen.
+    # Use distinct dimensions (200x320 vs 320x200) so sibling navigation cannot pass without switching.
     sibling = (b'\x89PNG\r\n\x1a\n'
                + chunk(b'IHDR', struct.pack('!2I5B', 200, 320, 8, 2, 0, 0, 0))
                + chunk(b'IDAT', zlib.compress((b'\0' + bytes((74, 163, 221)) * 200) * 320))
@@ -193,7 +192,6 @@ def calculator_check(session, theme):
         session.key('ctrl', 'c')
         copied = session.clipboard('text/plain;charset=utf-8', app_class)
         session.check(f'Calculator copies the {mode} answer in {theme}', copied == answer.encode())
-    # Pointer-only calculations exercise every mode's keypad and word widths.
     for point in [(138, 340), (632, 630), (424, 534), (424, 726), (632, 726)]:
         session.click(*point)
     session.wait('Programmer pointer keys evaluate an 8-bit NOT',
@@ -284,7 +282,6 @@ def monitor_check(session, theme):
     session.wait('Monitor receives live CPU deltas and memory',
                  lambda: 'MONITOR sample cpu=true memory=true' in log())
     session.capture(f'monitor-{theme}-after')
-    # A short recording of real metric updates, kept with the run's captures.
     frames = []
     for frame in range(18):
         name = f'monitor-{theme}-motion-{frame:02d}'
@@ -626,8 +623,7 @@ def studio_settings_pages_flow(session, settings, built):
                   session.run('sha256sum /usr/local/bin/crowbaros-studio-settings').startswith(
                       built['crowbaros-studio-settings']))
     session.capture('04-restored-after-reboot')
-    # Open the Displays page in Studio Settings (sidebar button 2 at x=136, y=204)
-    session.click(136, 204)
+    session.click(136, 204)  # Displays sidebar button
     session.wait('Settings Displays page loads outputs',
                  lambda: 'STUDIO event=displays-loaded count=' in session.app_log()[log_offset:])
     session.check('Settings Displays page loads live outputs from Fulcrum',
@@ -700,7 +696,6 @@ def studio_settings_pages_flow(session, settings, built):
     session.check('Settings Storage loads on the Base Btrfs root',
                   session.run('findmnt -n -o FSTYPE --target /').strip() == 'btrfs')
     session.capture('05h-settings-storage-light')
-    # Preview Dark appearance, then capture all Settings pages in Dark theme
     session.click(136, 156)
     session.click(320, 350)
     session.wait('Dark preview before Displays capture', lambda: 'event=preview theme=Dark' in session.app_log()[log_offset:])
@@ -786,8 +781,7 @@ def files_transfers(session):
         session.key('meta_l', side)
 
     with session.backup_config(('crowbaros/files.json',), prefix='files-transfers-'):
-        # The columns and pointer coordinates below are in List view on the lab's 1280×960 display.
-        # Use /tmp so Files' title displays an absolute path rather than a HOME-relative one.
+        # Use /tmp so Files' title shows the full path (List view coords assume 1280x960).
         folder = session.python("import tempfile; print(tempfile.mkdtemp(prefix='files-transfers-'))", person).strip()
         source, cut, target = (folder + '/' + leaf for leaf in ('Source', 'Cut', 'Target'))
         try:

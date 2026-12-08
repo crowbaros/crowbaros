@@ -669,14 +669,12 @@ impl Service {
         if images.is_empty() {
             return (Vec::new(), Vec::new());
         }
-        // Never write volatile fallback PNGs or deliver buffered images after
-        // a thread has been archived or deleted.
+        // Fail closed for archived/deleted threads so queued images are never written or audited.
         if self.store.is_thread_archived(thread_id).unwrap_or(true) {
             audits.retain(|a| !a.mime.starts_with("image/"));
             return (Vec::new(), Vec::new());
         }
-        // Record fingerprints for every delivered image so an act echoing its
-        // base64 payload later in the turn is always redacted before SQLite.
+        // Record image fingerprints so any later act echoing the base64 payload is redacted before SQLite.
         for img in &images {
             self.turns
                 .record_turn_share_fingerprint(thread_id, &img.kind, &img.image.data_base64);
@@ -797,8 +795,7 @@ impl Service {
                     }
                     other => other,
                 }?;
-                // Until the shell binds a new thread's pending share, the
-                // Agent's own clipboard lives under the alias its input used.
+                // Fall back to the pending share alias for the Agent clipboard until the shell binds the new thread.
                 let res = match (&res.clipboard, source, alias.as_deref()) {
                     (ClipboardPayload::Empty, Some(_), Some(alias_key)) => {
                         self.with_thread_wayland_socket(thread_id, alias_key, |path| {
@@ -1059,8 +1056,7 @@ impl Service {
             return Err(FulcrumError::Unavailable("Fulcrum is not configured.".to_string()));
         }
 
-        // Map pixel coordinates before talking to Fulcrum so out-of-bounds or
-        // uncached coordinates are cleanly refused instead of silently clamped.
+        // Map capture pixels to logical coordinates first so out-of-bounds/uncached ops fail cleanly.
         let mapped_point = match op {
             PendingInputOp::Click { id, x, y, .. } | PendingInputOp::Scroll { id, x, y, .. } => {
                 Some(map_capture_point(id, *x, *y, coords).map_err(FulcrumError::InvalidRequest)?)
@@ -1619,11 +1615,7 @@ impl Service {
             );
         }
 
-        // Verify the grant against Fulcrum before completing the paused MCP call:
-        // Fulcrum's trust boundary remains authoritative even if a client calls
-        // `answer-share` without a human-verified grant on the shell socket.
-        // For one-shot answers, try the request-bound token first and fall back
-        // to an untokened grant for older callers.
+        // Verify the grant with Fulcrum first (authoritative trust boundary); try request-bound token then untokened fallback.
         let read_result = if answer == "once" {
             match self.read_share_from_fulcrum(thread_id, &tool, target.as_deref(), Some(request_id)) {
                 Err(FulcrumError::NotShared) => self.read_share_from_fulcrum(thread_id, &tool, target.as_deref(), None),
@@ -1664,10 +1656,7 @@ impl Service {
                 "Fulcrum has no active share for this thread; approve it in the Agent's surface first.",
                 request_id,
             ),
-            // The person answered a card that still waited, and Fulcrum holds
-            // their grant: the read failing after it does not undo their
-            // answer. The card shows what they chose, the shell keeps the
-            // grant, and the harness hears why the read failed.
+            // Post-answer read failure does not undo the person's answer or Fulcrum grant.
             Err(err) => {
                 let text = act_failed_text(&kind, tool == mcp::TOOL_READ_TREE, err);
                 RequestOutcome {
@@ -1930,9 +1919,6 @@ impl Service {
         raw_detail: Option<&str>,
     ) -> (Option<String>, bool) {
         let call_key = (thread_id.to_string(), scope_id.to_string(), harness_call_id.to_string());
-        // Match `Store::upsert_act`'s turn-scoping: reset prior classification
-        // on `is_new` ONLY when a later turn reuses `harness_call_id`, so a
-        // duplicate same-turn `ToolCall` cannot wipe or steal a completed audit.
         if is_new {
             if self
                 .turns
@@ -1959,9 +1945,6 @@ impl Service {
         let mut ambiguous_audit = false;
         let mut fingerprint_only_redaction = false;
         let detected = if let Some(kind) = title_or_prior_kind {
-            // Even for a title-recognized Share act, match its own payload first
-            // so it consumes its own exact audit rather than stealing a
-            // concurrent arbitrary-title call's audit/fingerprint.
             let needs_audit = self
                 .turns
                 .share_act_calls
@@ -1991,13 +1974,10 @@ impl Service {
                 }
                 ShareAuditMatch::None => {
                     if let Some(kind) = self.turns.matches_turn_share_fingerprint(thread_id, d) {
-                        // Retained turn-wide fingerprint match redacts raw detail
-                        // without consuming a queued audit belonging to another read.
+                        // Redact echoed payload via turn-wide fingerprint without consuming another read's queued audit.
                         fingerprint_only_redaction = true;
                         Some(kind)
                     } else if crate::store::contains_base64_png_payload(d) {
-                        // Unconditional SQLite privacy guard: never persist echoed
-                        // base64 PNG payloads, even after audits have been consumed.
                         if let Some((kind, audit)) = self.turns.take_pending_image_share_audit(thread_id) {
                             matched_audit = Some(audit);
                             Some(kind)
@@ -2014,6 +1994,10 @@ impl Service {
             None
         };
         let Some(kind) = detected else {
+            debug_assert!(
+                !raw_detail.is_some_and(crate::store::contains_base64_png_payload),
+                "raw base64 PNG payload must never pass sanitize_share_act_detail"
+            );
             if known_non_share {
                 return (raw_detail.map(str::to_string), false);
             }
@@ -2021,9 +2005,7 @@ impl Service {
                 if title.is_none_or(is_placeholder_act_title) {
                     return (None, false);
                 }
-                // Concrete non-placeholder title whose detail did not match any
-                // pending share payload: record it as non-share so concurrent
-                // unrelated acts (e.g., `Run ls`) never lose their output.
+                // Cache unmatched concrete-title acts as non-share so concurrent unrelated acts keep their output.
                 self.turns.known_non_share_acts.insert(call_key, turn);
                 return (raw_detail.map(str::to_string), false);
             }
@@ -2050,8 +2032,7 @@ impl Service {
             entry.ambiguous_audit = true;
         }
         if entry.audit_consumed {
-            // Preserve any already-saved `ShareAudit` row (or redact a
-            // fingerprint-only echo without stealing another read's audit).
+            // Preserve already-saved `ShareAudit` rows (`replace_detail=false`) unless redacting a fingerprint-only echo.
             return (None, fingerprint_only_redaction);
         }
         if state == Some("done") {
@@ -2522,7 +2503,6 @@ mod tests {
         assert!(!orphan.exists(), "startup sweep must remove orphaned PNG captures");
         assert!(!orphan_jpg.exists(), "startup sweep must remove orphaned JPEG captures");
 
-        // Symlinked runtime root (with or without a trailing slash) must be refused.
         let sym_rt = base.join("sym-runtime");
         std::os::unix::fs::symlink(&rt, &sym_rt).unwrap();
         assert!(
@@ -2540,7 +2520,6 @@ mod tests {
             "must refuse writing through a trailing `/.` symlinked XDG_RUNTIME_DIR"
         );
 
-        // Symlinked `crowbar-lever` subdir must also be refused.
         let rt2 = base.join("runtime2");
         std::fs::create_dir_all(&rt2).unwrap();
         std::os::unix::fs::symlink(&rt, rt2.join("crowbar-lever")).unwrap();

@@ -352,7 +352,6 @@ fn installing_shows_the_origin_and_the_hash_checks_it_and_links_codex() {
     assert!(out.contains("The download matches its SHA-256."), "{out}");
     assert!(out.contains("No signature was checked"), "{out}");
     assert!(out.contains("Linked ~/.local/bin/codex."), "{out}");
-    // The origin and the hash are shown before the download starts.
     assert!(out.find("SHA-256:").unwrap() < out.find("Downloading").unwrap());
 
     assert_eq!(std::fs::read_link(person.link()).unwrap(), person.app().join(program()));
@@ -380,8 +379,7 @@ fn installing_shows_the_origin_and_the_hash_checks_it_and_links_codex() {
 #[test]
 fn a_person_s_recipe_takes_the_place_of_the_shipped_one_and_the_command_says_so() {
     let person = Person::new();
-    // The shipped recipe points at GitHub itself; were it read, the test
-    // would reach for the network and fail.
+    // Shipped CODEX points to live GitHub, so reading it would fail offline.
     person.write_recipe(&person.shipped(), CODEX);
     person.write_recipe(&person.person_recipes(), &person.recipe());
     person.stand_in.publish("0.1.0", None, None);
@@ -455,7 +453,6 @@ fn list_shows_the_version_the_app_reports_and_update_installs_a_newer_release() 
     assert!(out.contains("No signature was checked"), "{out}");
     assert_eq!(person.codex_says(), "codex-cli 0.2.0");
     assert!(person.ok(&["--list"]).contains("codex  codex-cli 0.2.0"));
-    // The old release went with its staging folder.
     let apps: Vec<_> = std::fs::read_dir(person.app().parent().unwrap())
         .unwrap()
         .flatten()
@@ -470,7 +467,6 @@ fn update_does_not_install_again_the_file_installed_when_the_tag_has_no_version(
     person.write_recipe(&person.person_recipes(), &person.recipe());
     person.stand_in.publish("0.1.0", None, None);
     person.ok(&["codex"]);
-    // The same file, under a tag with no version number in it.
     {
         let mut routes = person.stand_in.routes.lock().unwrap();
         let latest = "/repos/openai/codex/releases/latest".to_string();
@@ -568,8 +564,7 @@ fn a_name_with_no_recipe_says_whether_void_carries_it() {
         "{out}"
     );
 
-    // Void's build root has a real xbps-query after the stand-in on PATH, so
-    // the stand-in fails, as xbps-query does with no repository index.
+    // Overwrite rather than delete the stand-in so PATH does not fall through to Void's real xbps-query.
     std::fs::write(&query, "#!/bin/sh\necho 'no repository index' >&2\nexit 1\n").unwrap();
     let out = person.fails(&["ripgrep"]);
     assert!(out.contains("no repository index"), "{out}");
@@ -630,7 +625,7 @@ fn an_origin_that_is_not_https_is_refused() {
 fn a_link_that_cannot_be_written_leaves_the_installed_release_whole() {
     let person = Person::new();
     person.write_recipe(&person.person_recipes(), &person.recipe());
-    // A folder where the link's temporary name goes, so the link cannot be made.
+    // Block the symlink temp path with a directory so linking fails.
     let blocker = person.home().join(".local/bin/.codex.crowbar-install");
     std::fs::create_dir_all(blocker.join("in-the-way")).unwrap();
     person.stand_in.publish("0.1.0", None, None);
@@ -645,7 +640,6 @@ fn a_link_that_cannot_be_written_leaves_the_installed_release_whole() {
     person.stand_in.publish("0.2.0", None, None);
     let out = person.fails(&["codex"]);
     assert!(out.contains("cannot link"), "{out}");
-    // The release installed before is still the one listed, and still runs.
     assert!(person.ok(&["--list"]).contains("codex  codex-cli 0.1.0"));
     assert_eq!(person.codex_says(), "codex-cli 0.1.0");
 }
@@ -656,8 +650,6 @@ fn an_update_stopped_partway_is_put_right_by_the_next_run() {
     person.write_recipe(&person.person_recipes(), &person.recipe());
     person.stand_in.publish("0.1.0", None, None);
     person.ok(&["codex"]);
-    // As an update leaves it when stopped between its two renames: the
-    // installed folder moved aside, and the new one in place with no record.
     let backup = person.app().with_file_name(".backup-codex");
     std::fs::rename(person.app(), &backup).unwrap();
     std::fs::create_dir_all(person.app().join("bin")).unwrap();
@@ -675,7 +667,6 @@ fn remove_refuses_a_bin_that_is_a_link_to_storage_elsewhere() {
     person.write_recipe(&person.person_recipes(), &person.recipe());
     person.stand_in.publish("0.1.0", None, None);
     person.ok(&["codex"]);
-    // ~/.local/bin moved to shared storage after the install, a link in its place.
     let bin = person.home().join(".local/bin");
     let shared = person.root.join("shared-bin");
     std::fs::rename(&bin, &shared).unwrap();
@@ -685,10 +676,6 @@ fn remove_refuses_a_bin_that_is_a_link_to_storage_elsewhere() {
     assert!(std::fs::symlink_metadata(shared.join("codex")).is_ok());
     assert!(person.app().exists());
 }
-
-// Claude Code: one program from the vendor's own site, compressed with
-// zstd, checked against a field of its manifest, and handed over to its
-// own install step.
 
 /// The vendor's name for this machine, as Claude Code's site has it.
 fn platform() -> String {
@@ -883,12 +870,10 @@ fn claude_code_compressed_with_zstd_is_checked_against_its_manifest_and_placed_b
     assert!(out.contains("Claude Code successfully installed!"), "{out}");
 
     assert_eq!(person.claude_says(), "2.1.0 (Claude Code)");
-    // What the step placed is the program that was checked, decompressed.
     assert_eq!(
         std::fs::read(person.home().join(".local/share/claude/versions/2.1.0")).unwrap(),
         claude("2.1.0", Step::Ends)
     );
-    // The app's folder keeps the record alone: the program is not kept twice.
     assert_eq!(
         person.sorted_local(),
         [
@@ -999,7 +984,6 @@ fn an_install_step_that_fails_partway_leaves_nothing_it_made_and_the_app_not_ins
         out.contains("claude-code 2.1.0's install step failed (exit status: 3), so claude-code is not installed"),
         "{out}"
     );
-    // The journal, not the step, says what was put back, and it was.
     assert!(
         out.contains("What was there before this install of claude-code began is put back."),
         "{out}"
@@ -1012,10 +996,8 @@ fn an_install_step_that_fails_partway_leaves_nothing_it_made_and_the_app_not_ins
     assert!(!person.home().join(".cache/claude").exists());
     assert!(!person.home().join(".local/state/claude").exists());
     assert!(person.ok(&["--list"]).contains("No vendor apps are installed."));
-    // What the recipe does not list, the app's own settings, stays.
     assert!(person.home().join(".claude.json").is_file());
 
-    // Nothing left in the way, the next release installs.
     person.stand_in.publish_claude("2.1.1", Step::Ends, None);
     person.ok(&["claude-code"]);
     assert_eq!(person.claude_says(), "2.1.1 (Claude Code)");
@@ -1194,8 +1176,6 @@ fn a_step_that_ends_well_but_installs_nothing_leaves_the_release_installed_befor
     )
     .unwrap();
     person.stand_in.publish_claude("2.2.0", Step::DoesNothing, None);
-    // With what it would replace set aside, a step that installs nothing
-    // leaves no program at all; either way, the release before comes back.
     let out = person.fails(&["claude-code"]);
     assert!(out.contains("so claude-code is not installed"), "{out}");
     assert_eq!(person.claude_says(), "2.1.0 (Claude Code)");
@@ -1247,7 +1227,6 @@ fn remove_refuses_a_step_s_folder_reached_through_a_link() {
     person.ship_claude_recipe();
     person.stand_in.publish_claude("2.1.0", Step::Ends, None);
     person.ok(&["claude-code"]);
-    // ~/.cache moved to shared storage after the install, a link in its place.
     let shared = person.root.join("shared-cache");
     std::fs::rename(person.home().join(".cache"), &shared).unwrap();
     std::os::unix::fs::symlink(&shared, person.home().join(".cache")).unwrap();
@@ -1267,7 +1246,6 @@ fn a_path_the_step_no_longer_makes_goes_when_it_is_installed_again() {
     person.stand_in.publish_claude("2.1.0", Step::Ends, None);
     std::fs::create_dir_all(person.home().join(".local/share")).unwrap();
     person.ok(&["claude-code"]);
-    // The step made it, as far as the record knows.
     std::fs::create_dir_all(person.home().join(".local/share/claude-extra")).unwrap();
     person.ship_claude_recipe();
     person.stand_in.publish_claude("2.2.0", Step::Ends, None);
@@ -1316,7 +1294,6 @@ fn an_update_stopped_after_its_link_moved_to_a_renamed_program_is_put_back_by_th
     person.write_recipe(&person.person_recipes(), &recipe("codex-one"));
     person.stand_in.publish_named("1.0.0", "codex-one");
     person.ok(&["codex"]);
-    // The next release renames its program; the run is stopped before its record.
     person.write_recipe(&person.person_recipes(), &recipe("codex-two"));
     person.stand_in.publish_named("2.0.0", "codex-two");
     let out = run_stopped_at(&person, &["codex"], "before-record");
@@ -1361,7 +1338,6 @@ fn a_put_back_that_cannot_finish_is_said_and_the_next_run_finishes_it() {
         run_stopped_at(&person, &["codex"], "before-record").status.code(),
         Some(137)
     );
-    // ~/.local/bin out of reach for now: moved, with a link in its place.
     let bin = person.home().join(".local/bin");
     let away = person.root.join("bin-away");
     std::fs::rename(&bin, &away).unwrap();
@@ -1370,7 +1346,6 @@ fn a_put_back_that_cannot_finish_is_said_and_the_next_run_finishes_it() {
     assert!(out.contains("could not all be put back"), "{out}");
     assert!(out.contains("is a symbolic link"), "{out}");
     assert!(!out.contains("is back in place"), "{out}");
-    // Installing again meanwhile is refused, and keeps the journal.
     let out = person.fails(&["codex"]);
     assert!(out.contains(".journal-codex.json, is kept until it can be"), "{out}");
     assert!(!out.contains("Downloading"), "{out}");
@@ -1379,7 +1354,6 @@ fn a_put_back_that_cannot_finish_is_said_and_the_next_run_finishes_it() {
     assert!(!out.contains("Downloading"), "{out}");
     let out = person.fails(&["--remove", "codex"]);
     assert!(out.contains("codex is not removed now"), "{out}");
-    // Back within reach, the next run finishes.
     std::fs::remove_file(&bin).unwrap();
     std::fs::rename(&away, &bin).unwrap();
     let out = person.ok(&["--list"]);
@@ -1396,7 +1370,6 @@ fn a_command_of_the_person_s_own_where_a_dropped_link_was_stays_on_reinstall() {
     person.write_recipe(&person.person_recipes(), &with_extra);
     person.stand_in.publish("0.1.0", None, None);
     person.ok(&["codex"]);
-    // The person puts a command of their own where codex-extra was.
     let extra = person.home().join(".local/bin/codex-extra");
     std::fs::remove_file(&extra).unwrap();
     std::fs::write(&extra, "#!/bin/sh\necho mine\n").unwrap();
@@ -1435,7 +1408,6 @@ fn an_update_finds_the_app_removed_while_its_release_was_looked_up_and_leaves_it
         );
         std::thread::sleep(std::time::Duration::from_millis(10));
     }
-    // Removed from another terminal while the update waits on its release.
     person.ok(&["--remove", "codex"]);
     person.stand_in.held.store(false, Ordering::SeqCst);
     let out = update.wait_with_output().unwrap();
@@ -1460,7 +1432,6 @@ fn remove_leaves_an_app_whose_journal_is_kept() {
     person.write_recipe(&person.person_recipes(), &person.recipe());
     person.stand_in.publish("0.1.0", None, None);
     person.ok(&["codex"]);
-    // A journal that cannot be finished yet: what it names is out of reach.
     let bin = person.home().join(".local/bin");
     let away = person.root.join("bin-away");
     std::fs::rename(&bin, &away).unwrap();
@@ -1485,7 +1456,6 @@ fn an_update_whose_old_release_cannot_be_cleared_is_not_brought_back_by_remove()
     person.write_recipe(&person.person_recipes(), &person.recipe());
     person.stand_in.publish("0.1.0", None, None);
     person.ok(&["codex"]);
-    // The first release made a read-only folder of its own as it ran.
     let ro = person.app().join("runtime");
     std::fs::create_dir_all(ro.join("cache")).unwrap();
     std::fs::set_permissions(&ro, std::fs::Permissions::from_mode(0o555)).unwrap();
@@ -1506,7 +1476,6 @@ fn codex_s_package_is_unpacked_whole_at_its_root_and_codex_is_its_bin_codex() {
     person.write_recipe(&person.person_recipes(), &person.recipe());
     person.stand_in.publish("0.1.0", None, None);
     person.ok(&["codex"]);
-    // The link leads into the package, where the program finds what it needs.
     let resolved = std::fs::canonicalize(person.link()).unwrap();
     assert_eq!(resolved, std::fs::canonicalize(person.app().join("bin/codex")).unwrap());
     for beside in ["codex-package.json", "codex-path/rg", "codex-resources/bwrap"] {
@@ -1515,7 +1484,6 @@ fn codex_s_package_is_unpacked_whole_at_its_root_and_codex_is_its_bin_codex() {
     let voice = person.app().join("codex-resources/voice/libvoice.so");
     assert_eq!(std::fs::metadata(&voice).unwrap().permissions().mode() & 0o777, 0o555);
     assert_eq!(person.codex_says(), "codex-cli 0.1.0");
-    // Read-only files in it do not stand in the way of an update or removal.
     person.stand_in.publish("0.2.0", None, None);
     person.ok(&["--update"]);
     assert_eq!(person.codex_says(), "codex-cli 0.2.0");
@@ -1530,7 +1498,6 @@ fn a_reinstall_whose_step_overwrites_the_program_and_then_fails_puts_back_the_on
     person.stand_in.publish_claude("2.1.0", Step::Ends, None);
     person.ok(&["claude-code"]);
     std::fs::write(person.home().join(".cache/claude/kept"), "the cache before").unwrap();
-    // This step links ~/.local/bin/claude to 2.2.0, then exits 3.
     person.stand_in.publish_claude("2.2.0", Step::Fails, None);
     let out = person.fails(&["claude-code"]);
     assert!(out.contains("install step failed (exit status: 3)"), "{out}");
@@ -1588,7 +1555,6 @@ fn a_step_left_running_by_a_killed_run_is_stopped_before_what_it_made_is_put_bac
         );
         std::thread::sleep(std::time::Duration::from_millis(20));
     }
-    // Killed outright: no handler of its own runs.
     child.kill().unwrap();
     child.wait().unwrap();
     let out = person.ok(&["--list"]);
@@ -1756,7 +1722,6 @@ fn the_antigravity_cli_is_found_by_its_release_manifest_checked_by_its_sha512_an
     let says = Command::new(person.agy()).arg("--version").output().unwrap();
     assert_eq!(String::from_utf8_lossy(&says.stdout).trim(), "1.5.25");
 
-    // The record keeps both hashes, so the file can be told by either.
     let record: serde_json::Value = serde_json::from_slice(
         &std::fs::read(
             person

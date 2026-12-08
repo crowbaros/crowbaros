@@ -30,7 +30,6 @@ fn current_cwd() -> Option<String> {
         .and_then(|p| p.to_str().map(str::to_string))
 }
 
-/// Active interactive prompt state in [`watch`].
 enum Asking {
     Choice {
         request: String,
@@ -53,9 +52,6 @@ impl Asking {
     }
 }
 
-/// Resolves one typed terminal line against a structured `RequestQuestion`,
-/// accepting 1-based option indices (comma-separated for `multi_select`),
-/// option IDs (`option-1`), exact labels, or freeform custom text.
 fn resolve_cli_question_input(q: &RequestQuestion, input: &str) -> Option<String> {
     let trimmed = input.trim();
     if trimmed.is_empty() {
@@ -149,7 +145,6 @@ fn turn(
         shares: Vec::new(),
     };
     let reply = lever.request(&req).inspect_err(|error| {
-        // Ctrl-C before Lever said the turn began. Leaving stops no turn, and this one may yet begin.
         if error.kind() == ErrorKind::Interrupted {
             eprintln!(
                 "crowbar-agent: Left before Lever answered. The message was sent, and the Agent may still answer it: `crowbar-agent --list` shows the thread if it began one, and `--resume` what became of it."
@@ -196,7 +191,7 @@ fn turn(
         }
         _ => return Ok(Ended::Failed),
     };
-    // How the turn ended, though the person leaves while a request of its waits.
+    // Capture the turn's outcome even if the user leaves (Ctrl-D) while a request or subagent remains.
     let mut last = Ended::Done;
     let ended = watch(
         lever,
@@ -232,9 +227,9 @@ fn wait_to_go(lever: &mut Connection, thread: &str, queued_id: &str) -> Result<O
                         eprintln!("Taken back.");
                         return Ok(None);
                     }
-                    // It went already: its turn is followed, and Ctrl-C stops it.
+                    // Already promoted to a turn; keep waiting for its Message event so watch() follows it.
                     Some("no-queued") => continue,
-                    // The thread is gone, or Lever cannot say: there is nothing to wait for here.
+                    // Thread gone or unrecoverable error; stop waiting.
                     Some(_) => return Ok(None),
                 }
             }
@@ -332,24 +327,16 @@ fn watch(
         waiting,
     } = start;
     let prompted = std::io::stdin().is_terminal();
-    // Only requests are watched here, not a turn or subagent of the person's:
-    // Ctrl-C turns down the one asked for, by stopping its own turn, and the
-    // prompt comes back at once, unless a turn followed goes on, which is
-    // followed to its end.
+    // When watching only requests, Ctrl-C cancels the prompted request's turn instead of aborting the whole watch.
     let only_requests = turn.is_none() && !subagents.working_on(thread);
     let mut stopping = false;
-    // Whether the whole thread was told to stop, not only the turn followed.
     let mut thread_stopped = false;
-    // The request whose answer is asked for here, and the answers it offers.
     let mut asking: Option<Asking> = None;
-    // The request taken up here, until Lever says how it ended: no other
-    // is asked for before.
+    // In-flight request awaiting Lever's Reply so refused answers re-queue and prompts serialize.
     let mut taken: Option<(u64, RequestWire)> = None;
-    // Requests that wait, by ID, and those still to be asked here, in order.
     let mut open: Vec<String> = Vec::new();
     let mut queued: VecDeque<(u64, RequestWire)> = VecDeque::new();
-    // A Stop asked here ends the watch as stopped, though the turn had
-    // ended before: what was stopped is its subagents.
+    // Report Stopped if Ctrl-C cancelled lingering subagents after the main turn finished.
     let stopped_or = |stopping: bool, ended: Ended| {
         if stopping && ended != Ended::Failed {
             Ended::Stopped
@@ -366,11 +353,8 @@ fn watch(
             show_request(&mut answer, &request, thread, false, sub_title)?;
         }
     }
-    // How the turn ended, once it has while a request asked for here or a
-    // subagent still works: those finish before the prompt comes back.
     let mut ended: Option<Ended> = None;
-    // How the turn the watch began on ended: what the run says, whatever
-    // turn the harness begins after it.
+    // Preserve the initial turn's outcome even if the harness starts a follow-up turn after it.
     let own = turn;
     let mut own_end: Option<Ended> = None;
     loop {
@@ -403,6 +387,7 @@ fn watch(
             }
             taken = Some((req_turn, request));
         }
+        debug_assert!(asking.is_none() || taken.is_some());
         let now = if stopping {
             Typing::Waits
         } else if asking.is_some() {
@@ -419,15 +404,10 @@ fn watch(
                     eprintln!();
                 }
                 if only_requests {
-                    // The request asked for is turned down, by stopping its own turn, or
-                    // else the turn followed is stopped. What else waits, and is not of
-                    // the turn stopped, says how to answer it, and is asked for no more.
                     let running = turn.filter(|_| ended.is_none());
-                    // A request answered here, whose answer Lever has yet to confirm,
-                    // is not the one Ctrl-C is for.
+                    // Only cancel `taken`'s turn if still prompting (`was_asking`), not if its answer is already in flight.
                     let asked_turn = taken.as_ref().filter(|_| was_asking).map(|(t, _)| *t);
                     let stopped = asked_turn.or(running);
-                    // With neither, there is nothing to stop.
                     if let Some(stopped) = stopped {
                         lever.stop(thread, stopped)?;
                     }
@@ -437,10 +417,7 @@ fn watch(
                     }
                     open.clear();
                     taken = None;
-                    // A turn followed that goes on is followed to its end, which
-                    // brings the prompt back, and when it is the turn stopped, its
-                    // end is waited for as the person's own turn's is. Otherwise
-                    // the prompt comes back now.
+                    // Keep watching any still-running turn; set `stopping` only if that turn itself was stopped.
                     if running.is_some() {
                         stopping = running == stopped;
                         continue;
@@ -449,9 +426,7 @@ fn watch(
                     return Ok(Some(ended.unwrap_or(*last)));
                 }
                 stopping = true;
-                // By its number, so a stop that comes after this turn ended does not reach the one after it.
-                // Once it has, what holds the watch is the thread's subagents, of
-                // whichever turn: the thread is stopped.
+                // Target the active turn number so a late stop never hits the next turn; stop the thread if only subagents remain.
                 match turn.filter(|_| ended.is_none()) {
                     Some(turn) => lever.stop(thread, turn)?,
                     None => {
@@ -542,9 +517,7 @@ fn watch(
             }
         };
         let event = match msg {
-            // What Lever said of an answer sent from here. One it refused
-            // leaves the request to be asked for again, unless it waits no more:
-            // Lever says so of it next.
+            // Re-queue the prompt if Lever refused our answer while the request is still open (except "no-request").
             ServerMessage::Reply(reply) => {
                 if let Some(code) = refused(&reply)
                     && code != "no-request"
@@ -561,7 +534,6 @@ fn watch(
         if event_thread(&event) != Some(thread) {
             continue;
         }
-        // Subagents and acts are handled uniformly across `watch` and `repl`.
         if subagents.handle_shared_event(&mut answer, &event)? {
             continue;
         }
@@ -569,7 +541,7 @@ fn watch(
             show_queued(&mut answer, queued, thread)?;
             continue;
         }
-        // A request is its thread's, whichever turn or subagent asked it.
+        // Accept requests from any turn or subagent on this thread, not only the watched turn.
         if let Event::Request {
             turn: req_turn,
             request,
@@ -582,7 +554,6 @@ fn watch(
                 if !open.contains(&id) {
                     open.push(id);
                 }
-                // On a terminal, asked for when no other is.
                 if prompted && !stopping {
                     queued.push_back((req_turn, request));
                 } else {
@@ -602,9 +573,7 @@ fn watch(
             show_request(&mut answer, &request, thread, false, sub_title)?;
             continue;
         }
-        // A turn that begins while only requests are watched, as one another
-        // client sends, is watched from its message on, as is one the harness
-        // begins after the turn watched ended, as when a subagent reports.
+        // Follow a newly started turn when only watching requests or when the harness wakes a follow-up turn after ours ended.
         if let Event::Message {
             turn: msg_turn,
             text,
@@ -633,7 +602,6 @@ fn watch(
                 show_note(&mut answer, &note)?;
                 continue;
             }
-            // A message the Agent took into the turn, where it took it.
             Event::Steered {
                 turn: ev_turn, steer, ..
             } if Some(ev_turn) == turn && ended.is_none() => {
@@ -668,9 +636,7 @@ fn watch(
         if own.is_some() && turn == own {
             own_end.get_or_insert(end);
         }
-        // The turn followed has ended stopped while an older turn's subagent
-        // still holds the watch: Ctrl-C was for all the watch shows, so the
-        // thread is stopped.
+        // Active turn stopped, so escalate to a thread-wide stop if an older turn's subagent still runs.
         if stopping && !thread_stopped && subagents.working_on(thread) {
             lever.send(&ClientRequest::Stop {
                 thread: thread.to_string(),
@@ -678,8 +644,6 @@ fn watch(
             })?;
             thread_stopped = true;
         }
-        // On a terminal, a request that still waits is asked for first, and
-        // any working subagent keeps the watch open until it finishes.
         if (stopping || !prompted || open.is_empty()) && !subagents.working_on(thread) {
             return Ok(Some(stopped_or(stopping, own_end.unwrap_or(end))));
         }
@@ -748,7 +712,7 @@ fn resume(lever: &mut Connection, thread: &str) -> Result<Option<Resumed>> {
             }
         }
         for request in &turn.requests {
-            // One that waits is shown as the thread is watched, and answered there.
+            // Skip waiting requests here; `watch` prints and prompts them via `Resumed::waiting`.
             if request.state != "waiting" {
                 let sub_title = request
                     .subagent
@@ -769,7 +733,7 @@ fn resume(lever: &mut Connection, thread: &str) -> Result<Option<Resumed>> {
             show_queued(&mut answer, queued, thread)?;
         }
         match turn.state.as_str() {
-            // Its answer goes on from here.
+            // Keep the open output line intact so live events append directly to it.
             "working" => break,
             "stopped" => {
                 answer.end()?;
@@ -828,8 +792,7 @@ pub fn once(
     mode: Option<&str>,
     message: &str,
 ) -> Result<Ended> {
-    // Lever says so itself when there is no such thread, so the thread's
-    // record is not asked for only to be dropped.
+    // Skip `resume()` round-trip here; `Send` validates the thread ID directly on Lever.
     let mut thread = resumed.map(str::to_string);
     turn(
         lever,
@@ -842,7 +805,6 @@ pub fn once(
     )
 }
 
-/// How a thread the person left ends: as a failure when its newest turn got no answer.
 fn left(last: Ended) -> Ended {
     if last == Ended::Failed {
         Ended::Failed
@@ -880,8 +842,6 @@ pub fn repl(
             .map(|id| (id, resumed.to_string()))
             .collect();
         if stood.working.is_some() || !stood.waiting.is_empty() || subagents.working_on(resumed) {
-            // Ctrl-D leaves a turn or subagent that was working when the
-            // thread was resumed, as it leaves one that begins after.
             let Some(ended) = watch(
                 lever,
                 resumed,
@@ -959,9 +919,6 @@ pub fn repl(
                             Event::Note { note, .. } => {
                                 show_note(&mut answer, &note)?;
                             }
-                            // A request that comes while the prompt waits, as one after
-                            // its turn does, is asked for here on a terminal, as one in a
-                            // turn is, and the prompt comes back when nothing waits.
                             Event::Request {
                                 thread: asked,
                                 turn: req_turn,
@@ -980,7 +937,6 @@ pub fn repl(
                                     &mut subagents,
                                     &mut last,
                                 )?;
-                                // A turn followed meanwhile ends as the thread's newest.
                                 let Some(ended) = watched else {
                                     return Ok(left(last));
                                 };

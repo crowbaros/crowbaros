@@ -112,10 +112,9 @@ pub fn load_image(path: &Path) -> Result<LoadedImage, String> {
         return Err("This image exceeds the 64 MiB file limit.".into());
     }
     let reader = reader(&bytes)?;
-    let format = reader.format().unwrap(); // reader() permits only known formats.
+    let format = reader.format().expect("reader() permits only known formats");
     let mut decoder = reader.into_decoder().map_err(|e| format!("Cannot decode image: {e}"))?;
-    // The file may have changed after reading the bounded header. Validate the
-    // exact bytes being decoded as well, including their native bit depth.
+    // Re-validate full bytes and bit depth in case the file changed after the header read.
     check_dimensions(decoder.dimensions().0, decoder.dimensions().1)?;
     if decoder.dimensions() != dimensions || decoder.total_bytes() > MAX_DECODE_BYTES {
         return Err("The image changed while opening or exceeds the decode memory limit.".into());
@@ -153,8 +152,7 @@ fn append_exif(bytes: &[u8], metadata: &mut Vec<(String, String)>) {
     let Ok(exif) = exif::Reader::new().read_raw(bytes.to_vec()) else {
         return;
     };
-    // Keep the inspector bounded and useful, rather than displaying binary
-    // maker notes or thousands of arbitrary fields from the input.
+    // Allowlist bounded EXIF fields instead of dumping arbitrary tags or binary maker notes.
     for (tag, label) in [
         (exif::Tag::Make, "Camera make"),
         (exif::Tag::Model, "Camera model"),
@@ -179,8 +177,7 @@ fn append_exif(bytes: &[u8], metadata: &mut Vec<(String, String)>) {
 }
 
 fn load_svg(bytes: &[u8]) -> Result<LoadedImage, String> {
-    // SVG must not read other paths or cause an unbounded embedded raster
-    // decode. Refuse image hrefs explicitly rather than silently omitting them.
+    // Explicitly reject SVG image hrefs rather than reading external paths or silently omitting them.
     let referenced_image = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
     let data_seen = referenced_image.clone();
     let string_seen = referenced_image.clone();
@@ -393,7 +390,6 @@ mod tests {
 
     #[test]
     fn dimensions_are_read_without_decoding_pixel_data() {
-        // A BMP header describing a picture, with no pixel data at all.
         let mut bmp = vec![0u8; 54];
         bmp[..2].copy_from_slice(b"BM");
         bmp[10..14].copy_from_slice(&54u32.to_le_bytes());
@@ -451,7 +447,6 @@ mod tests {
 
     #[test]
     fn exif_inspector_extracts_camera_and_ignores_malformed_metadata() {
-        // A complete little-endian TIFF with one ASCII Make field.
         let mut raw = b"II\x2a\x00\x08\x00\x00\x00\x01\x00".to_vec();
         raw.extend_from_slice(&0x010fu16.to_le_bytes());
         raw.extend_from_slice(&2u16.to_le_bytes());

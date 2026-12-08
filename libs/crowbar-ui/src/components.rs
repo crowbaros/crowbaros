@@ -467,7 +467,6 @@ mod tests {
         });
         cx.run_until_parked();
 
-        // Full key-down + key-up cycle must fire exactly once (no GPUI key-up double activation).
         press_and_release(cx, "enter");
         press_and_release(cx, "space");
         press_and_release(cx, "ctrl-enter");
@@ -479,8 +478,6 @@ mod tests {
             "enter and space each fire once; ctrl/shift modified keys ignored"
         );
 
-        // Moving focus to another action_button on key-down must not activate the new button on
-        // key-repeat (is_held) or on key-up.
         cx.update(|window, cx| {
             let h = view.read(cx).shift_focus_handle.clone();
             window.focus(&h, cx);

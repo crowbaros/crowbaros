@@ -693,7 +693,6 @@ mod tests {
             assert_eq!(*bridge.state.lock().unwrap(), before_live);
         }
 
-        // Corrupt power.json is refused and left unchanged.
         fs::write(fx.paths.power_path(), b"{broken").unwrap();
         let err = get_with(&fx.paths, &FakeBridge::offline()).unwrap_err();
         assert_eq!(err.kind, ErrorKind::CorruptState);

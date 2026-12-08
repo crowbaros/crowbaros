@@ -172,8 +172,7 @@ fn has_scheme(s: &str) -> bool {
 
 fn normalize_path(raw: &str, preserve_trailing_slash: bool) -> Option<String> {
     if raw.contains('\\') || raw.contains('%') {
-        // Refuse backslash tricks and percent-encoded path segments (such as %2e%2e)
-        // when checking origin/prefix containment.
+        // Reject backslashes and percent-encoding (e.g. %2e%2e) during origin/prefix containment checks.
         return None;
     }
     let mut parts: Vec<&str> = Vec::new();

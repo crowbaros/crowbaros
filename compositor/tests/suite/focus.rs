@@ -40,7 +40,6 @@ fn a_dialog_of_the_window_with_the_keyboard_takes_it() {
         .unwrap();
     client.take_keys().unwrap();
 
-    // The parent is set before the dialog maps, as toolkits do.
     open_child(&mut client, &parent);
 
     let keys = client.take_keys().unwrap();
@@ -62,7 +61,6 @@ fn a_dialog_of_a_window_without_the_keyboard_does_not_take_it() {
     let parent = client
         .open_toplevel("app", "test.app", (300, 200), 0xffc0_2020)
         .unwrap();
-    // Another app's window opens, and takes the keyboard from the parent.
     let mut other = compositor.app();
     other
         .open_toplevel("other", "test.other", (300, 200), 0xff20_20c0)
@@ -127,13 +125,11 @@ fn close_window(client: &mut Client, window: &Toplevel) {
     client.roundtrip().unwrap();
 }
 
-/// Presses and releases one key.
 fn tap(compositor: &Compositor, key: u32) {
     compositor.key(key, true);
     compositor.key(key, false);
 }
 
-/// Whether the last configure on `toplevel` marked it activated.
 fn last_activated(client: &mut Client, toplevel: u32) -> bool {
     let mut last = None;
     while let Some(event) = client.take_event(toplevel, "configure") {
@@ -172,7 +168,6 @@ fn closing_the_window_with_the_keyboard_returns_it_to_the_previous_window() {
     b.take_keys().unwrap();
     c.take_keys().unwrap();
 
-    // Closing C returns the keyboard to B.
     close_window(&mut c, &win_c);
     b.roundtrip().unwrap();
     assert!(
@@ -187,7 +182,6 @@ fn closing_the_window_with_the_keyboard_returns_it_to_the_previous_window() {
     assert_eq!(common::keys_heard(&mut b), [KEY_A, KEY_A]);
     assert_eq!(common::keys_heard(&mut a), []);
 
-    // Closing B returns the keyboard to A, and Super+W now asks A to close.
     close_window(&mut b, &win_b);
     a.roundtrip().unwrap();
     assert!(
@@ -212,7 +206,6 @@ fn closing_the_window_with_the_keyboard_returns_it_to_the_previous_window() {
 #[test]
 fn closing_a_dialog_returns_the_keyboard_to_its_parent() {
     let compositor = Compositor::start();
-    // Same-client dialog.
     let mut app = compositor.app();
     app.listen_to_keyboard().unwrap();
     let parent = app.open_toplevel("app", "test.app", (300, 200), 0xffc0_2020).unwrap();
@@ -234,7 +227,6 @@ fn closing_a_dialog_returns_the_keyboard_to_its_parent() {
     tap(&compositor, KEY_A);
     assert_eq!(common::keys_heard(&mut app), [KEY_A, KEY_A]);
 
-    // Cross-client dialog via xdg-foreign, as a file picker opens over an app.
     let exporter = app.bind(zxdg_exporter_v2::NAME, 1).unwrap();
     let exported = app.new_id(zxdg_exported_v2::NAME);
     app.request(
@@ -294,7 +286,6 @@ fn when_the_focused_clients_connection_dies_the_keyboard_returns_to_the_previous
     a.listen_to_keyboard().unwrap();
     let win_a = a.open_toplevel("A", "test.a", (300, 200), 0xffc0_2020).unwrap();
 
-    // Client B opens two windows and then disconnects without closing either.
     let mut b = compositor.app();
     b.listen_to_keyboard().unwrap();
     b.open_toplevel("B1", "test.b1", (300, 200), 0xff20_20c0).unwrap();
@@ -321,12 +312,10 @@ fn when_the_focused_clients_connection_dies_the_keyboard_returns_to_the_previous
 #[test]
 fn closing_a_window_does_not_focus_a_window_on_another_workspace_or_one_that_never_had_the_keyboard() {
     let compositor = Compositor::start();
-    // Window A on workspace 1.
     let mut a = compositor.app();
     a.listen_to_keyboard().unwrap();
     a.open_toplevel("A", "test.a", (300, 200), 0xffc0_2020).unwrap();
 
-    // Switch to workspace 2, open B, then close B: A on workspace 1 must not take focus.
     compositor.chord(&[KEY_SUPER, KEY_2]);
     let mut b = compositor.app();
     b.listen_to_keyboard().unwrap();
@@ -343,8 +332,6 @@ fn closing_a_window_does_not_focus_a_window_on_another_workspace_or_one_that_nev
         "a window on a hidden workspace got the keyboard"
     );
 
-    // Back on workspace 1: a window opened while locked never had the keyboard, so
-    // closing A does not hand it the keyboard either.
     compositor.chord(&[KEY_SUPER, 2]);
     compositor.click(60, 60);
     a.roundtrip().unwrap();
@@ -382,7 +369,6 @@ fn closing_a_window_leaves_the_agents_surface_unchanged() {
     b.listen_to_keyboard().unwrap();
     let win_b = b.open_toplevel("B", "test.b", (200, 120), 0xff20_20c0).unwrap();
 
-    // Agent's drawer takes the keyboard; closing B behind it leaves the drawer focused.
     let mut shell = compositor.shell();
     shell.listen_to_keyboard().unwrap();
     assert_eq!(control.ask(r#"{"op":"focus_agent"}"#), r#"{"reply":"ok"}"#);
@@ -413,7 +399,6 @@ fn closing_a_window_leaves_the_agents_surface_unchanged() {
     );
     assert_eq!(common::keys_heard(&mut a), []);
 
-    // Putting the drawer away when the window before it (B) closed gives A nothing.
     shell
         .request(drawer.layer_surface, zwlr_layer_surface_v1::Request::Destroy)
         .unwrap();
@@ -426,7 +411,6 @@ fn closing_a_window_leaves_the_agents_surface_unchanged() {
         "unfocus_agent handed focus to a different window than keyboard_before"
     );
 
-    // Popped-out Agent window behaves the same: closing it does not bypass unfocus_agent.
     let mut c = compositor.app();
     c.listen_to_keyboard().unwrap();
     let win_c = c.open_toplevel("C", "test.c", (200, 120), 0xff20_c020).unwrap();
@@ -468,8 +452,6 @@ fn closing_a_window_leaves_layer_surfaces_and_lock_screen_unchanged() {
     b.listen_to_keyboard().unwrap();
     let win_b = b.open_toplevel("B", "test.b", (200, 120), 0xff20_20c0).unwrap();
 
-    // Exclusive overlay layer (launcher) holds the keyboard while B closes,
-    // and closing the layer returns focus to A.
     let mut shell = compositor.shell();
     shell.listen_to_keyboard().unwrap();
     let launcher = shell
@@ -513,7 +495,6 @@ fn closing_a_window_leaves_layer_surfaces_and_lock_screen_unchanged() {
         "A did not get focus after exclusive layer closed"
     );
 
-    // On-demand layer holds focus when clicked; closing it leaves focus unset as before.
     let on_demand = shell
         .open_layer(
             LayerRequest {
@@ -543,7 +524,6 @@ fn closing_a_window_leaves_layer_surfaces_and_lock_screen_unchanged() {
         "closing an on-demand layer unexpectedly handed focus to A"
     );
 
-    // Lock screen keeps the keyboard when a window closes while locked.
     compositor.click(60, 60);
     let mut d = compositor.app();
     d.listen_to_keyboard().unwrap();

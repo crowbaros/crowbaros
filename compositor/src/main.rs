@@ -223,7 +223,7 @@ fn main() {
         crowbar_compositor::limits::raise_descriptor_limit();
         let mut state = State::new()?;
         state.use_cursor_theme_from_environment();
-        // The layout is read before any monitor is lit, which takes it.
+        // Load the display layout before opening a backend so newly lit monitors adopt it.
         if let Some(layout) = &args.layout {
             state.keep_layout_in(layout);
         }

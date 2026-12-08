@@ -306,8 +306,6 @@ fn sample_snapshot() -> InstancesSnapshot {
     }
 }
 
-/// The snapshot with Claude Code installed, signed in, and writing every
-/// thread's title on Haiku.
 fn titles_snapshot() -> InstancesSnapshot {
     let mut snapshot = sample_snapshot();
     if let Some(claude) = snapshot.instances.iter_mut().find(|i| i.config.id == "claude-code") {
@@ -530,7 +528,6 @@ pub fn state_for_scene(scene: &str) -> Result<LeverSettingsState, String> {
                 }
                 _ => {
                     s.apply_install_result(Ok(()), &backend);
-                    // Lever's look after the install: on, and not signed in.
                     let mut looked = sample_snapshot();
                     if let Some(claude) = looked.instances.iter_mut().find(|i| i.config.id == "claude-code") {
                         claude.config.enabled = true;

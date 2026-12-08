@@ -520,10 +520,8 @@ mod tests {
             identity: Some((1, 100)),
         };
         assert!(taken(ClipboardOp::Cut).may_paste(Some((1, 100))));
-        // Another item now holds the path, or nothing does.
         assert!(!taken(ClipboardOp::Cut).may_paste(Some((1, 200))));
         assert!(!taken(ClipboardOp::Cut).may_paste(None));
-        // Saved again by an editor: a new inode, the same document.
         assert!(taken(ClipboardOp::Copy).may_paste(Some((1, 200))));
     }
 
@@ -557,7 +555,6 @@ mod tests {
         assert_eq!(pane.selected, Some(0));
 
         let g2 = pane.navigate(Location::Directory(child.clone()), None);
-        // A late completion from g1 must be ignored.
         assert!(!pane.apply_load(g1, Ok(Vec::new())));
         assert!(pane.loading);
         complete_load(&mut pane, g2, &root);
@@ -576,7 +573,6 @@ mod tests {
         let g5 = pane.go_up().unwrap();
         complete_load(&mut pane, g5, &root);
         assert_eq!(pane.location, Location::Directory(root.clone()));
-        // Going up selects the child folder we just came from!
         assert_eq!(pane.selected_entry().map(|e| e.path.as_path()), Some(child.as_path()));
 
         let _ = fs::remove_dir_all(&root);
@@ -597,7 +593,6 @@ mod tests {
         let beta_idx = pane.entries.iter().position(|e| e.name == "beta.txt").unwrap();
         pane.selected = Some(alpha_idx);
 
-        // Start a reload with alpha selected, then select beta before the reload finishes.
         let g_reload = pane.begin_reload(None);
         pane.selected = Some(beta_idx);
         complete_load(&mut pane, g_reload, &root);
@@ -607,7 +602,6 @@ mod tests {
             "selection changed while reloading must not snap back to the older selection"
         );
 
-        // Navigate into sub, then go_up; a reload before go_up finishes must keep selecting `sub`.
         let g_sub = pane.navigate(Location::Directory(child.clone()), None);
         complete_load(&mut pane, g_sub, &root);
         let _g_up = pane.go_up().unwrap();
@@ -620,8 +614,6 @@ mod tests {
             "begin_reload while navigating up must preserve the explicit pending selection"
         );
 
-        // A reload with an explicit selection (e.g. newly created item) keeps that target even if
-        // another refresh arrives before it completes while current entries are still on screen.
         let _g_exp = pane.begin_reload(Some(root.join("beta.txt")));
         let g_exp_refresh = pane.begin_reload(None);
         complete_load(&mut pane, g_exp_refresh, &root);
@@ -652,8 +644,6 @@ mod tests {
     fn saved_state_uses_isolated_staging_files_for_concurrent_saves() {
         let root = temp_dir("save-staging");
         let cfg = root.join("files.json");
-        // Pre-populate the old shared `files.json.tmp` path; isolated per-save temp files must
-        // never clobber or collide with it.
         let legacy_tmp = root.join("files.json.tmp");
         fs::write(&legacy_tmp, "sentinel").unwrap();
 
@@ -708,7 +698,6 @@ mod tests {
         let root = temp_dir("oversized-state");
         let cfg = root.join("files.json");
 
-        // Simulate a valid state file from before the 256 KiB bound containing many pins.
         let mut legacy = SavedState::defaults(false);
         for i in 0..6000 {
             legacy
@@ -719,7 +708,6 @@ mod tests {
         assert!(legacy_json.len() as u64 > MAX_STATE_BYTES);
         fs::write(&cfg, &legacy_json).unwrap();
 
-        // Loading falls back to defaults without allowing later saves to clobber the file.
         let mut loaded = SavedState::load_from(&cfg);
         assert!(loaded.persist_blocked);
         assert!(loaded.pinned.is_empty());
@@ -734,7 +722,6 @@ mod tests {
             "an oversized existing files.json must remain untouched on disk"
         );
 
-        // Fresh state exceeding MAX_STATE_BYTES must refuse both save_to and try_toggle_pin.
         let cfg2 = root.join("files-bounded.json");
         let baseline = SavedState::defaults(false);
         baseline.save_to(&cfg2).unwrap();

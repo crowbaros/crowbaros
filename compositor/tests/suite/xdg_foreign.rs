@@ -108,8 +108,6 @@ fn centre(rect: Rect) -> (i32, i32) {
     (rect.x + rect.width / 2, rect.y + rect.height / 2)
 }
 
-/// Whether a client is still served: a roundtrip answers, and nothing has
-/// ended it.
 fn served(client: &mut Client) -> bool {
     client.roundtrip().is_ok() && client.error.is_none()
 }
@@ -138,8 +136,6 @@ fn another_clients_dialog_opens_over_the_window_it_belongs_to_and_stays_above_it
         "the dialog is not over its parent"
     );
 
-    // Another window opens above both. Raising the editor brings its dialog
-    // up with it.
     let mut other = compositor.app();
     other
         .open_toplevel("other", "test.other", (100, 50), 0xff00_0080)
@@ -152,7 +148,6 @@ fn another_clients_dialog_opens_over_the_window_it_belongs_to_and_stays_above_it
     compositor.click(corner.0, corner.1);
     assert_eq!(titles(&compositor), ["other", "editor", "picker"]);
 
-    // Raising the dialog itself leaves its parent where it is.
     compositor.click(centre(picker_rect).0, centre(picker_rect).1);
     assert_eq!(titles(&compositor), ["other", "editor", "picker"]);
     for client in [&mut app, &mut portal, &mut other] {
@@ -172,7 +167,6 @@ fn a_dialog_over_a_window_near_the_edge_stays_inside_the_output() {
     let imported = import(&mut portal, &handle);
     open_dialog(&mut portal, imported, "picker", (500, 400));
 
-    // The frame, drawn outside the window, stays on the output too.
     let picker = rect_of(&compositor, "picker");
     let frame = crowbar_compositor::FRAME_WIDTH;
     assert!(
@@ -285,10 +279,8 @@ fn a_handle_whose_export_is_destroyed_names_nothing_and_its_dialog_lets_go() {
 
     assert!(portal.take_event(imported, "destroyed").is_some());
     assert!(!has_parent(&compositor, "picker"), "the parent outlived its export");
-    // The handle is stale: a new import of it names nothing.
     let stale = import(&mut portal, &handle);
     assert!(portal.take_event(stale, "destroyed").is_some());
-    // Using the import that was destroyed does nothing either.
     let late = portal
         .open_toplevel("late", "test.dialog", (100, 50), 0xff00_8000)
         .unwrap();
@@ -317,9 +309,7 @@ fn a_handle_whose_window_is_destroyed_names_nothing_and_its_dialog_lets_go() {
     let mut portal = compositor.app();
     let imported = import(&mut portal, &handle);
     open_dialog(&mut portal, imported, "picker", (300, 200));
-    // The editor is told it lost the keyboard to the dialog. The probe
-    // answers each configure as it reads it, so it reads this one before
-    // it destroys the window.
+    // Probe answers each configure on read, so drain events before destroying.
     app.roundtrip().unwrap();
 
     app.request(editor.toplevel, xdg_toplevel::Request::Destroy).unwrap();
@@ -554,7 +544,6 @@ fn a_loop_through_another_clients_window_ends_no_client() {
     let v = second
         .open_toplevel("v", "test.second", (300, 200), 0xff00_0080)
         .unwrap();
-    // x is w's child, and v is x's child.
     let (_, handle_w) = export(&mut second, &w);
     let imported_w = import(&mut first, &handle_w);
     first
@@ -577,7 +566,6 @@ fn a_loop_through_another_clients_window_ends_no_client() {
         .unwrap();
     assert!(served(&mut first));
 
-    // w's own client makes v its parent: v, x, w would loop.
     second
         .request(
             w.toplevel,
@@ -816,7 +804,6 @@ fn a_loop_of_ones_own_windows_under_another_clients_window_is_invalid_parent() {
     let (_, handle) = export(&mut owner, &other);
     let mut app = compositor.app();
     let imported = import(&mut app, &handle);
-    // s is the other client's window's child, and p is s's.
     let s = open_dialog(&mut app, imported, "s", (300, 200));
     let p = app
         .open_toplevel_then("p", "test.dialog", (200, 100), 0xff00_0080, |client, window| {
@@ -830,7 +817,6 @@ fn a_loop_of_ones_own_windows_under_another_clients_window_is_invalid_parent() {
         .unwrap();
     assert!(served(&mut app));
 
-    // p, s would loop, and both are this client's.
     app.request(
         s.toplevel,
         xdg_toplevel::Request::SetParent {

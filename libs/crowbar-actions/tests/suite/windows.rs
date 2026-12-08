@@ -386,7 +386,6 @@ fn fulcrums_refusals_become_error_kinds_and_exit_codes() {
     assert_eq!(json_error(&out).0, "unavailable");
     drop(peer);
 
-    // A person at a terminal reads the kind and Fulcrum's message.
     let peer = Peer::start(&sock, Script::Refuse(1, "The person is typing."));
     let out = crowbar(&["workspaces", "show", "2"], &env, None);
     assert_eq!(out.status.code(), Some(3));
@@ -423,7 +422,6 @@ fn bad_input_is_refused_before_connecting() {
         assert_eq!(out.status.code(), Some(2), "{args:?}");
         assert_eq!(json_error(&out).0, "invalid-input", "{args:?}");
     }
-    // Nothing reached Fulcrum: the peer saw no connection at all.
     assert!(peer.requests().is_empty());
 }
 
@@ -433,8 +431,6 @@ fn the_door_is_the_threads_own_socket_and_never_the_persons() {
     let person = dir.0.join("actions");
     let thread = dir.0.join("wayland-t1");
 
-    // A thread's call goes to its WAYLAND_DISPLAY, here relative to
-    // XDG_RUNTIME_DIR, even with the person's socket set.
     let person_peer = Peer::start(&person, Script::Done(Vec::new()));
     let thread_peer = Peer::start(&thread, Script::Done(Vec::new()));
     let out = crowbar(
@@ -450,7 +446,6 @@ fn the_door_is_the_threads_own_socket_and_never_the_persons() {
     assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
     assert_eq!(thread_peer.requests(), ["show_workspace 6", "destroy"]);
 
-    // A thread with no Wayland socket is unavailable, and never falls back.
     let out = crowbar(
         &["workspaces", "show", "6", "--json"],
         &[
@@ -468,7 +463,6 @@ fn the_door_is_the_threads_own_socket_and_never_the_persons() {
         "a thread's call reached the person's door"
     );
 
-    // An explicit empty CROWBAR_ACTIONS_SOCKET means the person's door is not here.
     let out = crowbar(
         &["windows", "list", "--json"],
         &[("CROWBAR_ACTIONS_SOCKET", Path::new(""))],
@@ -477,7 +471,6 @@ fn the_door_is_the_threads_own_socket_and_never_the_persons() {
     assert_eq!(out.status.code(), Some(4));
     assert_eq!(json_error(&out).0, "unavailable");
 
-    // A socket with nobody listening is unavailable.
     let out = crowbar(
         &["windows", "list", "--json"],
         &[("CROWBAR_ACTIONS_SOCKET", dir.0.join("missing").as_path())],
@@ -639,17 +632,12 @@ fn a_threads_apps_start_opens_the_app_on_its_own_socket_and_never_reaches_the_la
         value,
         json!({"id": "com.example.Calc.desktop", "name": "Calc", "started": true, "for": "agent"})
     );
-    // Fulcrum heard first, on the thread's socket, so that a window that
-    // still comes in on the person's socket leaves their keyboard alone.
     assert_eq!(peer.requests(), ["starting_app", "destroy"]);
     let ran = desktop.gio_run().expect("gio ran");
     assert_eq!(line(&ran, "args"), format!("launch {}", desktop.desktop.display()));
-    // The app's windows come in on the thread's own socket, so they open in
-    // its Agent's workspace and never take the person's keyboard.
     assert_eq!(line(&ran, "display"), socket.display().to_string());
     assert_eq!(line(&ran, "thread"), "t-1");
-    // In a process group of its own, so the app outlives `crowbar`, whose
-    // group Lever ends when the call is done.
+    // Launched app needs its own process group so Lever ending crowbar's group does not kill it.
     assert_eq!(line(&ran, "pgid"), line(&ran, "pid"));
     assert!(
         desktop.launches().is_empty(),
@@ -688,12 +676,10 @@ fn a_thread_starts_no_app_when_fulcrum_cannot_hold_the_persons_keyboard() {
         &["com.example.Calc.desktop", "--json"][..],
         &["com.example.Calc.desktop", "--for", "person", "--json"],
     ] {
-        // Fulcrum is not on the thread's socket.
         let socket = desktop.dir.0.join("silent");
         let _ = fs::remove_file(&socket);
         let out = desktop.start(args, Some(&socket));
         assert_eq!(json_error(&out).0, "unavailable", "{args:?}");
-        // A thread with no socket of its own.
         let out = desktop.command(args).env("CROWBAR_THREAD_ID", "t-1").output().unwrap();
         assert_eq!(json_error(&out).0, "unavailable", "{args:?}");
     }

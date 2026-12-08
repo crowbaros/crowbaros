@@ -124,8 +124,6 @@ impl State {
             self.queue_redraw_all();
             return Ok(());
         }
-        // Check if this start_drag matches an active Agent drag press serial on
-        // an authorized window, keeping it completely separate from the human seat.
         let agent_match = if self.clients.contains_key(&client)
             && !self.locked()
             && self.data.drag.is_none()

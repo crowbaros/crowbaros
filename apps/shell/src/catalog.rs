@@ -48,8 +48,7 @@ impl AppEntry {
     /// The shell's own icon for one of Base's apps, which keeps it whatever
     /// its entry names, or none.
     pub fn builtin_icon(&self) -> Option<&'static str> {
-        // By the exact IDs of Base's own entries, so no other app's entry
-        // takes one of these by its name.
+        // Match exact Base desktop IDs so third-party entries cannot claim built-in icons by name.
         Some(match self.id.as_str() {
             "com.crowbaros.StudioSettings.desktop" | "com.crowbaros.LeverSettings.desktop" => "settings",
             "com.crowbaros.Files.desktop" => "files",
@@ -362,13 +361,12 @@ mod tests {
 
     #[test]
     fn a_hidden_persons_entry_hides_the_systems_too() {
-        // As the launcher service sends one it would not list: its ID alone.
+        // Mimics launcher IPC for masked entries: ID alone with hidden=true.
         let hidden = PersonEntry {
             id: "foot.desktop".into(),
             hidden: true,
             ..Default::default()
         };
-        // And one whose own text hides it.
         let own = person(
             "mpv.desktop",
             "[Desktop Entry]\nType=Application\nName=M\nExec=m\nHidden=true\n",
@@ -407,7 +405,6 @@ mod tests {
         ] {
             assert_eq!(entry(id).builtin_icon(), Some(icon), "{id}");
         }
-        // A vendor's entry whose ID holds one of those words draws its own icon.
         for id in [
             "org.example.browser.desktop",
             "org.example.chromium-tool.desktop",
@@ -438,17 +435,13 @@ mod tests {
     #[test]
     fn a_read_asked_for_while_one_runs_is_never_missed() {
         let mut reads = Reads::default();
-        // The first call starts the thread, which reads.
         assert!(reads.ask());
         assert!(reads.next());
-        // A call during that read starts no thread, and the thread reads again.
         assert!(!reads.ask());
         assert!(!reads.ask());
         assert!(reads.next());
-        // With none asked for since, the thread stops, and no read runs.
         assert!(!reads.next());
         assert_eq!(reads, Reads::default());
-        // The next call starts a thread again.
         assert!(reads.ask());
     }
 
@@ -518,7 +511,6 @@ mod tests {
             std::fs::write(system_dir.join(id), body).unwrap();
         }
 
-        // Personal symlink for foot.desktop must be skipped (system Foot remains).
         let outside = root.join("outside.desktop");
         std::fs::write(
             &outside,
@@ -527,7 +519,6 @@ mod tests {
         .unwrap();
         std::os::unix::fs::symlink(&outside, personal.join("foot.desktop")).unwrap();
 
-        // Personal override, Hidden=true mask, NoDisplay=true mask, TryExec present and missing.
         std::fs::write(
             personal.join("editor.desktop"),
             "[Desktop Entry]\nType=Application\nName=Personal Editor\nExec=my-editor %F\n",
@@ -559,7 +550,6 @@ mod tests {
         // SAFETY: `geteuid` has no preconditions and returns the effective UID.
         let uid = unsafe { libc::geteuid() };
 
-        // Shell path: system entries + personal entries -> catalog::merge.
         let shell_system: Vec<AppEntry> =
             actions_apps::discover_system_in(std::slice::from_ref(&system_dir), "en_US", try_exec)
                 .into_iter()
@@ -582,7 +572,6 @@ mod tests {
         .collect();
         let shell_apps = merge(&person_entries, shell_system, "en_US");
 
-        // CLI path: crowbar_actions::apps::discover_personal_and_system.
         let cli_apps = actions_apps::discover_personal_and_system(
             Some(&personal),
             std::slice::from_ref(&system_dir),

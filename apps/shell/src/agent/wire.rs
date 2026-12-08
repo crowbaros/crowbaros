@@ -47,10 +47,7 @@ pub(super) fn decode_lever_message(bytes: &[u8]) -> Result<Option<LeverMessage>>
             Ok(from_server_message(msg))
         }
         Err(err) => {
-            // Distinguish syntactically invalid JSON or invalid UTF-8 (a
-            // framing error) from valid JSON whose schema we do not understand
-            // (ignored). A full Value parse runs only on this error path so
-            // invalid UTF-8 inside JSON strings is never silently skipped.
+            // Parse Value on error to reject invalid JSON/UTF-8 while ignoring unknown schemas.
             if let Err(syntax_err) = serde_json::from_slice::<serde_json::Value>(bytes) {
                 return Err(anyhow::Error::new(syntax_err).context("Invalid JSON frame from Lever"));
             }
@@ -169,8 +166,7 @@ pub(super) fn from_server_message(msg: ServerMessage) -> Option<LeverMessage> {
             WireReply::ProjectMade { thread, cwd, created } => Some(LeverMessage::ProjectMade { thread, cwd, created }),
             WireReply::Dirs(listing) => Some(LeverMessage::Dirs(listing)),
             WireReply::Ok => Some(LeverMessage::Ok),
-            // A refused `archive` or `delete` names its thread, which may be
-            // a row's and not the one in front.
+            // Refused `archive`/`delete` names its target thread, which may belong to a row rather than the open thread.
             WireReply::Error {
                 code,
                 message,
@@ -502,13 +498,11 @@ mod tests {
 
     #[test]
     fn decode_lever_message_rejects_invalid_utf8_in_json_strings() {
-        // Valid JSON with an unknown event is ignored.
         assert!(
             decode_lever_message(br#"{"event":"future-thing","v":1}"#)
                 .unwrap()
                 .is_none()
         );
-        // Invalid UTF-8 inside a JSON string must fail framing rather than being silently ignored.
         let bad = b"{\"event\":\"future-thing\",\"text\":\"\xff\"}";
         assert!(decode_lever_message(bad).is_err());
     }
@@ -521,7 +515,6 @@ mod tests {
             decode_lever_message(refused).unwrap(),
             Some(LeverMessage::EndRefused { thread, code, .. }) if thread == "t-2" && code == "no-thread"
         ));
-        // Any other refusal names no thread, and is of what the shell has open.
         let other = br#"{"reply":"error","code":"no-thread","message":"This thread no longer exists."}"#;
         assert!(matches!(
             decode_lever_message(other).unwrap(),

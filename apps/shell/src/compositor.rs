@@ -685,8 +685,7 @@ impl Compositor {
     /// the programs the shell starts do not inherit it.
     fn inherited(descriptor: &str, events: Option<Sender>) -> Result<Self> {
         let fd: RawFd = descriptor.parse().context("Invalid compositor control channel")?;
-        // Safety: the compositor passed this descriptor to this process for
-        // this purpose, and `CompositorClient::connect()` adopts it once.
+        // SAFETY: compositor passed this fd for this process and CompositorClient::connect adopts it once.
         let stream = unsafe {
             if libc::fcntl(fd, libc::F_SETFD, libc::FD_CLOEXEC) != 0 {
                 bail!("Invalid compositor control channel")
@@ -1014,7 +1013,6 @@ impl Adapter for Compositor {
                     if message.get("event").is_some() {
                         deliver_compositor_event(self.events.as_ref(), &message);
                     } else if message["reply"].is_string() && channel.owed > 0 {
-                        // A late reply, come while no request waited.
                         channel.owed -= 1;
                     }
                 }
@@ -1022,7 +1020,6 @@ impl Adapter for Compositor {
             }
         }
         if let Some(e) = broken {
-            // The frames cannot be told apart any more.
             log::warn!("Compositor: {e}");
             *guard = None;
         }
@@ -1772,7 +1769,6 @@ mod tests {
         assert_eq!(snapshot.clients[1].thread.as_deref(), Some("t-1"));
         assert_eq!(snapshot.clients[2].thread, None);
 
-        // A compositor that knows nothing of Agent's workspaces still gives a snapshot.
         let older = snapshot_from(serde_json::json!({
             "reply": "snapshot", "workspace": 1, "active": null,
             "windows": [{"id": "0x1", "app_id": "foot", "title": "~", "workspace": 1}]

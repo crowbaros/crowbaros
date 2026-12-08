@@ -435,7 +435,7 @@ pub fn set_with(paths: &InputPaths, args: &InputSetArgs, bridge: &dyn FulcrumBri
         .map_err(|e| write_error(parent, e))?;
     acquire_lock(&lock)?;
 
-    // Reject corrupt existing state before touching Fulcrum or the file.
+    // Reject corrupt input.json before contacting Fulcrum, even though live state takes precedence.
     let saved = load_saved(paths)?;
     let previous_live = match bridge.load_input_config() {
         Ok(live) => Some(live),
@@ -443,8 +443,7 @@ pub fn set_with(paths: &InputPaths, args: &InputSetArgs, bridge: &dyn FulcrumBri
         Err(err) => return Err(err.into_action_error()),
     };
 
-    // When offline (no live Fulcrum bridge to compile the XKB keymap), check any
-    // newly requested layout against the local XKB registry before staging.
+    // Without live Fulcrum to compile the XKB keymap, validate requested layouts against the local registry.
     if previous_live.is_none()
         && let Some(layout) = &args.layout
     {
@@ -651,7 +650,6 @@ mod tests {
         let mode = fs::metadata(fx.paths.input_path()).unwrap().permissions().mode() & 0o777;
         assert_eq!(mode, 0o600);
 
-        // Partial update keeps previous values.
         let second = set_with(
             &fx.paths,
             &InputSetArgs {
@@ -733,7 +731,6 @@ mod tests {
             assert_eq!(*bridge.state.lock().unwrap(), before_live);
         }
 
-        // Unknown XKB layout is refused offline before writing disk.
         let offline = FakeBridge::offline();
         let err = set_with(
             &fx.paths,
@@ -751,7 +748,6 @@ mod tests {
     #[test]
     fn saved_or_live_non_preset_layout_still_reads_and_can_be_replaced() {
         let fx = Fixture::new("non-preset-layout");
-        // Write a valid-syntax layout not in the 8 built-in UI presets.
         let saved = InputSettings {
             layout: "custom_layout".into(),
             ..InputSettings::default()
@@ -759,7 +755,6 @@ mod tests {
         fs::create_dir_all(fx.paths.config_dir()).unwrap();
         fs::write(fx.paths.input_path(), serde_json::to_vec_pretty(&saved).unwrap()).unwrap();
 
-        // Reading saved file and replacing it with a valid layout must both succeed.
         let offline = FakeBridge::offline();
         assert_eq!(get_with(&fx.paths, &offline).unwrap().layout, "custom_layout");
         let replaced = set_with(
@@ -773,7 +768,6 @@ mod tests {
         .unwrap();
         assert_eq!(replaced.layout, "us");
 
-        // Live Fulcrum bridge reporting a non-preset layout is also accepted on get and set.
         let live = FakeBridge::live(InputSettings {
             layout: "custom_layout".into(),
             ..InputSettings::default()
@@ -858,7 +852,6 @@ mod tests {
         assert!(err.message.contains("invalid keyboard layout"));
         assert_eq!(fs::read(fx.paths.input_path()).unwrap(), before);
 
-        // Corrupt input.json is refused and untouched.
         fs::write(fx.paths.input_path(), b"{broken").unwrap();
         let err = get_with(&fx.paths, &FakeBridge::offline()).unwrap_err();
         assert_eq!(err.kind, ErrorKind::CorruptState);

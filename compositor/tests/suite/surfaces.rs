@@ -109,7 +109,6 @@ fn premultiplied_alpha_blends_a_subsurface_over_its_parent() {
         .unwrap();
     let back = client.shm_buffer((2, 1), 0xff00_0000).unwrap();
     let front = client.shm_buffer((1, 1), HALF_GREEN).unwrap();
-    // The child is synchronized: its commit waits for the parent's.
     client.show(child, Some(&front)).unwrap();
     client.show(parent, Some(&back)).unwrap();
     client.roundtrip().unwrap();
@@ -149,7 +148,6 @@ fn a_synchronized_subsurface_waits_for_its_parent_and_a_desynchronized_one_does_
     assert_eq!(images(&compositor)[0].pixel(0, 0), Some(BLUE));
 }
 
-/// Switching to desynchronized applies what was held.
 #[test]
 fn set_desync_applies_the_held_state() {
     let compositor = Compositor::start();
@@ -266,7 +264,6 @@ fn subsurfaces_cannot_nest_without_limit() {
 fn buffers_that_do_not_fit_their_pool_or_format_are_refused() {
     let compositor = Compositor::start();
     let cases: [(i32, i32, i32, i32, u32, u32); 5] = [
-        // offset, width, height, stride, format, error
         (0, 4, 4, 16, 0x3432_4752, wl_shm::error::INVALID_FORMAT),
         (0, 4, 4, 15, 0, wl_shm::error::INVALID_STRIDE),
         (4, 4, 4, 16, 0, wl_shm::error::INVALID_STRIDE),

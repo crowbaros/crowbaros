@@ -475,9 +475,7 @@ impl State {
         if remaining.is_empty() {
             return true;
         }
-        // In `logical_scene`, `showing` is painted in exact index order (with
-        // TOP layers inserted before the topmost fullscreen window, which keeps
-        // every window at `j > pos` painted strictly above `showing[pos]`).
+        // Match `logical_scene` paint order: every window after `pos` in `showing` paints above `showing[pos]`.
         for cover in &showing[pos + 1..] {
             if !self
                 .surfaces
@@ -732,8 +730,7 @@ impl State {
         let Some(client_id) = self.surfaces.get(&focus).map(|s| s.client) else {
             return;
         };
-        // The person's keys are read in the person's keymap, whatever a
-        // thread's virtual keyboard last sent this client.
+        // Restore the person's keymap in case a thread's virtual keyboard changed this client's keymap.
         let keymap_changed = self.ensure_client_keymap(client_id, None);
         if self.agent_input.client_keyboard_focus.get(&client_id) == Some(&(focus, FocusHolder::Human)) {
             self.ensure_human_selection_offer(client_id);
@@ -959,8 +956,7 @@ impl State {
 
     /// Cleans up Agent focus tracking when a surface is destroyed or unmapped.
     pub(crate) fn agent_input_surface_removed(&mut self, surface: SurfaceId) {
-        // A thread's keys in a window that goes leave with it, and so does
-        // its virtual keymap.
+        // Clear any virtual keymap alongside the thread's keyboard focus when the surface leaves.
         let left: Vec<ClientId> = self
             .agent_input
             .client_keyboard_focus
@@ -1023,8 +1019,6 @@ impl State {
     /// or an unexpired quiet period.
     pub(crate) fn is_process_held_by_human(&mut self, pkey: ProcessKey) -> bool {
         let now = Instant::now();
-        // A key or button the person still holds down in this process, by
-        // where its press went, not where focus is now.
         if self.agent_input.human_presses.values().any(|held| *held == pkey) {
             let deadline = now + self.agent_input.human_hold_duration;
             self.agent_input.human_holds.insert(pkey, deadline);
@@ -1132,7 +1126,6 @@ impl State {
     pub(crate) fn stop_all_agent_input(&mut self) {
         let was_stopped = self.agent_input.global_stop;
         self.agent_input.global_stop = true;
-        // A Stop refuses every thread's ask, shown or waiting (ADR 0054).
         self.refuse_thread_asks("stopped");
         self.cancel_pending_paced_ops(|_| true, "stopped", "the person stopped the Agent's hands");
         let drag_threads: Vec<String> = self
@@ -1453,7 +1446,7 @@ impl State {
             .collect();
         for cid in kb_clients {
             self.leave_client_keyboard(cid);
-            // The thread's virtual keymap goes with it.
+            // Reset any virtual keymap back to the person's.
             self.ensure_client_keymap(cid, None);
         }
         let ptr_clients: Vec<ClientId> = self
@@ -1558,8 +1551,7 @@ impl State {
             .collect();
         affected_hidden.sort_unstable();
         affected_hidden.dedup();
-        // A thread's work in the windows it opened goes on while the desktop
-        // is locked; everything in the person's windows is held.
+        // Threads keep working in their own windows while locked (ADR 0046); all other windows are held.
         let owned: std::collections::HashSet<(String, SurfaceId)> = self
             .windows
             .iter()
@@ -1867,9 +1859,8 @@ impl State {
                 Some((s, FocusHolder::Agent(t))) if *s == surface && t == &thread
             ) {
                 self.leave_client_keyboard(client_id);
-                // The thread's virtual keymap goes with its keys.
+                // Reset any virtual keymap back to the person's.
                 self.ensure_client_keymap(client_id, None);
-                // If the person's keyboard focus belongs to this same client, restore it cleanly.
                 if let Some(human_focus) = self.seat.keyboard_focus
                     && self.surfaces.get(&human_focus).is_some_and(|s| s.client == client_id)
                 {
@@ -2019,13 +2010,7 @@ impl State {
                 ));
             }
         }
-        // Protected surfaces (bar, Agent's surface, ask, lock screen) stay
-        // out of reach whatever is shared. For a window on a hidden workspace,
-        // layers and windows on the *visible* workspace do not cover it; under
-        // `use_display`, check occlusion only against windows on `surface`'s
-        // own workspace.
-        // Locked, only a thread's own window gets here, and nothing of the
-        // desktop is on screen: the lock screen does not cover it.
+        // Protected surfaces are unreachable; skip visible-scene hit-testing when hidden or locked (only thread-owned windows reach here while locked).
         if self.window_is_shown(surface) && !self.locked() {
             if let Some((hit_surface, _)) = self.surface_under(f64::from(dx), f64::from(dy)) {
                 let hit_root = self.root_of(hit_surface);
@@ -2305,8 +2290,7 @@ impl State {
 
     fn send_agent_pointer_button(&mut self, thread: &str, client_id: ClientId, button: u32, pressed: bool) -> u32 {
         if pressed {
-            // Ensure pointer-only paste (Edit -> Paste or middle-click) sees only
-            // this Agent thread's own clipboard and primary selection, never the person's.
+            // Offer only this thread's clipboard/selection before press so pointer-only paste never sees the person's.
             self.ensure_agent_selection_offer(thread, client_id);
         }
         let time = self.start_time.elapsed().as_millis() as u32;
@@ -2732,8 +2716,7 @@ impl State {
         if dist >= 24.0 {
             return clamp(center);
         }
-        // First click is near the window center: start with a short lead-in so
-        // the person still sees the Agent's pointer glide onto the target.
+        // Start first click with a short lead-in so the Agent pointer glides visibly onto the target.
         let offset_x = if dest.0 >= 64 { dest.0 - 64 } else { dest.0 + 64 };
         let offset_y = if dest.1 >= 48 { dest.1 - 48 } else { dest.1 + 48 };
         clamp((offset_x, offset_y))
@@ -2805,10 +2788,7 @@ impl State {
         if let Some(st) = self.agent_input.threads.get_mut(&paced.thread) {
             st.drag_press = Some((grabbed_surface, press_serial));
         }
-        // Always hold briefly after pressing so clients using
-        // `wl_data_device.start_drag` can initiate an Agent DnD grab even when
-        // the window is out of sight (where the motion burst itself runs at
-        // full speed on the first tick).
+        // Hold briefly after press so clients can start a `wl_data_device.start_drag` grab even on unpaced hidden windows.
         let points = if pace {
             glide_points(
                 from,
@@ -2939,8 +2919,7 @@ impl State {
         match &mut pending.action {
             PacedAction::PointerGlide { points, index, .. } => {
                 if !still_paced {
-                    // Window became fully covered or moved to a hidden workspace
-                    // mid-glide: finish immediately at full speed.
+                    // Finish immediately if the window was covered or hidden mid-glide.
                     if let PacedAction::PointerGlide { points, finish, .. } = pending.action
                         && let Some(&dest) = points.last()
                     {
@@ -2948,9 +2927,7 @@ impl State {
                     }
                     return;
                 }
-                // Advance only intermediate glide steps here; the final
-                // destination is validated unclamped inside `complete_glide_finish`
-                // before moving the pointer to `dest`.
+                // Clamp only intermediate steps; `complete_glide_finish` validates the unclamped final `dest`.
                 if *index + 1 < points.len() {
                     let pt = clamp(points[*index]);
                     *index += 1;
@@ -2958,7 +2935,6 @@ impl State {
                     self.schedule_paced_op(pending.target, PACE_TICK, pending.action);
                     return;
                 }
-                // Glide reached its destination.
                 if let PacedAction::PointerGlide { points, finish, .. } = pending.action
                     && let Some(&dest) = points.last()
                 {
@@ -2975,8 +2951,7 @@ impl State {
                     self.abort_paced_op(pending, Some((code, &msg)));
                     return;
                 }
-                // Re-enter the Agent's pointer focus in case the person moved
-                // their pointer over or off this client between clicks.
+                // Restore Agent pointer focus in case the person's pointer moved onto/off this client between clicks.
                 let _ = self.send_agent_pointer_move(&pending.target.thread, &target, pt);
                 let btn = *button;
                 if !still_paced {
@@ -3084,10 +3059,6 @@ impl State {
             }
         }
     }
-
-    // -------------------------------------------------------------------------
-    // Shared Agent input ops (called by Wayland `crowbar_agent_ops_v1`)
-    // -------------------------------------------------------------------------
 
     pub(crate) fn agent_input_pointer_move_op(
         &mut self,
@@ -3292,7 +3263,6 @@ impl State {
         if wait_ms > MAX_WAIT_MS {
             return Some(Err(("invalid_request", format!("wait_ms must be 0..={MAX_WAIT_MS}"))));
         }
-        // Validate both endpoints before claiming window ownership or delivering any event.
         let target = match self.validate_authorized_window(thread, window_id, &[(fx, fy), (tx, ty)], true) {
             Ok(t) => t,
             Err(e) => return Some(Err(e)),
@@ -3577,8 +3547,7 @@ impl State {
             )));
         }
         self.claim_window_owner(target.surface, thread);
-        // The window is entered with the first key, as for Lever's key ops, so
-        // a window of the same app the person has keeps its focus till then.
+        // Defer wire keyboard focus until the first key so a human-focused sibling window keeps focus until then.
         self.set_agent_keyboard_window(thread, target.surface);
         Some(Ok(false))
     }
@@ -3657,17 +3626,14 @@ impl State {
             .get(thread)
             .is_some_and(|st| st.active_drag.as_ref().is_some_and(|drag| drag.window == window));
         if dragging {
-            // The app made a drag-and-drop of the press: the refused
-            // release ends it, as the stop and the lock do.
+            // A refused release on an active DnD drag cancels the drag.
             self.cancel_agent_drag(thread);
             return;
         }
         let Some(client_id) = self.surfaces.get(&window).map(|s| s.client) else {
             return;
         };
-        // Only while the thread's pointer is still in that window: once the
-        // app's pointer has left it, the leave let go of the button, and a
-        // release now would reach whatever window has the pointer.
+        // Only send release if the thread's pointer is still in `window`; leaving already released it, and releasing elsewhere would hit another window.
         let still_in = self
             .agent_input
             .client_pointer_focus
@@ -3749,8 +3715,7 @@ impl State {
         );
         match key.key {
             Some((evdev, pressed)) => {
-                // The device's modifiers go with each key, so one change of
-                // them that was dropped is put right by the next key.
+                // Re-send device modifiers before each key so a dropped modifier update heals on the next key.
                 let serial = self.next_serial();
                 self.agent_input.record_serial(serial, thread);
                 self.send_keyboard_modifiers(target.client_id, serial, key.modifiers);
@@ -3827,9 +3792,7 @@ impl State {
         let Some(kb) = self.ensure_agent_keyboard(thread) else {
             return Err("no keymap available".into());
         };
-        // When modifiers are explicitly present (e.g. `Ctrl+A`), resolve single
-        // ASCII letters in lowercase so `Ctrl+A` does not implicitly add Shift
-        // unless `Shift` was named in the chord (`Ctrl+Shift+A`).
+        // Lowercase single ASCII letters when modifiers are present so `Ctrl+A` doesn't imply `Shift`.
         let normalized_letter;
         let lookup_name =
             if !modifiers.is_empty() && main_name.len() == 1 && main_name.as_bytes()[0].is_ascii_uppercase() {
@@ -3996,19 +3959,15 @@ fn subtract_rect(piece: Rect, cover: Rect, out: &mut Vec<Rect>) {
     let py2 = piece.y.saturating_add(piece.height);
     let ix2 = inter.x.saturating_add(inter.width);
     let iy2 = inter.y.saturating_add(inter.height);
-    // Top strip
     if inter.y > piece.y {
         out.push(Rect::new(piece.x, piece.y, piece.width, inter.y - piece.y));
     }
-    // Bottom strip
     if iy2 < py2 {
         out.push(Rect::new(piece.x, iy2, piece.width, py2 - iy2));
     }
-    // Left strip
     if inter.x > piece.x {
         out.push(Rect::new(piece.x, inter.y, inter.x - piece.x, inter.height));
     }
-    // Right strip
     if ix2 < px2 {
         out.push(Rect::new(ix2, inter.y, px2 - ix2, inter.height));
     }
@@ -4034,7 +3993,6 @@ mod tests {
         let pts = glide_points((0, 0), (300, 0), GLIDE_SPEED_PX_PER_SEC, GLIDE_MIN_MS, GLIDE_MAX_MS, 0);
         assert!(pts.len() >= 8, "expected smoothstep path, got {} points", pts.len());
         assert_eq!(*pts.last().unwrap(), (300, 0));
-        // Smoothstep monotonicity.
         for pair in pts.windows(2) {
             assert!(pair[0].0 <= pair[1].0);
         }

@@ -324,7 +324,6 @@ mod tests {
         assert_eq!(cut.chars().count(), 24);
         assert!(cut.starts_with("composito") && cut.ends_with("/session.rs"), "{cut}");
         assert!(cut.contains('…'));
-        // Letters of more than one byte are counted as letters.
         assert_eq!(middle_ellipsis("ééééééééééé", 7).chars().count(), 7);
         assert_eq!(middle_ellipsis("abcdefgh", 3), "abcdefgh");
     }
@@ -383,7 +382,6 @@ mod tests {
             }
         }
 
-        // Regression guard: raw `p.accent` on light mode's elevated surface fails AA contrast.
         let light = Palette::for_preferences(&Preferences {
             theme: Theme::Light,
             ..Preferences::default()

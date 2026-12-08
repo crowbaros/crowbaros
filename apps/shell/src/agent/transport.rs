@@ -137,7 +137,6 @@ pub(super) fn start_with_stream_clone(
     let initial_thread = load_saved_thread(state_path.as_deref());
     let active_thread: Arc<Mutex<Option<String>>> = Arc::new(Mutex::new(initial_thread));
 
-    // Writer thread: forwards UI commands to the currently connected stream.
     let writer_for_cmds = writer.clone();
     let events_for_cmds = events.clone();
     let active_for_cmds = active_thread.clone();
@@ -339,7 +338,6 @@ pub(super) fn start_with_stream_clone(
         }
     });
 
-    // Reader / reconnect thread.
     std::thread::spawn(move || {
         let mut backoff = INITIAL_BACKOFF;
         let mut skipped_resume: Option<(String, SkipResumeReason)> = None;
@@ -367,7 +365,6 @@ pub(super) fn start_with_stream_clone(
                         watch: true,
                         archived: false,
                     }));
-                    // Every wait that outlasts its turn, and each change after.
                     let _ = stream.write_all(&encode_frame(&ClientRequest::Waits {
                         thread: None,
                         watch: true,
@@ -758,9 +755,6 @@ fn connect_and_bootstrap(
     })
 }
 
-/// Whether a refused archive or delete says the thread this shell has open
-/// is gone. A refusal about any other thread, a row's, leaves the open one
-/// as it is.
 fn refusal_ends_open_thread(thread: &str, code: &str, open: Option<&str>) -> bool {
     code == "no-thread" && open == Some(thread)
 }
@@ -771,12 +765,9 @@ mod refusal_tests {
 
     #[test]
     fn a_refusal_about_a_row_leaves_the_open_thread_open() {
-        // The open thread is gone: nothing is left to keep open.
         assert!(refusal_ends_open_thread("t-1", "no-thread", Some("t-1")));
-        // Another client deleted a row's thread: the open one stays.
         assert!(!refusal_ends_open_thread("t-2", "no-thread", Some("t-1")));
         assert!(!refusal_ends_open_thread("t-2", "no-thread", None));
-        // The open thread is working: it is still there.
         assert!(!refusal_ends_open_thread("t-1", "working", Some("t-1")));
     }
 }

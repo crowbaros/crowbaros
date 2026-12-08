@@ -384,8 +384,7 @@ pub struct FakeHarness {
     active_permissions: HashSet<u64>,
     active_steers: HashSet<u64>,
     active_deletes: HashSet<String>,
-    // Mirrors synced on `on_readable()` and mutations so `&self` getters
-    // return real borrowed slices with zero `unsafe`.
+    // Synced from Arc<Mutex<Inner>> on events/mutations so `&self` trait getters return `&str` without `unsafe`.
     thread_to_session: HashMap<String, String>,
     session_to_thread: HashMap<String, String>,
     launchers: HashMap<String, String>,

@@ -75,8 +75,7 @@ impl FakeFulcrumState {
             .iter()
             .filter(|(_, allowed)| match (allowed, thread_id) {
                 (None, _) => true,
-                // Manager socket sees everything; per-thread socket sees only
-                // windows visible in that thread's desktop context.
+                // Manager socket (None) sees all windows; per-thread sockets filter by visible_threads.
                 (Some(_), None) => true,
                 (Some(set), Some(tid)) => set.contains(tid),
             })

@@ -106,8 +106,7 @@ pub fn audit_tree(update: Option<&TreeUpdate>) -> Result<TreeReport, Vec<TreeIss
         .flat_map(|(id, node)| node.children().iter().map(move |child| (*child, *id)))
         .collect();
     let nodes: HashMap<NodeId, &Node> = update.nodes.iter().map(|(id, node)| (*id, node)).collect();
-    // As AccessKit does, a node inside a hidden node is hidden too. The walk
-    // up stops after as many steps as there are nodes, should a tree loop.
+    // Inherit hidden from ancestors (AccessKit semantics); bound steps by nodes.len() in case of cycles.
     let hidden = |mut id: NodeId| {
         for _ in 0..=nodes.len() {
             if nodes.get(&id).is_some_and(|node| node.is_hidden()) {
@@ -126,8 +125,7 @@ pub fn audit_tree(update: Option<&TreeUpdate>) -> Result<TreeReport, Vec<TreeIss
             window_title = node.label().map(str::to_string);
             continue;
         }
-        // Synthetic TextRun leaves belong to a parent TextInput/Document and
-        // carry text content in `value()` rather than a control name.
+        // TextRun leaves carry text in value() rather than a control label(), so skip the unnamed check.
         if node.role() == Role::TextRun {
             continue;
         }
@@ -404,8 +402,6 @@ mod tests {
             .expect("PasswordInput in tree");
         assert_eq!(pass.value, None, "password input must never expose secret value");
 
-        // Visually revealing a sensitive input ("Show passphrase") must keep it
-        // as PasswordInput and never publish the secret in aria_value or TextRun.
         cx.update(|_, cx| {
             let pw = view.read(cx).password_input.clone();
             pw.update(cx, |input, cx| input.set_masked(false, cx));
@@ -427,7 +423,6 @@ mod tests {
             "secret must not appear on any AccessKit node (including TextRun) after unmask"
         );
 
-        // Clicking at tree bounds works at both 1x and HiDPI (2x) scale factors.
         let scale = cx.update(|window, _| window.scale_factor());
         let center = save.center_logical(scale).expect("Save button has non-empty bounds");
         cx.simulate_click(center, Modifiers::none());
@@ -557,8 +552,7 @@ mod tests {
                 .find(Role::Button, row)
                 .expect("scrolled-out row stays in the tree");
             assert!(control.hidden, "row {row} is wholly out of view");
-            // Not even a box at the scroll view's edge, which lies on the
-            // footer: AccessKit shows a hidden node that has focus.
+            // A box clamped at the scroll edge would hit the footer since AccessKit exposes focused hidden nodes.
             assert_eq!(control.bounds, None, "row {row} has no place");
             assert_eq!(control.center_logical(scale), None, "row {row} has no place to click");
         }

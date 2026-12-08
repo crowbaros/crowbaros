@@ -19,8 +19,7 @@ def root_fills_disk(out):
     return disk > image_sectors and disk - start - size <= 4096 and 0 <= size * 512 - filesystem < 4096
 
 
-# Void's commands that a NOPASSWD rule once let the person run as root with no
-# password and no ask (ADR 0054, #567).
+# Commands formerly covered by NOPASSWD rules; verified to require a password (ADR 0054, #567).
 POWER_COMMANDS = ("/usr/bin/reboot", "/usr/bin/poweroff", "/usr/bin/zzz")
 
 
@@ -111,19 +110,14 @@ def compositor_restarted(out):
         and after[0] not in lines["before"].split() and lines["later"].split() == after
 
 
-# The desktop's services, and how many seconds each must have run. runit
-# starts a service that exits again a second later, so one that cannot start
-# shows as running for a moment, over and over.
+# Require >= STAYED_UP seconds uptime because crash-looping runit services briefly report 'run' every second.
 DESKTOP_SERVICES = ("seatd", "crowbar-compositor", "crowbar-shell", "crowbar-launcher",
                     "crowbar-unlock", "crowbar-root-helper", "crowbar-lever", "crowbar-pipewire",
                     "crowbar-monitor-status")
-# One digit: the guest's own pattern for it, in CHECKS, counts on that.
 STAYED_UP = 3
-# The shell's service starts `crowbar-shell-connect`, which waits for the
-# compositor's sockets, for as long as 20 seconds each, and then becomes this
-# program. Until it has, the service is up and the shell is not.
+assert isinstance(STAYED_UP, int) and 0 <= STAYED_UP <= 9
+# Service starts as crowbar-shell-connect while awaiting compositor sockets before exec'ing SHELL_PROGRAM.
 SHELL_PROGRAM = "/usr/local/bin/crowbaros-shell"
-# Lever, as the image holds it and its service, desktop/lever-run, runs it.
 LEVER_PROGRAM = "/usr/local/bin/crowbar-lever"
 FOOT_PIPE_HELPER = "/usr/local/bin/crowbar-foot-pipe"
 FOOT_CONFIG_PATH = "/etc/xdg/foot/foot.ini"
@@ -132,23 +126,15 @@ FOOT_PIPE_SCROLLBACK = f"pipe-scrollback=[{FOOT_PIPE_HELPER} scrollback] Control
 LEVER_SURFACE_SOCKET = "/run/crowbar-lever/surface"
 LEVER_PERSON_SOCKET = f"/run/user/{image.PERSON_UID}/crowbar-lever/person"
 LEVER_STATE = ".local/state/crowbaros/lever"
-# Base's service report, which Lever reads for a thread's wait on a service
-# (ADR 0052), and what Lever's log says once the shell told it of a
-# notification.
 SERVICES_REPORT = "/run/crowbar-monitor/services"
 LEVER_HEARD_NOTIFICATION = "the shell told of a notification"
 LEVER_CGROUP = "/sys/fs/cgroup/crowbar-lever"
-# Starting idle memory limit for Lever, in MiB (issue #371 / #373).
+# Idle RSS ceiling in MiB (issues #371, #373).
 LEVER_MEMORY_MIB = 50
-# `{"version":1}` and `{"op":"status"}` as frames, in hexadecimal: 4-byte
-# big-endian length prefix followed by UTF-8 JSON (lever/README.md).
+# 4-byte BE length + UTF-8 JSON frames (lever/README.md): {"version":1} and {"op":"status"}.
 VERSION_FRAME = "0000000d7b2276657273696f6e223a317d"
 STATUS_FRAME = "0000000f7b226f70223a22737461747573227d"
 PROBE_TIMEOUT = 3
-# In the guest, `probe SOCKET ACCOUNT` connects as that account (or
-# `ACCOUNT:GROUP`), states version 1, and if accepted asks `status`. Prints
-# `ok <version_hex> <status_json>`, `refused` when closed with nothing sent,
-# or `error: <reason>`.
 LEVER_PROBE = (
     "probe() { chpst -u \"$2\" python3 -c '\n"
     "import socket, struct, sys\n"
@@ -181,10 +167,8 @@ LEVER_PROBE = (
     "    print(\"error:\", error.strerror or error)\n"
     f"' \"$1\" {VERSION_FRAME} {STATUS_FRAME} 2>&1; }}; "
 )
-# In the guest, the process Lever's service runs, or nothing.
 LEVER_PID = ("pid() { sv status /var/service/crowbar-lever | "
              "sed -n 's|^run: [^ ]* (pid \\([0-9]*\\)).*|\\1|p'; }; ")
-# In the guest, the person's account name and home.
 PERSON_IN_GUEST = (f"u=$(getent passwd {image.PERSON_UID} | cut -d: -f1); "
                    f"h=$(getent passwd {image.PERSON_UID} | cut -d: -f6); ")
 
@@ -342,18 +326,12 @@ def desktop_services_stay_up(out):
         and f"shell {SHELL_PROGRAM}" in out.splitlines()
 
 
-# The person's session bus, which the launcher service starts and keeps
-# running (ADR 0041), and the program it runs as.
 BUS_SOCKET = f"/run/user/{image.PERSON_UID}/bus"
 BUS_ADDRESS = f"unix:path={BUS_SOCKET}"
 BUS_COMMAND = f"/usr/bin/dbus-daemon --session --nofork --nopidfile --address={BUS_ADDRESS}"
 LAUNCHER_PROGRAM = "/usr/local/bin/crowbar-helpers"
 LIST_NAMES = "--print-reply --dest=org.freedesktop.DBus / org.freedesktop.DBus.ListNames"
-# Counts the lines of an answer to `ListNames` that name the bus itself.
 COUNT_BUS_NAME = "grep -c '\"org.freedesktop.DBus\"'"
-# In the guest: the bus's process, the launcher's, and `ask ACCOUNT`, which
-# asks the bus for its names as that account and prints how many times the
-# bus's own name is in the answer.
 BUS_IN_GUEST = (
     f"bus() {{ pgrep -x -f '{BUS_COMMAND}'; }}; "
     "launcher() { sv status /var/service/crowbar-launcher | "
@@ -404,15 +382,9 @@ def session_bus_restarted(out):
         and only(lines, "launcher-after") == launcher and only(lines, "logged") == "1"
 
 
-# The person's accessibility bus, which the launcher keeps beside the
-# session bus (ADR 0046, ADR 0047): AT-SPI's bus launcher, which takes
-# `org.a11y.Bus` on the session bus, and the bus it runs. In the guest:
-# `a11y`, the launcher's bus launcher, and `reach ACCOUNT`, which asks the
-# accessibility bus for its names as that account and prints how many times
-# the bus's own name is in the answer.
 A11Y_SOCKET = f"/run/user/{image.PERSON_UID}/at-spi/bus"
 A11Y_LAUNCHER = "/usr/libexec/at-spi-bus-launcher --launch-immediately"
-# What tells Qt and Chromium to offer a tree (base/helpers' accessibility_bus.rs).
+# Required by Qt 6 and Chromium to export accessibility trees.
 A11Y_ENVIRONMENT = ("QT_LINUX_ACCESSIBILITY_ALWAYS_ON=1", "ACCESSIBILITY_ENABLED=1")
 A11Y_IN_GUEST = (
     f"a11y() {{ pgrep -x -f '{A11Y_LAUNCHER}'; }}; "
@@ -480,9 +452,6 @@ def ssh_finds_the_session_bus(out):
             and only(lines, "answer") == "1")
 
 
-# The PATH the launcher gives an app, after the person's `~/.local/bin`, where
-# `crowbar-install` links a vendor app's command (ADR 0040). A login at a
-# console or over SSH gets the same.
 SYSTEM_PATH = "/usr/local/sbin:/usr/local/bin:/usr/bin:/usr/sbin:/sbin:/bin"
 
 
@@ -522,23 +491,14 @@ def only_the_person_reaches_the_session_bus(out):
         only(lines, label) == "0" for label in ("root", "shell", "compositor"))
 
 
-# The launcher service's socket, where the shell asks for the person's
-# launcher entries and the icons they name (ADR 0040).
 LAUNCH_SOCKET = "/run/crowbar-launch/socket"
-# The check's own entry, and its icon, a red square, in the person's home.
 CHECK_ENTRY = "crowbar-check.desktop"
 CHECK_ENTRY_TEXT = ("[Desktop Entry]\nType=Application\nName=Crowbar Check\n"
                     "Exec=/usr/bin/true\nIcon=crowbar-check\n")
 CHECK_ICON = ('<svg xmlns="http://www.w3.org/2000/svg" width="16" height="16">'
               '<rect width="16" height="16" fill="#ff0000"/></svg>')
-# The icon square's side, as the launcher service draws each icon.
 ICON_EDGE = 48
-# As an account: asks the launcher service for its entries and prints `entry` with
-# how many are the check's and its path, `icon` with the check's icon's side,
-# its length, and its centre pixel in hexadecimal, or `refused` and why. The
-# service refuses another account at once, before it reads the request, so
-# the refusal is read first: a request sent to a socket already closed would
-# reset it, and the refusal with it.
+# Read before sending: non-shell peers are refused and closed immediately, and writing to a closed socket triggers ECONNRESET.
 ENTRIES_ASK = """
 import base64, json, socket, sys
 s = socket.socket(socket.AF_UNIX)
@@ -568,7 +528,6 @@ rgba = base64.b64decode(icon["rgba"]) if icon else b""
 at = (icon["width"] * (icon["height"] // 2) + icon["width"] // 2) * 4 if icon else 0
 print("icon", icon["width"] if icon else 0, len(rgba), rgba[at:at + 4].hex())
 """
-# In the guest, as root: `entries ACCOUNT` asks the launcher service as that account.
 ENTRIES_IN_GUEST = (f"entries() {{ chpst -u \"$1\" python3 -c {shlex.quote(ENTRIES_ASK)} "
                     f"{LAUNCH_SOCKET} {CHECK_ENTRY} crowbar-check 2>&1; }}; ")
 
@@ -589,21 +548,10 @@ def person_entries_listed(out):
             and only(lines, "gone-entry") == "0")
 
 
-# The portal (ADR 0041), on the person's session bus: the portal's own
-# Settings, which our backend serves, and its file chooser, which GTK's does.
 PORTAL = "--dest=org.freedesktop.portal.Desktop /org/freedesktop/portal/desktop"
 PORTAL_BACKEND = "/usr/local/bin/crowbar-portal"
-# The colour scheme the portal reports for each saved appearance: 1 is dark
-# and 2 is light, as the portal's Settings defines them.
 DARK, LIGHT = "1", "2"
-# In the guest, as the person: `scheme` asks the portal for the colour
-# scheme, the way an app does, and prints the number it answers; `save
-# THEME` saves an appearance the way Studio Settings does, written aside and
-# renamed into place; `introspect NAME` prints the interfaces NAME serves at
-# the portal's path; and `proc PROGRAM` the user ID of that program's process
-# and the session bus it was given, without the bus's own ID, which the bus
-# adds for what it starts. The bus starts each service in a process
-# that then leaves it to init, so its parent says nothing.
+# Strip the bus's appended ,guid=... from DBUS_SESSION_BUS_ADDRESS in proc(); D-Bus-activated services reparent to init.
 PORTAL_IN_GUEST = (
     "scheme() { dbus-send --session --print-reply=literal --reply-timeout=30000 "
     f"{PORTAL} org.freedesktop.portal.Settings.ReadOne "
@@ -648,9 +596,6 @@ def portal_follows_the_appearance(out):
             and only(lines, "desktop") == "CrowbarOS")
 
 
-# The portals the portal offers only with a backend that CrowbarOS gives
-# none: the portals file names one for settings, file pickers, and choosing
-# an app to open a link or a file with (ADR 0041).
 PORTALS_WITH_NO_BACKEND = tuple(f"org.freedesktop.portal.{name}" for name in (
     "Print", "Notification", "Inhibit", "Account", "Email", "DynamicLauncher"))
 
@@ -668,16 +613,12 @@ def portal_offers_a_file_chooser(out):
             and not any(name in portal for name in PORTALS_WITH_NO_BACKEND)
             and "org.freedesktop.impl.portal.FileChooser" in gtk
             and (only(lines, "gtk-process") or "").split() == [str(image.PERSON_UID), BUS_ADDRESS])
-# The person's keyring (ADR 0041), which the unlock helper unlocks. Each
-# check runs a step of the guest script.
 KEYRING_CHECK_PATH = rootfs.HERE / "checks/keyring_check.sh"
 KEYRING_CHECK = (
     f"PERSON_UID={image.PERSON_UID}\n"
     f"LAB_PASSWORD={shlex.quote(image.LAB_ACCOUNT['password'])}\n"
     + KEYRING_CHECK_PATH.read_text()
 )
-# What the guest script stores and reads back, and the daemon the unlock
-# helper leaves running, with the password on its input and not here.
 KEYRING_SECRET = "stored-by-the-boot-check"
 KEYRING_DAEMON = "/usr/bin/gnome-keyring-daemon --replace --unlock --components=secrets"
 UNLOCKED = '{"ok":true}'
@@ -749,7 +690,6 @@ def passwd_rekeys_the_keyring(out):
             and only(lines, "reply") == UNLOCKED and only(lines, "keyring") == "KEYRING unlocked"
             and only(lines, "lookup") == KEYRING_SECRET and only(lines, "lock") == "0"
             and only(lines, "locked-after-lock") == "false")
-# Lever's sensitive environment variables in the person's keyring (ADR 0062, #631).
 LEVER_SENSITIVE_ENV_CHECK_PATH = rootfs.HERE / "checks/lever_sensitive_env_check.sh"
 LEVER_SENSITIVE_ENV_CHECK = (
     f"PERSON_UID={image.PERSON_UID}\n"
@@ -779,13 +719,9 @@ def lever_sensitive_env_works_with_keyring(out):
             and only(lines, "prompts") == "0")
 
 
-# The person's notification service (ADR 0041), which their session bus
-# starts on first use, and where it reaches the shell.
 NOTIFY_PROGRAM = "/usr/local/bin/crowbar-notify"
 NOTIFY_DIRECTORY = "/run/crowbar-notify"
 SHELL_LOG = "/var/log/crowbar-shell.log"
-# In the guest: `send SUMMARY` sends a notification as the person, as an app
-# on their bus would, and prints its ID; `info` asks the service its name.
 NOTIFY_IN_GUEST = (
     f"send() {{ chpst -u \"$u\" env DBUS_SESSION_BUS_ADDRESS={BUS_ADDRESS} "
     "notify-send -p -a crowbar-check \"$1\" 'the body'; }; "
@@ -843,9 +779,7 @@ def notification_service_follows_the_bus(out):
             and stopped.isdigit() and int(stopped) >= 1)
 
 
-# Retired Pi Durable Harness, Node.js, and `crowbar-agent` service artifacts
-# that Base's image must no longer carry (ADR 0036). `/usr/local/bin/crowbar-agent`
-# is back as Lever's Rust client.
+# Retired Node.js/Harness artifacts (ADR 0036); /usr/local/bin/crowbar-agent is now Lever's Rust CLI.
 RETIRED_AGENT_PATHS = (
     "/usr/local/lib/crowbar-agent",
     "/usr/share/licenses/crowbar-agent",
@@ -1228,8 +1162,6 @@ ROOT_HELPER_MUTATING_REQ = json.dumps(
     },
     separators=(",", ":"),
 )
-# Stopping a service Base keeps up, sent to the root helper itself: refused
-# with the reason before any ask (#587).
 ROOT_HELPER_KEPT_UP_REQ = json.dumps(
     {
         "op": "act",
@@ -1242,7 +1174,6 @@ ROOT_HELPER_KEPT_UP_REQ = json.dumps(
     },
     separators=(",", ":"),
 )
-# What `crowbar services list` must show running and kept up on every boot.
 SERVICES_KEPT_UP = ("crowbar-compositor", "crowbar-root-helper", "crowbar-lever", "crowbar-monitor-status")
 
 
@@ -1363,8 +1294,6 @@ def root_helper_answers(out):
 CROWBAR_INSTALL_CHECK = (rootfs.HERE / "checks/crowbar_install_check.sh").read_text()
 
 
-# Not the lab account's password: the SSH check types it first, and looks
-# for it in every log after.
 ROOT_HELPER_WRONG_PASSWORD = "wrong-for-the-boot-check"
 ROOT_HELPER_PASSWORD_CHECK = (
     f"PASSWORD={shlex.quote(image.LAB_ACCOUNT['password'])}\n"
@@ -1438,7 +1367,6 @@ OPENCODE_STUB_CHECK = (
 )
 
 
-# What a booted base must show, as (name, guest command, test on its output).
 CHECKS = [
     ("Void Linux", "cat /etc/os-release",
      lambda out: 'ID="void"' in out or "ID=void" in out),
@@ -1453,8 +1381,6 @@ CHECKS = [
      lambda out: all(f"run: /var/service/{s}:" in out
                      for s in ("sshd", "dhcpcd", "agetty-ttyS0", "dbus", "iwd",
                                "bluetoothd", "crowbar-pipewire", "crowbar-ctrl-alt-del"))),
-    # The disk's size, the root partition's start and size, in 512-byte
-    # sectors, then the size of the root's Btrfs, in bytes.
     ("the root fills a disk larger than the image",
      "p=$(basename \"$(readlink -f \"$(findmnt -no SOURCE / | sed 's/\\[.*//')\")\"); "
      "d=$(basename \"$(readlink -f /sys/class/block/$p/..)\"); "
@@ -1471,16 +1397,12 @@ CHECKS = [
     ("SSH takes keys and no passwords", "sshd -T | grep -iE '^(passwordauthentication|kbdinteractiveauthentication|pubkeyauthentication) '",
      lambda out: {"passwordauthentication no", "kbdinteractiveauthentication no",
                   "pubkeyauthentication yes"} <= set(out.lower().splitlines())),
-    # Its name, home, and shell, then who owns the home and its mode.
     ("the person's account has a home and a login shell",
      f"getent passwd {image.PERSON_UID} | cut -d: -f1,6,7; "
      f"stat -c '%U %a' \"$(getent passwd {image.PERSON_UID} | cut -d: -f6)\"",
      lambda out: person_has_home(out)),
-    # Logged in as the person, not as root: the build's key reaches their account too.
     ("the person's account takes the build's key over SSH", "id -u",
      lambda out: out.strip() == str(image.PERSON_UID), "person"),
-    # A service's message and a kernel message, each with a mark of its own,
-    # reach the system's log on the root.
     ("the system's log keeps services' and the kernel's messages",
      "m=crowbar-check-$$; logger -t crowbar-check \"$m-service\"; echo \"$m-kernel\" > /dev/kmsg; "
      "for i in $(seq 50); do "
@@ -1488,10 +1410,7 @@ CHECKS = [
      "sleep 0.2; done; "
      "grep -rhs \"$m-\" /var/log/socklog | sed 's/.*crowbar-check-[0-9]*-//' | sort -u",
      lambda out: {"service", "kernel"} <= set(out.split())),
-    # As the person: sudo takes their password for everything, power too, so
-    # no program of theirs restarts, powers off, or sleeps the machine without
-    # the root helper's ask (ADR 0054). `sudo -n -l` only asks whether a
-    # command would run with no password; it runs nothing.
+    # sudo -n -l tests whether a command would run without a password without executing power commands (ADR 0054).
     ("the person's sudo takes their password, for power too",
      "echo \"groups $(id -nG)\"; echo \"reboot $(command -v reboot)\"; "
      "echo \"poweroff $(command -v poweroff)\"; sudo -k; "
@@ -1504,49 +1423,34 @@ CHECKS = [
      "grep -rhsE '^[[:space:]]*[^#[:space:]].*(NOPASSWD|!authenticate)' /etc/sudoers /etc/sudoers.d "
      "| sed 's/^/rule /'; visudo -cq; echo \"visudo $?\"",
      lambda out: sudoers_has_no_rule_without_a_password(out)),
-    # A login as the person reads LANG from /etc/locale.conf, the file the
-    # launcher reads it from for every app; `locale` warns on stderr of a
-    # locale glibc lacks.
     ("the person's login has the locale Base sets",
      PERSON_IN_GUEST
      + "echo \"conf $(sed -n 's/^LANG=//p' /etc/locale.conf | tr -d '\"')\"; "
      "su - \"$u\" -c 'echo \"lang $LANG\"; locale 2>&1 >/dev/null | sed \"s/^/warn /\"; "
      "locale -a | sed \"s/^/has /\"'",
      lambda out: person_has_the_locale(out)),
-    # The compositor's account runs nothing but the compositor. Restarting
-    # its service leaves one compositor, a new one, which stays up; the
-    # desktop check finds it locked.
+    # crowbar-compositor runs nothing else, so pgrep -u identifies the compositor; restarting leaves it locked.
     ("the compositor's service restarts",
      "c=crowbar-compositor; b=$(pgrep -u $c | xargs); sv restart $c >/dev/null; echo \"restart $?\"; "
      "for i in $(seq 50); do a=$(pgrep -u $c | xargs); [ -n \"$a\" ] && [ \"$a\" != \"$b\" ] && break; "
      "sleep 0.2; done; sleep 2; echo \"before $b\"; echo \"after $a\"; echo \"later $(pgrep -u $c | xargs)\"",
      lambda out: compositor_restarted(out)),
-    # After the restart above, which the shell must come back from. Waits
-    # until every service has run for STAYED_UP seconds and the shell's
-    # service runs the shell, for at most 30.
+    # Placed after compositor restart to verify the shell recovers and every service stays up >= STAYED_UP seconds.
     ("the desktop's services stay up",
      "for i in $(seq 150); do "
      f"o=$(sv status {' '.join('/var/service/' + s for s in DESKTOP_SERVICES)}); "
-     # The program of the process that line of `sv status` names, so the
-     # time it has run and what it runs are one process's.
+     # Inspect /proc/$p/exe of the exact sv status PID so uptime and binary belong to the same process.
      "p=$(echo \"$o\" | sed -n 's|^run: /var/service/crowbar-shell: (pid \\([0-9]*\\)).*|\\1|p'); "
      "e=$(readlink \"/proc/$p/exe\" 2>/dev/null); "
      "echo \"$o\" | grep -Evq '^run: [^ ]+ \\(pid [0-9]+\\) "
      f"([{STAYED_UP}-9]|[0-9]{{2,}})s' || [ \"$e\" != {SHELL_PROGRAM} ] || break; "
      "sleep 0.2; done; echo \"$o\"; echo \"shell $e\"",
      lambda out: desktop_services_stay_up(out)),
-    # The unlock helper and the compositor are two programs that speak one
-    # framing (ADR 0035), and the tests of each play the other: here they
-    # meet. This is the suspend hook's command, and the desktop is locked
-    # from boot, so it changes nothing.
+    # Live IPC check between unlock helper and compositor (ADR 0035); safe because the desktop starts locked.
     ("the compositor answers the unlock helper's lock",
      "/usr/local/bin/crowbar-unlock lock; echo \"exit $?\"",
      lambda out: out.strip() == "exit 0"),
-    # Lever (ADR 0036) starts at boot, before anyone unlocks. Waits for its
-    # answer to the shell's account on the surface socket, for at most 30s.
-    # Each peer connects as itself so root cannot mask mode errors, and
-    # crowbar-compositor:crowbar-shell enters the directory by group to test
-    # SO_PEERCRED refusal.
+    # Connect as each account so root cannot mask mode checks; crowbar-compositor:crowbar-shell enters by group to test SO_PEERCRED.
     ("Lever answers the shell's account on its surface socket, and no other",
      LEVER_PROBE + PERSON_IN_GUEST
      + wait_in_guest(f"s=$(probe {LEVER_SURFACE_SOCKET} crowbar-shell); "
@@ -1574,7 +1478,6 @@ CHECKS = [
      f"chpst -u \"$u\" env HOME=\"$h\" LANG=en_US.UTF-8 foot --check-config -c {FOOT_CONFIG_PATH} >/dev/null 2>&1; "
      "echo \"check-config-rc $?\"",
      lambda out: foot_pipe_bindings_ready(out)),
-    # Waits until the service has run for STAYED_UP seconds, for at most 30s.
     ("Lever runs as the person, in an app's environment, with its state theirs alone",
      LEVER_PID + PERSON_IN_GUEST
      + wait_in_guest("o=$(sv status /var/service/crowbar-lever); echo \"$o\" | "
@@ -1654,24 +1557,16 @@ CHECKS = [
      "echo \"rg-path $(command -v rg)\"; "
      "echo \"git-path $(command -v git)\"",
      lambda out: opencode_and_tools_installed(out)),
-    # crowbar-install (ADR 0040), as the person over SSH, against a stand-in
-    # release on the guest's loopback address: nothing comes from a vendor.
     ("crowbar-install installs, lists, and removes a tool as the person, from a stand-in release",
      CROWBAR_INSTALL_CHECK,
      lambda out: crowbar_install_works(out), "person"),
     ("crowbar-install refuses to run as root",
      "/usr/local/bin/crowbar-install --list 2>&1; echo \"rc $?\"",
      lambda out: crowbar_install_refuses_root(out)),
-    # The crowbar command (ADR 0049): on PATH as the person, and describes its actions.
     ("crowbar is on PATH and describes its actions",
      "echo \"path $(command -v crowbar)\"; crowbar describe",
      lambda out: crowbar_describes_its_actions(out), "person"),
-    # `crowbar apps list` and `crowbar apps start` (ADR 0049, ADR 0050):
-    # starts an app through Base's launcher service person socket so an app
-    # started from inside a Lever thread control group runs as the person's
-    # app outside that control group, with its file argument delivered. The
-    # call carries no CROWBAR_THREAD_ID: a thread's own call goes to Fulcrum
-    # on the thread's Wayland socket, which the compositor check covers.
+    # Intentionally omits CROWBAR_THREAD_ID (ADR 0049, ADR 0050); thread-scoped launches route via Fulcrum and are tested there.
     ("crowbar apps list and start run an app through the launcher outside a thread's control group",
      PERSON_IN_GUEST + LAUNCHER_PERSON_IN_GUEST
      + wait_in_guest(f"[ -S {LAUNCHER_PERSON_SOCKET} ]")
@@ -1724,10 +1619,6 @@ CHECKS = [
      "/tmp/crowbar-apps-uri-check.sh /tmp/crowbar-apps-uri-check.out /tmp/crowbar-apps-uri-check.out.tmp; "
      "rmdir \"$cg\" 2>/dev/null || true",
      lambda out: crowbar_apps_start_works(out)),
-    # The root helper (ADR 0054): runs as root, serves only the person's UID,
-    # refuses crowbar-shell, root, and other accounts, refuses a system change
-    # it does not carry out, and lists system snapshots through
-    # `crowbar snapshots list --json`.
     ("the root helper runs as root, answers only the person, lists snapshots with no sudo rule, and refuses a system change it does not carry out",
      ROOT_HELPER_PROBE + PERSON_IN_GUEST
      + f"g=$(getent passwd {image.PERSON_UID} | cut -d: -f4); "
@@ -1749,9 +1640,6 @@ CHECKS = [
      "echo \"list-rc $rc\"; "
      "echo \"list-json $(printf '%s' \"$out\" | tr '\\n' ' ')\"",
      lambda out: root_helper_answers(out)),
-    # Base's services as actions (#587): the person lists them with no root,
-    # and a stop of a service Base keeps up is refused by `crowbar` and by
-    # the root helper itself, before any ask, so nothing is stopped.
     ("crowbar services list reads Base's services as the person, and a service Base keeps up is refused before any ask",
      ROOT_HELPER_PROBE + PERSON_IN_GUEST
      + wait_in_guest("chpst -u \"$u\" /usr/local/bin/crowbar services list --json >/dev/null 2>&1")
@@ -1764,9 +1652,6 @@ CHECKS = [
      f"echo \"helper-kept $(rh_probe {ROOT_HELPER_SOCKET} \"$u\" {shlex.quote(ROOT_HELPER_KEPT_UP_REQ)})\"; "
      "echo \"lever $(sv status /var/service/crowbar-lever | cut -d: -f1)\"",
      lambda out: services_are_listed(out)),
-    # Over SSH the person's own act as root takes their password at the
-    # terminal, and raises no ask on the local display (ADR 0054). The root
-    # helper's log says so, and holds no password.
     ("over SSH, the person's act as root takes their password at the terminal, and no ask",
      ROOT_HELPER_PASSWORD_CHECK,
      lambda out: ssh_act_takes_the_persons_password(out), "person"),
@@ -1775,18 +1660,13 @@ CHECKS = [
      "| tail -n 2 | sed 's/.* outcome=/outcome /'; "
      f"echo \"leaked $(grep -rsF -- {ROOT_HELPER_WRONG_PASSWORD} /var/log | wc -l)\"",
      lambda out: the_root_helper_logged_the_password_word_and_no_password(out)),
-    # An AppImage, as a vendor's app comes (ADR 0040): the person runs one
-    # through FUSE, with Base's setuid fusermount, and no password.
     ("the person runs an AppImage, its squashfs mounted through FUSE",
      APPIMAGE_CHECK,
      lambda out: person_runs_an_appimage(out), "person"),
     ("OpenCode answers through Lever against the stub Model, asks before a command, and runs it as the person once answered",
      OPENCODE_STUB_CHECK,
      lambda out: opencode_stub_turn_ok(out)),
-    # `su -l` stands in for a console login, which a check over SSH cannot
-    # make: it starts a login shell with a clean environment and the same
-    # default PATH as a console's `login`, and /etc/profile.d adds to it.
-    # Lever is an app the launcher started (desktop/lever-run).
+    # su -l simulates a clean console login reading /etc/profile.d (unlike SSH); Lever serves as a launcher-started app.
     ("a console login and an app the launcher started have the person's ~/.local/bin first on one PATH",
      LEVER_PID + PERSON_IN_GUEST
      + wait_in_guest("[ -n \"$(pid)\" ]")
@@ -1794,14 +1674,10 @@ CHECKS = [
      "su -l \"$u\" -c 'echo \"login $PATH\"'; "
      "echo \"app $(tr '\\0' '\\n' < \"/proc/$(pid)/environ\" | sed -n 's/^PATH=//p')\"",
      lambda out: a_console_login_and_an_app_share_one_path(out)),
-    # A command over SSH reads no profile, so its PATH is sshd's. An
-    # interactive login over SSH is a login shell with sshd's environment.
+    # Non-interactive SSH skips profile.d (uses sshd SetEnv); bash -l tests interactive SSH login shells.
     ("a command and a login shell over SSH as the person have ~/.local/bin first on the launcher's PATH",
      "echo \"home $HOME\"; echo \"command $PATH\"; bash -l -c 'echo \"login $PATH\"'",
      lambda out: ssh_has_the_persons_path(out), "person"),
-    # The person's session bus (ADR 0041), after the checks of what may use
-    # it, as killing the bus, last, may disturb what is connected to it. Waits
-    # for the bus to answer the person, for at most 30s.
     ("the launcher's session bus answers the person in their runtime directory",
      PERSON_IN_GUEST + BUS_IN_GUEST
      + wait_in_guest("p=$(bus); [ -n \"$p\" ] && [ \"$(ask \"$u\")\" = 1 ]")
@@ -1813,14 +1689,11 @@ CHECKS = [
      "echo \"parent $(readlink \"/proc/$(awk '/^PPid:/ {print $2}' \"/proc/$p/status\")/exe\")\"; "
      "tr '\\0' '\\n' < \"/proc/$p/environ\" | sed 's/^/env /'",
      lambda out: session_bus_answers(out)),
-    # su -l starts a login shell with a clean environment, as a console
-    # login does, so what it finds comes from /etc/profile.d.
     ("a login shell as the person finds the session bus, and the shell's account's does not",
      PERSON_IN_GUEST
      + f"su -l \"$u\" -c {shlex.quote(bus_report('login-'))}; "
      f"su -l crowbar-shell -s /bin/sh -c {shlex.quote(bus_report('shell-'))}",
      lambda out: logins_find_the_session_bus(out)),
-    # A command over SSH reads no profile: sshd gives the person these.
     ("a command over SSH as the person finds the session bus",
      bus_report(""),
      lambda out: ssh_finds_the_session_bus(out), "person"),
@@ -1829,8 +1702,6 @@ CHECKS = [
      + "echo \"person $(ask \"$u\")\"; echo \"root $(ask root)\"; "
      "echo \"shell $(ask crowbar-shell)\"; echo \"compositor $(ask crowbar-compositor)\"",
      lambda out: only_the_person_reaches_the_session_bus(out)),
-    # The accessibility bus (ADR 0046, ADR 0047), beside the session bus.
-    # Waits for the launcher to have it answering, for at most 30s.
     ("the launcher's accessibility bus answers the person, and apps are told to offer their trees",
      PERSON_IN_GUEST + A11Y_IN_GUEST
      + wait_in_guest("l=$(a11y); [ -n \"$l\" ] && [ \"$(reach \"$u\")\" = 1 ] && "
@@ -1845,10 +1716,7 @@ CHECKS = [
      "echo \"ready $(grep -c 'The accessibility bus answers at' /var/log/crowbar-launcher.log)\"; "
      "tr '\\0' '\\n' < \"/proc/$l/environ\" | sed 's/^/env /'",
      lambda out: accessibility_bus_answers(out)),
-    # The desktop is locked from boot, so the shell drops what it is sent and
-    # logs that: the drop shows the notification crossed. The service starts
-    # on this first ask, and reaches the shell before it takes its name, so
-    # this sends once, and waits for at most 30s for the shell to log it.
+    # Desktop boots locked so the shell logs a drop without displaying it; send once so activation-time drops cannot hide.
     ("an app's notification reaches the shell through the person's notification service",
      PERSON_IN_GUEST + NOTIFY_IN_GUEST
      + "m=crowbar-check-$$; i=$(send \"$m\"); "
@@ -1857,9 +1725,7 @@ CHECKS = [
      + "echo \"names $(info | grep -c 'string \"CrowbarOS\"')\"; "
      f"p=$(pgrep -x -f {NOTIFY_PROGRAM}); "
      "awk '/^Uid:/ {print \"process\", $2, $3, $4, $5}' \"/proc/$p/status\"; "
-     # The bus starts a service through a process that then exits, so the
-     # bus's own word says it started this one: in the launcher's log, where
-     # the bus writes, or the system's, if it writes there.
+     # Check D-Bus activation logs rather than PPID because activated services reparent to init.
      "echo \"activated $(cat /var/log/crowbar-launcher.log /var/log/socklog/*/current 2>/dev/null | "
      "grep -c \"Successfully activated service 'org.freedesktop.Notifications'\")\"; "
      "echo \"shell-account $(id -u crowbar-shell)\"; "
@@ -1870,13 +1736,10 @@ CHECKS = [
      f"echo \"dropped $(grep -c \"SHELL notification dropped id=$i reason=locked\" {SHELL_LOG})\"; "
      f"echo \"connected $(grep -c 'SHELL notifications connected uid={image.PERSON_UID}' {SHELL_LOG})\"; "
      f"echo \"words $(grep -c -e \"$m\" -e 'the body' {SHELL_LOG})\"; "
-     # The shell tells Lever whether or not it draws the notification.
      + wait_in_guest(f"grep -q '{LEVER_HEARD_NOTIFICATION}' \"$h/{LEVER_STATE}/lever.log\"", seconds=10)
      + f"echo \"lever-heard $(grep -c '{LEVER_HEARD_NOTIFICATION}' \"$h/{LEVER_STATE}/lever.log\")\"; "
      f"echo \"lever-words $(grep -c -e \"$m\" -e 'the body' \"$h/{LEVER_STATE}/lever.log\")\"",
      lambda out: notification_reaches_the_shell(out)),
-    # The person's own launcher entry (ADR 0040), written as the person,
-    # asked for as the shell, and removed again.
     ("the launcher service gives the shell an entry in the person's home, with its icon, and no one else",
      PERSON_IN_GUEST + ENTRIES_IN_GUEST
      + "a=$h/.local/share/applications; i=$h/.local/share/icons/hicolor/scalable/apps; "
@@ -1890,17 +1753,14 @@ CHECKS = [
      "chpst -u \"$u\" rmdir -p --ignore-fail-on-non-empty \"$i\" 2>/dev/null; "
      "entries crowbar-shell | sed -n 's/^entry \\([0-9]*\\).*/gone-entry \\1/p'",
      lambda out: person_entries_listed(out)),
-    # The portal (ADR 0041), as the person over SSH, before the bus is
-    # killed. GTK's backend first, so it is running when the portal is
-    # asked for its settings, and would answer if the portals file let it.
+    # Introspect GTK backend before Settings check so GTK is live and would answer Settings if portals.conf allowed it.
     ("the portal offers apps a file picker from GTK's backend, as the person, and only the portals Base serves",
      PORTAL_IN_GUEST
      + "echo \"gtk $(introspect org.freedesktop.impl.portal.desktop.gtk)\"; "
      "echo \"portal $(introspect org.freedesktop.portal.Desktop)\"; "
      "echo \"gtk-process $(proc /usr/libexec/xdg-desktop-portal-gtk)\"",
      lambda out: portal_offers_a_file_chooser(out), "person"),
-    # What was saved before is put back, or removed if nothing was. Each
-    # wait is at most 10s; the backend looks at the file every 600 ms.
+    # Poll up to 10s because crowbar-portal polls appearance.json every 600 ms.
     ("the portal reports the saved appearance, dark or light, and tells apps when it changes",
      PORTAL_IN_GUEST
      + "had=0; [ -e \"$f\" ] && had=1 && cp -p \"$f\" \"$d/.portal-saved\"; "
@@ -1922,10 +1782,6 @@ CHECKS = [
      "| sed -n 's/^XDG_CURRENT_DESKTOP=//p')\"",
      lambda out: portal_follows_the_appearance(out), "person"),
 
-    # The person's keyring (ADR 0041), on the bus, before the bus's kill.
-    # The first comes before anything unlocks; `passwd` leaves the lab's
-    # password in place, and the desktop locked; the last looks for the
-    # check's password after them all.
     ("before any unlock, the person has no keyring and an app reads no secret",
      keyring_step("before"),
      lambda out: keyring_locked_before_unlock(out)),
@@ -1955,9 +1811,7 @@ CHECKS = [
      "echo \"launcher-before $l\"; echo \"launcher-after $(launcher)\"; "
      "echo \"logged $(grep -c \"The session bus, process $b, \" /var/log/crowbar-launcher.log)\"",
      lambda out: session_bus_restarted(out)),
-    # After the bus above was killed: the service it had started ends with
-    # it, and the new bus starts, on this first ask, the one that reaches the
-    # shell. Its IDs start again, so this counts the shell's drops.
+    # Notification IDs reset to 1 after bus restart, so count total dropped lines before/after.
     ("after the bus is started again, one notification service serves it and reaches the shell",
      PERSON_IN_GUEST + NOTIFY_IN_GUEST
      + f"d=$(grep -c 'SHELL notification dropped' {SHELL_LOG}); send crowbar-check-again >/dev/null; "
@@ -1967,8 +1821,6 @@ CHECKS = [
      "echo \"stopped $(cat /var/log/crowbar-launcher.log /var/log/socklog/*/current 2>/dev/null | "
      "grep -c 'NOTIFY the session bus went: stopping')\"",
      lambda out: notification_service_follows_the_bus(out)),
-    # AT-SPI's bus launcher ends with the session bus it sat on, and the
-    # launcher starts it again: waits for at most 30s.
     ("the accessibility bus answers again once the bus under it is started again",
      PERSON_IN_GUEST + A11Y_IN_GUEST
      + wait_in_guest("l=$(a11y); [ -n \"$l\" ] && [ \"$(reach \"$u\")\" = 1 ] && "
@@ -1980,8 +1832,6 @@ CHECKS = [
      "echo \"enabled $(a11y_enabled \"$u\")\"; "
      "echo \"person $(reach \"$u\")\"; echo \"launcher $(a11y)\"",
      lambda out: accessibility_bus_restarted(out)),
-    # ADR 0036 retired the Pi Durable Harness and Node.js: fail if the image
-    # still carries any Harness files, Node.js, or the `crowbar-agent` service.
     ("the image holds no Harness, no Node.js, and no crowbar-agent service",
      f"for p in {' '.join(RETIRED_AGENT_PATHS)}; do "
      "[ -e \"$p\" ] || [ -L \"$p\" ] && echo \"path $p\"; done; "
@@ -1997,8 +1847,6 @@ CHECKS = [
      lambda out: "tty /usr/bin/wall" in out and "_dhcpcd /var/db/dhcpcd" in out),
     ("kernel command line carries NVIDIA's settings", "cat /proc/cmdline",
      lambda out: set(rootfs.CFG["kernel_args"]) <= set(out.split())),
-    # The first line is where the module is, or nothing; the rest are the
-    # modules loaded. The VM has no NVIDIA card, so none of NVIDIA's loads.
     ("NVIDIA's module is built, and not loaded without an NVIDIA card",
      "modinfo -n nvidia; cut -d' ' -f1 /proc/modules",
      lambda out: bool(out.split()) and re.search(r"/nvidia\.ko(\.\w+)?$", out.split()[0]) is not None

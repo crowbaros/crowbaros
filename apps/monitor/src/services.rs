@@ -22,7 +22,6 @@ pub fn read() -> Result<Vec<Service>, String> {
 /// and `want up` between tries); restart one that runs. Never stop or
 /// restart one Base keeps up.
 pub fn offered(service: &Service, act: ServiceAct) -> bool {
-    // A name the change actions refuse is listed, with no button.
     if !crowbar_actions::services::can_change(&service.name) {
         return false;
     }
@@ -98,8 +97,7 @@ pub fn outcome(act: ServiceAct, name: &str, result: Result<(), ActionError>) -> 
     }
 }
 
-/// One line as the footer may show it: no control characters from `sv` or a
-/// service's name.
+/// Strips control characters so untrusted `sv` output stays a single safe footer line.
 fn printable(text: &str) -> String {
     text.chars().map(|c| if c.is_control() { ' ' } else { c }).collect()
 }
@@ -158,8 +156,6 @@ mod tests {
 
     #[test]
     fn a_press_acts_on_the_service_its_button_was_drawn_for() {
-        // Stop was drawn for sshd, second in the list; a service then appears
-        // above it before the press lands.
         let pressed = key("sshd");
         let listed = vec![
             service("bluetoothd", ServiceState::Run),
@@ -167,10 +163,8 @@ mod tests {
             service("sshd", ServiceState::Run),
         ];
         assert_eq!(clicked(&listed, pressed, ServiceAct::Stop).unwrap().name, "sshd");
-        // One that has gone, or whose act is no longer offered, is not acted on.
         assert!(clicked(&listed[..2], pressed, ServiceAct::Stop).is_none());
         assert!(clicked(&listed, pressed, ServiceAct::Start).is_none());
-        // Each name has its own key, the same on every draw.
         assert_eq!(key("sshd"), key("sshd"));
         let names = [
             "sshd",
@@ -230,8 +224,6 @@ mod tests {
             ),
             "Could not start sshd: /usr/bin/sv (exit status: 1): timeout: down: /var/service/sshd: 1s, normally up, want up"
         );
-        // A hung `check` program's words never stand in for the helper's
-        // reason that it ended `sv`.
         assert!(
             outcome(
                 ServiceAct::Start,

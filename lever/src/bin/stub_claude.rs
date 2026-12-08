@@ -964,8 +964,7 @@ fn main() -> ExitCode {
     let args: Vec<String> = std::env::args().collect();
     let mut cli = parse_cli(&args);
     let script = load_script(cli.script_path.as_deref());
-    // Such a run keeps a log of its own, so a test reads its threads'
-    // processes in theirs.
+    // Isolate unsaved run logs so tests can inspect thread logs separately.
     let unsaved_run = is_unsaved_run(&cli);
     if unsaved_run {
         cli.log_path = cli.log_path.map(|path| {

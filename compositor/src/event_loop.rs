@@ -347,8 +347,7 @@ impl EventLoop {
             tv_nsec: i64::from(timeout.subsec_nanos()) as _,
         });
         self.events.clear();
-        // The kernel fills the vector's spare capacity, and the vector's
-        // length is then the number of events.
+        // epoll::wait writes into `self.events` spare capacity and sets its length.
         match epoll::wait(
             &self.epoll,
             rustix::buffer::spare_capacity(&mut self.events),

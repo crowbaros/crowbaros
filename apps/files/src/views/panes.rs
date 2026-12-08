@@ -197,7 +197,6 @@ fn render_grid_pane(app: &FilesApp, pane_idx: usize, p: Palette, cx: &mut Contex
         return render_list_pane(app, pane_idx, p, cx);
     }
 
-    // Chosen once a frame, before render, from cached probed dimensions.
     let none = HashSet::new();
     let thumbnails = ctrl.grid_thumbnails.get(pane_idx).unwrap_or(&none);
     let mut grid = div()
@@ -304,7 +303,6 @@ fn render_columns_pane(app: &FilesApp, pane_idx: usize, p: Palette, cx: &mut Con
         return render_list_pane(app, pane_idx, p, cx);
     };
 
-    // Pure path arithmetic + pure in-memory cache lookups (no disk I/O during render).
     let ancestors = fs_model::miller_ancestors(current_dir, &ctrl.home);
 
     let mut strip = div()
@@ -314,7 +312,6 @@ fn render_columns_pane(app: &FilesApp, pane_idx: usize, p: Palette, cx: &mut Con
         .flex()
         .overflow_x_scroll();
 
-    // Ancestor columns
     for (col_i, anc_dir) in ancestors.iter().enumerate() {
         let next_in_chain = ancestors.get(col_i + 1).cloned().unwrap_or_else(|| current_dir.clone());
         let mut col = div()
@@ -383,7 +380,6 @@ fn render_columns_pane(app: &FilesApp, pane_idx: usize, p: Palette, cx: &mut Con
         strip = strip.child(col);
     }
 
-    // Current directory column
     let is_active_pane = pane_idx == ctrl.active_pane;
     let mut active_col = div()
         .id(("cur-col", pane_idx))
@@ -470,7 +466,6 @@ fn render_columns_pane(app: &FilesApp, pane_idx: usize, p: Palette, cx: &mut Con
     }
     strip = strip.child(active_col);
 
-    // Selected subfolder preview column
     if let Some(sel) = pane.selected_entry().filter(|e| e.is_dir) {
         let mut next_col = div()
             .id(("next-col", pane_idx))
@@ -601,7 +596,6 @@ pub fn render_pane(app: &FilesApp, pane_idx: usize, p: Palette, cx: &mut Context
 }
 
 pub fn render_center_bars(app: &FilesApp, p: Palette, cx: &mut Context<FilesApp>) -> Option<Div> {
-    // Inline Rename / New Folder prompt bar
     if let Some(mode) = &app.controller.prompt
         && matches!(mode, PromptMode::Rename(_) | PromptMode::NewFolder(_))
     {

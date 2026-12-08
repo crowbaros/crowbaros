@@ -122,7 +122,6 @@ impl Link {
 
     /// The interface took one notification.
     pub fn taken(&self) {
-        // Each notification passed on was counted once, and is taken once.
         self.pending.fetch_sub(1, Ordering::AcqRel);
     }
 }
@@ -233,13 +232,11 @@ fn connect(
     let reading = stream.try_clone().ok()?;
     let number = CONNECTIONS.fetch_add(1, Ordering::Relaxed) + 1;
     {
-        // The end of a connection is told while the lock is held, so it
-        // reaches the interface before anything a newer connection sends.
+        // Emit end while holding lock so it precedes any frames from a newer connection.
         let mut current = current.lock().ok()?;
         link.live.store(number, Ordering::SeqCst);
         if let Some((_, old)) = current.replace((number, stream)) {
-            // The last service's cards go before this one's can come, and
-            // what it sent that is still on its way is not drawn.
+            // Drop the prior service's cards and in-flight frames before accepting the new connection's.
             let _ = old.shutdown(std::net::Shutdown::Both);
             link.end(tx);
         }
@@ -283,9 +280,7 @@ fn read_service(mut stream: UnixStream, number: u64, current: &Current, link: &L
         }
     }
     let _ = stream.shutdown(std::net::Shutdown::Both);
-    // A service that took this one's place keeps its cards: the shell took
-    // this one's down when it came. The end is told while the lock is held,
-    // so a service that connects next sends nothing before it.
+    // Only emit end if still the active connection, while locked so no next connection races ahead.
     if let Ok(mut c) = current.lock()
         && c.as_ref().is_some_and(|(n, _)| *n == number)
     {
@@ -400,7 +395,6 @@ mod tests {
         let (tx, mut rx) = events::channel();
         let _link = start(&path, None, tx).unwrap();
         let mut service = connect(&path);
-        // The interface takes nothing while the flood comes.
         for id in 0..(MAX_PENDING as u32 + 4) {
             service.write_frame(&show(id)).unwrap();
         }
@@ -440,8 +434,7 @@ mod tests {
         let path = temp_sock("burst");
         let (tx, mut rx) = events::channel();
         let link = start(&path, None, tx).unwrap();
-        // One card is left of the burst, and none comes back while the test
-        // runs: it refills only from a moment an hour away.
+        // Pin refill an hour ahead so only the 1 remaining burst slot is usable.
         {
             let mut budget = link.budget.lock().unwrap();
             budget.held = 1000;
@@ -476,7 +469,6 @@ mod tests {
             panic!("no card from the second service");
         };
         link.taken();
-        // The first service's card 1 went; the second's card 1 is still up.
         link.closed(old, 1, CloseReason::Dismissed);
         link.closed(new, 2, CloseReason::Expired);
         let answer: ToService = second.read_frame().unwrap();
@@ -496,8 +488,7 @@ mod tests {
         let (tx, mut rx) = events::channel();
         let link = start(&path, None, tx).unwrap();
         let first = connect(&path);
-        // The burst is spent, and none comes back while the test runs: it
-        // refills only from a moment an hour away.
+        // Exhaust burst and pin refill an hour ahead so the test is clock-independent.
         {
             let mut budget = link.budget.lock().unwrap();
             budget.held = 0;
@@ -524,9 +515,7 @@ mod tests {
                 std::thread::sleep(Duration::from_millis(5));
             }
         };
-        // The interface takes nothing while a peer connects ten times. Each
-        // time, the shell takes the peer as its service, and then sees it go,
-        // before the next comes, so no late peer takes the last one's place.
+        // Wait for each peer to become active and disconnect so earlier peers cannot race ahead.
         for _ in 0..10 {
             let before = link.live.load(Ordering::Acquire);
             let peer = connect(&path);
@@ -539,7 +528,6 @@ mod tests {
         }
         let mut last = connect(&path);
         last.write_frame(&show(1)).unwrap();
-        // Every end comes before the last connection's card.
         let mut ends = 0;
         loop {
             match next(&mut rx) {
@@ -549,7 +537,6 @@ mod tests {
             }
         }
         assert_eq!(ends, 1);
-        // Once the interface has taken it, the next end is told again.
         link.taken();
         link.end_taken();
         drop(last);

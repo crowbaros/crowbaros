@@ -27,8 +27,7 @@ crowbar-theme = { path = "../crowbar-theme" }
 flate2 = "1"
 fulcrum-wire = { path = "../../compositor/wire" }
 libc = "0.2"
-# Decodes the data.tar.xz inside a .deb; backhand already builds it for an
-# AppImage compressed with xz.
+# Decodes .deb data.tar.xz (reuses liblzma already built by backhand).
 liblzma = { version = "0.4", default-features = false, features = ["static"] }
 rustix = { version = "1", default-features = false, features = ["std", "event", "net", "pipe", "termios"] }
 ruzstd = "0.8"
@@ -42,3 +41,6 @@ ureq = { version = "3", default-features = false, features = ["rustls"] }
 [dev-dependencies]
 # A pseudo-terminal for the password prompt's tests.
 rustix = { version = "1", default-features = false, features = ["std", "pty"] }
+
+[lints]
+workspace = true

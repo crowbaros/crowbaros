@@ -78,11 +78,9 @@ fn reported_within(program: &Path, args: &[String], timeout: Duration) -> Result
     let output = match receive.recv_timeout(timeout) {
         Ok(output) => output.map_err(|e| e.to_string())?,
         Err(_) => {
-            // SAFETY: kill(2) on the process group the child leads, which
-            // Linux gives no new process while any process is still in it.
+            // SAFETY: kill(2) on the child's process group, whose PGID Linux reserves while any member runs.
             unsafe { libc::kill(-(pid as libc::pid_t), libc::SIGKILL) };
-            // The waiting thread ends once the group's pipes close; it is
-            // not waited for, in case a process left the group.
+            // Detach waiter on timeout so a grandchild holding pipes open cannot hang this call.
             drop(waiter);
             return Err(format!(
                 "{} did not say its version in {} seconds",

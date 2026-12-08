@@ -375,8 +375,7 @@ impl Shares {
             }
             _ => {}
         }
-        // Prefer an untokened once grant if present; otherwise consume the
-        // lexicographically smallest matching token for deterministic behavior.
+        // Prefer an untokened one-shot grant; otherwise consume the lexicographically smallest matching token for determinism.
         let key_to_remove = if self
             .once
             .get(&(thread.to_string(), target.clone(), None))
@@ -550,8 +549,7 @@ impl State {
     /// a window sits completely off every display.
     pub(crate) fn window_display_and_workspace_for_use(&self, surface: SurfaceId) -> Option<(String, u32)> {
         let window = self.windows.iter().find(|w| w.surface == surface)?;
-        // A window in an Agent's workspace is on a display only while the
-        // person looks at it there.
+        // Agent-workspace windows count as on a display only while shown there.
         if crate::agent_workspaces::is_agent_workspace(window.workspace) {
             let number = self.display_of_window(surface)?;
             let output = self.outputs.iter().find(|o| o.number == number)?;
@@ -976,8 +974,6 @@ impl State {
     pub(crate) fn revoke_thread_shares_for_thread(&mut self, thread: &str) {
         self.shares.once.retain(|(t, _, _), _| t != thread);
         self.shares.allowances.retain(|(t, _), _| t != thread);
-        // The thread ended, or was archived or deleted: its root allowance
-        // ends with it, and its ask for one.
         self.end_root_allowance(thread, true);
         self.agent_input_thread_ended(thread);
     }
@@ -1154,13 +1150,11 @@ mod tests {
             workspace: 1,
         };
         shares.once.insert(("t-1".into(), ShareTarget::Clipboard, None), grant);
-        // Wrong consumer session cannot consume or authorize another peer's grant.
         assert!(!shares.is_authorized(2, "t-1", &ShareTarget::Clipboard, None));
         assert!(!shares.authorize(2, "t-1", &ShareTarget::Clipboard, None));
         assert!(shares.authorize(1, "t-1", &ShareTarget::Clipboard, None));
         assert!(!shares.authorize(1, "t-1", &ShareTarget::Clipboard, None));
 
-        // Token-bound one-shot grants cannot be consumed without the matching token.
         shares
             .once
             .insert(("t-1".into(), ShareTarget::Clipboard, Some("req-a".into())), grant);
@@ -1195,13 +1189,11 @@ mod tests {
                 workspace: 1,
             },
         );
-        // Same display + granted workspace 1 is authorized for use and capture.
         assert_eq!(
             shares.authorize_use("t-1", surf_w1, Some(("DP-1", 1))),
             UseAuthorization::Display("DP-1".into())
         );
         assert!(shares.is_capture_authorized_wayland("t-1", &ShareTarget::Window(surf_w1), Some(("DP-1", 1)), 2));
-        // Same display on another workspace (workspace 2) is denied for use and window/display capture.
         assert_eq!(
             shares.authorize_use("t-1", surf_w2, Some(("DP-1", 2))),
             UseAuthorization::Denied
@@ -1209,7 +1201,6 @@ mod tests {
         assert!(!shares.is_capture_authorized_wayland("t-1", &ShareTarget::Window(surf_w2), Some(("DP-1", 2)), 2));
         assert!(!shares.is_capture_authorized_wayland("t-1", &ShareTarget::Display("DP-1".into()), None, 2));
         assert!(shares.is_capture_authorized_wayland("t-1", &ShareTarget::Display("DP-1".into()), None, 1));
-        // A window off every display (None) is never authorized under use_display.
         assert_eq!(shares.authorize_use("t-1", surf_w1, None), UseAuthorization::Denied);
     }
 

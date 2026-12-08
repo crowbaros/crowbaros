@@ -63,9 +63,7 @@ mod tests {
 
     #[test]
     fn an_ordinary_1080p_monitor_starts_at_1() {
-        // 24 inches.
         assert_eq!(default_scale_120((1920, 1080), (531, 299)), 120);
-        // 27 inches.
         assert_eq!(default_scale_120((1920, 1080), (598, 336)), 120);
     }
 
@@ -76,17 +74,13 @@ mod tests {
 
     #[test]
     fn a_dense_laptop_panel_starts_above_1() {
-        // A 13.5-inch 2256x1504 panel.
         assert_eq!(default_scale_120((2256, 1504), (285, 190)), 180);
-        // A 13.3-inch 2560x1600 panel.
         assert_eq!(default_scale_120((2560, 1600), (286, 179)), 210);
-        // A 15.6-inch 4K panel.
         assert_eq!(default_scale_120((3840, 2160), (344, 194)), 240);
     }
 
     #[test]
     fn an_ordinary_laptop_panel_starts_at_1() {
-        // A 15.6-inch 1080p panel.
         assert_eq!(default_scale_120((1920, 1080), (344, 194)), 120);
     }
 
@@ -98,9 +92,7 @@ mod tests {
 
     #[test]
     fn a_size_that_cannot_be_the_displays_own_starts_at_1() {
-        // An EDID that gives only the aspect ratio, in centimetres.
         assert_eq!(default_scale_120((3840, 2160), (16, 9)), 120);
-        // A size of another shape than the pixels.
         assert_eq!(default_scale_120((3840, 2160), (300, 300)), 120);
     }
 
@@ -112,15 +104,38 @@ mod tests {
 
     #[test]
     fn the_scale_is_never_above_3() {
-        // An 8K panel of 13 inches.
         assert_eq!(default_scale_120((7680, 4320), (288, 162)), 360);
     }
 
     #[test]
     fn a_large_monitor_of_middling_density_is_in_quarter_steps() {
-        // A 5K2K 40-inch monitor: 140 pixels an inch.
         assert_eq!(default_scale_120((5120, 2160), (925, 390)), 150);
-        // A 5K 27-inch monitor.
         assert_eq!(default_scale_120((5120, 2880), (597, 336)), 240);
+    }
+
+    #[test]
+    fn default_scale_is_always_accepted_by_set_output_scale() {
+        let cases = [
+            ((0, 0), (0, 0)),
+            ((-100, 1080), (500, 300)),
+            ((1920, 1080), (0, 0)),
+            ((1920, 1080), (10, 10)),
+            ((640, 480), (2000, 1500)),
+            ((1920, 1080), (531, 299)),
+            ((2256, 1504), (285, 190)),
+            ((2560, 1600), (286, 179)),
+            ((3840, 2160), (597, 336)),
+            ((2160, 3840), (597, 336)),
+            ((5120, 2160), (925, 390)),
+            ((7680, 4320), (288, 162)),
+            ((i32::MAX, i32::MAX), (u32::MAX, u32::MAX)),
+        ];
+        for (pixels, mm) in cases {
+            let scale = default_scale_120(pixels, mm);
+            assert!(
+                (SCALE_ONE..=3 * SCALE_ONE).contains(&scale) && scale.is_multiple_of(30),
+                "unexpected default scale {scale} for {pixels:?} {mm:?}"
+            );
+        }
     }
 }

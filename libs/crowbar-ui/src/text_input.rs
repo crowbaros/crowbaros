@@ -716,8 +716,7 @@ impl Render for TextInput {
             "CrowbarTextInput"
         };
 
-        // Keep sensitive fields (created masked or ever masked) as PasswordInput
-        // with no exposed value even when visually revealed ("Show passphrase").
+        // Keep ever-masked inputs as PasswordInput with no exposed AccessKit value even when visually revealed.
         let secret = self.state.is_sensitive() || self.is_masked();
         let placeholder = self.state.placeholder().to_string();
         let accessible_name: Option<SharedString> =
@@ -894,7 +893,6 @@ mod tests {
         });
         cx.run_until_parked();
 
-        // Standard Field mode captures enter/escape and emits Submit/Cancel.
         cx.simulate_keystrokes("enter escape");
         cx.run_until_parked();
         assert_eq!(*events.borrow(), vec![TextInputEvent::Submit, TextInputEvent::Cancel]);
@@ -947,7 +945,6 @@ mod tests {
         });
         cx.run_until_parked();
 
-        // Backspace deletes selected stem ("report"), leaving ".pdf".
         cx.simulate_keystrokes("backspace enter escape");
         cx.run_until_parked();
 

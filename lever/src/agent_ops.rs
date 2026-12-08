@@ -1303,7 +1303,6 @@ mod tests {
 
             let (stream1, _) = listener.accept().unwrap();
             let (mut conn1, mgr1) = handshake(stream1);
-            // Receive RevokeThreadShares and stall without answering Sync until client drops.
             let mut saw_revoke = false;
             let deadline = Instant::now() + Duration::from_secs(2);
             while Instant::now() < deadline {
@@ -1322,7 +1321,6 @@ mod tests {
                 }
             }
             assert!(saw_revoke);
-            // Client must drop the stalled connection fail-closed, then reconnect on a fresh one.
             let (stream2, _) = listener.accept().unwrap();
             let (_conn2, _) = handshake(stream2);
         });

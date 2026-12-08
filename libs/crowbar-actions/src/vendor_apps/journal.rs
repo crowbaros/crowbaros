@@ -140,9 +140,6 @@ impl<'a> Journal<'a> {
     /// Begins an install of `app`, writing its journal before anything else.
     pub fn begin(home: &'a Home, app: &str, _lock: &Lock) -> Result<Journal<'a>, String> {
         check_name(app)?;
-        // A journal kept because what it names could not all be put back is
-        // the only record of that: no install writes over it. The lock is
-        // held, so none can be made between this look and the write.
         refuse_while_kept(home, app, "installed")?;
         let nanos = std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
@@ -199,8 +196,7 @@ impl<'a> Journal<'a> {
         let (folder, name) = split(path);
         let dir = beneath::dir(self.home.root(), folder, false)?;
         let there = dir.as_ref().and_then(|dir| dir.kind(name));
-        // A link's place holds a link, and a launcher's a file; anything else
-        // there is not the app's, and is left as it is.
+        // Only take over matching kinds (links for Link, files for Launcher); leave user files intact.
         let fits = match (kind, there) {
             (_, None) | (Taken::Made, _) => true,
             (Taken::Link, Some(found)) => found == beneath::Kind::Link,
@@ -216,8 +212,7 @@ impl<'a> Journal<'a> {
         let had = there.is_some();
         let backup = backup_name(name);
         if let Some(dir) = dir.as_ref().filter(|_| had) {
-            // What an earlier run left set aside goes first, so the journal
-            // never names a path whose set-aside copy is not this run's.
+            // Remove any stale backup before saving the journal so rollback never restores another run's backup.
             remove(kind, dir, &backup)?;
         }
         self.entries.push(Entry {
@@ -286,9 +281,7 @@ impl Drop for Journal<'_> {
     fn drop(&mut self) {
         if !self.done {
             self.done = true;
-            // A step that failed, or ran out of time, or ended well before a
-            // check after it failed, may have left processes that still
-            // write; they are stopped before anything is put back.
+            // Stop any processes left by the install step before rolling back files.
             if let Err(e) = stop_step(&self.app, self.step, &self.id, &self.entries, self.stop_wait) {
                 report_kept(&self.app, &e);
                 return;
@@ -437,7 +430,6 @@ fn undo(home: &Home, app: &str, entries: &[Entry]) -> Vec<String> {
         let (folder, name) = split(&entry.path);
         let dir = match beneath::dir(home.root(), folder, false) {
             Ok(Some(dir)) => dir,
-            // Nothing was made there, and nothing set aside.
             Ok(None) => continue,
             Err(e) => {
                 problems.push(e);
@@ -459,7 +451,6 @@ fn undo(home: &Home, app: &str, entries: &[Entry]) -> Vec<String> {
                 Ok(())
             }
         } else if kind == Taken::Link && !home.link_is_ours(&dir, name, app) {
-            // Not this install's link: someone's own, put there since.
             Ok(())
         } else {
             remove(kind, &dir, name).map(|_| ())
@@ -468,8 +459,7 @@ fn undo(home: &Home, app: &str, entries: &[Entry]) -> Vec<String> {
             problems.push(e);
         }
     }
-    // The app's folder comes back once all else has; until then the journal
-    // is kept, and with it the folder set aside.
+    // Keep the backup and journal until every taken path has been restored cleanly.
     if problems.is_empty()
         && let Err(e) = home.put_back(app)
     {
@@ -500,8 +490,7 @@ pub fn recover(home: &Home, app: &str) -> Result<(), String> {
         home.put_back(app)?;
         return apps.remove_file(file_name(app).as_ref()).map(|_| ());
     };
-    // A step the stopped run started is stopped first, so nothing it does
-    // after this lands on what is put back.
+    // Stop any leftover install-step processes before rolling back or cleaning up.
     if let Err(e) = stop_step(
         app,
         written.step,
@@ -637,14 +626,12 @@ pub mod tests {
         {
             let lock = home.lock().unwrap();
             install(&home, &lock, "1").commit(&mut record("1")).unwrap();
-            // Stopped after the link pointed at a file of the new release.
             std::mem::forget(install(&home, &lock, "2"));
         }
         drop(home.lock().unwrap());
         assert_eq!(installed(&home), ("codex-1".into(), home.app("codex").join("codex-1")));
         assert!(home.app("codex").join("codex-1").is_file());
         assert!(!home.bin().join(".codex.crowbar-install-backup").exists());
-        // A first install stopped the same way leaves nothing.
         let other = dir.path().join("other");
         fs::create_dir_all(&other).unwrap();
         let home = Home::at(&other);
@@ -666,7 +653,6 @@ pub mod tests {
             install(&home, &lock, "1").commit(&mut record("1")).unwrap();
             let mut journal = install(&home, &lock, "2");
             journal.clean_up_fails = true;
-            // The record is the point of no return: a backup left is said, not an error.
             journal.commit(&mut record("2")).unwrap();
             assert!(home.apps().join(".backup-codex").exists());
         }
@@ -762,7 +748,6 @@ pub mod tests {
             let mut journal = Journal::begin(&home, "codex", &lock).unwrap();
             journal.stop_after_naming = true;
             assert!(journal.take(".local/bin/codex").is_err());
-            // Stopped there.
             std::mem::forget(journal);
         }
         drop(home.lock().unwrap());
@@ -778,7 +763,6 @@ pub mod tests {
             let lock = home.lock().unwrap();
             install(&home, &lock, "1").commit(&mut record("1")).unwrap();
         }
-        // A record from before records had ids, and a journal with none.
         let mut old = record("1");
         old.install_id = String::new();
         home.write_record("codex", &old).unwrap();
@@ -820,29 +804,23 @@ pub mod tests {
             install(&home, &lock, "1").commit(&mut record("1")).unwrap();
             std::mem::forget(install(&home, &lock, "2"));
         }
-        // ~/.local/bin is out of reach for now: a link in its place.
         let away = dir.path().join("bin-away");
         fs::rename(home.bin(), &away).unwrap();
         std::os::unix::fs::symlink(&away, home.bin()).unwrap();
         {
             let lock = home.lock().unwrap();
             assert!(home.apps().join(".journal-codex.json").exists());
-            // No install writes over the journal kept.
             let error = Journal::begin(&home, "codex", &lock).err().unwrap();
             assert!(error.contains("is kept until it can be"), "{error}");
         }
-        // Nothing of the app's folder is put back until the rest is: the old
-        // folder waits, set aside, and the new one, with no record, stays.
         assert!(home.record("codex").unwrap().is_none());
         assert!(home.backup("codex").join(RECORD).exists());
-        // A lock meanwhile leaves both to the journal, and serves other apps.
         fs::create_dir_all(home.app("tool")).unwrap();
         home.write_record("tool", &record("t")).unwrap();
         drop(home.lock().unwrap());
         assert!(home.backup("codex").join(RECORD).exists());
         assert!(home.app("codex").is_dir());
         assert!(home.installed().unwrap().contains_key("tool"));
-        // Back within reach, the next lock finishes.
         fs::remove_file(home.bin()).unwrap();
         fs::rename(&away, home.bin()).unwrap();
         drop(home.lock().unwrap());
@@ -875,7 +853,6 @@ pub mod tests {
                 "nothing is put back yet"
             );
         }
-        // The next run stops it, then puts things back.
         drop(home.lock().unwrap());
         assert!(sleeper.wait().unwrap().code().is_none());
         assert!(!home.root().join(".local/share/codex").exists());

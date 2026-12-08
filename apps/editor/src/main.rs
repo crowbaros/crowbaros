@@ -468,10 +468,7 @@ impl Render for Editor {
                 .scrollable(true)
                 .into_any_element()
         } else {
-            // Keep the earlier spacing: the line band 24px in from the window's
-            // edge, 16px after line numbers, and GPUI's own row height (1.618 of
-            // the text). The earlier gutter was five digits wide whatever the
-            // file; this one is as wide as the file's longest line number.
+            // Combines with the outer 12px padding for a 24px left band inset.
             gpui_component::input::Editor::new(&t.buffer)
                 .h_full()
                 .font_family(FONT_MONO)

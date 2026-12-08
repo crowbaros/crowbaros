@@ -8,3 +8,6 @@ description = "Fulcrum's Wayland wire protocol: the codec, connections, and gene
 
 [dependencies]
 rustix = { workspace = true, features = ["net", "pipe"] }
+
+[lints]
+workspace = true

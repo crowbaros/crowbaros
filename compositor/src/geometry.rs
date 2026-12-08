@@ -124,7 +124,6 @@ mod tests {
         assert!(rect.contains(10, 20) && rect.contains(12, 21));
         assert!(!rect.contains(13, 20) && !rect.contains(10, 22) && !rect.contains(9, 20));
         assert!(!Rect::new(0, 0, 0, 5).contains(0, 0));
-        // No overflow at the edges of the coordinate space.
         assert!(Rect::new(i32::MAX - 1, 0, i32::MAX, 1).contains(i32::MAX, 0));
     }
 

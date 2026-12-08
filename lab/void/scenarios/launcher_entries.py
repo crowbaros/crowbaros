@@ -65,8 +65,7 @@ def _open_launcher(session):
     read = session.shell_log().count('SHELL apps total=')
     session.key('meta_l')
     session.wait('Super opens the launcher', lambda: session.shell_log().count('SHELL launcher open=true') > opens)
-    # The shell reads its entries again each time the launcher opens. A shell
-    # that does not, as before this change, logs nothing, and is given a moment.
+    # Allow timeout if the shell does not reload entries on open so _in_theme records the failure.
     try:
         session.wait('the shell reads its entries again', lambda: session.shell_log().count('SHELL apps total=') > read,
                      timeout=10)
@@ -78,7 +77,7 @@ def _open_launcher(session):
 
 
 def _in_theme(session, theme):
-    # Recorded, not stopped at, so a shell without the change is captured too.
+    # Use session.record instead of failing early so the failure state is still captured.
     read = _open_launcher(session)
     session.record(f"the shell lists the person's entry in {theme}", 'person=1' in read, read or 'no SHELL apps line')
     session.capture(f'launcher-entries-{theme}')

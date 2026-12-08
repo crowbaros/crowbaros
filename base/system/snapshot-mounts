@@ -1,6 +1,5 @@
 #!/bin/sh
-# runit stage 1, after the root is writable and before any login.
-# The factory seed exists only on a newly built image.
+# Stage 1 mount hook: extract first-boot factory home seed into .crowbar-store before mounting /home.
 set -eu
 top=/run/crowbar-storage/top
 install -d -m 700 /run/crowbar-storage
@@ -27,7 +26,7 @@ if [ -f "$seed" ]; then
     [ "$(stat -c %i "$store/home")" = 256 ]
     btrfs quota enable "$store"
     sync -f "$store"
-    # Only the build-time seed is discarded, after the new home is durable.
+    # Discard factory seed only after the extracted home subvolume is synced to disk.
     rm -- "$seed"
     sync -f "$store"
 fi

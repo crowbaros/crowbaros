@@ -31,7 +31,6 @@ fn an_id_is_redacted_as_a_whole_word_and_the_longest_first() {
         redact_ids("session s-9: s-9.", vec!["s-9", ""]),
         "session [redacted]: [redacted]."
     );
-    // An ID that follows itself at once is inside a longer word both times.
     assert_eq!(redact_ids("c1c1 and ac1c1", vec!["c1"]), "c1c1 and ac1c1");
     assert_eq!(redact_ids("c1 c1", vec!["c1"]), "[redacted] [redacted]");
 }
@@ -101,7 +100,6 @@ fn desktop_context_mcp_tool_output_extracts_from_content_and_raw_output() {
     })
     .to_string();
 
-    // 1. OpenCode rawOutput shape `{ "output": "<json>", "metadata": { ... } }`
     let opencode_raw = json!({
         "output": snapshot_json,
         "metadata": { "sessionID": "ses_1", "truncated": false }
@@ -112,7 +110,6 @@ fn desktop_context_mcp_tool_output_extracts_from_content_and_raw_output() {
     assert_eq!(parsed.pointer_display.as_deref(), Some("DP-1"));
     assert_eq!(parsed.displays.len(), 1);
 
-    // 2. Raw MCP CallToolResult shape `{ "content": [{ "type": "text", "text": "<json>" }] }`
     let mcp_raw = json!({
         "content": [{ "type": "text", "text": snapshot_json }]
     });
@@ -120,8 +117,6 @@ fn desktop_context_mcp_tool_output_extracts_from_content_and_raw_output() {
     let parsed_mcp: crowbar_ipc::protocol::DesktopContext = serde_json::from_str(&from_mcp).unwrap();
     assert_eq!(parsed_mcp.windows[0].id, "0x2");
 
-    // 3. Unrelated tools with `rawOutput.output` keep existing fallback behavior
-    //    (do not hijack persisted act detail with arbitrary stdout).
     let unrelated_out = json!({ "output": "total 42\ndrwxr-xr-x", "exit": 0 });
     assert_eq!(
         tool_detail(&[], Some(&unrelated_out), Some(&json!({ "command": "ls -la" }))),
@@ -129,9 +124,6 @@ fn desktop_context_mcp_tool_output_extracts_from_content_and_raw_output() {
     );
     assert_eq!(tool_detail(&[], Some(&unrelated_out), None), None);
 
-    // 4. End-to-end ACP replay (`HistoryBuilder`) from an OpenCode-shaped
-    //    `ToolCall` + `ToolCallUpdate` produces an act whose detail parses as
-    //    `DesktopContext` (the exact payload the shell drawer formats).
     let mut builder = HistoryBuilder::new();
     let dialect = OpenCodeAcpDialect::default();
     builder.push_update(
@@ -251,7 +243,6 @@ fn opencode_config_content_disables_self_update_adds_ask_first_and_preserves_oth
 
 #[test]
 fn harness_env_toggles_free_hosted_models_without_losing_extra_env() {
-    // Without extra env, free_hosted_models=false also disables models.opencode.ai fetch.
     let (default_off, _) = build_harness_env(&[], None, &[], false);
     assert!(default_off.contains(&("OPENCODE_DISABLE_FREE_MODELS".into(), "1".into())));
     assert!(default_off.contains(&("OPENCODE_DISABLE_MODELS_FETCH".into(), "1".into())));
@@ -261,13 +252,11 @@ fn harness_env_toggles_free_hosted_models_without_losing_extra_env() {
     assert!(!default_on.iter().any(|(k, _)| k == "OPENCODE_DISABLE_MODELS_FETCH"));
     assert_eq!(rm_default_on, vec!["OPENCODE_DISABLE_FREE_MODELS"]);
 
-    // Even an explicit `=0` cannot re-enable models.opencode.ai fetch while free Models are off.
     let override_zero = vec![("OPENCODE_DISABLE_MODELS_FETCH".to_string(), "0".to_string())];
     let (forced_off, _) = build_harness_env(&override_zero, None, &[], false);
     assert!(forced_off.contains(&("OPENCODE_DISABLE_MODELS_FETCH".into(), "1".into())));
     assert!(!forced_off.contains(&("OPENCODE_DISABLE_MODELS_FETCH".into(), "0".into())));
 
-    // Explicit --harness-env OPENCODE_DISABLE_MODELS_FETCH=1 is preserved in both states.
     let extra = vec![("OPENCODE_DISABLE_MODELS_FETCH".to_string(), "1".to_string())];
     let (set_off, rm_off) = build_harness_env(&extra, None, &[], false);
     assert_eq!(
@@ -330,9 +319,6 @@ fn generic_acp_dialect_injects_no_opencode_env_or_extensions() {
             .env
             .contains(&(mcp::ENV_MCP_META_SESSION_KEY.into(), "ai.opencode/sessionID".into()))
     );
-    // When OpenCode receives crowbar via OPENCODE_CONFIG_CONTENT (codemode: false),
-    // ACP session requests omit crowbar for real OpenCode so experimental.mcp.add
-    // cannot overwrite codemode: false, while non-OpenCode harnesses still get it.
     let (oc_env, _) = oc.prepare_spawn_env(
         &cfg,
         HarnessLaunchOptions {
@@ -380,8 +366,6 @@ fn wrapper_launcher_gets_opencode_dialect_consistently_across_launch_and_discove
     assert_eq!(dialect.steering_method(), Some("_session/steering"));
     assert!(dialect.holds_prompt_during_subagent_request());
 
-    // Explicit OpenCode dialect selects OpenCodeSessionDiscoverer (watching OpenCode's
-    // DB and using OpenCode classification) even when the wrapper has a custom name/path.
     let explicit_oc = HarnessConfig {
         dialect: Some(HarnessDialect::OpenCodeAcp),
         ..wrapper_cfg.clone()
@@ -397,7 +381,6 @@ fn wrapper_launcher_gets_opencode_dialect_consistently_across_launch_and_discove
         oc_disc.watch_specs()
     );
 
-    // Explicit GenericAcp opts out of OpenCode discovery even if named OpenCode.
     let explicit_generic = HarnessConfig {
         name: "OpenCode".into(),
         program: "/usr/local/bin/opencode".into(),
@@ -406,7 +389,6 @@ fn wrapper_launcher_gets_opencode_dialect_consistently_across_launch_and_discove
     };
     assert!(discoverer_for_harness(&explicit_generic).is_none());
 
-    // Spawning a real child via the production AcpHarnessFactory applies the same dialect.
     let mut factory = AcpHarnessFactory;
     let cat_wrapper = HarnessConfig {
         program: "/bin/cat".into(),
@@ -432,7 +414,6 @@ fn no_models_error_is_recognized_by_error_name_or_message() {
         "Internal error: No models are available"
     ));
     assert!(!oc.is_no_models_error(&json!({ "code": -32603, "message": "Timeout" }), "Timeout"));
-    // Transient errors mentioning the catalog must NOT masquerade as an empty catalog.
     assert!(!oc.is_no_models_error(
         &json!({ "code": -32603, "message": "Model catalog request timed out" }),
         "Model catalog request timed out"
@@ -468,7 +449,6 @@ fn a_change_shows_as_the_lines_it_removes_and_adds_with_a_few_around_it() {
     assert_eq!(shown.lines().count(), MAX_DETAIL_LINES + 1);
     assert!(shown.ends_with("… 600 more lines put in"));
 
-    // A long replacement shows what it takes out and what it puts in.
     let old: String = (0..450).map(|n| format!("old {n}\n")).collect();
     let new: String = (0..450).map(|n| format!("new {n}\n")).collect();
     let shown = line_diff(Some(&old), &new);
@@ -483,8 +463,6 @@ fn a_change_shows_as_the_lines_it_removes_and_adds_with_a_few_around_it() {
 #[test]
 fn a_models_provider_is_its_group_or_what_its_id_says() {
     let oc = OpenCodeAcpDialect::default();
-    // As OpenCode lists them: no groups, the provider in the ID and at
-    // the front of the name.
     let ungrouped: Vec<SessionConfigOption> = serde_json::from_value(json!([
         { "id": "model", "name": "Model", "category": "model", "type": "select",
           "currentValue": "opencode/big-pickle",
@@ -514,7 +492,6 @@ fn a_models_provider_is_its_group_or_what_its_id_says() {
     );
     assert_eq!(catalog.default_model.as_deref(), Some("opencode/big-pickle"));
 
-    // A harness that groups its Models says the provider itself.
     let grouped: Vec<SessionConfigOption> = serde_json::from_value(json!([
         { "id": "model", "name": "Model", "category": "model", "type": "select",
           "currentValue": "m-1",
@@ -569,7 +546,6 @@ fn effort_is_the_thought_level_option_and_a_selector_with_no_levels_is_none() {
             },
         ]
     );
-    // An option that only happens to be named `effort` is not one.
     let unmarked: Vec<SessionConfigOption> = serde_json::from_value(json!([
         { "id": "effort", "name": "Effort", "type": "select", "currentValue": "x",
           "options": [{ "value": "x", "name": "X" }] },
@@ -643,7 +619,6 @@ fn modes_are_lever_s_own_and_only_those_the_harness_reports() {
     assert_eq!(selector.modes, vec!["full-access"]);
     assert_eq!(selector.current, None);
 
-    // A harness whose modes are none of Lever's has none Lever sets.
     let others: Vec<SessionConfigOption> = serde_json::from_value(json!([
         { "id": "mode", "name": "Mode", "category": "mode", "type": "select", "currentValue": "default",
           "options": [{ "value": "default", "name": "Default" }, { "value": "yolo", "name": "Yolo" }] }
@@ -685,7 +660,6 @@ fn a_request_shows_the_exact_command_or_the_file_and_the_change() {
         request_detail(Some(ToolKind::Edit), &raw_edit, home),
         (Some("+hello".to_string()), Some("/w/new.txt".to_string()))
     );
-    // Lines taken out, with nothing put in their place, are the change.
     let deletion: ToolCallUpdateFields = serde_json::from_value(json!({
         "kind": "edit", "rawInput": { "filePath": "/w/old.txt", "oldString": "remove me\n", "newString": "" }
     }))
@@ -694,7 +668,6 @@ fn a_request_shows_the_exact_command_or_the_file_and_the_change() {
         request_detail(Some(ToolKind::Edit), &deletion, home),
         (Some("-remove me".to_string()), Some("/w/old.txt".to_string()))
     );
-    // OpenCode 2.4.1's code-mode `execute` wrapper passes the JS snippet in `rawInput.code`.
     let execute_code: ToolCallUpdateFields = serde_json::from_value(json!({
         "kind": "other",
         "title": "execute",
@@ -796,8 +769,6 @@ fn child_title_prefix_and_opencode_subagent_metadata_are_normalized() {
             "status": "running"
         }
     });
-    // OpenCode's legacy `task` launcher is OpenCode's only: another
-    // harness's `Task` act stays an act.
     assert!(oc.is_subagent_tool("subagent", ToolKind::Think, Some(&input), &json!({})));
     assert!(oc_initialized.is_subagent_tool("task", ToolKind::Think, None, &json!({})));
     assert!(!oc.is_subagent_tool("Task", ToolKind::Think, None, &json!({})));
@@ -975,7 +946,6 @@ fn history_builder_places_each_act_in_the_answer_and_breaks_the_words_after_it()
     b.push_update(&say("I'll open "), &oc);
     b.push_update(&say("it."), &oc);
     b.push_update(&call("call_1"), &oc);
-    // An act the replay first tells of in an update falls where it came too.
     b.push_update(
         &json!({ "sessionUpdate": "tool_call_update", "toolCallId": "call_2", "title": "ls", "status": "completed" }),
         &oc,
@@ -1010,7 +980,6 @@ fn late_update_for_known_child_does_not_stamp_retired_turn() {
     assert!(harness.bind_session("t1", "ses-root-1"));
 
     let mut events = Vec::new();
-    // Register an earlier-turn direct child while the root session is live.
     harness.handle_child_update_notification(
         Some(&json!({
             "childSessionId": "ses-child-t1",
@@ -1024,10 +993,8 @@ fn late_update_for_known_child_does_not_stamp_retired_turn() {
     );
     assert_eq!(harness.retired_turn_of("ses-child-t1"), None);
 
-    // Detach the root session on Turn 2 (after a project move).
     harness.detach_session("t1", Some(2));
 
-    // A late update for the already-known Turn 1 child must NOT stamp Turn 2 onto it.
     harness.handle_child_update_notification(
         Some(&json!({
             "childSessionId": "ses-child-t1",
@@ -1041,7 +1008,6 @@ fn late_update_for_known_child_does_not_stamp_retired_turn() {
     );
     assert_eq!(harness.retired_turn_of("ses-child-t1"), None);
 
-    // By contrast, a brand-new delayed direct child first seen after detach gets Turn 2.
     harness.handle_child_update_notification(
         Some(&json!({
             "childSessionId": "ses-child-t2",
@@ -1073,7 +1039,6 @@ fn render_unknown_update_skips_whitespace_trims_redacts_and_uses_stable_fallback
         AcpHarness::spawn_with_dialect(&cfg, HarnessLaunchOptions::default(), Box::new(GenericAcpDialect)).unwrap();
     assert!(harness.bind_session("t1", "ses-root-1"));
 
-    // Only whitespace and metadata fields -> stable fallback string.
     assert_eq!(
         harness.render_unknown_update(
             "t1",
@@ -1086,7 +1051,6 @@ fn render_unknown_update_skips_whitespace_trims_redacts_and_uses_stable_fallback
         "Unrecognized update from harness."
     );
 
-    // Non-empty fields are trimmed, joined, and redacted against known + own IDs.
     assert_eq!(
         harness.render_unknown_update(
             "t1",
@@ -1120,7 +1084,6 @@ fn generic_acp_dialect_maps_canonical_modes_and_declines_steer_cleanly() {
     assert_eq!(sel.modes, vec!["ask-first", "plan"]);
     assert_eq!(sel.current.as_deref(), Some("ask-first"));
 
-    // A generic harness that does not offer `ask-first` (only `full-access`) does not report `ask-first`.
     let options_without_ask_first: Vec<SessionConfigOption> = serde_json::from_value(json!([
         { "id": "mode", "name": "Mode", "category": "mode", "type": "select",
           "currentValue": "full-access",
@@ -1147,11 +1110,9 @@ fn generic_acp_dialect_maps_canonical_modes_and_declines_steer_cleanly() {
     harness.initialized = true;
     harness.supports_steering = true;
     assert!(harness.bind_session("t1", "s-1"));
-    // GenericAcpDialect has no steering method -> capabilities & can_steer() are false even when initialized.
     assert!(!harness.capabilities().supports_steering);
     assert!(!harness.can_steer("s-1"));
 
-    // Requesting `ask-first` when the generic harness keeps `full-access` yields ModeSetFailed.
     harness.set_session_mode("t1", Some(1), "s-1", "ask-first");
     let rpc_id = *harness
         .pending
@@ -1206,8 +1167,6 @@ fn child_update_with_unknown_type_still_registers_child_and_retired_turn() {
     assert!(harness.bind_session("t1", "ses-root-1"));
     harness.detach_session("t1", Some(3));
 
-    // An unrecognized child notification `type` emits no event, yet still registers
-    // the child for ownership, redaction, title, and retired-turn bookkeeping.
     let mut events = Vec::new();
     harness.handle_child_update_notification(
         Some(&json!({
@@ -1234,7 +1193,6 @@ fn child_update_with_unknown_type_still_registers_child_and_retired_turn() {
 fn history_builder_excludes_assistant_share_blocks_and_retroactively_clears_share_act_detail() {
     let dialect = OpenCodeAcpDialect::default();
     let mut hb = HistoryBuilder::new();
-    // Assistant-audience clipboard attachment block replayed before user's real text.
     hb.push_update(
         &json!({
             "sessionUpdate": "user_message_chunk",
@@ -1247,7 +1205,6 @@ fn history_builder_excludes_assistant_share_blocks_and_retroactively_clears_shar
         }),
         &dialect,
     );
-    // Unannotated chunk that still contains an inline share fence (defense-in-depth).
     hb.push_update(
         &json!({
             "sessionUpdate": "user_message_chunk",
@@ -1259,8 +1216,6 @@ fn history_builder_excludes_assistant_share_blocks_and_retroactively_clears_shar
         }),
         &dialect,
     );
-    // Tool call starts with generic title and raw clipboard output, then a later
-    // update reveals it was `crowbar_read_clipboard`.
     hb.push_update(
         &json!({
             "sessionUpdate": "tool_call",
@@ -1299,7 +1254,6 @@ fn history_builder_excludes_assistant_share_blocks_and_retroactively_clears_shar
 fn history_builder_strips_share_fence_split_across_multiple_user_chunks() {
     let dialect = OpenCodeAcpDialect::default();
     let mut hb = HistoryBuilder::new();
-    // Chunk 1: opening fence only (no closing tag yet).
     hb.push_update(
         &json!({
             "sessionUpdate": "user_message_chunk",
@@ -1308,7 +1262,6 @@ fn history_builder_strips_share_fence_split_across_multiple_user_chunks() {
         }),
         &dialect,
     );
-    // Chunk 2: secret payload without tags.
     hb.push_update(
         &json!({
             "sessionUpdate": "user_message_chunk",
@@ -1317,7 +1270,6 @@ fn history_builder_strips_share_fence_split_across_multiple_user_chunks() {
         }),
         &dialect,
     );
-    // Chunk 3: closing fence followed by the person's real message.
     hb.push_update(
         &json!({
             "sessionUpdate": "user_message_chunk",
@@ -1358,7 +1310,6 @@ fn history_builder_keeps_share_classification_when_replayed_act_is_retitled() {
         }),
         &dialect,
     );
-    // Later update retitles the act to a generic label and carries raw clipboard output.
     hb.push_update(
         &json!({
             "sessionUpdate": "tool_call_update",
@@ -1412,7 +1363,6 @@ fn live_acp_reusing_share_call_id_for_non_share_tool_keeps_non_share_output() {
             events,
         );
     };
-    // Turn 1: `call-1` is `crowbar_read_clipboard` -> detail stripped at ACP layer.
     send_update(
         &mut harness,
         json!({
@@ -1430,7 +1380,6 @@ fn live_acp_reusing_share_call_id_for_non_share_tool_keeps_non_share_output() {
         Some(HarnessEvent::Act { harness_call_id, detail: None, .. }) if harness_call_id == "call-1"
     ));
 
-    // Turn 2: `call-1` is reused for an ordinary non-share tool (`Run ls`).
     events.clear();
     send_update(
         &mut harness,
@@ -1480,7 +1429,6 @@ fn an_os_actions_request_carries_every_field_of_its_input() {
         json!({ "id": "chromium.desktop", "link": "https://example.org" })
     );
 
-    // A field Lever would otherwise show alone comes with the rest.
     let search: ToolCallUpdateFields = serde_json::from_value(json!({
         "kind": "other", "title": "crowbar_software_search",
         "rawInput": { "query": "firefox", "limit": 5 }
@@ -1490,7 +1438,6 @@ fn an_os_actions_request_carries_every_field_of_its_input() {
     let input: Value = serde_json::from_str(&detail.expect("the input")).unwrap();
     assert_eq!(input, json!({ "query": "firefox", "limit": 5 }));
 
-    // An input too large to keep whole shows what it showed before.
     let huge: ToolCallUpdateFields = serde_json::from_value(json!({
         "kind": "other", "title": "crowbar_apps_start",
         "rawInput": { "id": "viewer.desktop", "files": vec!["/home/person/a-long-file-name.pdf"; 1000] }

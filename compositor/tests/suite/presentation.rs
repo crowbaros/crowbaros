@@ -85,8 +85,7 @@ fn content_replaced_before_it_was_drawn_is_discarded() {
     let compositor = Compositor::start();
     let mut client = compositor.app();
     let presentation = client.bind(wp_presentation::NAME, 2).unwrap();
-    // A surface with no role is on no output, so nothing draws it: each
-    // commit's content waits until the next replaces it.
+    // Roleless surface is never drawn, letting the second commit discard the first reliably.
     let surface = client.create_surface().unwrap();
     let first = feedback(&mut client, presentation, surface);
     client.request(surface, wl_surface::Request::Commit).unwrap();

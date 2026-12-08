@@ -39,7 +39,6 @@ fn bar(compositor: &Compositor) -> Client {
     shell
 }
 
-/// The size and states of a toplevel's last configure.
 fn last_configure(client: &mut Client, window: &Toplevel) -> (i32, i32, Vec<u32>) {
     client.roundtrip().unwrap();
     let event = client

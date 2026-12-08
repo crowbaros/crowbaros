@@ -184,7 +184,6 @@ mod tests {
         if !permissions_apply() {
             return;
         }
-        // A folder the person owns, inside a parent they cannot write: rename fails with EACCES.
         let root = temp_dir("trash-refused");
         let shared = root.join("shared");
         let mine = shared.join("mine");

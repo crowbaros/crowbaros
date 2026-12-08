@@ -21,8 +21,7 @@ impl Operation {
         let (tool, mut args, target) = match self {
             Self::Install(name) => ("/usr/bin/xbps-install", vec![], Some(name)),
             Self::Remove(name) => ("/usr/bin/xbps-remove", vec!["-R"], Some(name)),
-            // Fetch current indexes in memory. This also works for the person's
-            // unprivileged dry run, including with a read-only system index.
+            // -M fetches indexes in memory so unprivileged dry runs work with a read-only system index.
             Self::Updates => (
                 "/usr/bin/xbps-install",
                 vec![if preview { "-M" } else { "-S" }, "-u"],
@@ -417,7 +416,6 @@ esac
         assert_eq!(pkg.installed_version.as_deref(), Some("1_1"));
         assert_eq!(format_details(&pkg), "Installed size 200KB   ·   License MIT");
 
-        // Prerelease versions containing `~` open Details cleanly from search results.
         let unp_rows = search_with(&script, "unp").unwrap();
         assert_eq!(unp_rows.len(), 1);
         assert_eq!(unp_rows[0].version, "2.0~pre9_1");
@@ -428,7 +426,6 @@ esac
             "Installed size 44KB   ·   License GPL-2.0-only"
         );
 
-        // Half-removed packages must stay uninstalled in both Search and Details.
         let halfrem_rows = search_with(&script, "halfrem").unwrap();
         assert_eq!(halfrem_rows.len(), 1);
         assert!(!halfrem_rows[0].installed);
@@ -588,7 +585,6 @@ esac
         assert_eq!(VendorOperation::UpdateAll.title(), "Update vendor apps");
         assert_eq!(VendorOperation::Remove("t3-code".into()).title(), "Remove t3-code");
 
-        // Invalid recipe name is rejected locally through crowbar_actions::vendor_apps.
         let sock = PathBuf::from("/tmp/cb-sw-va-unused.sock");
         let err = vendor_execute_at(&sock, &VendorOperation::Install("../bad".into()), |_| {}).unwrap_err();
         assert!(err.contains("is not an app's name"), "{err}");

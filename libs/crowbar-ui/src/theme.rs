@@ -227,8 +227,7 @@ pub fn sync_component_theme(palette: UiPalette, cx: &mut gpui::App) {
         None,
         cx,
     );
-    // Through `Theme::update`, so the library's tokens, which its `Root` and
-    // controls draw with, take these colours too.
+    // Use Theme::update so gpui_component refreshes theme.tokens (used by Root and controls), not just colors.
     Theme::update(cx, |theme| {
         theme.font_family = crate::FONT_UI.into();
         theme.mono_font_family = crate::FONT_MONO.into();

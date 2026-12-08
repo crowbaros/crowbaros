@@ -68,7 +68,6 @@ fn the_pointer_enters_moves_in_and_leaves_a_window_in_its_own_coordinates() {
     let events = client.take_pointer_events().unwrap();
     let names: Vec<&str> = events.iter().map(|event| event.name).collect();
     assert_eq!(names, ["enter", "motion", "leave"]);
-    // The window is at 48,48: 58,68 is 10,20 inside it.
     assert!(matches!(
         events[0].args.as_slice(),
         [_, Arg::Object(Some(ObjectId(surface))), Arg::Fixed(x), Arg::Fixed(y)]
@@ -104,7 +103,6 @@ fn a_click_raises_a_window_and_activates_it() {
     let first = client.open_toplevel("first", "test.first", (100, 100), RED).unwrap();
     let second = client.open_toplevel("second", "test.second", (100, 100), BLUE).unwrap();
     compositor.wait_until_still();
-    // The second is at 80,80, over the first; 100,100 is in both.
     assert_eq!(compositor.screen(0).pixel(100, 100), Some(BLUE));
 
     compositor.click(60, 60);
@@ -142,8 +140,6 @@ fn a_click_raises_a_window_and_activates_it() {
     );
 }
 
-/// A window with an empty input region lets clicks through to what is
-/// below.
 #[test]
 fn an_empty_input_region_lets_the_click_through() {
     let compositor = Compositor::start();

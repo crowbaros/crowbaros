@@ -508,7 +508,6 @@ pub struct InstallRun {
     pub partial: String,
 }
 
-/// Where the `claude-code` recipe puts the program.
 const CLAUDE_CODE_PROGRAM: &str = "~/.local/bin/claude";
 
 /// The vendor-app recipe that installs an instance's program, where
@@ -522,7 +521,6 @@ pub fn install_recipe_for(config: &HarnessInstanceConfig) -> Option<&'static str
     }
 }
 
-/// Whether `program` names `home_path`, written from `~` or in full.
 fn is_program(program: &str, home_path: &str) -> bool {
     let program = program.trim();
     if program == home_path {
@@ -707,7 +705,6 @@ impl LeverSettingsState {
             false
         };
 
-        // An Install confirm goes once Lever finds nothing left to install.
         if let Some(PendingConfirm::Install { id, .. }) = self.confirm.as_ref()
             && !self.instance(id).is_some_and(can_install)
         {
@@ -740,9 +737,7 @@ impl LeverSettingsState {
 
     pub fn apply_offer(&mut self, mut offer: Offer) {
         if let Some(id) = offer.instance.clone() {
-            // Lever's `Event::Models` broadcasts omit hidden Models; preserve
-            // any previously known hidden Models so they remain visible and
-            // unhideable in Lever Settings.
+            // Event::Models omits hidden models; keep previously known ones so they stay unhideable.
             if let Some(inst) = self.instance(&id)
                 && let Some(prev) = self.offers.get(&id)
             {
@@ -936,8 +931,6 @@ impl LeverSettingsState {
         let Some((id, model)) = self.threads_fetch_target() else {
             return;
         };
-        // Always fetch with include_hidden=true so Threads never overwrites and
-        // drops hidden Models from Harnesses' offer cache.
         if let Ok(offer) = backend.models(&id, false, true) {
             self.offers.insert(id.clone(), offer);
         }
@@ -1382,8 +1375,7 @@ impl LeverSettingsState {
                 true
             }
             Err(BackendError::Disconnected(msg)) => {
-                // Watch stream owns `connected` liveness; a slow Models refresh
-                // timeout must not falsely disable editing while Lever is up.
+                // Watch stream owns liveness; a Models timeout must not mark Lever disconnected.
                 if notify_on_ok {
                     self.refusal_error = Some(msg);
                 }
@@ -1410,8 +1402,7 @@ impl LeverSettingsState {
         self.begin_check(false)
     }
 
-    /// Starts a look. One the person asked for clears the error shown; a
-    /// silent one leaves it, since it may say why the last act failed.
+    /// Silent checks keep `refusal_error` so a prior action failure stays visible.
     fn begin_check(&mut self, silent: bool) -> Option<u64> {
         if !self.require_connected() || self.checking {
             return None;
@@ -1446,16 +1437,13 @@ impl LeverSettingsState {
         silent: bool,
     ) -> Option<SnapshotDiff> {
         self.checking = false;
-        // Never let a late background check re-enable writes after the watcher
-        // has already reported Lever disconnected.
+        // Guard against apply_snapshot flipping `connected` back on after a Watch disconnect.
         if !self.connected {
             return None;
         }
         match res {
             Ok(snapshot) => {
-                // If a newer live `Watch` snapshot or local save arrived while
-                // the probe was in flight, keep the newer state instead of
-                // rolling it back.
+                // Keep newer Watch/local state if `snapshot_seq` changed while the probe ran.
                 if self.snapshot_seq != start_seq {
                     if !silent {
                         self.notice = Some("Checked all harnesses.".into());
@@ -1469,9 +1457,7 @@ impl LeverSettingsState {
                 Some(diff)
             }
             Err(BackendError::Disconnected(msg)) => {
-                // The dedicated watch socket owns `connected` liveness. A slow
-                // probe timeout must not falsely disable edits while Lever is
-                // still healthy; report the error without marking offline.
+                // Watch stream owns liveness; a probe timeout must not mark Lever disconnected.
                 if !silent {
                     self.refusal_error = Some(msg);
                 }
@@ -1572,8 +1558,6 @@ impl LeverSettingsState {
     /// from, once `vendor-apps show` has said.
     pub fn apply_install_details(&mut self, instance_id: &str, res: Result<VendorAppDetails, BackendError>) {
         self.install_lookup = false;
-        // The answer may come late: ask nothing over another question, once
-        // Lever is gone, or once there is nothing left to install.
         let shown = self.page == PageId::Harnesses
             && self.add_wizard.is_none()
             && self.selected_id.as_deref() == Some(instance_id);
@@ -1634,8 +1618,7 @@ impl LeverSettingsState {
         let name = run.name;
         if let Err(err) = res {
             self.refusal_error = Some(format!("{name} was not installed: {}", err.message()));
-            // A failed install rolls back what it placed, which a look made
-            // meanwhile may have seen.
+            // Re-check after failure because rollback may have removed the binary.
             return self.connected;
         }
         if !self.connected {
@@ -1822,7 +1805,6 @@ impl LeverSettingsState {
                 }
             }
             PendingConfirm::Install { id, name, recipe, .. } => {
-                // Lever may have looked again since the confirm opened.
                 let still_needed = self.instance(&id).is_some_and(can_install);
                 if !self.require_connected() || self.install.is_some() {
                     return false;
@@ -2121,8 +2103,6 @@ mod tests {
         inner: Mutex<FakeInner>,
     }
 
-    /// What Lever's look says of an instance: off when switched off, not
-    /// installed with no program, and otherwise as last seen.
     fn look(slot: &mut HarnessInstanceStatus) {
         slot.state = if !slot.config.enabled {
             InstanceState::Off
@@ -2135,7 +2115,6 @@ mod tests {
         };
     }
 
-    /// What `vendor-apps show` says of the Claude Code recipe CrowbarOS ships.
     fn recipe_details(recipe: &str) -> VendorAppDetails {
         VendorAppDetails {
             name: recipe.to_string(),
@@ -2558,10 +2537,10 @@ mod tests {
             Ok(())
         }
 
-        fn models(&self, instance: &str, _refresh: bool, _include_hidden: bool) -> Result<Offer, BackendError> {
+        fn models(&self, instance: &str, _refresh: bool, include_hidden: bool) -> Result<Offer, BackendError> {
             let mut inner = self.inner.lock().unwrap();
             Self::take_refusal(&mut inner)?;
-            Ok(inner.offers.get(instance).cloned().unwrap_or(Offer {
+            let mut offer = inner.offers.get(instance).cloned().unwrap_or(Offer {
                 instance: Some(instance.into()),
                 supported: true,
                 models: vec![],
@@ -2569,7 +2548,13 @@ mod tests {
                 free_hosted_models: false,
                 modes: vec![],
                 steering: false,
-            }))
+            });
+            if !include_hidden && let Some(inst) = inner.snapshot.instances.iter().find(|i| i.config.id == instance) {
+                offer
+                    .models
+                    .retain(|m| !inst.config.models.hidden.iter().any(|h| h == &m.id));
+            }
+            Ok(offer)
         }
 
         fn efforts(&self, instance: &str, model: &str) -> Result<Vec<EffortInfo>, BackendError> {
@@ -2648,7 +2633,6 @@ mod tests {
                     message,
                 });
             }
-            // The program is now on disk; Lever sees it at its next look.
             if let Some(slot) = inner
                 .snapshot
                 .instances
@@ -2679,7 +2663,6 @@ mod tests {
         inner.install_failure = Some(message.into());
     }
 
-    /// Runs the confirmed install as the window does, on this thread.
     fn run_install(state: &mut LeverSettingsState, backend: &FakeBackend) -> bool {
         let recipe = state.install.as_ref().expect("an install is running").recipe.clone();
         let mut chunks = Vec::new();
@@ -2728,7 +2711,6 @@ mod tests {
         assert_eq!(state.confirm, None);
         assert_eq!(state.install, None);
 
-        // Escape refuses the confirm too.
         let recipe = state.request_install("claude-code").unwrap();
         state.apply_install_details("claude-code", backend.vendor_app(&recipe));
         assert!(!state.handle_escape(), "Escape closes the confirm, not the window");
@@ -2876,7 +2858,6 @@ mod tests {
 
         let mut details = backend.vendor_app(&recipe).unwrap();
         assert!(!details.needs_root, "the shipped recipe raises no ask");
-        // Root acts only for removing ask nothing at install.
         details.needs_root = true;
         details.root_remove = vec![serde_json::from_value(serde_json::json!({"argv": ["true"]})).unwrap()];
         state.apply_install_details("claude-code", Ok(details.clone()));
@@ -2967,14 +2948,12 @@ mod tests {
             "a second press asks nothing"
         );
 
-        // The person asks to close before the lookup returns.
         state.draft.as_mut().unwrap().name = "Renamed OpenCode".into();
         assert!(!state.request_close());
         state.apply_install_details("claude-code", backend.vendor_app(&recipe));
         assert_eq!(state.confirm, Some(PendingConfirm::DiscardUnsavedClose));
         assert!(!state.install_lookup_pending());
 
-        // A lookup that returns after the program was found asks nothing either.
         state.cancel_confirm();
         let recipe = state.request_install("claude-code").unwrap();
         state
@@ -3068,7 +3047,6 @@ mod tests {
         state.apply_install_details("claude-code", backend.vendor_app(&recipe));
         assert!(matches!(state.confirm, Some(PendingConfirm::Install { .. })));
 
-        // Installed at a terminal, and seen at the next look.
         state
             .instances
             .iter_mut()
@@ -3190,11 +3168,9 @@ mod tests {
             Some("/home/person/.config/crowbaros/lever.json")
         );
 
-        // Toggle OpenCode free hosted Models.
         assert!(state.toggle_free_hosted_models("opencode", true, &backend));
         assert!(state.instance("opencode").unwrap().config.free_hosted_models);
 
-        // Edit draft fields & save.
         {
             let d = state.draft.as_mut().unwrap();
             d.name = "Personal OpenCode".into();
@@ -3206,7 +3182,6 @@ mod tests {
         assert!(!state.draft_is_dirty());
         assert_eq!(state.instance("opencode").unwrap().config.name, "Personal OpenCode");
 
-        // Model customization: star, hide, reorder, add, remove.
         assert!(state.toggle_model_starred("opencode", "openai/gpt-5", &backend));
         assert_eq!(
             state.instance("opencode").unwrap().config.models.starred,
@@ -3227,13 +3202,11 @@ mod tests {
         assert!(state.remove_custom_model("opencode", "local/qwen", &backend));
         assert!(state.instance("opencode").unwrap().config.models.added.is_empty());
 
-        // Sign in and Check again.
         assert!(state.sign_in("opencode", &backend));
         assert_eq!(backend.inner.lock().unwrap().sign_ins, vec!["opencode"]);
         assert!(state.check_again(&backend));
         assert_eq!(backend.inner.lock().unwrap().checks, 1);
 
-        // Toggle instance off.
         assert!(state.toggle_instance_enabled("opencode", false, &backend));
         assert!(!state.instance("opencode").unwrap().config.enabled);
     }
@@ -3264,20 +3237,17 @@ mod tests {
         assert_eq!(state.selected_id.as_deref(), Some("claude-work"));
         assert!(!state.selected_instance().unwrap().builtin);
 
-        // Escape cancels confirm before closing window.
         state.request_remove_selected();
         assert!(matches!(state.confirm, Some(PendingConfirm::RemoveInstance { .. })));
         assert!(!state.handle_escape());
         assert!(state.confirm.is_none());
         assert!(state.instance("claude-work").is_some());
 
-        // Confirm actually removes added instance.
         state.request_remove_selected();
         assert!(state.execute_confirm(&backend));
         assert!(state.instance("claude-work").is_none());
         assert_eq!(state.selected_id.as_deref(), Some("opencode"));
 
-        // Built-in instance cannot initiate remove, only reset.
         state.request_remove_selected();
         assert!(state.confirm.is_none());
         state.request_reset_selected();
@@ -3294,9 +3264,10 @@ mod tests {
 
         assert!(state.set_new_thread_instance(Some("opencode".into()), &backend));
         assert!(state.set_new_thread_model(Some("openai/gpt-5".into()), &backend));
-        // Efforts load asynchronously via `spawn_fetch_efforts` / `preload_threads_data`,
-        // never blocking the UI callback that picked the Model.
-        assert!(!state.efforts.contains_key(&("opencode".into(), "openai/gpt-5".into())));
+        assert!(
+            !state.efforts.contains_key(&("opencode".into(), "openai/gpt-5".into())),
+            "efforts must load asynchronously, not during model selection"
+        );
         state.preload_threads_data(&backend);
         assert!(state.set_new_thread_effort(Some("high".into()), &backend));
         assert!(state.set_new_thread_mode(Some("full-access".into()), &backend));
@@ -3336,10 +3307,8 @@ mod tests {
         assert_eq!(state.titles.instance.as_deref(), Some("opencode"));
         assert_eq!(state.titles.model.as_deref(), Some("openai/gpt-5"));
         assert_eq!(state.effective_titles(), state.titles);
-        // Opening the page loads the title instance's Models for its picker.
         assert!(state.offers.contains_key("opencode"));
 
-        // A later `instances` event carries a change made elsewhere.
         let mut snap = backend.instances().unwrap();
         snap.titles = TitleModel {
             instance: Some("claude-code".into()),
@@ -3357,16 +3326,12 @@ mod tests {
         state.load_initial(&backend);
         assert!(state.effective_titles().is_empty());
 
-        // Picking an instance sends it with no Model.
         assert!(state.set_titles_instance(Some("opencode".into()), &backend));
-        // Picking a Model sends both.
         assert!(state.set_titles_model(Some("openai/gpt-5".into()), &backend));
         assert_eq!(state.titles.instance.as_deref(), Some("opencode"));
         assert_eq!(state.titles.model.as_deref(), Some("openai/gpt-5"));
-        // Picking a different instance clears the Model.
         assert!(state.set_titles_instance(Some("claude-code".into()), &backend));
         assert_eq!(state.titles.model, None);
-        // Picking the thread's own harness sends an empty one.
         assert!(state.set_titles_model(Some("haiku".into()), &backend));
         assert!(state.set_titles_instance(None, &backend));
         assert!(state.titles.is_empty());
@@ -3386,7 +3351,6 @@ mod tests {
             ]
         );
 
-        // With the thread's own harness chosen there is no Model to pick.
         assert!(!state.set_titles_model(Some("haiku".into()), &backend));
         assert_eq!(backend.inner.lock().unwrap().titles_sent.len(), 5);
     }
@@ -3404,7 +3368,6 @@ mod tests {
         assert!(state.effective_titles().is_empty());
         assert_eq!(state.titles_fetch_target(), None);
 
-        // The next pick starts from the thread's own harness, not the stale Model.
         assert!(state.set_titles_instance(Some("opencode".into()), &backend));
         assert_eq!(
             backend.inner.lock().unwrap().titles_sent,
@@ -3446,7 +3409,6 @@ mod tests {
         assert!(state.toggle_model_hidden("opencode", "anthropic/claude-sonnet", &backend));
         assert!(state.add_custom_model("opencode", "local/qwen", "Local Qwen", &backend));
 
-        // Simulate an external broadcast of Event::Models (which omits hidden models).
         let mut filtered = backend.models("opencode", false, false).unwrap();
         filtered.models.retain(|m| m.id != "anthropic/claude-sonnet");
         state.apply_offer(filtered);
@@ -3456,7 +3418,6 @@ mod tests {
             "hidden Model must remain visible in Lever Settings after broadcast: {rows:?}"
         );
 
-        // Simulate editing lever.json externally: reorder, unstar, and remove added model.
         let mut snap = backend.instances().unwrap();
         let oc = snap.instances.iter_mut().find(|i| i.config.id == "opencode").unwrap();
         oc.config.models.starred.clear();
@@ -3521,7 +3482,6 @@ mod tests {
             assert!(state.instance("opencode").unwrap().config.enabled);
         }
 
-        // ACP sign-in refused locally.
         state.start_add_wizard();
         {
             let w = state.add_wizard.as_mut().unwrap();
@@ -3535,13 +3495,12 @@ mod tests {
         assert!(!state.sign_in("custom-acp", &backend));
         assert!(state.refusal_error.as_deref().unwrap().contains("no sign-in"));
 
-        // Refusals across Add, Remove, Reset, Threads, Free Models, Models Refresh, Sign-in, and Drawer write.
         state.start_add_wizard();
         {
             let w = state.add_wizard.as_mut().unwrap();
             w.select_kind(HarnessKind::OpenCode);
             w.next_step().unwrap();
-            w.set_name("OpenCode".into()); // collides with built-in id "opencode"
+            w.set_name("OpenCode".into());
             w.next_step().unwrap();
         }
         assert!(!state.finish_add_wizard(&backend));
@@ -3620,24 +3579,20 @@ mod tests {
         let mut state = LeverSettingsState::new(PageId::Harnesses);
         state.load_initial(&backend);
 
-        // User edits ONLY display name in the draft.
         state.draft.as_mut().unwrap().name = "My OpenCode".into();
         assert!(state.draft_is_dirty());
 
-        // Escape and close both prompt instead of discarding unsaved edits.
         assert!(!state.handle_escape());
         assert_eq!(state.confirm, Some(PendingConfirm::DiscardUnsavedClose));
-        assert!(!state.handle_escape()); // Escape cancels the confirm dialog
+        assert!(!state.handle_escape());
         assert!(state.confirm.is_none());
         assert!(state.draft_is_dirty());
 
-        // Switching instance off or starring a Model keeps unsaved draft edits intact.
         assert!(state.toggle_instance_enabled("opencode", false, &backend));
         assert_eq!(state.draft.as_ref().unwrap().name, "My OpenCode");
         assert!(state.toggle_model_starred("opencode", "openai/gpt-5", &backend));
         assert_eq!(state.draft.as_ref().unwrap().name, "My OpenCode");
 
-        // Changing accent or adding an env var saves ONLY that change, keeping unsaved name draft.
         assert!(state.set_draft_accent_and_save("#5EC287", &backend));
         assert_eq!(state.instance("opencode").unwrap().config.accent, "#5EC287");
         assert_eq!(state.instance("opencode").unwrap().config.name, "OpenCode");
@@ -3657,12 +3612,10 @@ mod tests {
         assert_eq!(state.instance("opencode").unwrap().config.name, "OpenCode");
         assert_eq!(state.draft.as_ref().unwrap().name, "My OpenCode");
 
-        // Meanwhile, an external edit in lever.json updates `program`.
         let mut external = backend.instances().unwrap();
         external.instances[0].config.program = "/opt/opencode/bin/opencode".into();
         state.apply_snapshot(external);
 
-        // Saving the draft writes ONLY the edited name and preserves the external program path!
         assert!(state.save_draft(&backend));
         let saved = &state.instance("opencode").unwrap().config;
         assert_eq!(saved.name, "My OpenCode");
@@ -3676,19 +3629,16 @@ mod tests {
         let mut state = LeverSettingsState::new(PageId::Harnesses);
         state.load_initial(&backend);
 
-        // Hide a stale Model ID that is no longer in offers or added.
         let mut snap = backend.instances().unwrap();
         snap.instances[0].config.models.hidden.push("stale/gone".into());
         snap.instances[0].config.models.hidden.push("openai/gpt-5".into());
         state.apply_snapshot(snap);
 
-        // Switching to Threads and preloading must NOT wipe hidden Models from offers.
         state.set_page(PageId::Threads, &backend);
         let rows = state.resolved_models_for("opencode");
         assert!(rows.iter().any(|r| r.id == "openai/gpt-5" && r.hidden));
         assert!(!rows.iter().any(|r| r.id == "stale/gone"));
 
-        // Moving the second visible row up succeeds in a single step despite stale hidden ID.
         let second_id = rows[1].id.clone();
         assert!(state.move_model("opencode", &second_id, -1, &backend));
         assert_eq!(state.resolved_models_for("opencode")[0].id, second_id);
@@ -3734,17 +3684,14 @@ mod tests {
         state.draft.as_mut().unwrap().name = "Unsaved OpenCode".into();
         assert!(state.draft_is_dirty());
 
-        // Compositor close (`on_window_should_close`) delegates to `request_close()`.
         assert!(!state.request_close());
         assert_eq!(state.confirm, Some(PendingConfirm::DiscardUnsavedClose));
         state.cancel_confirm();
 
-        // Clicking the already-selected harness is a no-op and preserves unsaved edits.
         assert!(!state.select_instance_local("opencode"));
         assert!(state.confirm.is_none());
         assert_eq!(state.draft.as_ref().unwrap().name, "Unsaved OpenCode");
 
-        // Selecting a different harness prompts instead of silently discarding.
         assert!(!state.select_instance_local("claude-code"));
         assert_eq!(
             state.confirm,
@@ -3756,7 +3703,6 @@ mod tests {
         assert_eq!(state.selected_id.as_deref(), Some("opencode"));
         assert_eq!(state.draft.as_ref().unwrap().name, "Unsaved OpenCode");
 
-        // Cancelling keeps edits; confirming discards and switches.
         state.cancel_confirm();
         assert_eq!(state.draft.as_ref().unwrap().name, "Unsaved OpenCode");
         assert!(!state.select_instance_local("claude-code"));
@@ -3764,7 +3710,6 @@ mod tests {
         assert_eq!(state.selected_id.as_deref(), Some("claude-code"));
         assert!(!state.draft_is_dirty());
 
-        // Opening the Add harness wizard with dirty edits also prompts first.
         state.draft.as_mut().unwrap().name = "Unsaved Claude".into();
         assert!(!state.request_start_add_wizard());
         assert_eq!(state.confirm, Some(PendingConfirm::DiscardUnsavedAdd));
@@ -3780,7 +3725,6 @@ mod tests {
         let mut state = LeverSettingsState::new(PageId::Harnesses);
         state.load_initial(&backend);
 
-        // 1. A slow check timeout does not falsely mark a healthy watch stream disconnected.
         let seq = state.begin_check_again().unwrap();
         assert!(
             state
@@ -3791,8 +3735,6 @@ mod tests {
         assert!(!state.checking);
         assert_eq!(state.refusal_error.as_deref(), Some("timed out"));
 
-        // 2. A live watch update arriving while Check again is in flight is not rolled back
-        //    by the older check reply.
         let seq = state.begin_check_again().unwrap();
         let stale_snap = backend.instances().unwrap();
         let mut newer_snap = stale_snap.clone();
@@ -3803,7 +3745,6 @@ mod tests {
         assert_eq!(state.instance("opencode").unwrap().config.name, "Newer From Watch");
         assert!(state.notice.is_none());
 
-        // 3. A late check reply after the watcher reported disconnect never flips connected back on.
         let seq = state.begin_check_again().unwrap();
         state.apply_disconnected("Lever stopped".into());
         assert!(!state.connected);
@@ -3818,18 +3759,15 @@ mod tests {
         let mut state = LeverSettingsState::new(PageId::Harnesses);
         state.load_initial(&backend);
 
-        // Slow Models refresh timeout surfaces the error without marking Lever offline.
         assert!(!state.apply_models_result("opencode", Err(BackendError::Disconnected("timed out".into())), true));
         assert!(state.connected);
         assert_eq!(state.refusal_error.as_deref(), Some("timed out"));
 
-        // Editing launch args on the selected instance marks its cached offer stale.
         let mut edited = backend.instances().unwrap();
         edited.instances[0].config.args = vec!["acp".into(), "--profile".into(), "work".into()];
         let diff = state.apply_snapshot(edited);
         assert!(diff.selected_offer_stale);
 
-        // Resetting a built-in instance clears its cached offer so Models reload cleanly.
         state.request_reset_selected();
         assert!(state.execute_confirm(&backend));
         assert!(!state.offers.contains_key("opencode"));
@@ -3851,7 +3789,6 @@ mod tests {
         assert_eq!(sensitive_var_state(oc, "OPENAI_API_KEY"), SensitiveVarState::Set);
         assert_eq!(sensitive_var_state(oc, "UNSET_VAR"), SensitiveVarState::NotSet);
 
-        // Locked keyring reports Locked and refuses mutations cleanly.
         backend.inner.lock().unwrap().keyring_locked = true;
         let mut locked_snap = backend.instances().unwrap();
         locked_snap.instances[0].keyring_locked = true;
@@ -3875,7 +3812,6 @@ mod tests {
         );
         assert!(!state.remove_sensitive_env("OPENAI_API_KEY", &backend));
 
-        // Unlocking lets the variable be removed from both config and keyring.
         backend.inner.lock().unwrap().keyring_locked = false;
         assert!(state.remove_sensitive_env("OPENAI_API_KEY", &backend));
         assert!(state.instance("opencode").unwrap().config.sensitive_env.is_empty());
@@ -3888,7 +3824,6 @@ mod tests {
                 .contains_key(&("opencode".into(), "OPENAI_API_KEY".into()))
         );
 
-        // Wizard passes sensitive values through `add_instance` and clears them on finish.
         assert!(state.request_start_add_wizard());
         let w = state.add_wizard.as_mut().unwrap();
         w.select_kind(HarnessKind::Acp);
@@ -3910,6 +3845,92 @@ mod tests {
                 .get(&("secret-tool".into(), "API_KEY".into()))
                 .map(String::as_str),
             Some(secret)
+        );
+    }
+
+    #[test]
+    fn models_queries_preserve_hidden_models() {
+        let backend = FakeBackend::with_defaults();
+        let mut state = LeverSettingsState::new(PageId::Harnesses);
+        state.load_initial(&backend);
+        assert!(state.toggle_model_hidden("opencode", "openai/gpt-5", &backend));
+
+        let filtered = backend.models("opencode", false, false).unwrap();
+        assert!(
+            !filtered.models.iter().any(|m| m.id == "openai/gpt-5"),
+            "FakeBackend must omit hidden models when include_hidden=false"
+        );
+
+        assert!(state.set_new_thread_instance(Some("opencode".into()), &backend));
+        assert!(state.set_titles_instance(Some("opencode".into()), &backend));
+
+        for (name, action) in [
+            (
+                "preload_selected_models",
+                LeverSettingsState::preload_selected_models as fn(&mut LeverSettingsState, &dyn LeverBackend),
+            ),
+            ("preload_threads_data", LeverSettingsState::preload_threads_data),
+            ("preload_title_models", LeverSettingsState::preload_title_models),
+        ] {
+            state.offers.clear();
+            action(&mut state, &backend);
+            assert!(
+                state
+                    .resolved_models_for("opencode")
+                    .iter()
+                    .any(|r| r.id == "openai/gpt-5" && r.hidden),
+                "{name} must pass include_hidden=true so hidden models remain unhideable"
+            );
+        }
+
+        state.offers.clear();
+        assert!(state.refresh_models_for("opencode", &backend));
+        assert!(
+            state
+                .resolved_models_for("opencode")
+                .iter()
+                .any(|r| r.id == "openai/gpt-5" && r.hidden),
+            "refresh_models_for must pass include_hidden=true"
+        );
+
+        let src_dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
+        let mut checked_calls = 0usize;
+        for rel in ["state.rs", "view/mod.rs"] {
+            let full = std::fs::read_to_string(src_dir.join(rel)).unwrap();
+            let prod = full.split("\n#[cfg(test)]\nmod tests").next().unwrap();
+            let mut rest = prod;
+            while let Some(pos) = rest.find(".models(") {
+                let args_start = pos + ".models(".len();
+                let mut depth = 1usize;
+                let mut end = None;
+                for (i, ch) in rest[args_start..].char_indices() {
+                    match ch {
+                        '(' => depth += 1,
+                        ')' => {
+                            depth -= 1;
+                            if depth == 0 {
+                                end = Some(i);
+                                break;
+                            }
+                        }
+                        _ => {}
+                    }
+                }
+                let end = end.expect("balanced parentheses in .models(...) call");
+                let args: Vec<&str> = rest[args_start..args_start + end].split(',').collect();
+                assert_eq!(args.len(), 3, "unexpected .models() arity in {rel}: {args:?}");
+                assert_eq!(
+                    args[2].trim(),
+                    "true",
+                    "every production backend.models(...) call in {rel} must pass include_hidden=true"
+                );
+                checked_calls += 1;
+                rest = &rest[args_start + end + 1..];
+            }
+        }
+        assert!(
+            checked_calls >= 8,
+            "expected at least 8 production .models() calls, found {checked_calls}"
         );
     }
 }

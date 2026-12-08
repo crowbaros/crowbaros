@@ -29,14 +29,9 @@ def compositor_restart(session):
                  lambda: session.snapshot().get('locked') and session.shell_log().count('SHELL lock open=true') > locks)
     session.capture('01-locked-after-compositor-restart')
     session.check('a compositor restart comes back locked, behind the lock screen', session.snapshot()['locked'])
-    # The new compositor locked as it started, and nothing unlocked it
-    # before the person's password.
     since = session.compositor_log()[log_offset:]
     session.check('the new compositor starts locked, and nothing unlocks it first',
                   'session locked by=start' in since and 'session unlocked' not in since)
-    # An app opens a window behind the lock, as one would that started
-    # again on its own, and the person types: the lock screen has the
-    # keyboard, and the app hears none of it.
     keylog = '/tmp/keylog-behind-the-lock.out'
     try:
         session.as_app('crowbar-probe keylog behind-the-lock', keylog)
@@ -142,9 +137,6 @@ print(json.dumps(results))
                       refused == [True] * len(paths))
     finally:
         session.python('import os; modes=' + repr(modes) + '; [os.chmod(p,m) for p,m in modes.items()]')
-    # The apps' socket: an app is offered what a Wayland app expects, the
-    # GPU's buffers included, and not layer shell; any other account,
-    # even the shell's, is refused there.
     out = '/tmp/app-globals.out'
     session.as_app('crowbar-probe globals', out)
     offered = session.wait('the app lists its globals', lambda: (r := session.run(f'cat {out}')) and 'wl_compositor' in r and r, timeout=10)
@@ -162,9 +154,6 @@ print(json.dumps(results))
     session.check("the person's socket refuses another account, even with its path exposed",
                   'wl_compositor' not in other and status not in (0, 126, 127)
                   and 'No such file' not in other and 'ermission denied' not in other, other.strip())
-    # Fulcrum's Agent Wayland manager socket: serves the person's account with
-    # manager + context globals, and refuses root and the shell even with its
-    # path exposed.
     agent_dir = '/run/crowbar-trusted/agent'
     agent_sock = f'{agent_dir}/wayland'
     person = session.person()[0]

@@ -101,13 +101,11 @@ fn use_share_gates_input_satisfies_capture_and_capture_share_stays_read_only() {
     app.take_keys().unwrap();
     app.take_pointer_events().unwrap();
 
-    // 1. Without any share, input is refused with not_shared.
     let refused = agent.ask(&format!(
         r#"{{"op":"input_click","thread":"t-1","id":"{win_id}","x":50,"y":50}}"#
     ));
     assert!(refused.contains(r#""code":"not_shared""#), "{refused}");
 
-    // 2. Granting a use share requires real input from the person (Agent input is rejected).
     compositor.with(|state| state.handle_key_from(InputSource::Agent, 28, true, 3));
     let synth_grant = ask_reply(
         &mut shell_control,
@@ -115,7 +113,6 @@ fn use_share_gates_input_satisfies_capture_and_capture_share_stays_read_only() {
     );
     assert!(synth_grant.contains(r#""reply":"error""#), "{synth_grant}");
 
-    // 3. A capture-only share stays read-only and refuses input.
     human_press_on_agent(&compositor);
     assert_eq!(
         ask_reply(
@@ -138,8 +135,6 @@ fn use_share_gates_input_satisfies_capture_and_capture_share_stays_read_only() {
         r#"{"reply":"ok"}"#
     );
 
-    // 4. Granting a turn-scoped (`once`) use_window share unlocks BOTH input and capture,
-    // lasts across multiple ops in the turn, and ends on `end_turn`.
     human_press_on_agent(&compositor);
     assert_eq!(
         ask_reply(
@@ -154,13 +149,11 @@ fn use_share_gates_input_satisfies_capture_and_capture_share_stays_read_only() {
         "{listed}"
     );
 
-    // Capture succeeds under the live use share WITHOUT consuming it.
     let t1_sock = agent.harness.lever.create_thread_socket("t-1").unwrap();
     let mut t1 = crate::common::capture::ThreadWayland::connect(&t1_sock.path).unwrap();
     let cap = t1.capture_window(&win_id).expect("use_window satisfies capture");
     assert_eq!((cap.width, cap.height), (300, 200));
 
-    // Multiple input ops succeed during the same turn.
     let click = agent.ask(&format!(
         r#"{{"op":"input_click","thread":"t-1","id":"{win_id}","x":60,"y":40,"count":2}}"#
     ));
@@ -182,13 +175,12 @@ fn use_share_gates_input_satisfies_capture_and_capture_share_stays_read_only() {
             _ => None,
         })
         .collect();
-    // 'H' (Shift + h=35), 'i' (23), '!' (Shift + 1=2)
+    // Evdev keycodes: h=35, i=23, 1=2.
     assert!(
         pressed_keys.contains(&35) && pressed_keys.contains(&23) && pressed_keys.contains(&2),
         "{pressed_keys:?}"
     );
 
-    // `end_turn` ends the turn-scoped use share immediately.
     assert_eq!(agent.ask(r#"{"op":"end_turn","thread":"t-1"}"#), r#"{"reply":"ok"}"#);
     let after_end = agent.ask(&format!(
         r#"{{"op":"input_click","thread":"t-1","id":"{win_id}","x":60,"y":40}}"#
@@ -207,7 +199,6 @@ fn display_use_protects_shell_surfaces_and_checks_each_event() {
     let mut agent = agent_connect(&compositor);
 
     let mut shell = setup_drawer(&compositor, &mut shell_control);
-    // Open a top bar layer at y=0..24
     let _bar = shell
         .open_layer(
             LayerRequest {
@@ -221,7 +212,6 @@ fn display_use_protects_shell_surfaces_and_checks_each_event() {
             0xff11_1111,
         )
         .unwrap();
-    // Popped-out Agent window (com.crowbaros.Agent) must also stay out of reach.
     let _agent_win = shell
         .open_toplevel("Agent", AGENT_APP_ID, (300, 300), 0xff10_2030)
         .unwrap();
@@ -233,7 +223,6 @@ fn display_use_protects_shell_surfaces_and_checks_each_event() {
     let snap = agent.ask(r#"{"op":"snapshot"}"#);
     let win_id = first_window_id(&snap);
 
-    // Focus the Agent's surface again before real human input grants display use.
     assert_eq!(
         ask_reply(&mut shell_control, r#"{"op":"focus_agent"}"#),
         r#"{"reply":"ok"}"#
@@ -247,20 +236,16 @@ fn display_use_protects_shell_surfaces_and_checks_each_event() {
         r#"{"reply":"ok"}"#
     );
 
-    // Clicking an unobstructed point of the app window on TEST-1 succeeds.
     let ok = agent.ask(&format!(
         r#"{{"op":"input_click","thread":"t-disp","id":"{win_id}","x":50,"y":50}}"#
     ));
     assert!(ok.contains(r#""reply":"input_done""#), "{ok}");
 
-    // Clicking a point inside the window's rect that is covered by the Agent's surface drawer
-    // (on the right 400px of 1280px output, i.e., x >= 880 desktop) is refused!
     let covered = agent.ask(&format!(
         r#"{{"op":"input_click","thread":"t-disp","id":"{win_id}","x":1100,"y":200}}"#
     ));
     assert!(covered.contains(r#""code":"not_shared""#), "{covered}");
 
-    // Display use also satisfies display & window capture without sharing twice.
     let disp_sock = agent.harness.lever.create_thread_socket("t-disp").unwrap();
     let mut t_disp = crate::common::capture::ThreadWayland::connect(&disp_sock.path).unwrap();
     let dcap = t_disp
@@ -286,7 +271,6 @@ fn single_thread_exclusivity_lock_visibility_and_yolo_mode() {
     let win_id = first_window_id(&snap);
     let _shell = setup_drawer(&compositor, &mut shell_control);
 
-    // Grant use allowance to two different threads for the same window.
     human_press_on_agent(&compositor);
     assert_eq!(
         ask_reply(
@@ -308,7 +292,6 @@ fn single_thread_exclusivity_lock_visibility_and_yolo_mode() {
         r#"{"reply":"ok"}"#
     );
 
-    // t-1 uses the window; t-2 is refused with in_use until t-1 lets go (end_turn).
     assert!(
         agent
             .ask(&format!(
@@ -331,7 +314,6 @@ fn single_thread_exclusivity_lock_visibility_and_yolo_mode() {
     );
     assert_eq!(agent.ask(r#"{"op":"end_turn","thread":"t-2"}"#), r#"{"reply":"ok"}"#);
 
-    // Switching workspace leaves the shared window usable off screen (#532).
     assert_eq!(
         ask_reply(&mut shell_control, r#"{"op":"focus_workspace","id":2}"#),
         r#"{"reply":"ok"}"#
@@ -343,7 +325,6 @@ fn single_thread_exclusivity_lock_visibility_and_yolo_mode() {
         hidden.contains(r#""reply":"input_done""#),
         "input into a shared window on a hidden workspace must succeed: {hidden}"
     );
-    // Locking while on another workspace still refuses input into the hidden shared window.
     assert_eq!(ask_reply(&mut shell_control, r#"{"op":"lock"}"#), r#"{"reply":"ok"}"#);
     let locked_hidden = agent.ask(&format!(
         r#"{{"op":"input_key","thread":"t-1","id":"{win_id}","key":"a"}}"#
@@ -359,7 +340,6 @@ fn single_thread_exclusivity_lock_visibility_and_yolo_mode() {
         r#"{"reply":"ok"}"#
     );
 
-    // Locking the desktop refuses input even with a live allowance or YOLO mode.
     compositor.with(|state| state.set_yolo_mode(true));
     assert_eq!(ask_reply(&mut shell_control, r#"{"op":"lock"}"#), r#"{"reply":"ok"}"#);
     let locked = agent.ask(&format!(
@@ -368,7 +348,6 @@ fn single_thread_exclusivity_lock_visibility_and_yolo_mode() {
     assert!(locked.contains(r#""code":"locked""#), "{locked}");
     assert_eq!(ask_reply(&mut shell_control, r#"{"op":"unlock"}"#), r#"{"reply":"ok"}"#);
 
-    // Unlocked with YOLO mode enabled, a thread with NO share may use the window.
     let yolo_ok = agent.ask(&format!(
         r#"{{"op":"input_key","thread":"t-yolo","id":"{win_id}","key":"a"}}"#
     ));
@@ -381,7 +360,6 @@ fn agent_input_isolates_pointer_keyboard_bindings_two_windows_and_clipboard() {
     let mut shell_control = Control::connect(&compositor);
     let mut agent = agent_connect(&compositor);
 
-    // App A: person's window with clipboard data device and primary selection.
     let mut person_app = compositor.app();
     person_app.listen_to_keyboard().unwrap();
     person_app.listen_to_pointer().unwrap();
@@ -389,7 +367,6 @@ fn agent_input_isolates_pointer_keyboard_bindings_two_windows_and_clipboard() {
         .open_toplevel("Person", "editor", (250, 200), 0xff22_3344)
         .unwrap();
 
-    // App B: TWO windows in ONE process (to verify true leave before enter).
     let mut multi_app = compositor.app();
     multi_app.listen_to_keyboard().unwrap();
     multi_app.listen_to_pointer().unwrap();
@@ -405,7 +382,6 @@ fn agent_input_isolates_pointer_keyboard_bindings_two_windows_and_clipboard() {
     let w1_id = nth_window_id(&snap, 1);
     let w2_id = nth_window_id(&snap, 2);
 
-    // Set up clipboard + primary selection on person_app and multi_app.
     let p_ddm = person_app.bind(wl_data_device_manager::NAME, 3).unwrap();
     let p_seat = person_app.bind("wl_seat", 7).unwrap();
     let p_dd = person_app.new_id(wl_data_device::NAME);
@@ -473,7 +449,6 @@ fn agent_input_isolates_pointer_keyboard_bindings_two_windows_and_clipboard() {
         )
         .unwrap();
 
-    // Focus person_app and set person's clipboard + primary selection.
     assert_eq!(
         ask_reply(
             &mut shell_control,
@@ -501,11 +476,10 @@ fn agent_input_isolates_pointer_keyboard_bindings_two_windows_and_clipboard() {
         .unwrap();
     person_app.roundtrip().unwrap();
 
-    // Put person's pointer at (10, 10) and keep person_app focused.
     compositor.pointer(10, 10);
     let pointer_before = compositor.with(|state| state.pointer_position_for_tests());
 
-    // Grant display use via YOLO (so drawer doesn't steal person's keyboard focus).
+    // Use YOLO mode so opening the drawer does not steal person_app's keyboard focus.
     compositor.with(|state| state.set_yolo_mode(true));
 
     multi_app.roundtrip().unwrap();
@@ -513,7 +487,6 @@ fn agent_input_isolates_pointer_keyboard_bindings_two_windows_and_clipboard() {
     multi_app.take_pointer_events().unwrap();
     while multi_app.take_event(m_dd.0, "selection").is_some() {}
 
-    // 1. Agent types into W1, then W2 of the SAME process -> true Leave before Enter!
     assert!(
         agent
             .ask(&format!(
@@ -521,7 +494,6 @@ fn agent_input_isolates_pointer_keyboard_bindings_two_windows_and_clipboard() {
             ))
             .contains(r#""reply":"input_done""#)
     );
-    // Before receiving keys, multi_app was offered selection = None (never person's clipboard!).
     multi_app.roundtrip().unwrap();
     let sel_ev = multi_app
         .take_event(m_dd.0, "selection")
@@ -532,7 +504,6 @@ fn agent_input_isolates_pointer_keyboard_bindings_two_windows_and_clipboard() {
         sel_ev.args
     );
 
-    // Agent copies into its own selection using its Agent keyboard focus -> must NOT replace person's clipboard!
     let a_src = multi_app.new_id(wl_data_source::NAME);
     multi_app
         .request(m_ddm, wl_data_device_manager::Request::CreateDataSource { id: a_src })
@@ -556,13 +527,11 @@ fn agent_input_isolates_pointer_keyboard_bindings_two_windows_and_clipboard() {
         .unwrap();
     multi_app.roundtrip().unwrap();
     person_app.roundtrip().unwrap();
-    // Person's source must NOT have been cancelled!
     assert!(
         person_app.take_event(p_src.0, "cancelled").is_none(),
         "Agent copy replaced the person's clipboard!"
     );
 
-    // Swap Agent input to W2 in the SAME process -> must emit Leave(W1) before Enter(W2)!
     assert!(
         agent
             .ask(&format!(
@@ -584,7 +553,6 @@ fn agent_input_isolates_pointer_keyboard_bindings_two_windows_and_clipboard() {
         "two windows of one process must swap with true Leave before Enter: {events:?}"
     );
 
-    // 2. Agent keys NEVER trigger Fulcrum's bindings (Super+Space, Super+L, Super+2, Ctrl+Alt+Enter).
     for chord in ["Super+Space", "Super+l", "Super+2", "Ctrl+Alt+Return"] {
         let res = agent.ask(&format!(
             r#"{{"op":"input_key","thread":"t-iso","id":"{w2_id}","key":"{chord}"}}"#
@@ -611,7 +579,6 @@ fn agent_input_isolates_pointer_keyboard_bindings_two_windows_and_clipboard() {
         );
     }
 
-    // 3. Agent pointer moves/clicks/drags/scrolls never move the person's pointer.
     assert!(
         agent
             .ask(&format!(
@@ -645,13 +612,11 @@ fn input_wait_and_capture_waits_for_window_commit_and_returns_fresh_capture() {
     let snap = agent.ask(r#"{"op":"snapshot"}"#);
     let win_id = first_window_id(&snap);
 
-    // Request a click that waits up to 2000ms for the window to draw; then capture on the thread's socket.
     let wait_sock = agent.harness.lever.create_thread_socket("t-wait").unwrap();
     let mut t_wait = crate::common::capture::ThreadWayland::connect(&wait_sock.path).unwrap();
     agent.send(&format!(
         r#"{{"op":"input_click","thread":"t-wait","id":"{win_id}","x":40,"y":40,"wait_ms":2000}}"#
     ));
-    // Wait until the paced glide finishes and delivers the click, then commit a new frame.
     let deadline = Instant::now() + Duration::from_secs(2);
     let mut saw_release = false;
     while !saw_release && Instant::now() < deadline {
@@ -666,7 +631,6 @@ fn input_wait_and_capture_waits_for_window_commit_and_returns_fresh_capture() {
         }
     }
     assert!(saw_release, "app must receive paced click release before redrawing");
-    // Now commit a new frame on the window; Fulcrum should wake and return drawn:true immediately.
     app.redraw(&win, (240, 160), 0xffcc_3322).unwrap();
     let reply = agent.message();
     assert!(reply.contains(r#""reply":"input_done""#), "{reply}");
@@ -682,7 +646,6 @@ fn pointer_only_clipboard_isolation_human_pointer_restore_and_refused_drag_no_ow
     let mut agent = agent_connect(&compositor);
     compositor.with(|state| state.set_yolo_mode(true));
 
-    // Human app copies a selection while holding human keyboard focus.
     let mut human_app = compositor.app();
     let _human_win = human_app
         .open_toplevel("HumanSrc", "editor", (200, 140), 0xff22_3344)
@@ -724,7 +687,6 @@ fn pointer_only_clipboard_isolation_human_pointer_restore_and_refused_drag_no_ow
         .unwrap();
     human_app.roundtrip().unwrap();
 
-    // Open target app (takes human focus and receives the person's clipboard offer).
     let mut app = compositor.app();
     app.listen_to_pointer().unwrap();
     let _win = app.open_toplevel("TargetApp", "foot", (240, 180), 0xff44_5566).unwrap();
@@ -760,13 +722,11 @@ fn pointer_only_clipboard_isolation_human_pointer_restore_and_refused_drag_no_ow
         .next()
         .expect("TargetApp window id");
 
-    // 1. Refused input_drag with out-of-bounds endpoint must NOT claim window ownership!
     let bad_drag = agent.ask(&format!(
         r#"{{"op":"input_drag","thread":"t-bad","id":"{win_id}","from_x":20,"from_y":20,"to_x":9999,"to_y":20}}"#
     ));
     assert!(bad_drag.contains(r#""code":"invalid_request""#), "{bad_drag}");
 
-    // Move the person's pointer inside TargetApp's actual desktop rect from `snap`.
     let target_chunk = snap.split(&format!(r#""id":"{win_id}""#)).nth(1).unwrap();
     let rect_chunk = target_chunk.split(r#""rect":{"x":"#).nth(1).unwrap();
     let rx: i32 = rect_chunk.split(',').next().unwrap().parse().unwrap();
@@ -787,9 +747,6 @@ fn pointer_only_clipboard_isolation_human_pointer_restore_and_refused_drag_no_ow
     );
     while app.take_event(dd.0, "selection").is_some() {}
 
-    // 2. A second thread ("t-good") succeeds immediately because t-bad's refused drag
-    //    did not leak window_owner. Its pointer-only click (with NO Agent key event)
-    //    must replace TargetApp's clipboard offer with None (never leaking the person's)!
     let click = agent.ask(&format!(
         r#"{{"op":"input_click","thread":"t-good","id":"{win_id}","x":150,"y":120}}"#
     ));
@@ -805,9 +762,6 @@ fn pointer_only_clipboard_isolation_human_pointer_restore_and_refused_drag_no_ow
     );
     app.take_pointer_events().unwrap();
 
-    // 3. Now the person clicks WITHOUT moving their pointer first: Fulcrum must
-    //    emit a fresh wl_pointer::Enter back at the person's pointer location (not 150, 120)
-    //    before delivering the person's button press!
     compositor.with(|state| {
         state.pointer_button(0x110, true, 10);
         state.pointer_button(0x110, false, 11);
@@ -831,8 +785,6 @@ fn pointer_only_clipboard_isolation_human_pointer_restore_and_refused_drag_no_ow
         panic!("unexpected wl_pointer.enter args: {:?}", enter_ev.args);
     }
 
-    // 4. After the person's click on TargetApp, TargetApp MUST receive the person's
-    //    clipboard offer back (non-None), never stuck on the Agent's cleared offer!
     app.roundtrip().unwrap();
     let restored_sel = app
         .take_event(dd.0, "selection")
@@ -850,7 +802,6 @@ fn clipboard_isolation_across_pointer_keyboard_interleaving_and_op_validation() 
     let mut agent = agent_connect(&compositor);
     compositor.with(|state| state.set_yolo_mode(true));
 
-    // Human source app sets a clipboard selection.
     let mut human_app = compositor.app();
     let _human_win = human_app
         .open_toplevel("HumanClip", "editor", (200, 140), 0xff22_3344)
@@ -892,7 +843,6 @@ fn clipboard_isolation_across_pointer_keyboard_interleaving_and_op_validation() 
         .unwrap();
     human_app.roundtrip().unwrap();
 
-    // Target app with both keyboard and pointer + data device.
     let mut app = compositor.app();
     app.listen_to_keyboard().unwrap();
     app.listen_to_pointer().unwrap();
@@ -926,7 +876,6 @@ fn clipboard_isolation_across_pointer_keyboard_interleaving_and_op_validation() 
         .next()
         .expect("TargetTerm window id");
 
-    // 1. Invalid wait_ms must be rejected BEFORE delivering events or claiming window_owner.
     let bad_wait = agent.ask(&format!(
         r#"{{"op":"input_click","thread":"t-bad-wait","id":"{win_id}","x":30,"y":30,"wait_ms":99999}}"#
     ));
@@ -937,13 +886,11 @@ fn clipboard_isolation_across_pointer_keyboard_interleaving_and_op_validation() 
         "invalid wait_ms must not deliver pointer events"
     );
 
-    // 2. input_wait does not claim exclusive window_owner, so another thread can act right away.
     let wait_reply = agent.ask(&format!(
         r#"{{"op":"input_wait","thread":"t-waiter","id":"{win_id}","wait_ms":0}}"#
     ));
     assert!(wait_reply.contains(r#""reply":"input_done""#), "{wait_reply}");
 
-    // 3. Agent types a key (acquiring Agent keyboard focus and Agent's empty clipboard).
     let k1 = agent.ask(&format!(
         r#"{{"op":"input_key","thread":"t-owner","id":"{win_id}","key":"Ctrl+A"}}"#
     ));
@@ -955,7 +902,6 @@ fn clipboard_isolation_across_pointer_keyboard_interleaving_and_op_validation() 
         "Agent key must offer Agent clipboard (None), got {:?}",
         sel_agent.args
     );
-    // Verify Ctrl+A did NOT add Shift (only Ctrl=29 and A=30 pressed).
     let keys = app.take_keys().unwrap();
     let pressed: Vec<u32> = keys
         .iter()
@@ -969,9 +915,6 @@ fn clipboard_isolation_across_pointer_keyboard_interleaving_and_op_validation() 
         "Ctrl+A must not implicitly press Shift (42): {pressed:?}"
     );
 
-    // 4. Person moves pointer into TargetTerm and clicks (restoring person's clipboard offer
-    //    and briefly holding Agent input), then after the quiet period Agent sends Ctrl+v ->
-    //    Agent MUST re-offer Agent's clipboard (None) before key!
     compositor.with(|state| state.set_human_hold_duration(Duration::from_millis(80)));
     let target_chunk = snap.split(&format!(r#""id":"{win_id}""#)).nth(1).unwrap();
     let rect_chunk = target_chunk.split(r#""rect":{"x":"#).nth(1).unwrap();
@@ -1023,7 +966,6 @@ fn clipboard_isolation_across_pointer_keyboard_interleaving_and_op_validation() 
         sel_reoffered.args
     );
 
-    // 5. Caps_Lock toggled via input_key must not corrupt subsequent input_text case.
     assert!(
         agent
             .ask(&format!(
@@ -1048,13 +990,11 @@ fn clipboard_isolation_across_pointer_keyboard_interleaving_and_op_validation() 
         "input_text should clear Caps Lock (evdev 58) before typing lowercase: {text_keys:?}"
     );
 
-    // 6. Out-of-range wait_ms on wait op is rejected with invalid_request.
     let bad_wait = agent.ask(&format!(
         r#"{{"op":"input_wait","thread":"t-owner","id":"{win_id}","wait_ms":99999}}"#
     ));
     assert!(bad_wait.contains(r#""code":"invalid_request""#), "{bad_wait}");
 
-    // 7. Turning off YOLO while an input_wait is pending cancels the wait cleanly.
     agent.send(&format!(
         r#"{{"op":"input_wait","thread":"t-owner","id":"{win_id}","wait_ms":2000}}"#
     ));
@@ -1070,7 +1010,6 @@ fn revoke_share_cancels_unowned_input_wait_and_exclusive_layer_click_never_expos
     let mut shell_control = Control::connect(&compositor);
     let mut agent = agent_connect(&compositor);
 
-    // Another app sets the person's clipboard while holding focus.
     let mut human_src = compositor.app();
     let _src_win = human_src
         .open_toplevel("SrcClip", "editor", (200, 140), 0xff11_2233)
@@ -1112,8 +1051,6 @@ fn revoke_share_cancels_unowned_input_wait_and_exclusive_layer_click_never_expos
         .unwrap();
     human_src.roundtrip().unwrap();
 
-    // Open an exclusive-keyboard top layer (like a launcher) BEFORE mapping WaitTarget,
-    // so WaitTarget has never held keyboard focus and has no `client_selection_holder` entry.
     let mut excl_shell = compositor.shell();
     excl_shell.listen_to_keyboard().unwrap();
     let _excl_layer = excl_shell
@@ -1137,8 +1074,6 @@ fn revoke_share_cancels_unowned_input_wait_and_exclusive_layer_click_never_expos
         .open_toplevel("WaitTarget", "foot", (240, 180), 0xff33_4455)
         .unwrap();
 
-    // Bind data device on WaitTarget (which has NEVER had keyboard focus because
-    // the exclusive layer held keyboard focus before WaitTarget mapped).
     let seat = app.bind(fulcrum_wire::protocol::wayland::wl_seat::NAME, 5).unwrap();
     let ddm = app.bind(wl_data_device_manager::NAME, 3).unwrap();
     let dd = app.new_id(wl_data_device::NAME);
@@ -1176,8 +1111,6 @@ fn revoke_share_cancels_unowned_input_wait_and_exclusive_layer_click_never_expos
         .parse()
         .unwrap();
 
-    // 1. Clicking WaitTarget while the exclusive layer holds keyboard focus
-    //    must NOT offer the person's clipboard to WaitTarget.
     compositor.pointer(rx + 20, ry + 20);
     compositor.with(|state| {
         state.pointer_button(0x110, true, 30);
@@ -1190,10 +1123,6 @@ fn revoke_share_cancels_unowned_input_wait_and_exclusive_layer_click_never_expos
     );
     drop(excl_shell);
 
-    // 2. Grant use_window allowance on WaitTarget, then start `input_wait` (no prior
-    //    click/key, so thread does NOT hold window_owner) with BOTH capture:false and
-    // 2. Grant use_window, start an unowned `input_wait`, and verify `revoke_share`
-    //    cancels IMMEDIATELY (< 1s, not 5s timeout).
     let _shell = setup_drawer(&compositor, &mut shell_control);
     human_press_on_agent(&compositor);
     let grant = ask_reply(
@@ -1225,9 +1154,6 @@ fn revoke_share_cancels_unowned_input_wait_and_exclusive_layer_click_never_expos
         "revoke_share must cancel unowned input_wait immediately, took {elapsed:?}"
     );
 
-    // 3. Switching away from the window's workspace while an `input_wait`
-    //    is pending keeps the wait alive (#532), and committing a new frame on the
-    //    hidden window wakes it immediately with `drawn: true`.
     human_press_on_agent(&compositor);
     let grant = ask_reply(
         &mut shell_control,
@@ -1288,16 +1214,13 @@ fn drawn_agent_pointer_and_standing_use_outline_lifecycle() {
     let win_id = first_window_id(&snap);
     let (wx, wy, ww, wh) = parse_window_rect(&snap, &win_id);
 
-    // Put the person's pointer somewhere far away from the Agent's click targets.
     compositor.pointer(10, 10);
     let human_before = compositor.with(|state| state.pointer_position_for_tests());
 
-    // Baseline frame before Agent use: interior of window at (80, 60) and inner outline band are plain window colour.
     let before = compositor.with(|state| state.render_output_with_cursor(state.outputs()[0].number).unwrap());
     assert_eq!(before.pixel(wx + 80, wy + 60), Some(win_colour));
     assert_eq!(before.pixel(wx + 3, wy + 3), Some(win_colour));
 
-    // Grant a use_window allowance and click inside the window at (80, 60).
     human_press_on_agent(&compositor);
     assert_eq!(
         ask_reply(
@@ -1313,14 +1236,12 @@ fn drawn_agent_pointer_and_standing_use_outline_lifecycle() {
     ));
     assert!(reply.contains(r#""reply":"input_done""#), "{reply}");
 
-    // Person's pointer never moved.
     assert_eq!(
         compositor.with(|state| state.pointer_position_for_tests()),
         human_before,
         "Agent pointer must never move the person's pointer"
     );
 
-    // Drawn Agent pointer appears at (wx + 80, wy + 60) with accent pixels distinct from window and human pointer.
     let during = compositor.with(|state| state.render_output_with_cursor(state.outputs()[0].number).unwrap());
     let has_pointer_pixels = (0..20).any(|dy| {
         (0..20).any(|dx| during.pixel(wx + 80 + dx, wy + 60 + dy) == Some(crowbar_compositor::FRAME_FOCUSED))
@@ -1330,9 +1251,6 @@ fn drawn_agent_pointer_and_standing_use_outline_lifecycle() {
         "Agent pointer accent pixels must be drawn at the clicked location"
     );
 
-    // Standing outline appears inside the window edge while the outer 2px frame
-    // still reflects keyboard focus (here the drawer holds focus after granting
-    // the share, so the outer frame remains FRAME_UNFOCUSED).
     assert_eq!(
         during.pixel(wx - 1, wy + 10),
         Some(crowbar_compositor::FRAME_UNFOCUSED),
@@ -1343,14 +1261,12 @@ fn drawn_agent_pointer_and_standing_use_outline_lifecycle() {
         Some(crowbar_compositor::FRAME_FOCUSED),
         "standing use outline inner accent band must be drawn while Agent owns the window"
     );
-    // And the person's own pointer still renders at its original location (10, 10).
     assert_ne!(
         during.pixel(10, 10),
         Some(crowbar_compositor::BACKGROUND),
         "person's pointer must remain drawn at its own position"
     );
 
-    // Moving the Agent's pointer to (180, 110) moves the drawn pointer there and clears the old spot.
     let reply2 = agent.ask(&format!(
         r#"{{"op":"input_click","thread":"t-draw","id":"{win_id}","x":180,"y":110}}"#
     ));
@@ -1370,7 +1286,6 @@ fn drawn_agent_pointer_and_standing_use_outline_lifecycle() {
         human_before
     );
 
-    // GLES renderer parity (when EGL is available).
     compositor.with(move |state| {
         let Ok(gles) = fulcrum_sys::gles::Gles::surfaceless() else {
             return;
@@ -1390,7 +1305,6 @@ fn drawn_agent_pointer_and_standing_use_outline_lifecycle() {
         }
     });
 
-    // Ending the turn clears both the standing outline and the drawn Agent pointer.
     assert_eq!(agent.ask(r#"{"op":"end_turn","thread":"t-draw"}"#), r#"{"reply":"ok"}"#);
     let after_end = compositor.with(|state| state.render_output_with_cursor(state.outputs()[0].number).unwrap());
     assert_eq!(
@@ -1404,7 +1318,6 @@ fn drawn_agent_pointer_and_standing_use_outline_lifecycle() {
         "Agent pointer must clear on end_turn"
     );
 
-    // Revoking a use share while active also clears the standing outline and pointer.
     let reply3 = agent.ask(&format!(
         r#"{{"op":"input_click","thread":"t-draw","id":"{win_id}","x":90,"y":70}}"#
     ));
@@ -1433,7 +1346,6 @@ fn drawn_agent_pointer_and_standing_use_outline_lifecycle() {
         "Agent pointer must clear when use share is revoked"
     );
 
-    // Under YOLO mode without any share, the standing outline still appears and clears when YOLO turns off.
     compositor.with(|state| state.set_yolo_mode(true));
     let reply4 = agent.ask(&format!(
         r#"{{"op":"input_click","thread":"t-yolo","id":"{win_id}","x":70,"y":50}}"#
@@ -1453,8 +1365,6 @@ fn drawn_agent_pointer_and_standing_use_outline_lifecycle() {
         "standing outline must clear when YOLO mode turns off"
     );
 
-    // Captures (both window and display) must exclude the
-    // standing use outline and drawn Agent pointer.
     compositor.with(|state| state.set_yolo_mode(true));
     let reply5 = agent.ask(&format!(
         r#"{{"op":"input_click","thread":"t-cap","id":"{win_id}","x":80,"y":60}}"#
@@ -1514,7 +1424,6 @@ fn visible_pacing_glides_pointer_paces_typing_and_full_speed_out_of_sight() {
         r#"{"reply":"ok"}"#
     );
 
-    // 1. Visible click glides from start to target across multiple motion events over >= 90ms.
     app.take_pointer_events().unwrap();
     let t0 = Instant::now();
     let click1 = agent.ask(&format!(
@@ -1534,7 +1443,6 @@ fn visible_pacing_glides_pointer_paces_typing_and_full_speed_out_of_sight() {
         "visible pointer glide should emit multiple intermediate motion events, got {motion_count}: {ptr_events:?}"
     );
 
-    // 2. Visible typing arrives at a paced typist's rate (~25ms/char for 10 chars => >= 150ms).
     app.take_keys().unwrap();
     let t_type = Instant::now();
     let typed = agent.ask(&format!(
@@ -1554,7 +1462,6 @@ fn visible_pacing_glides_pointer_paces_typing_and_full_speed_out_of_sight() {
         .count();
     assert_eq!(pressed, 10, "all 10 typed characters should arrive");
 
-    // 3. Cover the window completely with a fullscreen window (out of sight on the same workspace).
     let mut cover_app = compositor.app();
     let cover_win = cover_app
         .open_toplevel("CoverWin", "viewer", (400, 300), 0xff10_1010)
@@ -1566,12 +1473,10 @@ fn visible_pacing_glides_pointer_paces_typing_and_full_speed_out_of_sight() {
         )
         .unwrap();
     cover_app.roundtrip().unwrap();
-    // Acknowledge configure and commit fullscreen buffer so it covers the whole output.
     let (cw, ch) = compositor.with(|state| state.outputs()[0].logical_size());
     cover_app.redraw(&cover_win, (cw, ch), 0xff10_1010).unwrap();
     cover_app.roundtrip().unwrap();
 
-    // Out of sight: click and 12-char typing run at full speed with no pacing delay (< 90ms combined).
     app.take_pointer_events().unwrap();
     app.take_keys().unwrap();
     let t_fast = Instant::now();
@@ -1590,7 +1495,6 @@ fn visible_pacing_glides_pointer_paces_typing_and_full_speed_out_of_sight() {
     );
     app.roundtrip().unwrap();
     let fast_keys = app.take_keys().unwrap();
-    // 12 chars + Shift for '!' = 13 pressed keys.
     assert!(
         fast_keys
             .iter()
@@ -1617,18 +1521,15 @@ fn wait_for_draw_and_capture_waits_until_paced_input_finishes() {
     app.roundtrip().unwrap();
     app.take_keys().unwrap();
 
-    // Send 10 chars (~225ms paced typing) with wait_ms=2000; then capture on the thread's socket.
     let pwait_sock = agent.harness.lever.create_thread_socket("t-pwait").unwrap();
     let mut t_pwait = crate::common::capture::ThreadWayland::connect(&pwait_sock.path).unwrap();
     let started = Instant::now();
     agent.send(&format!(
         r#"{{"op":"input_text","thread":"t-pwait","id":"{win_id}","text":"abcdefghij","wait_ms":2000}}"#
     ));
-    // Commit an early frame mid-typing; Fulcrum must NOT treat this as post-input draw!
     std::thread::sleep(Duration::from_millis(50));
     app.redraw(&win, (260, 180), 0xff33_4455).unwrap();
 
-    // Wait until all 10 key presses have arrived at the app, then commit the post-input frame.
     let mut total_pressed = 0usize;
     let deadline = Instant::now() + Duration::from_secs(3);
     while total_pressed < 10 && Instant::now() < deadline {
@@ -1650,7 +1551,6 @@ fn wait_for_draw_and_capture_waits_until_paced_input_finishes() {
         "typing should have been paced before completing: {finished_typing_at:?}"
     );
 
-    // Now draw the window's response after paced typing finished.
     app.redraw(&win, (260, 180), 0xffcc_3322).unwrap();
     let reply = agent.message();
     assert!(reply.contains(r#""reply":"input_done""#), "{reply}");
@@ -1691,12 +1591,10 @@ fn paced_agent_drag_supports_wl_data_device_start_drag_without_human_seat() {
     let snap = agent.ask(r#"{"op":"snapshot"}"#);
     let win_id = first_window_id(&snap);
 
-    // Start a paced Agent drag across the window.
     agent.send(&format!(
         r#"{{"op":"input_drag","thread":"t-dnd","id":"{win_id}","from_x":40,"from_y":40,"to_x":240,"to_y":160}}"#
     ));
 
-    // Wait for the button press event, then immediately call wl_data_device.start_drag with its serial!
     let mut press_serial = None;
     let deadline = Instant::now() + Duration::from_secs(2);
     while press_serial.is_none() && Instant::now() < deadline {
@@ -1748,7 +1646,6 @@ fn paced_agent_drag_supports_wl_data_device_start_drag_without_human_seat() {
     .unwrap();
     app.roundtrip().unwrap();
 
-    // Accept the drag offer as soon as wl_data_device.enter arrives.
     let mut entered_offer = None;
     let mut saw_drop = false;
     let mut saw_dnd_performed = false;
@@ -1835,11 +1732,9 @@ fn active_uses_reported_to_shell_and_aborted_paced_drag_releases_button() {
         r#"{"reply":"ok"}"#
     );
 
-    // Before any input op, list_shares has no active_uses.
     let before_list = ask_reply(&mut shell_control, r#"{"op":"list_shares"}"#);
     assert!(!before_list.contains(r#""active_uses""#), "{before_list}");
 
-    // Clicking claims the window -> list_shares and shares_changed report active_uses.
     let click = agent.ask(&format!(
         r#"{{"op":"input_click","thread":"t-mark","id":"{win_id}","x":60,"y":60}}"#
     ));
@@ -1850,8 +1745,6 @@ fn active_uses_reported_to_shell_and_aborted_paced_drag_releases_button() {
         "expected active_uses in list_shares while Agent uses window: {during_list}"
     );
 
-    // Start a long paced drag, wait for button press, then revoke the share mid-drag!
-    // Fulcrum must cancel the drag with not_shared, deliver button release, and clear active_uses.
     app.take_pointer_events().unwrap();
     agent.send(&format!(
         r#"{{"op":"input_drag","thread":"t-mark","id":"{win_id}","from_x":40,"from_y":40,"to_x":300,"to_y":200}}"#
@@ -1897,7 +1790,6 @@ fn active_uses_reported_to_shell_and_aborted_paced_drag_releases_button() {
         "active_uses must clear when use share is revoked: {after_revoke}"
     );
 
-    // Under YOLO mode, active_uses still reports the window in use and clears when YOLO turns off.
     compositor.with(|state| state.set_yolo_mode(true));
     let yolo_click = agent.ask(&format!(
         r#"{{"op":"input_click","thread":"t-yolo-mark","id":"{win_id}","x":80,"y":80}}"#
@@ -1956,8 +1848,6 @@ fn review_regressions_mid_glide_drawer_dnd_revoke_order_and_display_move_clear()
         r#"{"reply":"ok"}"#
     );
 
-    // 1. Revoking use share while an Agent wl_data_device.start_drag is active
-    //    must cancel the drag cleanly and NOT send a stray wl_pointer.button(RELEASED).
     app.take_pointer_events().unwrap();
     agent.send(&format!(
         r#"{{"op":"input_drag","thread":"t-dnd-rev","id":"{win_id}","from_x":40,"from_y":40,"to_x":340,"to_y":240}}"#
@@ -2025,11 +1915,8 @@ fn review_regressions_mid_glide_drawer_dnd_revoke_order_and_display_move_clear()
         "revoking share during active Agent DnD must not send a stray wl_pointer.button(RELEASED)"
     );
 
-    // 2. Opening a protected shell overlay over the target point mid-glide must
-    //    refuse the delayed click with not_shared instead of clicking through it.
     compositor.with(|state| state.set_yolo_mode(true));
-    // Park the Agent's pointer at the top-left corner so the next click at the
-    // window/screen center glides across ~222 px (~185 ms).
+    // Park pointer at top-left so the next click glides slowly enough to intercept mid-glide.
     let park = agent.ask(&format!(
         r#"{{"op":"input_click","thread":"t-mid","id":"{win_id}","x":20,"y":20}}"#
     ));
@@ -2038,7 +1925,6 @@ fn review_regressions_mid_glide_drawer_dnd_revoke_order_and_display_move_clear()
     agent.send(&format!(
         r#"{{"op":"input_click","thread":"t-mid","id":"{win_id}","x":200,"y":150}}"#
     ));
-    // Wait until the glide has started emitting motion events instead of a fixed sleep.
     let motion_deadline = Instant::now() + Duration::from_secs(2);
     let mut saw_motion = false;
     while !saw_motion && Instant::now() < motion_deadline {
@@ -2049,7 +1935,6 @@ fn review_regressions_mid_glide_drawer_dnd_revoke_order_and_display_move_clear()
         }
     }
     assert!(saw_motion, "expected glide motion before opening shield");
-    // Open a compact TOP|LEFT overlay covering (wx + 200, wy + 150) mid-glide.
     let _shield = shell
         .open_layer(
             LayerRequest {
@@ -2076,8 +1961,6 @@ fn review_regressions_mid_glide_drawer_dnd_revoke_order_and_display_move_clear()
         "delayed click must not fire through a protected overlay that appeared mid-glide"
     );
 
-    // Clear the shield & YOLO mode, then verify use_display ownership clears when
-    // the window moves onto an unshared second output.
     drop(shell);
     compositor.with(|state| state.set_yolo_mode(false));
     let _shell2 = setup_drawer(&compositor, &mut shell_control);
@@ -2101,7 +1984,6 @@ fn review_regressions_mid_glide_drawer_dnd_revoke_order_and_display_move_clear()
     let owned_before = ask_reply(&mut shell_control, r#"{"op":"list_shares"}"#);
     assert!(owned_before.contains(r#""active_uses""#), "{owned_before}");
 
-    // Drag the window with Super+Left onto EXT-2 (outside the shared display).
     let win_before = compositor.with(|state| state.window_rects()[0]);
     let grab_x = win_before.x + 80;
     let grab_y = win_before.y + 80;
@@ -2109,8 +1991,8 @@ fn review_regressions_mid_glide_drawer_dnd_revoke_order_and_display_move_clear()
     compositor.key(125 /* KEY_LEFTMETA */, true);
     compositor.with(|state| state.pointer_button(0x110 /* BTN_LEFT */, true, 1));
     compositor.pointer(grab_x + out1_w, grab_y);
-    compositor.with(|state| state.pointer_button(0x110 /* BTN_LEFT */, false, 2));
-    compositor.key(125 /* KEY_LEFTMETA */, false);
+    compositor.with(|state| state.pointer_button(0x110, false, 2));
+    compositor.key(125, false);
     let win_after = compositor.with(|state| state.window_rects()[0]);
     assert!(
         win_after.x >= out1_w,
@@ -2163,8 +2045,6 @@ fn council_round1_regressions_multiclick_focus_shrink_workspace_lock_and_zorder(
     let win_id = first_window_id(&snap);
     let (wx, wy, _ww, _wh) = parse_window_rect(&snap, &win_id);
 
-    // 1. PacedAction::MultiClick re-enters Agent pointer focus if the person
-    //    moves their pointer over the same window between click 1 and click 2.
     let park = agent.ask(&format!(
         r#"{{"op":"input_click","thread":"t-mc","id":"{win_id}","x":300,"y":200}}"#
     ));
@@ -2173,8 +2053,6 @@ fn council_round1_regressions_multiclick_focus_shrink_workspace_lock_and_zorder(
     agent.send(&format!(
         r#"{{"op":"input_click","thread":"t-mc","id":"{win_id}","x":300,"y":200,"count":2}}"#
     ));
-    // Wait for click 1's button release, then sweep the human pointer onto a
-    // different corner of the same window during the 40ms multi-click interval.
     let deadline = Instant::now() + Duration::from_secs(2);
     let mut saw_first_release = false;
     while !saw_first_release && Instant::now() < deadline {
@@ -2213,8 +2091,6 @@ fn council_round1_regressions_multiclick_focus_shrink_workspace_lock_and_zorder(
         "click 2 must re-enter Agent pointer at (300,200) before pressing: {after_events:?}"
     );
 
-    // 2. Window shrinking mid-glide must refuse with invalid_request instead of
-    //    silently clamping the click onto the new corner.
     assert_eq!(agent.ask(r#"{"op":"end_turn","thread":"t-mc"}"#), r#"{"reply":"ok"}"#);
     let park2 = agent.ask(&format!(
         r#"{{"op":"input_click","thread":"t-shrink","id":"{win_id}","x":20,"y":20}}"#
@@ -2244,8 +2120,6 @@ fn council_round1_regressions_multiclick_focus_shrink_workspace_lock_and_zorder(
     app.redraw(&win, (400, 300), 0xff22_3344).unwrap();
     app.roundtrip().unwrap();
 
-    // 3. Switching workspace during an active Agent DnD drag cancels the data
-    //    source AND releases window ownership (clearing active_uses).
     assert_eq!(
         agent.ask(r#"{"op":"end_turn","thread":"t-shrink"}"#),
         r#"{"reply":"ok"}"#
@@ -2305,7 +2179,6 @@ fn council_round1_regressions_multiclick_focus_shrink_workspace_lock_and_zorder(
     assert_eq!(agent.ask(r#"{"op":"end_turn","thread":"t-ws"}"#), r#"{"reply":"ok"}"#);
     compositor.with(|state| state.show_workspace(1));
 
-    // 4. Desktop lock mid-glide aborts cleanly with locked.
     let park3 = agent.ask(&format!(
         r#"{{"op":"input_click","thread":"t-lock","id":"{win_id}","x":20,"y":20}}"#
     ));
@@ -2330,22 +2203,17 @@ fn council_round1_regressions_multiclick_focus_shrink_workspace_lock_and_zorder(
     assert_eq!(ask_reply(&mut shell_control, r#"{"op":"unlock"}"#), r#"{"reply":"ok"}"#);
     assert_eq!(agent.ask(r#"{"op":"end_turn","thread":"t-lock"}"#), r#"{"reply":"ok"}"#);
 
-    // 5. Unfocused window owned by Agent keeps its unfocused outer frame while
-    //    showing the inner use outline, and a sibling window partially overlapping
-    //    the Agent pointer does not hide the drawn Agent pointer.
     let mut app2 = compositor.app();
     let _win2 = app2
         .open_toplevel("SiblingWin", "viewer", (260, 200), 0xff44_5566)
         .unwrap();
     app2.roundtrip().unwrap();
-    // Default +32/+32 cascade places win2 over (wx + 200, wy + 150) without
-    // fully covering win (leaving win's top-left corner uncovered).
+    // Default +32/+32 cascade overlaps (wx+200, wy+150) while leaving top-left visible.
     let click_overlap = agent.ask(&format!(
         r#"{{"op":"input_click","thread":"t-z","id":"{win_id}","x":200,"y":150}}"#
     ));
     assert!(click_overlap.contains(r#""reply":"input_done""#), "{click_overlap}");
     let frame = compositor.with(|state| state.render_output_with_cursor(state.outputs()[0].number).unwrap());
-    // Outer frame of unfocused `win` stays FRAME_UNFOCUSED while inner outline is FRAME_FOCUSED.
     assert_eq!(
         frame.pixel(wx - 1, wy + 10),
         Some(crowbar_compositor::FRAME_UNFOCUSED),
@@ -2364,7 +2232,6 @@ fn council_round1_regressions_multiclick_focus_shrink_workspace_lock_and_zorder(
         "Agent pointer must remain visible above a partially overlapping sibling window"
     );
 
-    // 6. Window closing mid-glide aborts cleanly with not_found.
     assert_eq!(agent.ask(r#"{"op":"end_turn","thread":"t-z"}"#), r#"{"reply":"ok"}"#);
     let park4 = agent.ask(&format!(
         r#"{{"op":"input_click","thread":"t-close","id":"{win_id}","x":20,"y":20}}"#
@@ -2395,7 +2262,6 @@ fn paced_drag_restores_grabbed_focus_and_fullscreen_use_keeps_focus_frame() {
     let mut shell_control = Control::connect(&compositor);
     let mut agent = agent_connect(&compositor);
 
-    // One client opens two windows: only the first is shared for use.
     let mut app = compositor.app();
     app.listen_to_pointer().unwrap();
     let win_shared = app
@@ -2408,7 +2274,6 @@ fn paced_drag_restores_grabbed_focus_and_fullscreen_use_keeps_focus_frame() {
     app.roundtrip().unwrap();
 
     let snap = agent.ask(r#"{"op":"snapshot"}"#);
-    // Find both window IDs from snapshot.
     let shared_id = snap
         .split(r#""id":""#)
         .skip(1)
@@ -2438,9 +2303,6 @@ fn paced_drag_restores_grabbed_focus_and_fullscreen_use_keeps_focus_frame() {
         r#"{"reply":"ok"}"#
     );
 
-    // 1. Start a paced non-DnD drag on win_shared, then sweep the person's
-    //    pointer onto win_other (same client) mid-drag. Fulcrum must re-enter
-    //    win_shared before sending subsequent motion and the button release.
     app.take_pointer_events().unwrap();
     agent.send(&format!(
         r#"{{"op":"input_drag","thread":"t-grab","id":"{shared_id}","from_x":20,"from_y":20,"to_x":240,"to_y":160}}"#
@@ -2459,7 +2321,6 @@ fn paced_drag_restores_grabbed_focus_and_fullscreen_use_keeps_focus_frame() {
         }
     }
     assert!(saw_press, "expected drag button press on win_shared");
-    // Move the person's pointer onto the uncovered bottom-right region of win_other.
     compositor.pointer(ox + ow - 15, oy + oh - 15);
     let drag_reply = agent.message();
     assert!(drag_reply.contains(r#""reply":"input_done""#), "{drag_reply}");
@@ -2485,9 +2346,6 @@ fn paced_drag_restores_grabbed_focus_and_fullscreen_use_keeps_focus_frame() {
         win_other.surface
     );
 
-    // 2. Fullscreen window owned by Agent keeps its outer 2px keyboard-focus
-    //    frame (FRAME_UNFOCUSED when drawer holds focus) alongside the inner
-    //    standing double-rail use outline.
     app.request(
         win_shared.toplevel,
         fulcrum_wire::protocol::xdg_shell::xdg_toplevel::Request::SetFullscreen { output: None },
@@ -2496,7 +2354,6 @@ fn paced_drag_restores_grabbed_focus_and_fullscreen_use_keeps_focus_frame() {
     let (cw, ch) = compositor.with(|state| state.outputs()[0].logical_size());
     app.redraw(&win_shared, (cw, ch), 0xff22_3344).unwrap();
     app.roundtrip().unwrap();
-    // Give keyboard focus back to the drawer so the fullscreen window is unfocused.
     human_press_on_agent(&compositor);
     let frame = compositor.with(|state| state.render_output(state.outputs()[0].number).unwrap());
     assert_eq!(
@@ -2553,7 +2410,6 @@ fn human_key_or_click_stops_paced_input_holds_same_process_and_focus_alone_does_
     let sibling_id = find_id("SiblingTerm");
     let other_id = find_id("OtherApp");
 
-    // Grant use allowances on MainTerm (t-1) and OtherApp (t-2).
     human_press_on_agent(&compositor);
     assert_eq!(
         ask_reply(
@@ -2575,8 +2431,6 @@ fn human_key_or_click_stops_paced_input_holds_same_process_and_focus_alone_does_
         r#"{"reply":"ok"}"#
     );
 
-    // 1. Focusing MainTerm merely to watch (and hovering the pointer over it without clicking)
-    //    must NOT hold the Agent.
     assert_eq!(
         ask_reply(
             &mut shell_control,
@@ -2597,7 +2451,6 @@ fn human_key_or_click_stops_paced_input_holds_same_process_and_focus_alone_does_
         "focusing without keys/buttons must not hold Agent: {focus_ok}"
     );
 
-    // Tapping Super alone on a focused window must NOT trigger a window hold.
     compositor.with(|state| {
         state.handle_key_from(InputSource::Human, 125, true, 10);
         state.handle_key_from(InputSource::Human, 125, false, 11);
@@ -2610,8 +2463,6 @@ fn human_key_or_click_stops_paced_input_holds_same_process_and_focus_alone_does_
         "tapping Super alone must not hold Agent: {super_ok}"
     );
 
-    // An orphan key-up or button-up on a newly focused window (e.g. releasing Escape
-    // after dismissing the Agent drawer or launcher) must NOT start a window hold.
     compositor.with(|state| {
         state.handle_key_from(InputSource::Human, 1, false, 12);
         state.pointer_button_from(InputSource::Human, 272, false, 13);
@@ -2624,9 +2475,6 @@ fn human_key_or_click_stops_paced_input_holds_same_process_and_focus_alone_does_
         "orphan key/button release without press must not hold Agent: {release_ok}"
     );
 
-    // 2. Pressing a key as the person in MainTerm while paced typing is in flight
-    //    stops it immediately with `stepped_in`, refuses subsequent ops (never queuing),
-    //    leaves unrelated OtherApp unaffected, and lets captures through so the Agent can look again.
     app.take_keys().unwrap();
     agent.send(&format!(
         r#"{{"op":"input_text","thread":"t-1","id":"{main_id}","text":"abcdefghijklmnopqrstuvwxyz"}}"#
@@ -2646,7 +2494,6 @@ fn human_key_or_click_stops_paced_input_holds_same_process_and_focus_alone_does_
     }
     assert!(saw_any_key, "expected paced typing to start delivering keys");
 
-    // Person presses 'x' (evdev 45) in MainTerm.
     compositor.with(|state| {
         state.handle_key_from(InputSource::Human, 45, true, 20);
         state.handle_key_from(InputSource::Human, 45, false, 21);
@@ -2657,7 +2504,6 @@ fn human_key_or_click_stops_paced_input_holds_same_process_and_focus_alone_does_
         "in-flight paced typing must abort immediately with stepped_in: {aborted}"
     );
 
-    // Held input is refused immediately (never queued).
     let held = agent.ask(&format!(
         r#"{{"op":"input_key","thread":"t-1","id":"{main_id}","key":"c"}}"#
     ));
@@ -2666,7 +2512,6 @@ fn human_key_or_click_stops_paced_input_holds_same_process_and_focus_alone_does_
         "Agent input during quiet period must be refused with stepped_in: {held}"
     );
 
-    // Waiting for the window to draw is looking, not input, so it is not held.
     let waited = agent.ask(&format!(
         r#"{{"op":"input_wait","thread":"t-1","id":"{main_id}","wait_ms":0}}"#
     ));
@@ -2675,7 +2520,6 @@ fn human_key_or_click_stops_paced_input_holds_same_process_and_focus_alone_does_
         "input_wait must remain allowed during human hold: {waited}"
     );
 
-    // Read-only capture still works during hold so the Agent can look again.
     let t1_sock = agent.harness.lever.create_thread_socket("t-1").unwrap();
     let mut t1 = crate::common::capture::ThreadWayland::connect(&t1_sock.path).unwrap();
     let cap = t1
@@ -2683,7 +2527,6 @@ fn human_key_or_click_stops_paced_input_holds_same_process_and_focus_alone_does_
         .expect("window capture must remain allowed during human hold");
     assert!(cap.width > 0 && cap.height > 0);
 
-    // Unrelated app process (OtherApp) is NOT held.
     let other_ok = agent.ask(&format!(
         r#"{{"op":"input_key","thread":"t-2","id":"{other_id}","key":"d"}}"#
     ));
@@ -2692,7 +2535,6 @@ fn human_key_or_click_stops_paced_input_holds_same_process_and_focus_alone_does_
         "human hold in MainTerm must not affect unrelated OtherApp: {other_ok}"
     );
 
-    // Once the quiet period elapses, Agent input in MainTerm resumes cleanly.
     std::thread::sleep(Duration::from_millis(300));
     let resumed = agent.ask(&format!(
         r#"{{"op":"input_key","thread":"t-1","id":"{main_id}","key":"e"}}"#
@@ -2702,8 +2544,6 @@ fn human_key_or_click_stops_paced_input_holds_same_process_and_focus_alone_does_
         "Agent input must resume after quiet period elapses: {resumed}"
     );
 
-    // 3. Clicking a button as the person in SiblingTerm (another window of the same app process)
-    //    also holds Agent input in MainTerm.
     assert_eq!(
         ask_reply(
             &mut shell_control,
@@ -2771,7 +2611,6 @@ fn super_escape_and_shell_stop_agent_refuse_every_thread_preserve_shares_and_res
     let win_a_id = find_id("WindowA");
     let win_b_id = find_id("WindowB");
 
-    // Grant use allowances on WindowA (t-1) and WindowB (t-2).
     human_press_on_agent(&compositor);
     assert_eq!(
         ask_reply(
@@ -2793,7 +2632,6 @@ fn super_escape_and_shell_stop_agent_refuse_every_thread_preserve_shares_and_res
         r#"{"reply":"ok"}"#
     );
 
-    // 1. Start paced typing on WindowA, then press Super+Escape (KEY_LEFTMETA=125, KEY_ESC=1).
     app_a.take_keys().unwrap();
     agent.send(&format!(
         r#"{{"op":"input_text","thread":"t-1","id":"{win_a_id}","text":"abcdefghijklmnopqrstuvwxyz"}}"#
@@ -2826,7 +2664,6 @@ fn super_escape_and_shell_stop_agent_refuse_every_thread_preserve_shares_and_res
         "Super+Escape must abort in-flight paced input with stopped: {aborted}"
     );
 
-    // Shell control receives `stop_agent` event and `list_shares` keeps both allowances intact.
     shell_control.send(r#"{"op":"list_shares"}"#);
     let mut saw_stop_event = false;
     let mut saw_stopped_shares = false;
@@ -2856,7 +2693,6 @@ fn super_escape_and_shell_stop_agent_refuse_every_thread_preserve_shares_and_res
         "global stop must release active window ownership: {listed}"
     );
 
-    // Every thread across every window is refused while stopped.
     let ref_a = agent.ask(&format!(
         r#"{{"op":"input_key","thread":"t-1","id":"{win_a_id}","key":"a"}}"#
     ));
@@ -2866,7 +2702,6 @@ fn super_escape_and_shell_stop_agent_refuse_every_thread_preserve_shares_and_res
     assert!(ref_a.contains(r#""code":"stopped""#), "{ref_a}");
     assert!(ref_b.contains(r#""code":"stopped""#), "{ref_b}");
 
-    // Shell's `resume_agent` clears the stop so the next message carries on without re-sharing.
     assert_eq!(
         ask_reply(&mut shell_control, r#"{"op":"resume_agent"}"#),
         r#"{"reply":"ok"}"#
@@ -2880,7 +2715,6 @@ fn super_escape_and_shell_stop_agent_refuse_every_thread_preserve_shares_and_res
     assert!(ok_a.contains(r#""reply":"input_done""#), "{ok_a}");
     assert!(ok_b.contains(r#""reply":"input_done""#), "{ok_b}");
 
-    // 2. Shell control `stop_agent` (mark stop button) halts all threads and preserves shares too.
     assert_eq!(
         ask_reply(&mut shell_control, r#"{"op":"stop_agent"}"#),
         r#"{"reply":"ok"}"#
@@ -2900,7 +2734,6 @@ fn super_escape_and_shell_stop_agent_refuse_every_thread_preserve_shares_and_res
         "shell stop_agent must preserve allowances: {listed2}"
     );
 
-    // Nothing gives the hands back while the desktop is locked.
     assert_eq!(ask_reply(&mut shell_control, r#"{"op":"lock"}"#), r#"{"reply":"ok"}"#);
     let locked_resume = ask_reply(&mut shell_control, r#"{"op":"resume_agent"}"#);
     assert!(
@@ -2922,8 +2755,6 @@ fn super_escape_and_shell_stop_agent_refuse_every_thread_preserve_shares_and_res
     ));
     assert!(ok_after.contains(r#""reply":"input_done""#), "{ok_after}");
 
-    // 3. A stop outlives Lever's connection: a new Agent connection is still
-    //    refused until the shell resumes for the person's next message.
     assert_eq!(
         ask_reply(&mut shell_control, r#"{"op":"stop_agent"}"#),
         r#"{"reply":"ok"}"#
@@ -3009,7 +2840,6 @@ fn agent_can_read_its_own_isolated_clipboard_and_selection_without_seeing_person
         .unwrap();
     person_app.roundtrip().unwrap();
 
-    // Second app shared for use with thread t-1.
     let mut shared_app = compositor.app();
     shared_app.listen_to_keyboard().unwrap();
     shared_app.listen_to_pointer().unwrap();
@@ -3054,7 +2884,6 @@ fn agent_can_read_its_own_isolated_clipboard_and_selection_without_seeing_person
         })
         .expect("SharedTerm window id");
 
-    // Grant ONLY use_window on SharedTerm to t-1 (NO Clipboard Share granted).
     human_press_on_agent(&compositor);
     assert_eq!(
         ask_reply(
@@ -3066,7 +2895,6 @@ fn agent_can_read_its_own_isolated_clipboard_and_selection_without_seeing_person
         r#"{"reply":"ok"}"#
     );
 
-    // Agent presses Ctrl+Shift+C in SharedTerm; capture the Agent keyboard serial.
     let copy_key = agent.ask(&format!(
         r#"{{"op":"input_key","thread":"t-1","id":"{shared_id}","key":"Ctrl+Shift+c"}}"#
     ));
@@ -3082,7 +2910,6 @@ fn agent_can_read_its_own_isolated_clipboard_and_selection_without_seeing_person
         })
         .expect("Agent keyboard serial on SharedTerm");
 
-    // SharedTerm sets both its clipboard and primary selection using the Agent serial.
     let a_src = shared_app.new_id(wl_data_source::NAME);
     shared_app
         .request(s_ddm, wl_data_device_manager::Request::CreateDataSource { id: a_src })
@@ -3130,15 +2957,12 @@ fn agent_can_read_its_own_isolated_clipboard_and_selection_without_seeing_person
         .unwrap();
     shared_app.roundtrip().unwrap();
 
-    // 1. Default read_clipboard (person's clipboard) is STILL refused without Clipboard Share.
     let person_refused = agent.ask(r#"{"op":"read_clipboard","thread":"t-1"}"#);
     assert!(
         person_refused.contains(r#""code":"not_shared""#),
         "person clipboard must still require Clipboard Share: {person_refused}"
     );
 
-    // 2. read_clipboard with source="agent" reads t-1's own isolated clipboard without Clipboard Share,
-    //    and the person revoking t-1's clipboard share while that read waits leaves it running.
     agent.send(r#"{"op":"read_clipboard","thread":"t-1","source":"agent"}"#);
     assert_eq!(
         ask_reply(
@@ -3148,7 +2972,6 @@ fn agent_can_read_its_own_isolated_clipboard_and_selection_without_seeing_person
         r#"{"reply":"ok"}"#
     );
     let read_clip_handle = std::thread::spawn(move || {
-        // Wait for wl_data_source.send on shared_app and serve "AGENT_COPIED_TEXT".
         shared_app
             .wait_until(|c| c.events.iter().any(|e| e.object == a_src.0 && e.name == "send"))
             .unwrap();
@@ -3159,7 +2982,6 @@ fn agent_can_read_its_own_isolated_clipboard_and_selection_without_seeing_person
                 file.write_all(b"AGENT_COPIED_TEXT").unwrap();
             }
         }
-        // Then wait for primary selection send and serve "AGENT_SELECTED_TEXT".
         shared_app
             .wait_until(|c| c.events.iter().any(|e| e.object == a_psrc.0 && e.name == "send"))
             .unwrap();
@@ -3190,15 +3012,12 @@ fn agent_can_read_its_own_isolated_clipboard_and_selection_without_seeing_person
     );
     let _shared_app = read_clip_handle.join().unwrap();
 
-    // 3. Another thread t-2 sees an empty Agent clipboard (strict per-thread isolation)
-    //    and never sees the person's clipboard.
     let other_clip = agent.ask(r#"{"op":"read_clipboard","thread":"t-2","source":"agent"}"#);
     assert!(
         other_clip.contains(r#""empty":true"#),
         "t-2 must not see t-1's or person's clipboard: {other_clip}"
     );
 
-    // 4. Invalid source value is rejected cleanly, and lock still blocks source="agent".
     let bad_source = agent.ask(r#"{"op":"read_clipboard","thread":"t-1","source":"bogus"}"#);
     assert!(bad_source.contains(r#""code":"invalid_request""#), "{bad_source}");
 
@@ -3239,16 +3058,12 @@ fn a_release_holds_only_where_its_press_went_however_long_it_was_held() {
         r#"{"reply":"ok"}"#
     );
 
-    // The person types in the window, then nothing reaches it until the hold
-    // has expired, with no Agent op looking in between.
     compositor.with(|state| {
         state.handle_key_from(InputSource::Human, 45, true, 10);
         state.handle_key_from(InputSource::Human, 45, false, 11);
     });
     std::thread::sleep(Duration::from_millis(200));
 
-    // Releasing a key pressed elsewhere (Escape that closed the drawer) must
-    // not bring the expired hold back.
     compositor.with(|state| state.handle_key_from(InputSource::Human, 1, false, 12));
     let reply = agent.ask(&format!(r#"{{"op":"input_key","thread":"t-1","id":"{id}","key":"a"}}"#));
     assert!(
@@ -3256,8 +3071,6 @@ fn a_release_holds_only_where_its_press_went_however_long_it_was_held() {
         "a release after the hold expired must not hold the Agent again: {reply}"
     );
 
-    // A key held down since it was pressed in the Agent's drawer does not hold
-    // the window that has the keyboard now.
     assert_eq!(
         ask_reply(&mut shell_control, r#"{"op":"focus_agent"}"#),
         r#"{"reply":"ok"}"#
@@ -3274,9 +3087,6 @@ fn a_release_holds_only_where_its_press_went_however_long_it_was_held() {
         "a key pressed in the drawer must not hold the window focused after it: {held_elsewhere}"
     );
 
-    // A key the person holds down longer than the quiet period, with no Agent
-    // op looking meanwhile, still holds the Agent for a quiet period after it
-    // is let go.
     compositor.with(|state| state.handle_key_from(InputSource::Human, 14, true, 20));
     std::thread::sleep(Duration::from_millis(200));
     compositor.with(|state| state.handle_key_from(InputSource::Human, 14, false, 21));
@@ -3303,14 +3113,12 @@ fn a_drop_into_a_window_holds_the_agent_there() {
     pair.paster.listen_to_pointer().unwrap();
     pair.paster.roundtrip().unwrap();
 
-    // The person drags from the copier's window and drops on the paster's.
     pair.start_drag(&compositor, dnd_action::COPY, None);
     let (serial, offer) = pair.drag_to_paster(&compositor);
     accept_drag(&mut pair.paster, serial, offer);
     release_drag_button(&compositor);
     pair.paster.roundtrip().unwrap();
 
-    // The paster's window is then shared for use. The drop still holds it.
     let mut shell_control = Control::connect(&compositor);
     let mut agent = agent_connect(&compositor);
     let _shell = setup_drawer(&compositor, &mut shell_control);
@@ -3349,7 +3157,6 @@ fn two_connections_from_one_process_share_a_hold() {
     let mut shell_control = Control::connect(&compositor);
     let mut agent = agent_connect(&compositor);
 
-    // Two connections from one app process, and one from another.
     let mut first = compositor.app();
     first.listen_to_keyboard().unwrap();
     let _first_win = first.open_toplevel("ProcA-1", "foot", (300, 200), 0xff20_4080).unwrap();
@@ -3391,7 +3198,6 @@ fn two_connections_from_one_process_share_a_hold() {
         );
     }
 
-    // The person types in the first connection's window.
     assert_eq!(
         ask_reply(
             &mut shell_control,
@@ -3418,8 +3224,6 @@ fn two_connections_from_one_process_share_a_hold() {
         "another process must not be held: {free}"
     );
 
-    // The connection the person typed in goes away; the process still has
-    // the other one, so its hold stays.
     drop(first);
     let deadline = Instant::now() + Duration::from_secs(1);
     while agent.ask(r#"{"op":"snapshot"}"#).contains("ProcA-1") {
@@ -3463,7 +3267,6 @@ fn moving_a_window_holds_the_agent_only_for_the_press_that_began_it() {
         r#"{"reply":"ok"}"#
     );
 
-    // The person presses on the window, and the app asks to be moved.
     let (x, y, _, _) = parse_window_rect(&snap, &id);
     compositor.pointer(x + 20, y + 20);
     compositor.with(|state| state.pointer_button_from(InputSource::Human, 0x110, true, 1));
@@ -3477,8 +3280,6 @@ fn moving_a_window_holds_the_agent_only_for_the_press_that_began_it() {
     .unwrap();
     app.roundtrip().unwrap();
 
-    // Moving the window is not working in it: once the press's own quiet
-    // period has passed, the Agent may go on while the move goes on.
     std::thread::sleep(Duration::from_millis(250));
     let during_move = agent.ask(&format!(r#"{{"op":"input_key","thread":"t-1","id":"{id}","key":"a"}}"#));
     assert!(
@@ -3486,7 +3287,6 @@ fn moving_a_window_holds_the_agent_only_for_the_press_that_began_it() {
         "a move must not hold the Agent for its whole length: {during_move}"
     );
 
-    // Letting go ends the move and holds nothing, and leaves no stale press behind.
     compositor.pointer(x + 60, y + 60);
     compositor.with(|state| state.pointer_button_from(InputSource::Human, 0x110, false, 2));
     let after_move = agent.ask(&format!(r#"{{"op":"input_key","thread":"t-1","id":"{id}","key":"b"}}"#));
@@ -3495,8 +3295,6 @@ fn moving_a_window_holds_the_agent_only_for_the_press_that_began_it() {
         "letting go of a move must not hold the Agent: {after_move}"
     );
 
-    // Super with the left button moves the window too. The press that begins
-    // that move holds the Agent there, as the app's own move did.
     let snap = agent.ask(r#"{"op":"snapshot"}"#);
     let (x, y, _, _) = parse_window_rect(&snap, &id);
     compositor.pointer(x + 20, y + 20);
@@ -3546,7 +3344,6 @@ fn hidden_workspace_capture_and_input_progress_frames_at_full_speed_and_resume_v
     let snap = agent.ask(r#"{"op":"snapshot"}"#);
     let win_id = first_window_id(&snap);
 
-    // Grant both a use_window allowance (t-1) and a read-only window allowance (t-ro).
     human_press_on_agent(&compositor);
     assert_eq!(
         ask_reply(
@@ -3568,14 +3365,11 @@ fn hidden_workspace_capture_and_input_progress_frames_at_full_speed_and_resume_v
         r#"{"reply":"ok"}"#
     );
 
-    // Drain initial enter events before switching away from workspace 1.
     app.roundtrip().unwrap();
     idle_app.roundtrip().unwrap();
     let _ = app.take_event(win.surface, "enter");
     let _ = idle_app.take_event(idle_win.surface, "enter");
 
-    // 1. Switch to workspace 2 before any Agent activity: both windows on W1 leave
-    //    their outputs and stay completely quiet even with pending frame callbacks.
     assert_eq!(
         ask_reply(&mut shell_control, r#"{"op":"focus_workspace","id":2}"#),
         r#"{"reply":"ok"}"#
@@ -3608,13 +3402,6 @@ fn hidden_workspace_capture_and_input_progress_frames_at_full_speed_and_resume_v
     assert_eq!(app.frames_done, app_frames_before);
     assert_eq!(idle_app.frames_done, idle_frames_before);
 
-    // 2. Drive SharedWin on hidden W1 with wait_ms + capture:
-    //    - arrives at full speed (no glide wait),
-    //    - sends wl_surface.enter + answers the pending frame callback,
-    //    - a frame-callback-only commit (no buffer) progresses frame callbacks WITHOUT
-    //      prematurely waking the wait,
-    //    - attaching a newly rendered green buffer wakes the wait with drawn:true and green PNG,
-    //    - IdleWin stays quiet and physical display frames_drawn stays unchanged.
     let t1_sock = agent.harness.lever.create_thread_socket("t-1").unwrap();
     let mut t1 = crate::common::capture::ThreadWayland::connect(&t1_sock.path).unwrap();
     let ro_sock = agent.harness.lever.create_thread_socket("t-ro").unwrap();
@@ -3657,8 +3444,7 @@ fn hidden_workspace_capture_and_input_progress_frames_at_full_speed_and_resume_v
         "hidden window driven by the Agent must have its pending frame callback answered"
     );
 
-    // App requests a fresh frame callback before rendering (as GTK/GPUI/Chromium do):
-    // must receive wl_callback.done WITHOUT waking input_click prematurely.
+    // Mimic GTK/GPUI/Chromium: request a frame callback before rendering.
     let frames_after_first = app.frames_done;
     app.commit_unchanged(win.surface).unwrap();
     let cb_deadline = Instant::now() + Duration::from_secs(1);
@@ -3669,7 +3455,6 @@ fn hidden_workspace_capture_and_input_progress_frames_at_full_speed_and_resume_v
         app.frames_done > frames_after_first,
         "off-screen window must continue receiving frame callbacks while driven"
     );
-    // Now commit the newly rendered green frame -> wakes wait_ms with drawn:true!
     app.redraw(&win, (400, 260), 0xff22_cc44).unwrap();
     let click_reply = agent.message();
     assert!(
@@ -3695,7 +3480,6 @@ fn hidden_workspace_capture_and_input_progress_frames_at_full_speed_and_resume_v
         "off-screen progression must not redraw physical displays"
     );
 
-    // 3. Typing 32 characters on hidden W1 arrives at full speed (visibly 32 * 25ms = 800ms).
     app.take_keys().unwrap();
     let text_start = Instant::now();
     let text_reply = agent.ask(&format!(
@@ -3716,8 +3500,6 @@ fn hidden_workspace_capture_and_input_progress_frames_at_full_speed_and_resume_v
         .count();
     assert_eq!(pressed_count, 32, "all 32 characters must reach the hidden window");
 
-    // 4. A busy client committing on every frame callback while driven off screen
-    //    is paced (~60 Hz) and never spins or redraws physical displays.
     let busy_start = Instant::now();
     let busy_before = app.frames_done;
     let mut answered = busy_before;
@@ -3739,8 +3521,6 @@ fn hidden_workspace_capture_and_input_progress_frames_at_full_speed_and_resume_v
         "off-screen busy client must not redraw physical displays"
     );
 
-    // 5. Switching back to W1 resumes the standing outline, drawn Agent pointer,
-    //    and visible typing pace (>= 200ms for 12 chars at 25ms/char).
     assert_eq!(
         ask_reply(&mut shell_control, r#"{"op":"focus_workspace","id":1}"#),
         r#"{"reply":"ok"}"#
@@ -3771,8 +3551,6 @@ fn hidden_workspace_capture_and_input_progress_frames_at_full_speed_and_resume_v
         "switching back to W1 must resume visible typing pace, took {vis_elapsed:?}"
     );
 
-    // Switching away from W1 mid-burst drops visible pacing and finishes the remaining
-    // 60-character burst (1.5s visibly) at full speed instead of cancelling or waiting.
     app.take_keys().unwrap();
     let mid_start = Instant::now();
     agent.send(&format!(
@@ -3800,7 +3578,6 @@ fn hidden_workspace_capture_and_input_progress_frames_at_full_speed_and_resume_v
         .count();
     assert_eq!(mid_pressed, 60, "all 60 characters must arrive across mid-burst switch");
 
-    // 6. Still on W2 after switching away while owned: SharedWin stays entered until end_turn.
     assert!(
         app.take_event(win.surface, "leave").is_none(),
         "owned window must stay entered on output while turn is active"
@@ -3824,8 +3601,6 @@ fn hidden_workspace_capture_and_input_progress_frames_at_full_speed_and_resume_v
     );
     assert_eq!(app.frames_done, quiet_frames);
 
-    // 7. Read-only window capture on hidden W1 nudges the pending frame callback ONCE
-    //    and does not keep spinning afterwards.
     let ro_cap = t_ro.capture_window(&win_id).expect("read-only capture on hidden W1");
     assert_eq!((ro_cap.width, ro_cap.height), (400, 260));
     let nudge_deadline = Instant::now() + Duration::from_secs(1);
@@ -3847,7 +3622,6 @@ fn hidden_workspace_capture_and_input_progress_frames_at_full_speed_and_resume_v
         "read-only window capture must not leave hidden workspace spinning"
     );
 
-    // 8. Locking while on W2 refuses both capture and input on hidden W1, even in YOLO mode.
     compositor.with(|s| s.set_yolo_mode(true));
     assert_eq!(ask_reply(&mut shell_control, r#"{"op":"lock"}"#), r#"{"reply":"ok"}"#);
     assert!(matches!(
@@ -3880,14 +3654,12 @@ fn hidden_workspace_presentation_feedback_popup_and_use_display_occlusion() {
     let mut shell_control = Control::connect(&compositor);
     let mut agent = agent_connect(&compositor);
 
-    // Two windows on W1: BackWin and CoverWin stacked above it on the same display.
     let mut back_app = compositor.app();
     back_app.listen_to_pointer().unwrap();
     let pres = back_app.bind(wp_presentation::NAME, 2).unwrap();
     let back_win = back_app
         .open_toplevel("BackWin", "foot", (360, 260), 0xff10_2040)
         .unwrap();
-    // Map an xdg_popup anchored at (20, 20) of size 120x80 on BackWin.
     let wm_base = back_app.bind(xdg_wm_base::NAME, 6).unwrap();
     let pos = back_app.new_id(xdg_positioner::NAME);
     back_app
@@ -3964,7 +3736,6 @@ fn hidden_workspace_presentation_feedback_popup_and_use_display_occlusion() {
     let back_id = first_window_id(&snap);
     let cover_id = nth_window_id(&snap, 1);
 
-    // Grant use_display for TEST-1 so we test workspace-local occlusion on hidden W1.
     human_press_on_agent(&compositor);
     assert_eq!(
         ask_reply(
@@ -3974,7 +3745,6 @@ fn hidden_workspace_presentation_feedback_popup_and_use_display_occlusion() {
         r#"{"reply":"ok"}"#
     );
 
-    // Switch to W2 and open a window there that overlaps the same screen coordinates.
     assert_eq!(
         ask_reply(&mut shell_control, r#"{"op":"focus_workspace","id":2}"#),
         r#"{"reply":"ok"}"#
@@ -3984,7 +3754,6 @@ fn hidden_workspace_presentation_feedback_popup_and_use_display_occlusion() {
         .open_toplevel("VisibleW2", "viewer", (600, 500), 0xff20_2020)
         .unwrap();
 
-    // 1. Hidden-workspace capture includes mapped popups on BackWin.
     let disp_sock = agent.harness.lever.create_thread_socket("t-disp").unwrap();
     let mut t_disp = crate::common::capture::ThreadWayland::connect(&disp_sock.path).unwrap();
     let cap = t_disp
@@ -3997,10 +3766,6 @@ fn hidden_workspace_presentation_feedback_popup_and_use_display_occlusion() {
         "off-workspace window capture must render mapped popups"
     );
 
-    // 2. Under use_display on hidden W1:
-    //    - clicking CoverWin (topmost on W1, even though VisibleW2 overlaps on W2) SUCCEEDS,
-    //    - clicking BackWin at a point covered by CoverWin on W1 is REFUSED,
-    //    - clicking BackWin's popup at an uncovered corner (25, 25) hits the popup surface!
     let cover_ok = agent.ask(&format!(
         r#"{{"op":"input_click","thread":"t-disp","id":"{cover_id}","x":50,"y":50}}"#
     ));
@@ -4039,7 +3804,6 @@ fn hidden_workspace_presentation_feedback_popup_and_use_display_occlusion() {
         "Agent click on hidden window popup must enter the popup surface"
     );
 
-    // 3. wp_presentation_feedback on an active off-screen window receives `presented`.
     let fb = back_app.new_id("wp_presentation_feedback");
     back_app
         .request(
@@ -4064,8 +3828,6 @@ fn hidden_workspace_presentation_feedback_popup_and_use_display_occlusion() {
         "wp_presentation_feedback on an active off-screen window must receive presented"
     );
 
-    // 4. W1-pinned use_display("TEST-1") must NOT expose windows on W2 or W5,
-    //    and must refuse capture_display("TEST-1") while W2 is showing.
     assert_eq!(
         ask_reply(&mut shell_control, r#"{"op":"focus_workspace","id":5}"#),
         r#"{"reply":"ok"}"#
@@ -4106,7 +3868,6 @@ fn hidden_workspace_presentation_feedback_popup_and_use_display_occlusion() {
         "W1-pinned use_display must refuse display capture while W2 is showing"
     );
 
-    // 5. Unmapping an active hidden window's popup must not wake physical displays.
     let (frames_before_unmap, passes_before_unmap) = compositor.wait_until_still();
     back_app.request(popup_obj.0, xdg_popup::Request::Destroy).unwrap();
     back_app.request(popup_xdg.0, xdg_surface::Request::Destroy).unwrap();
@@ -4119,9 +3880,6 @@ fn hidden_workspace_presentation_feedback_popup_and_use_display_occlusion() {
         "unmapping a hidden active window's popup must not wake physical displays"
     );
 
-    // 6. Returning to W1 allows display capture on "TEST-1" again; moving CoverWin
-    //    off W1 (Super+Shift+3) revokes W1-pinned use_display access and cancels
-    //    even an unowned pending input_wait immediately (sending wl_surface.leave).
     assert_eq!(
         ask_reply(&mut shell_control, r#"{"op":"focus_workspace","id":1}"#),
         r#"{"reply":"ok"}"#
@@ -4145,7 +3903,7 @@ fn hidden_workspace_presentation_feedback_popup_and_use_display_occlusion() {
         r#"{{"op":"input_wait","thread":"t-disp","id":"{cover_id}","wait_ms":2000}}"#
     ));
     std::thread::sleep(Duration::from_millis(25));
-    compositor.chord(&[125, 42, 4]); // Super+Shift+3 moves CoverWin to W3.
+    compositor.chord(&[125, 42, 4]); // Super+Shift+3
     let wait_cancelled = agent.message();
     let wait_elapsed = wait_start.elapsed();
     assert!(
@@ -4205,9 +3963,6 @@ fn hidden_workspace_lock_unlock_stop_disconnect_timer_and_close_edge_cases() {
     app.roundtrip().unwrap();
     let _ = app.take_event(win.surface, "enter");
 
-    // 1. Lock while t-1 owns hidden WorkWin sends wl_surface.leave; unlock
-    //    restores wl_surface.enter and answers pending frame callbacks without
-    //    requiring another Agent op.
     assert_eq!(
         ask_reply(&mut shell_control, r#"{"op":"focus_workspace","id":2}"#),
         r#"{"reply":"ok"}"#
@@ -4258,8 +4013,6 @@ fn hidden_workspace_lock_unlock_stop_disconnect_timer_and_close_edge_cases() {
         "unlocking while hidden window is still owned must answer pending frame callbacks"
     );
 
-    // 2. Rapid W2 -> W1 -> W2 toggles while an off-screen frame-wait timer is in
-    //    flight must not cause a stale timer collision or break 60 Hz pacing.
     app.commit_unchanged(win.surface).unwrap();
     app.roundtrip().unwrap();
     for _ in 0..3 {
@@ -4296,8 +4049,6 @@ fn hidden_workspace_lock_unlock_stop_disconnect_timer_and_close_edge_cases() {
         "off-screen busy client after rapid toggles must not wake physical displays"
     );
 
-    // 3. Super+Escape on a hidden owned window sends wl_surface.leave, refuses
-    //    further input with stopped, and leaves the hidden workspace quiet.
     let _ = app.take_event(win.surface, "leave");
     compositor.chord(&[125, 1]); // Super+Escape
     app.roundtrip().unwrap();
@@ -4323,8 +4074,6 @@ fn hidden_workspace_lock_unlock_stop_disconnect_timer_and_close_edge_cases() {
         r#"{"reply":"ok"}"#
     );
 
-    // 4. Wait-only input_wait timeout on a hidden unowned window sends enter
-    //    during the wait, returns drawn:false on timeout, and sends leave after.
     let _ = app.take_event(win.surface, "enter");
     let _ = app.take_event(win.surface, "leave");
     agent.send(&format!(
@@ -4345,8 +4094,6 @@ fn hidden_workspace_lock_unlock_stop_disconnect_timer_and_close_edge_cases() {
         "input_wait timeout on hidden unowned window must send wl_surface.leave"
     );
 
-    // 5. Super+Shift+2 moving an owned visible window off-workspace mid-glide
-    //    drops visible pacing and completes the glide at full speed.
     assert_eq!(
         ask_reply(&mut shell_control, r#"{"op":"focus_workspace","id":1}"#),
         r#"{"reply":"ok"}"#
@@ -4358,7 +4105,7 @@ fn hidden_workspace_lock_unlock_stop_disconnect_timer_and_close_edge_cases() {
         ),
         r#"{"reply":"ok"}"#
     );
-    // Prime pointer at (10, 10) first so the next click glides across ~360px.
+    // Park pointer at (10, 10) so the next click triggers a long paced glide.
     let prime = agent.ask(&format!(
         r#"{{"op":"input_click","thread":"t-1","id":"{win_id}","x":10,"y":10}}"#
     ));
@@ -4368,7 +4115,7 @@ fn hidden_workspace_lock_unlock_stop_disconnect_timer_and_close_edge_cases() {
         r#"{{"op":"input_click","thread":"t-1","id":"{win_id}","x":390,"y":230}}"#
     ));
     std::thread::sleep(Duration::from_millis(35));
-    compositor.chord(&[125, 42, 3]); // Super+Shift+2 moves WorkWin to hidden W2.
+    compositor.chord(&[125, 42, 3]); // Super+Shift+2
     let glide_reply = agent.message();
     let glide_elapsed = glide_start.elapsed();
     assert!(glide_reply.contains(r#""reply":"input_done""#), "{glide_reply}");
@@ -4382,8 +4129,6 @@ fn hidden_workspace_lock_unlock_stop_disconnect_timer_and_close_edge_cases() {
         "WorkWin must now reside on workspace 2: {moved_snap}"
     );
 
-    // 6. Lever disconnect while a hidden window is owned sends wl_surface.leave
-    //    and leaves the hidden workspace quiet.
     app.roundtrip().unwrap();
     let _ = app.take_event(win.surface, "leave");
     drop(agent);
@@ -4400,8 +4145,6 @@ fn hidden_workspace_lock_unlock_stop_disconnect_timer_and_close_edge_cases() {
         "agent socket disconnect must send wl_surface.leave to hidden owned window"
     );
 
-    // 7. Closing an owned hidden window must NOT wake physical displays, whereas
-    //    closing an owned visible window MUST queue a physical redraw.
     let mut agent = agent_connect(&compositor);
     let mut vis_app = compositor.app();
     vis_app.listen_to_pointer().unwrap();
@@ -4449,8 +4192,6 @@ fn hidden_workspace_lock_unlock_stop_disconnect_timer_and_close_edge_cases() {
     assert!(vis_click.contains(r#""reply":"input_done""#), "{vis_click}");
     let (frames_before_close, passes_before_close) = compositor.wait_until_still();
 
-    // Unmap hidden WorkWin via null-buffer commit (on W2 while viewing W1):
-    // client receives wl_surface.leave and physical displays stay still.
     app.roundtrip().unwrap();
     let _ = app.take_event(win.surface, "leave");
     app.show(win.surface, None).unwrap();
@@ -4476,7 +4217,6 @@ fn hidden_workspace_lock_unlock_stop_disconnect_timer_and_close_edge_cases() {
         "destroying an unmapped hidden window must not wake physical displays"
     );
 
-    // Unmap visible VisClose (on W1): physical displays redraw to clear window/outline/pointer.
     vis_app
         .request(vis_win.toplevel, xdg_toplevel::Request::Destroy)
         .unwrap();
@@ -4535,8 +4275,6 @@ fn subsurface_position_change_without_new_buffer_wakes_input_wait() {
         r#"{"reply":"ok"}"#
     );
 
-    // Wait for a visual update, then only move the already-buffered subsurface
-    // (no new buffer attach and no damage) and commit the parent.
     agent.send(&format!(
         r#"{{"op":"input_wait","thread":"t-sub","id":"{win_id}","wait_ms":1500}}"#
     ));

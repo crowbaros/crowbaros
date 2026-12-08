@@ -144,8 +144,7 @@ impl State {
         let window = self.windows.iter().find(|window| window.surface == surface);
         let mode = match window {
             Some(window) => window.mode,
-            // Not placed yet: what the client asked for before its first
-            // commit decides.
+            // Before placement, derive initial mode from pre-commit xdg_toplevel requests.
             None => match self.xdg.get(&surface).map(|xdg| &xdg.toplevel) {
                 Some(requests) if requests.fullscreen => Mode::Fullscreen,
                 Some(requests) if requests.maximized => Mode::Maximized,

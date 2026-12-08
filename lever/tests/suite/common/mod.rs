@@ -216,9 +216,6 @@ impl RunningLever {
             &person_uid.to_string(),
         ]);
         cmd.args(extra);
-        // Lever reads the person's OpenCode settings and store: in a test, the
-        // person has none, unless the test gives them some. Also keep host
-        // session bus / keyring isolated so tests never touch the host keyring.
         let home = dir.join("lever-home");
         let runtime = dir.join("lever-runtime");
         std::fs::create_dir_all(&runtime).unwrap();
@@ -453,9 +450,6 @@ pub fn read_frame_up_to(stream: &mut UnixStream, limit: usize) -> io::Result<Val
     let mut body = vec![0u8; len];
     stream.read_exact(&mut body)?;
     let value: Value = serde_json::from_slice(&body).unwrap();
-    // Wire-contract conformance: every frame Lever emits besides the exact
-    // version-1 handshake must decode into a known `ServerMessage` without
-    // losing any records through lenient list deserialization.
     if !crowbar_ipc::frames::states_version(&body, crowbar_ipc::frames::VERSION_1) {
         let parsed = crowbar_ipc::protocol::ServerMessage::try_from_value(&value)
             .unwrap_or_else(|err| panic!("Lever emitted frame outside crowbar_ipc::protocol: {err}: {value}"));
@@ -759,4 +753,58 @@ pub fn rpc_sent(log: &Path) -> Vec<Value> {
         .lines()
         .filter_map(|l| serde_json::from_str(l).ok())
         .collect()
+}
+
+#[test]
+fn lever_subprocesses_isolate_host_opencode_and_keyring_env() {
+    let suite_dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/suite");
+    let needle = concat!("Command::", "new(BIN)");
+    let next_needle = concat!("Command::", "new(");
+    let mut stack = vec![suite_dir];
+    let mut checked = 0usize;
+    while let Some(dir) = stack.pop() {
+        for entry in std::fs::read_dir(&dir).unwrap() {
+            let path = entry.unwrap().path();
+            if path.is_dir() {
+                stack.push(path);
+                continue;
+            }
+            if path.extension().and_then(|s| s.to_str()) != Some("rs") {
+                continue;
+            }
+            let src = std::fs::read_to_string(&path).unwrap();
+            let mut offset = 0usize;
+            while let Some(rel) = src[offset..].find(needle) {
+                let start = offset + rel;
+                let rest = &src[start + needle.len()..];
+                let next_cmd = rest.find(next_needle).unwrap_or(rest.len());
+                let slice = &rest[..next_cmd];
+                if let Some(spawn_pos) = slice.find(".spawn()")
+                    && slice.find(".output()").is_none_or(|p| spawn_pos < p)
+                {
+                    checked += 1;
+                    let snippet = &slice[..spawn_pos];
+                    for required in [
+                        "\"HOME\"",
+                        "\"XDG_CONFIG_HOME\"",
+                        "\"XDG_DATA_HOME\"",
+                        "\"XDG_RUNTIME_DIR\"",
+                        "\"DBUS_SESSION_BUS_ADDRESS\"",
+                        "\"OPENCODE_CONFIG\"",
+                        "\"OPENCODE_CONFIG_DIR\"",
+                        "\"OPENCODE_CONFIG_CONTENT\"",
+                        "\"OPENCODE_DB\"",
+                    ] {
+                        assert!(
+                            snippet.contains(required),
+                            "{} spawns crowbar-lever without isolating {required} (host config/keyring must never be touched)",
+                            path.display()
+                        );
+                    }
+                }
+                offset = start + needle.len();
+            }
+        }
+    }
+    assert!(checked >= 4, "expected at least 4 Lever spawn sites, found {checked}");
 }

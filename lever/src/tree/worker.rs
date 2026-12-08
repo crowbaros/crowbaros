@@ -109,8 +109,7 @@ impl BridgeHandle {
 
 impl Drop for BridgeHandle {
     fn drop(&mut self) {
-        // The thread ends at its next command, after any read it is in. It
-        // is not waited for: an app may hold a read for a moment.
+        // Do not join on drop because a slow app may hold a D-Bus read briefly.
         if let Some(tx) = self.tx.take() {
             let _ = tx.send(Command::Stop);
         }
@@ -129,7 +128,6 @@ fn run(
     push: impl Fn(Vec<Output>),
 ) {
     let mut core: Option<BridgeCore<Box<dyn Bus + Send>>> = None;
-    // What Fulcrum watches, to watch again on a new connection.
     let mut watches: BTreeMap<String, Watch> = BTreeMap::new();
     let mut changed: BTreeSet<String> = BTreeSet::new();
     let mut settle_until: Option<Instant> = None;
@@ -137,7 +135,6 @@ fn run(
     loop {
         let received = match next_wait(!watches.is_empty(), settle_until, next_reread, Instant::now()) {
             Some(wait) => rx.recv_timeout(wait),
-            // With nothing watched there is nothing to read: wait for a command.
             None => rx.recv().map_err(|_| RecvTimeoutError::Disconnected),
         };
         match received {
@@ -196,8 +193,7 @@ fn run(
             Err(RecvTimeoutError::Timeout) => {}
             Ok(Command::Stop) | Err(RecvTimeoutError::Disconnected) => return,
         }
-        // With nothing watched, the bus is let go: its connection, and what
-        // it asked every app to tell it, go with it.
+        // Drop the bus connection when idle so registry event subscriptions tear down.
         if watches.is_empty() {
             core = None;
             changed.clear();
@@ -323,7 +319,6 @@ mod tests {
         gone.store(true, std::sync::atomic::Ordering::Relaxed);
         handle.send(Command::Watch(watch("0x2")));
         let got = wait_for(&handle, 2);
-        // A new connection, and both windows watched on it.
         assert_eq!(connects.load(std::sync::atomic::Ordering::Relaxed), 2);
         assert_eq!(got.len(), 2, "{got:?}");
         assert!(
@@ -359,7 +354,6 @@ mod tests {
             .get_mut(&crate::tree::bridge::tests::key(":1.5", "/w1/button"))
             .unwrap()
             .name = "Saved".into();
-        // An app that never stops telling of changes, faster than they settle.
         let deadline = Instant::now() + Duration::from_secs(3);
         let mut got = Vec::new();
         while got.is_empty() && Instant::now() < deadline {
@@ -377,10 +371,8 @@ mod tests {
     fn with_nothing_watched_the_loop_waits_for_a_command_and_never_spins() {
         let now = Instant::now();
         let past = now - Duration::from_secs(60);
-        // A reread long due, and nothing watched: no timeout at all.
         assert_eq!(next_wait(false, None, past, now), None);
         assert_eq!(next_wait(false, Some(past), past, now), None);
-        // Watching: until the sooner of the two.
         assert_eq!(next_wait(true, None, now + REREAD, now), Some(REREAD));
         assert_eq!(next_wait(true, Some(now + SETTLE), now + REREAD, now), Some(SETTLE));
     }
@@ -410,7 +402,6 @@ mod tests {
             matches!(&got[..], [Output::Give { window_id, nodes, .. }] if window_id == "0x1" && nodes.len() == 3),
             "{got:?}"
         );
-        // A change that changed nothing says nothing.
         handle.send(Command::Changed(":1.5".into()));
         std::thread::sleep(SETTLE * 3);
         assert!(handle.drain().is_empty());

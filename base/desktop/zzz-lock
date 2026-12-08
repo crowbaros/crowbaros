@@ -1,4 +1,3 @@
 #!/bin/sh
-# zzz runs this before the machine suspends: the session locks first, so it is
-# locked when the machine wakes. It waits for the compositor's reply.
+# Pre-suspend hook: lock synchronously (waits for compositor reply) before sleeping.
 exec /usr/local/bin/crowbar-unlock lock

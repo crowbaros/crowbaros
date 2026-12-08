@@ -838,8 +838,7 @@ impl AgentState {
     }
 
     fn base_mark(&self) -> Mark {
-        // An ask Fulcrum holds for a thread waits for the person whatever
-        // Lever says: the mark is how they find out (ADR 0054).
+        // Fulcrum-held asks wait on the user regardless of Lever state (ADR 0054).
         if !self.ask_threads.is_empty() {
             return Mark::Waiting;
         }
@@ -878,13 +877,7 @@ impl AgentState {
 
     fn refresh_mark(&mut self) {
         let base = self.base_mark();
-        // Mark precedence: Waiting > Using > Looking (active stream) > Working > Looking (allowance) > Done > Idle.
-        // While any thread's Agent pointer is actively working in a window,
-        // the mark shows `Using` (even over `Working` so the person notices
-        // when looking elsewhere). While any thread has a live capture stream
-        // watching a window or display, the mark shows `Looking` (even over
-        // `Working`). A waiting request still wins so the person sees when
-        // their answer is needed.
+        // Active Using/Looking outrank Working so the user sees remote activity; Waiting stays first.
         self.mark = match base {
             Mark::Waiting => Mark::Waiting,
             _ if self.connected && self.any_window_in_use() => Mark::Using,
@@ -1009,9 +1002,7 @@ impl AgentState {
             self.default_mode = Some("ask-first".to_string());
             changed = true;
         }
-        // Lever owns the persisted starting pick: explicit new_thread start
-        // wins over last_pick; when a starting harness is pinned without a
-        // pinned Model, never inherit a last_pick made on a different harness.
+        // Explicit `new_thread` overrides `last_pick`; `last_pick` only applies to the same pinned harness.
         let last_pick_matches_start = new_thread.instance.is_none() || new_thread.instance == last_pick.instance;
         if let Some(ref model) = new_thread.model {
             if self.last_model.as_deref() != Some(model.as_str()) || self.last_effort != new_thread.effort {
@@ -1035,11 +1026,7 @@ impl AgentState {
         changed
     }
 
-    /// Provisionally mirrors Lever's `models_chosen()` readiness rule so live
-    /// `Event::Instances` broadcasts (when Lever Settings switches on a
-    /// harness, adds an ACP command, adds a custom Model, or toggles free
-    /// hosted Models) update the first-run card without waiting for a separate
-    /// `Status` reply. Authoritative updates still arrive on `Status`/`Offer`.
+    /// Mirrors Lever's `models_chosen()` rule on `Event::Instances` until `Status`/`Offer` arrives.
     fn compute_models_chosen_from_instances(&self) -> bool {
         for inst in self.instances.iter().filter(|i| i.config.enabled) {
             if let Some(offer) = self.instance_offers.get(&inst.config.id) {
@@ -1168,7 +1155,6 @@ impl AgentState {
         self.thread_mark = next_mark;
     }
 
-    /// Forgets the drawer's thread, as for a thread Lever no longer has.
     fn clear_thread(&mut self) {
         self.thread = None;
         self.title = None;
@@ -1383,7 +1369,6 @@ impl AgentState {
                 self.watching = false;
                 self.working_threads.clear();
                 self.waiting_threads.clear();
-                // Lever lists them again when the surface connects again.
                 self.waits.clear();
                 self.modes_loading = false;
                 self.modes_error = None;
@@ -1583,8 +1568,7 @@ impl AgentState {
                     return false;
                 }
                 if let Some(existing_turn) = self.turns.iter_mut().find(|t| t.turn == turn) {
-                    // An act Lever gave no place falls where the answer has
-                    // come to as it begins, and stays there.
+                    // Anchor placeless acts at the current answer offset on first sight so updates stay put.
                     if let Some(existing_act) = existing_turn.acts.iter_mut().find(|a| a.id == act.id) {
                         act.at = act.at.or(existing_act.at);
                         *existing_act = act;
@@ -1703,8 +1687,7 @@ impl AgentState {
                 let Some(existing_sub) = self.subagent_mut(&thread, turn, &subagent) else {
                     return false;
                 };
-                // As a turn's act: one Lever gave no place falls where the
-                // subagent's answer has come to, and stays there.
+                // Anchor placeless subagent acts at the current answered offset so updates stay put.
                 if let Some(existing_act) = existing_sub.acts.iter_mut().find(|a| a.id == act.id) {
                     act.at = act.at.or(existing_act.at);
                     *existing_act = act;
@@ -2147,9 +2130,7 @@ impl AgentState {
                 }
                 changed
             }
-            // What was asked of a thread from its row and refused, or a title
-            // that was not written, says so, and ends nothing the person has
-            // under way in the thread in front.
+            // Row/title refusals surface the error without interrupting in-flight state in the open thread.
             AgentEvent::RowRefused { message, .. } => {
                 self.error = Some(message);
                 true
@@ -2159,9 +2140,7 @@ impl AgentState {
                 self.apply(placed, drawer_up)
             }
             AgentEvent::Error { code, message, request } => {
-                // Request-correlated `answer-share` errors intentionally return
-                // early without clearing unrelated `loading`/`sending` flags or
-                // other in-flight cards' `sending` state.
+                // Request-scoped `answer-share` errors return early so unrelated loading/sending state stays intact.
                 if let Some(req_id) = request.as_deref() {
                     let card_error = if code == "no-request" {
                         "That request no longer waits for an answer.".to_string()

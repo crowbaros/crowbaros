@@ -53,7 +53,6 @@ fn super_space_tells_the_shell_and_no_app_hears_it() {
     let next = control.ask(r#"{"op":"launching"}"#);
     assert_eq!(next, r#"{"reply":"ok"}"#, "the gesture also asked for the launcher");
 
-    // Super tapped alone still asks for the launcher.
     compositor.chord(&[KEY_SUPER]);
     assert_eq!(control.message(), r#"{"event":"launcher"}"#);
 }
@@ -92,7 +91,6 @@ fn the_gesture_is_dropped_while_locked() {
     assert_eq!(control.ask(r#"{"op":"unlock"}"#), r#"{"event":"unlocked"}"#);
     assert_eq!(control.message(), r#"{"reply":"ok"}"#);
 
-    // Unlocked, the same gesture reaches the shell.
     compositor.chord(&[KEY_SUPER, KEY_SPACE]);
     assert!(control.message().starts_with(r#"{"event":"summon","#));
 }
@@ -159,7 +157,6 @@ fn the_agents_surface_comes_up_on_the_display_the_pointer_was_on_at_the_summon()
 
 const KEY_A: u32 = 30;
 
-/// One key pressed and let go.
 fn tap(compositor: &Compositor, key: u32) {
     compositor.key(key, true);
     compositor.key(key, false);
@@ -326,7 +323,6 @@ fn giving_the_keyboard_back_takes_it_from_no_window_and_gives_it_to_none_that_cl
         "the clicked window lost the keyboard"
     );
 
-    // The surface takes the keyboard from the first window, which closes.
     assert_eq!(control.ask(FOCUS), OK);
     drop(first);
     let mut second = second;
@@ -381,7 +377,6 @@ fn after_unlock_the_agents_surface_is_up_with_the_keyboard_as_it_was() {
     );
     assert_eq!(common::keys_heard(&mut second), []);
 
-    // And the window that had the keyboard before it is still remembered.
     assert_eq!(control.ask(UNFOCUS), OK);
     tap(&compositor, KEY_A);
     assert_eq!(common::keys_heard(&mut second), [KEY_A, KEY_A]);
@@ -420,7 +415,6 @@ fn the_agents_surface_is_above_a_fullscreen_window_and_takes_no_room_from_it() {
     assert_eq!(screen.pixel(400, 400), Some(WINDOW));
     assert_eq!(compositor.with(|state| state.window_rects()[0]), fullscreen);
 
-    // A click on the drawer, over the window, gives the drawer the keyboard.
     compositor.click(1280 - 10, 400);
     shell.take_keys().unwrap();
     app.take_keys().unwrap();
@@ -441,8 +435,6 @@ fn the_shells_window_with_the_agents_app_id_is_the_agents_surface() {
     let mut shell = compositor.shell();
     shell.listen_to_keyboard().unwrap();
 
-    // The shell asks for the keyboard as it makes the window, and the
-    // window has it once it shows, as a new window does.
     assert_eq!(control.ask(FOCUS), OK);
     let _agent = shell.open_toplevel("Agent", AGENT_APP_ID, (300, 200), DRAWER).unwrap();
     shell.roundtrip().unwrap();
@@ -456,8 +448,6 @@ fn the_shells_window_with_the_agents_app_id_is_the_agents_surface() {
     compositor.chord(&[KEY_SUPER, KEY_SPACE]);
     assert_eq!(control.message(), summoned(true));
 
-    // The keyboard goes back to the window that had it, and the gesture
-    // says so.
     assert_eq!(control.ask(UNFOCUS), OK);
     app.take_keys().unwrap();
     tap(&compositor, KEY_A);
@@ -469,8 +459,6 @@ fn the_shells_window_with_the_agents_app_id_is_the_agents_surface() {
     compositor.chord(&[KEY_SUPER, KEY_SPACE]);
     assert_eq!(control.message(), summoned(false));
 
-    // Asked again, the Agent's window takes the keyboard where it is: no
-    // surface is waited for.
     assert_eq!(control.ask(FOCUS), OK);
     shell.take_keys().unwrap();
     tap(&compositor, KEY_A);
@@ -494,8 +482,6 @@ fn an_apps_window_with_the_agents_app_id_is_not_the_agents_surface() {
     compositor.chord(&[KEY_SUPER, KEY_SPACE]);
     assert_eq!(control.message(), summoned(false));
 
-    // The first window takes the keyboard with a click. `focus_agent` then
-    // waits for a surface of the shell's, and moves nothing.
     compositor.click(60, 60);
     assert_eq!(control.ask(FOCUS), OK);
     first.take_keys().unwrap();

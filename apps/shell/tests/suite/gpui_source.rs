@@ -103,8 +103,6 @@ fn files_clipboard_and_drag_reach_the_app() {
     assert!(set.contains("self.revision += 1;"));
     let offer = between(&clipboard, "    pub fn set_offer(", "\n    }\n");
     assert!(offer.contains("self.revision += 1;"));
-    // The Linux platform reaches Wayland's clipboard for both, where the
-    // platform's defaults would answer 0 and nothing.
     let platform = source("gpui_linux/src/linux/platform.rs");
     assert!(platform.contains("self.connection.borrow().clipboard_revision()"));
     assert!(platform.contains("self.connection.borrow().open_clipboard_mime(mime)"));
@@ -237,7 +235,6 @@ fn a_runs_background_is_as_tall_as_its_letters() {
     let background = between(&line, "fn run_background(", "\n}\n");
     assert!(background.contains("(layout.ascent + layout.descent).min(line_height)"));
     assert!(background.contains("origin.y + above"));
-    // Every background a line paints goes through it: none is the line's own height.
     let painter = between(&line, "fn paint_line_background(", "fn run_background(");
     assert_eq!(painter.matches("window.paint_quad(run_background(").count(), 3);
     assert_eq!(painter.matches("window.paint_quad(").count(), 3);

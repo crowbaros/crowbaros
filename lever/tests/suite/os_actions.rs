@@ -221,7 +221,6 @@ fn lever_makes_os_action_tools_from_description_and_enforces_mode_rules() {
     let mut client = handshake(&lever.person);
     client.set_read_timeout(Some(Duration::from_secs(10))).unwrap();
 
-    // 1. In Ask first mode, read-only appearance_get runs with NO permission request.
     write_frame(&mut client, &json!({ "op": "send", "text": "read appearance" })).unwrap();
     let sent = read_frame(&mut client).unwrap();
     assert_eq!(sent["reply"], "sent");
@@ -247,7 +246,6 @@ fn lever_makes_os_action_tools_from_description_and_enforces_mode_rules() {
     );
     assert!(got_text.contains(r#""theme":"dark""#), "unexpected reply: {got_text}");
 
-    // 2. In Ask first mode, mutating appearance_set asks before running; rejecting leaves state untouched.
     write_frame(
         &mut client,
         &json!({ "op": "send", "thread": tid, "text": "set light" }),
@@ -264,7 +262,6 @@ fn lever_makes_os_action_tools_from_description_and_enforces_mode_rules() {
     let _ = read_until(&mut client, |f| f["event"] == "stopped" || f["event"] == "done");
     assert!(!state_file.exists(), "rejected appearance_set must not invoke crowbar");
 
-    // 3. Approving appearance_set runs crowbar and writes the new state.
     write_frame(
         &mut client,
         &json!({ "op": "send", "thread": tid, "text": "set light" }),
@@ -292,7 +289,6 @@ fn lever_makes_os_action_tools_from_description_and_enforces_mode_rules() {
     let saved: Value = serde_json::from_str(&fs::read_to_string(&state_file).unwrap()).unwrap();
     assert_eq!(saved["theme"], "light");
 
-    // 4. Switching the thread to full-access (`build`) allows mutating appearance_set with no request.
     write_frame(
         &mut client,
         &json!({ "op": "set-mode", "thread": tid, "mode": "full-access" }),
@@ -391,16 +387,13 @@ fn lever_reloads_tools_and_permissions_when_crowbar_command_changes() {
     let mut client = handshake(&lever.person);
     client.set_read_timeout(Some(Duration::from_secs(10))).unwrap();
 
-    // First turn starts the harness with the initial 2-action catalog.
     write_frame(&mut client, &json!({ "op": "send", "text": "read appearance" })).unwrap();
     let sent = read_frame(&mut client).unwrap();
     let tid = sent["thread"].as_str().unwrap().to_string();
     let _ = read_until(&mut client, |f| f["event"] == "done");
 
-    // Replace the `crowbar` binary on disk with one that adds `sample ping`.
     write_fake_crowbar(&crowbar_bin, APPEARANCE_PLUS_PING_DESCRIBE, &state_file);
 
-    // Wait briefly for Lever's inotify watch to reload the catalog and recycle the idle harness.
     let log_path = lever.state.join("lever.log");
     let deadline = Instant::now() + Duration::from_secs(5);
     loop {
@@ -415,7 +408,6 @@ fn lever_reloads_tools_and_permissions_when_crowbar_command_changes() {
         std::thread::sleep(Duration::from_millis(50));
     }
 
-    // Now the newly added read-only `sample_ping` tool is listed and allowed in Ask first without asking!
     write_frame(&mut client, &json!({ "op": "send", "thread": tid, "text": "run ping" })).unwrap();
     assert_eq!(read_frame(&mut client).unwrap()["reply"], "sent");
     let mut saw_request = false;
@@ -611,11 +603,7 @@ fn four_kind_actions_avoid_double_prompt_and_pass_thread_id_end_to_end() {
         "--harness-arg".into(),
         env_out.to_str().unwrap().into(),
     ];
-    // An action that changes the system as root reaches the root helper
-    // from Lever, tagged as the thread's (#566).
     let root = FakeRootHelper::always_yes(&dir.0.join("root-helper.sock"));
-    // Seed a stray CROWBAR_THREAD_ID in Lever's own environment to prove
-    // `crowbar describe` and Probe harnesses strip it.
     let mut lever = RunningLever::start_with_env(
         &dir.0,
         uid,
@@ -630,14 +618,12 @@ fn four_kind_actions_avoid_double_prompt_and_pass_thread_id_end_to_end() {
     let mut client = handshake(&lever.person);
     client.set_read_timeout(Some(Duration::from_secs(10))).unwrap();
 
-    // `crowbar describe` must never inherit a stale CROWBAR_THREAD_ID.
     let desc_lines = fs::read_to_string(&describe_log).unwrap();
     assert!(
         desc_lines.lines().all(|l| l == "UNSET"),
         "crowbar describe must not receive CROWBAR_THREAD_ID: {desc_lines:?}"
     );
 
-    // Probe harness (`models`) must also have CROWBAR_THREAD_ID unset.
     write_frame(&mut client, &json!({ "op": "models" })).unwrap();
     let models = read_frame(&mut client).unwrap();
     assert_eq!(models["reply"], "models");
@@ -670,29 +656,23 @@ fn four_kind_actions_avoid_double_prompt_and_pass_thread_id_end_to_end() {
             !saw_request,
             "prompt '{prompt}' must run without a harness permission request in Ask first"
         );
-        // crowbar answers with JSON; an act as root with what it did.
         let payload: Value = serde_json::from_str(&text).unwrap_or_else(|_| result_of(&text));
         (tid, payload)
     };
 
-    // 1. Read-only non-root (`appearance_get`): allowed in Ask first, receives thread A's ID.
     let (tid_a, out_get) = run_no_request(&mut client, None, "call-readonly");
     assert_eq!(out_get["action"], "appearance_get");
     assert_eq!(out_get["thread"], tid_a);
     assert_eq!(out_get["leak"], "NONE");
 
-    // Thread A's harness process itself also receives CROWBAR_THREAD_ID == tid_a.
     let thread_a_env: Value = serde_json::from_str(&fs::read_to_string(&env_out).unwrap()).unwrap();
     assert_eq!(thread_a_env["CROWBAR_THREAD_ID"], tid_a);
 
-    // 2. Read-only needing root (`snapshots_list`): allowed in Ask first, receives thread A's ID.
     let (_, out_snap) = run_no_request(&mut client, Some(&tid_a), "call-root-readonly");
     assert_eq!(out_snap["action"], "snapshots_list");
     assert_eq!(out_snap["thread"], tid_a);
     assert_eq!(out_snap["leak"], "NONE");
 
-    // 3. Mutating needing root (`software_install`): allowed in Ask first (no double-prompt:
-    //    Fulcrum asks), and reaches the root helper tagged with thread A's ID, not crowbar.
     let calls_before_root = fs::read_to_string(&call_log).unwrap().lines().count();
     let (_, out_inst_a) = run_no_request(&mut client, Some(&tid_a), "call-root-mutating");
     assert_eq!(out_inst_a["action"], "software_install");
@@ -704,8 +684,6 @@ fn four_kind_actions_avoid_double_prompt_and_pass_thread_id_end_to_end() {
     );
     assert_eq!(root.requests()[0]["act"]["args"], json!({ "packages": ["ripgrep"] }));
 
-    // 4. Non-root mutating (`appearance_set`): still asks in Ask first; rejecting skips crowbar,
-    //    approving runs crowbar with thread A's ID.
     let calls_before_reject = fs::read_to_string(&call_log).unwrap().lines().count();
     write_frame(
         &mut client,
@@ -752,7 +730,6 @@ fn four_kind_actions_avoid_double_prompt_and_pass_thread_id_end_to_end() {
     assert_eq!(out_set["action"], "appearance_set");
     assert_eq!(out_set["thread"], tid_a);
 
-    // 5. A second thread gets its own distinct CROWBAR_THREAD_ID.
     let (tid_b, out_inst_b) = run_no_request(&mut client, None, "call-root-mutating");
     assert_ne!(tid_a, tid_b);
     assert_eq!(out_inst_b["action"], "software_install");
@@ -828,7 +805,6 @@ fn person_opencode_rules_override_default_allow_on_root_actions() {
     let mut client = handshake(&lever.person);
     client.set_read_timeout(Some(Duration::from_secs(10))).unwrap();
 
-    // Person asked to prompt on `crowbar_software_install`: Ask first must ask.
     write_frame(&mut client, &json!({ "op": "send", "text": "install-pkg" })).unwrap();
     let sent = read_frame(&mut client).unwrap();
     assert_eq!(sent["reply"], "sent");
@@ -853,7 +829,6 @@ fn person_opencode_rules_override_default_allow_on_root_actions() {
     assert_eq!(out_inst["action"], "software_install");
     assert_eq!(out_inst["thread"], tid);
 
-    // Person denied `crowbar_snapshots_list`: denied without calling crowbar.
     let calls_before_deny = fs::read_to_string(&call_log).unwrap_or_default().lines().count();
     write_frame(
         &mut client,
@@ -1109,8 +1084,6 @@ fn crowbar_tool_call_runs_in_threads_real_cgroup_v2_when_delegated() {
         }
     }
     assert!(!saw_request, "root action must not double-prompt in Ask first");
-    // A root query runs crowbar in the thread's control group, where the
-    // root helper reads which thread asked.
     let out: Value = serde_json::from_str(&text).unwrap();
     assert_eq!(out["action"], "snapshots_list");
     assert_eq!(out["thread"], tid);
@@ -1210,7 +1183,6 @@ fn subagent_os_action_mcp_call_passes_owning_threads_id() {
         .1
         .clone();
 
-    // Register a live subagent owned by `tid`.
     handle.register_subagent("s-sub", None);
     handle.push_event(HarnessEvent::SubagentUpdated {
         thread_id: tid.clone(),
@@ -1222,8 +1194,6 @@ fn subagent_os_action_mcp_call_passes_owning_threads_id() {
     });
     svc.on_harness_readable(&mut log);
 
-    // Subagent calls a `needs_root` OS action via `_meta`: the root helper must
-    // receive the owning parent thread's ID, not the subagent's session ID.
     let sub_call = svc.handle_request(
         99,
         false,
@@ -1238,7 +1208,6 @@ fn subagent_os_action_mcp_call_passes_owning_threads_id() {
         }),
         &mut log,
     );
-    // The reply waits for the person's answer, and comes on a later wake.
     assert!(sub_call.reply.is_none(), "an act as root waits for the person");
     let deadline = Instant::now() + Duration::from_secs(5);
     let reply = loop {
@@ -1328,8 +1297,6 @@ printf '{"done":true}\n'
     let sent = read_frame(&mut client).unwrap();
     assert_eq!(sent["reply"], "sent");
 
-    // While the 600ms OS action is in flight, a separate person client gets a
-    // fast reply on `list` instead of being blocked by the worker child.
     std::thread::sleep(Duration::from_millis(120));
     let mut probe = handshake(&lever.person);
     probe.set_read_timeout(Some(Duration::from_secs(2))).unwrap();
@@ -1432,7 +1399,6 @@ exec sleep 30
     assert_eq!(sent["reply"], "sent");
     let thread_id = sent["thread"].as_str().unwrap().to_string();
 
-    // Wait until the crowbar child has started and written its PID.
     let deadline = Instant::now() + Duration::from_secs(5);
     let child_pid: i32 = loop {
         if let Ok(raw) = fs::read_to_string(&pid_file)
@@ -1444,7 +1410,6 @@ exec sleep 30
         std::thread::sleep(Duration::from_millis(20));
     };
 
-    // Stop the thread; Lever should cancel the in-flight action and terminate the child promptly.
     let stop_started = Instant::now();
     write_frame(&mut client, &json!({ "op": "stop", "thread": thread_id })).unwrap();
     let mut got_stop_reply = false;
@@ -1467,7 +1432,6 @@ exec sleep 30
         stop_started.elapsed()
     );
 
-    // Child process must exit promptly (not linger for 30s).
     let kill_deadline = Instant::now() + Duration::from_secs(3);
     loop {
         let alive = unsafe { libc::kill(child_pid, 0) } == 0;

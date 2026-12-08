@@ -34,8 +34,6 @@ def agent_surface(session):
         session.wait(f'Super+Space: {waits_for}', lambda: shell(waits_for) > before)
         return session.count(told) == gestures + 1
 
-    # Up: on the right of the only display, its full height, a third of
-    # its width, with the keyboard.
     session.check("nothing of the Agent's surface shows before it is summoned",
                   not drawn('10-before-summon') and not shell(opened))
     shows = session.count(shown)
@@ -52,7 +50,6 @@ def agent_surface(session):
     session.check("Escape does not put the Agent's surface away", not shell(away) and drawn('11-after-escape'))
     session.still("a still desktop with the Agent's surface up commits nothing and draws nothing")
 
-    # A click on a window gives it the keyboard, and the drawer stays.
     session.click(150, 300)
     clicked = session.wait('the clicked window takes the keyboard', active)
     session.check("a click on a window gives it the keyboard and leaves the Agent's surface up",
@@ -67,12 +64,9 @@ def agent_surface(session):
                   'away, and the window that had the keyboard has it back',
                   told and active() == clicked and not drawn('12-put-away'))
 
-    # Over a fullscreen window, which covers the bar: its frame shows at
-    # the display's top edge, where the bar's ground was.
     session.click(680, 935)
     session.wait('Terminal has the keyboard', lambda: active() == terminal['address'])
-    # A themed terminal can have the drawer's exact ground. Give this
-    # visual probe a distinct background before testing their stacking.
+    # Set a distinct terminal background so stacking checks cannot confuse it with the drawer's themed canvas.
     session.type(AGENT_TERMINAL_SETUP)
     session.key('ret')
     session.check('the bar shows above a window that is not fullscreen', drawn('13-before-fullscreen', point=(300, 1)))
@@ -95,7 +89,6 @@ def agent_surface(session):
     session.key('meta_l', 'f')
     session.wait('Terminal leaves fullscreen', lambda: drawn('15-after-fullscreen', point=(300, 1)))
 
-    # Super tapped alone is still the launcher's.
     launcher, surfaces = shell('SHELL launcher open=true'), shell(opened)
     session.key('meta_l')
     session.wait('Super opens the launcher', lambda: shell('SHELL launcher open=true') > launcher)
@@ -104,8 +97,6 @@ def agent_surface(session):
     session.key('meta_l')
     session.wait('Super closes the launcher', lambda: shell('SHELL launcher open=false') > closed)
 
-    # Locked, the gesture does nothing, and the drawer is as it was after:
-    # up with the keyboard, and then put away.
     summon(opened)
     session.wait("the Agent's surface takes the keyboard", lambda: not active())
     for name, up in (('up', True), ('put away', False)):
@@ -131,8 +122,6 @@ def agent_surface(session):
             session.wait('Terminal has the keyboard back', lambda: active() == terminal['address'])
             session.check("after unlock the Agent's surface still has the keyboard, and gives it back", told)
 
-    # A second display, to the right of the first: the drawer comes up
-    # on whichever the pointer is on. QEMU's tablet covers both.
     connected = session.count('output connected name=Virtual-2')
     session.guest.plug_monitor(1, 1024, 768)
     session.wait('the second display comes up',
@@ -147,8 +136,7 @@ def agent_surface(session):
             ('Virtual-2', (1280 + 500, 300), 1, 'at=1963,0 size=341x768', 341, (1024 - 30, 600)),
             ('Virtual-1', (600, 400), 0, 'at=853,0 size=427x960', 427, DRAWER_POINT)):
         session.qmp.pointer(x / (1280 + 1024), y / 960)
-        # The empty output and drawer may share the theme's canvas.
-        # Compare the header's content against the pre-summon display.
+        # Compare the header region too because an empty output and the drawer share the theme's canvas color.
         region = ((1280 if head == 0 else 1024) - width + 16, 12, 180, 130)
         baseline = session.region(f'17-before-{output}', *region, head=head)
         shows = session.count(shown)

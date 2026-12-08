@@ -18,7 +18,6 @@ fn a_still_desktop_draws_no_frames_and_does_not_look_for_any() {
     let before = compositor.wait_until_still();
     assert!(before.0 > 0, "the window was never drawn");
 
-    // Sixty frame times, with a window on screen and nothing changing.
     std::thread::sleep(FRAME * 60);
 
     assert_eq!(compositor.drawing(), before);
@@ -73,8 +72,7 @@ fn a_client_that_commits_on_every_frame_is_held_to_the_displays_rate() {
         answered = client.frames_done;
     }
 
-    // Thirty frame times passed. At the display's rate that is thirty
-    // answers; a compositor that spins gives thousands.
+    // 30 frame times at 60 Hz yield ~30 answers; spinning yields thousands.
     assert!((1..=45).contains(&answered), "{answered} answers in thirty frame times");
     assert_eq!(
         compositor.wait_until_still().0,
@@ -128,7 +126,7 @@ fn a_window_that_grows_onto_another_output_is_drawn_on_both() {
     let window = client.open_toplevel("grows", "test.grows", (300, 200), WHITE).unwrap();
     let (frames, _) = compositor.wait_until_still();
 
-    // The first output is 1280 wide, and the second is to its right.
+    // First output is 1280 wide and second is to its right.
     client.redraw(&window, (1400, 200), RED).unwrap();
     let grown = compositor.wait_until_still().0;
     assert_eq!(grown, frames + 2, "one frame on each output");

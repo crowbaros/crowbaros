@@ -308,7 +308,6 @@ fn claude_requests_support_once_always_with_session_scope_and_no_settings_writes
     let mut person = handshake(&_lever.person);
     wait_for_instance_state(&mut person, "claude-code", "signed-in");
 
-    // 1. Once: asks, allows once, next call asks again.
     let (thread, turn1) = send_to(&mut person, None, Some("claude-code"), "bash_once", &workdir);
     let req1 = read_until(&mut person, |f| f["event"] == "request" && f["state"] == "waiting");
     let answers1: Vec<&str> = req1["answers"]
@@ -328,8 +327,6 @@ fn claude_requests_support_once_always_with_session_scope_and_no_settings_writes
     let ev1 = turn_events(&mut person, &thread, turn1);
     assert_eq!(text_of(&ev1), "bash1 done");
 
-    // 2. Always allow: asks again (since once was temporary), answering always keeps session rule
-    // WITHOUT setMode switching away from ask-first.
     let (_, turn2) = send_to(&mut person, Some(&thread), None, "bash_always", &workdir);
     let req2 = read_until(&mut person, |f| f["event"] == "request" && f["state"] == "waiting");
     write_frame(
@@ -341,7 +338,6 @@ fn claude_requests_support_once_always_with_session_scope_and_no_settings_writes
     let ev2 = turn_events(&mut person, &thread, turn2);
     assert_eq!(text_of(&ev2), "bash2 done");
 
-    // Verify setMode was stripped and rule stayed destination="session".
     let logs = read_log_entries(&log_path);
     let upd_entry = logs
         .iter()
@@ -353,18 +349,14 @@ fn claude_requests_support_once_always_with_session_scope_and_no_settings_writes
     assert!(!workdir.join(".claude/settings.local.json").exists());
     assert!(!cfg_dir.join("settings.json").exists());
 
-    // Thread mode must still be ask-first.
     let resumed = resume(&mut person, &thread);
     assert_eq!(resumed["mode"], "ask-first");
 
-    // 3. Second Bash call in same session runs without asking!
     let (_, turn3) = send_to(&mut person, Some(&thread), None, "bash_after_always", &workdir);
     let ev3 = turn_events(&mut person, &thread, turn3);
     assert!(!ev3.iter().any(|e| e["event"] == "request"));
     assert_eq!(text_of(&ev3), "bash3 auto ok");
 
-    // 4. Refuse ("no"): Write request with no suggestions offers only ["once", "no"] (no "always"),
-    // is refused, act ends failed, and turn completes cleanly.
     let (_, turn4) = send_to(&mut person, Some(&thread), None, "bash_refuse", &workdir);
     let req4 = read_until(&mut person, |f| f["event"] == "request" && f["state"] == "waiting");
     assert_eq!(req4["kind"], "edit");
@@ -476,7 +468,6 @@ fn claude_ask_user_question_supports_single_select_multi_question_and_decline() 
     let mut person = handshake(&_lever.person);
     wait_for_instance_state(&mut person, "claude-code", "signed-in");
 
-    // 1. Single-select button click.
     let (thread, turn1) = send_to(&mut person, None, Some("claude-code"), "single_q", &workdir);
     let req1 = read_until(&mut person, |f| f["event"] == "request" && f["state"] == "waiting");
     assert_eq!(req1["kind"], "question");
@@ -497,7 +488,6 @@ fn claude_ask_user_question_supports_single_select_multi_question_and_decline() 
     );
     assert!(text_of(&ev1).contains("\"Pick a color?\":\"Blue\""), "{ev1:?}");
 
-    // 2. Multi-question structured responses map.
     let (_, turn2) = send_to(&mut person, Some(&thread), None, "multi_q", &workdir);
     let req2 = read_until(&mut person, |f| f["event"] == "request" && f["state"] == "waiting");
     assert_eq!(req2["questions"].as_array().unwrap().len(), 2);
@@ -521,7 +511,6 @@ fn claude_ask_user_question_supports_single_select_multi_question_and_decline() 
     assert!(txt2.contains("\"Which runtime?\":\"Rust\""), "{txt2}");
     assert!(txt2.contains("\"Extra checks?\":\"Clippy, Fuzz\""), "{txt2}");
 
-    // 3. Decline via "no".
     let (_, turn3) = send_to(&mut person, Some(&thread), None, "single_q", &workdir);
     let req3 = read_until(&mut person, |f| f["event"] == "request" && f["state"] == "waiting");
     write_frame(
@@ -585,7 +574,6 @@ fn claude_exit_plan_mode_exits_to_ask_first_on_approve_and_stays_in_plan_on_refu
         .collect();
     assert_eq!(answers, ["once", "no"]);
 
-    // Switch to plan mode after initial request or verify approve exits to ask-first:
     write_frame(
         &mut person,
         &json!({ "op": "answer", "thread": thread, "request": req1["request"], "answer": "no" }),
@@ -595,7 +583,6 @@ fn claude_exit_plan_mode_exits_to_ask_first_on_approve_and_stays_in_plan_on_refu
     let ev1 = turn_events(&mut person, &thread, turn1);
     assert_eq!(text_of(&ev1), "Plan refused; staying in plan mode.");
 
-    // Explicitly switch thread into plan mode, run turn, and approve ExitPlanMode.
     write_frame(
         &mut person,
         &json!({ "op": "set-mode", "thread": thread, "mode": "plan" }),
@@ -830,9 +817,7 @@ fn claude_stop_cancels_queued_steer_and_normal_completion_cancels_before_drain()
         panic!("timed out waiting for {min_count} {target_event} log entries");
     };
 
-    // 1. Stop arrives while a steer is sitting in Claude Code's queue before starting.
-    // A steer holds its own connection waiting for the harness reply, so use a second
-    // client connection (`steerer`) while `person` watches and sends Stop.
+    // Steer holds its connection until the harness replies, so send Stop from `person` on a separate client.
     let mut steerer = handshake(&_lever.person);
     let (thread, turn1) = send_to(&mut person, None, Some("claude-code"), "stop_before_steer", &workdir);
     let _ = read_until(&mut person, |f| f["event"] == "text");
@@ -868,8 +853,6 @@ fn claude_stop_cancels_queued_steer_and_normal_completion_cancels_before_drain()
         "{resumed1}"
     );
 
-    // 2. Normal turn finishes without consuming a queued steer: Lever must cancel it cleanly
-    // before draining & running it as the next turn.
     let (_, turn2) = send_to(&mut person, Some(&thread), None, "hold_ask", &workdir);
     let req = read_until(&mut person, |f| f["event"] == "request" && f["state"] == "waiting");
     write_frame(
@@ -890,7 +873,6 @@ fn claude_stop_cancels_queued_steer_and_normal_completion_cancels_before_drain()
     let ev2 = turn_events(&mut person, &thread, turn2);
     assert!(text_of(&ev2).contains("Finished first."), "{ev2:?}");
 
-    // The cancelled steer is drained by Lever as turn 3.
     let ev3 = turn_events(&mut person, &thread, 3);
     assert!(text_of(&ev3).contains("Ran after cancel!"), "{ev3:?}");
 
@@ -944,7 +926,6 @@ fn claude_model_effort_and_all_five_modes_switch_cleanly() {
     let (thread, t1) = send_to(&mut person, None, Some("claude-code"), "state?", &workdir);
     assert_eq!(turn_events(&mut person, &thread, t1).last().unwrap()["event"], "done");
 
-    // "default" offers xhigh; "sonnet" offers low/medium/high.
     write_frame(
         &mut person,
         &json!({ "op": "set-effort", "thread": thread, "effort": "xhigh" }),
@@ -1054,7 +1035,6 @@ fn claude_resumes_same_uuid_after_lever_restart_and_falls_back_afresh_when_missi
         thread
     };
 
-    // Restart Lever -> resume existing session UUID.
     {
         let _lever = RunningLever::start_raw(
             &dir.0,
@@ -1079,7 +1059,6 @@ fn claude_resumes_same_uuid_after_lever_restart_and_falls_back_afresh_when_missi
         assert_eq!(spawns[1]["resumed"], true);
     }
 
-    // Wipe persisted Claude session on disk, restart Lever -> automatic afresh fallback.
     std::fs::remove_dir_all(cfg_dir.join("stub-sessions")).unwrap();
     {
         let _lever = RunningLever::start_raw(
@@ -1196,7 +1175,6 @@ fn claude_subagent_lifecycle_streams_acts_requests_and_stops() {
     );
     assert_eq!(text_of(&ev1), "Subagent finished.");
 
-    // Stop active subagent when stopping the thread -> sends stop_task + interrupt.
     let (_, t2) = send_to(&mut person, Some(&thread), None, "stop_sub", &workdir);
     let sub_ev = read_until(&mut person, |f| f["event"] == "subagent" && f["state"] == "working");
     let sub_id = sub_ev["subagent"].as_str().unwrap().to_string();
@@ -1281,7 +1259,6 @@ fn claude_crowbar_mcp_keeps_auth_off_argv_and_env_and_auto_allows_root_without_d
     wait_for_instance_state(&mut person, "claude-code", "signed-in");
 
     let (thread, turn) = send_to(&mut person, None, Some("claude-code"), "mcp_test", &workdir);
-    // desktop_context AND run_as_root auto-allowed by ClaudeHarness -> the ONLY request raised is make_project!
     let req = read_until(&mut person, |f| f["event"] == "request" && f["state"] == "waiting");
     assert_eq!(req["title"], "crowbar_make_project", "{req}");
     assert!(!req["title"].as_str().unwrap().contains("mcp__"));
@@ -1613,7 +1590,6 @@ fn claude_threads_first_title_is_written_by_its_small_model_in_a_run_that_saves_
     );
     assert_eq!(turn_events(&mut person, &thread, turn).last().unwrap()["event"], "done");
 
-    // The first line gives way to the title the Model wrote.
     let deadline = std::time::Instant::now() + Duration::from_secs(10);
     let row = loop {
         write_frame(&mut person, &json!({ "op": "list" })).unwrap();
@@ -1631,9 +1607,6 @@ fn claude_threads_first_title_is_written_by_its_small_model_in_a_run_that_saves_
     };
     assert_eq!(row["title"], "Fixing the drawer flicker");
 
-    // The run that wrote it was told to save no session, ran none of the
-    // person's hooks, was given none of CrowbarOS's tools, and was on the
-    // instance's own sign-in.
     let runs = read_log_entries(&dir.0.join("stub.log.titles"));
     let spawn = runs
         .iter()
@@ -1647,12 +1620,9 @@ fn claude_threads_first_title_is_written_by_its_small_model_in_a_run_that_saves_
         .collect();
     assert!(argv.contains(&"--no-session-persistence"), "{argv:?}");
     assert!(argv.contains(&r#"{"disableAllHooks":true}"#), "{argv:?}");
-    // It has none of Claude Code's own tools, nor the person's tool servers.
     let tools = argv.iter().position(|a| *a == "--tools").expect("--tools is given");
     assert_eq!(argv.get(tools + 1), Some(&""), "{argv:?}");
-    // A machine whose tool servers are managed for it keeps those: Lever
-    // gives the flag only where there is no managed file, as it does for
-    // its probes, so what this expects follows the machine it runs on.
+    // Lever passes `--strict-mcp-config` only when host `/etc/claude-code/managed-mcp.json` is absent.
     assert_eq!(
         argv.contains(&"--strict-mcp-config"),
         !Path::new("/etc/claude-code/managed-mcp.json").exists(),
@@ -1664,8 +1634,6 @@ fn claude_threads_first_title_is_written_by_its_small_model_in_a_run_that_saves_
         runs.iter().any(|e| e["event"] == "set_model" && e["model"] == "haiku"),
         "{runs:?}"
     );
-    // The thread's own process is in the thread's log alone, and the run
-    // left nothing in the thread.
     assert!(
         read_log_entries(&log)
             .iter()
@@ -1684,7 +1652,6 @@ fn claude_regenerate_title_is_answered_at_once_and_holds_nothing_the_peer_sends_
     std::fs::create_dir_all(&workdir).unwrap();
     let cfg = dir.0.join("cfg");
     write_stub_account(&cfg, "one@example.org");
-    // The Model takes four seconds to write a title the person asks for.
     let script_path = common::write_script(
         &dir.0,
         &json!({
@@ -1719,15 +1686,12 @@ fn claude_regenerate_title_is_answered_at_once_and_holds_nothing_the_peer_sends_
         let list = read_until(person, |f| f["reply"] == "list");
         list["threads"][0].clone()
     };
-    // The thread's first title is in before the person asks for another.
     let deadline = std::time::Instant::now() + Duration::from_secs(10);
     while listed_title(&mut person).get("titling").is_some() {
         assert!(std::time::Instant::now() < deadline, "the first title never came");
         std::thread::sleep(Duration::from_millis(20));
     }
 
-    // Asked for a title, Lever answers before the Model has written it, and
-    // answers what the same connection asks next: a Stop would not wait.
     let asked = std::time::Instant::now();
     write_frame(&mut person, &json!({ "op": "regenerate-title", "thread": thread })).unwrap();
     write_frame(&mut person, &json!({ "op": "status" })).unwrap();
@@ -1746,8 +1710,6 @@ fn claude_regenerate_title_is_answered_at_once_and_holds_nothing_the_peer_sends_
         "the title is still being written"
     );
 
-    // A request about a thread that is gone is refused as its own kind of
-    // reply, which names the thread.
     write_frame(
         &mut person,
         &json!({ "op": "rename", "thread": "t-none", "title": "x" }),
@@ -1774,9 +1736,7 @@ fn claude_signed_in_by_a_token_in_the_keyring_is_reported_signed_in() {
         .enumerate()
     {
         let id = format!("claude-token-{n}");
-        // An empty configuration directory: the stub answers the account
-        // probe as not authenticated, as Claude Code does when its token
-        // lives only in the keyring and the probe runs without it.
+        // Empty config_dir simulates Claude Code before a keyring token is injected into the probe env.
         let config_dir = dir.0.join(&id);
         std::fs::create_dir_all(&config_dir).unwrap();
         let instance = HarnessInstanceConfig {

@@ -53,7 +53,6 @@ fn peer_uid_is_checked_on_each_socket_independently() {
     let uid = my_uid();
     let wrong_uid = uid.checked_add(1).unwrap();
 
-    // Surface expects another UID; person expects ours.
     let dir1 = TempDir::new();
     let mut lever1 = RunningLever::start(&dir1.0, wrong_uid, uid);
     {
@@ -73,7 +72,6 @@ fn peer_uid_is_checked_on_each_socket_independently() {
         lever1.log_text()
     );
 
-    // Surface expects ours; person expects another UID.
     let dir2 = TempDir::new();
     let mut lever2 = RunningLever::start(&dir2.0, uid, wrong_uid);
     {
@@ -100,7 +98,6 @@ fn framing_handles_split_writes_pipelining_bad_version_and_oversized_frames() {
     let uid = my_uid();
     let mut lever = RunningLever::start(&dir.0, uid, uid);
 
-    // Split bytes: send handshake and two status requests one byte at a time.
     {
         let mut peer = connect(&lever.surface);
         let mut bytes = encode_frame(&json!({ "version": 1 }));
@@ -114,7 +111,6 @@ fn framing_handles_split_writes_pipelining_bad_version_and_oversized_frames() {
         assert_eq!(read_frame(&mut peer).unwrap()["reply"], "status");
     }
 
-    // Bad version handshakes close immediately without replying.
     for bad in [
         json!({ "version": 2 }),
         json!({ "version": 1, "extra": true }),
@@ -126,7 +122,6 @@ fn framing_handles_split_writes_pipelining_bad_version_and_oversized_frames() {
         assert_closed_without_reply(peer);
     }
 
-    // Oversized length header after a valid status frame: earlier frame is answered, then closed.
     {
         let mut peer = handshake(&lever.surface);
         let mut payload = encode_frame(&json!({ "op": "status" }));
@@ -136,7 +131,6 @@ fn framing_handles_split_writes_pipelining_bad_version_and_oversized_frames() {
         assert_closed_without_reply(peer);
     }
 
-    // Unknown op gets a structured error reply and leaves the connection alive.
     {
         let mut peer = handshake(&lever.person);
         write_frame(
@@ -152,8 +146,6 @@ fn framing_handles_split_writes_pipelining_bad_version_and_oversized_frames() {
         assert_eq!(read_frame(&mut peer).unwrap()["reply"], "status");
     }
 
-    // A request that is not an object with a string op gets a structured
-    // error reply and leaves the connection alive.
     {
         let mut peer = handshake(&lever.person);
         for bad in [
@@ -170,7 +162,6 @@ fn framing_handles_split_writes_pipelining_bad_version_and_oversized_frames() {
         assert_eq!(read_frame(&mut peer).unwrap()["reply"], "status");
     }
 
-    // A frame that is not JSON closes the connection without a reply.
     {
         let mut peer = handshake(&lever.surface);
         let body = b"DO_NOT_LOG_THIS_SECRET";
@@ -228,7 +219,6 @@ fn state_is_private_database_is_wal_and_clean_stop_removes_sockets() {
         "missing running marker in {names:?}"
     );
 
-    // Person socket directory is 0700 and socket is 0600; surface socket is 0660.
     assert_eq!(
         std::fs::metadata(lever.person.parent().unwrap())
             .unwrap()
@@ -246,7 +236,6 @@ fn state_is_private_database_is_wal_and_clean_stop_removes_sockets() {
         0o660
     );
 
-    // Hold an open connection when SIGTERM arrives; Lever closes sockets and exits 0.
     let active = handshake(&lever.surface);
     lever.signal(libc::SIGTERM);
     assert_eq!(lever.wait().code(), Some(0));
@@ -265,7 +254,6 @@ fn state_is_private_database_is_wal_and_clean_stop_removes_sockets() {
     assert!(log.contains("stop: SIGTERM"), "missing stop event: {log}");
     assert!(!log.contains("restart:"), "clean start should not log restart: {log}");
 
-    // SQLite database persists and is in WAL mode.
     let conn = rusqlite::Connection::open(lever.state.join("lever.sqlite")).unwrap();
     let mode: String = conn.pragma_query_value(None, "journal_mode", |r| r.get(0)).unwrap();
     assert_eq!(mode.to_ascii_lowercase(), "wal");
@@ -300,17 +288,13 @@ fn restart_after_kill_replaces_stale_sockets_and_logs_restart_and_sigint_stops_c
 
 #[test]
 fn replies_reach_a_peer_that_has_sent_all_it_will() {
-    // More replies than a socket holds, and fewer than the mark at which
-    // Lever stops reading a peer, so some still wait inside Lever when it
-    // finds the peer has stopped sending.
+    // Above socket buffer capacity and below Lever's read-pause watermark so replies queue before half-close.
     const REQUESTS: usize = 7_000;
 
     let dir = TempDir::new();
     let uid = my_uid();
     let mut lever = RunningLever::start(&dir.0, uid, uid);
 
-    // The peer sends its version and its requests, closes its sending side,
-    // and reads nothing until Lever has seen that.
     let mut peer = connect(&lever.person);
     let mut bytes = encode_frame(&json!({ "version": 1 }));
     let request = encode_frame(&json!({ "op": "status" }));
@@ -350,23 +334,18 @@ fn a_peer_that_reads_nothing_is_held_and_loses_nothing_it_sent() {
     let mut peer = handshake(&lever.person);
     let request = encode_frame(&json!({ "op": "status" }));
 
-    // Requests go out and nothing is read. Lever stops reading the peer once
-    // enough replies wait for it, so the peer's writes stall. A Lever that
-    // took every request would have this peer send without end, or close it.
+    // Unread replies fill Lever's queue and pause peer reads, stalling writes instead of looping.
     let sent = send_until_stalled(&mut peer, &request);
 
-    // Lever still answers the next peer.
     let mut next = handshake(&lever.person);
     write_frame(&mut next, &json!({ "op": "status" })).unwrap();
     assert_eq!(read_frame(&mut next).unwrap()["reply"], "status");
 
-    // When the peer reads, every request it sent whole is answered.
     for n in 0..sent / request.len() {
         let reply = read_frame(&mut peer).unwrap_or_else(|err| panic!("reply {n} was lost: {err}"));
         assert_eq!(reply["reply"], "status");
     }
 
-    // So is the one the stall cut short, once the rest of it is sent.
     peer.set_write_timeout(Some(Duration::from_secs(2))).unwrap();
     peer.write_all(&request[sent % request.len()..]).unwrap();
     assert_eq!(read_frame(&mut peer).unwrap()["reply"], "status");
@@ -394,8 +373,7 @@ fn a_peer_that_keeps_sending_and_reading_is_answered_beside_the_others() {
     let mut busy_writer = busy.try_clone().unwrap();
     let mut busy_reader = busy;
 
-    // Far more requests than Lever could answer in one wake, so the shell
-    // below is answered while they are still coming.
+    // Exceeds one wake's capacity so the shell request below is served concurrently.
     let writer = std::thread::spawn(move || {
         let request = encode_frame(&json!({ "op": "status" }));
         let chunk: Vec<u8> = request.iter().copied().cycle().take(request.len() * 1000).collect();
@@ -415,8 +393,6 @@ fn a_peer_that_keeps_sending_and_reading_is_answered_beside_the_others() {
         Ok::<UnixStream, io::Error>(busy_reader)
     });
 
-    // Once the busy peer is under way, the shell is answered within its
-    // usual time.
     let deadline = Instant::now() + Duration::from_secs(20);
     while answered.load(Ordering::Relaxed) < 1000 {
         assert!(Instant::now() < deadline, "the busy peer was not answered");
@@ -429,7 +405,6 @@ fn a_peer_that_keeps_sending_and_reading_is_answered_beside_the_others() {
     writer.join().unwrap().expect("the busy peer's requests were all taken");
     let mut busy = reader.join().unwrap().expect("the busy peer's replies all came");
 
-    // The busy peer was served, not closed.
     write_frame(&mut busy, &json!({ "op": "status" })).unwrap();
     assert_eq!(read_frame(&mut busy).unwrap()["reply"], "status");
 
@@ -452,13 +427,10 @@ fn each_socket_keeps_its_own_count_of_connections() {
 
     let mut held: Vec<UnixStream> = (0..MAX_PEERS).map(|_| handshake(&lever.person)).collect();
 
-    // One more on the person socket is closed without a reply.
     let mut extra = connect(&lever.person);
     let _ = write_frame(&mut extra, &json!({ "version": 1 }));
     assert_closed_without_reply(extra);
 
-    // The surface socket has its own count, so the shell is still answered,
-    // and so is every connection the person socket already holds.
     let mut shell = handshake(&lever.surface);
     write_frame(&mut shell, &json!({ "op": "status" })).unwrap();
     assert_eq!(read_frame(&mut shell).unwrap()["reply"], "status");
@@ -467,7 +439,6 @@ fn each_socket_keeps_its_own_count_of_connections() {
         assert_eq!(read_frame(peer).unwrap()["reply"], "status");
     }
 
-    // When one leaves, the person socket takes another.
     drop(held.pop());
     let deadline = Instant::now() + Duration::from_secs(5);
     loop {
@@ -524,14 +495,12 @@ fn each_peer_that_goes_is_logged_once() {
     let mut lever = RunningLever::start(&dir.0, uid, uid);
     let request = encode_frame(&json!({ "op": "status" }));
 
-    // A peer Lever has stopped reading, because replies wait for it, closes.
     {
         let mut held = handshake(&lever.person);
         send_until_stalled(&mut held, &request);
     }
     wait_for_departures(&lever, 1);
 
-    // A peer sends requests and closes without reading their replies.
     {
         let mut hasty = handshake(&lever.person);
         let requests: Vec<u8> = request.iter().copied().cycle().take(request.len() * 100).collect();
@@ -539,11 +508,9 @@ fn each_peer_that_goes_is_logged_once() {
     }
     wait_for_departures(&lever, 2);
 
-    // A peer states its version and closes.
     drop(handshake(&lever.person));
     wait_for_departures(&lever, 3);
 
-    // Lever kept none of them: it still answers, and stops cleanly.
     let mut next = handshake(&lever.person);
     write_frame(&mut next, &json!({ "op": "status" })).unwrap();
     assert_eq!(read_frame(&mut next).unwrap()["reply"], "status");

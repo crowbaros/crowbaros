@@ -2010,7 +2010,6 @@ mod tests {
             ServerMessage::Event(event)
         );
 
-        // An act kept before Lever marked its place says none.
         let placeless: ActWire = serde_json::from_value(json!({ "act": "act-2", "state": "done" })).unwrap();
         assert_eq!(placeless.at, None);
         assert!(serde_json::to_value(&placeless).unwrap().get("at").is_none());
@@ -2461,8 +2460,6 @@ mod tests {
             })
         );
 
-        // A list from a Lever that says neither is a thread read, with no
-        // title being written.
         let plain: ThreadSummary = serde_json::from_value(json!({ "thread": "t-1" })).unwrap();
         assert!(!plain.unread && !plain.titling);
         assert!(serde_json::to_value(&plain).unwrap().get("unread").is_none());

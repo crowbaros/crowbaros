@@ -170,7 +170,6 @@ pub fn parse_bluez_objects(objects: &ManagedObjects) -> BluetoothState {
         });
     }
 
-    // Connected first, then paired, then strongest RSSI, then alphabetical name.
     devices.sort_by(|a, b| {
         b.connected
             .cmp(&a.connected)

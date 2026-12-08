@@ -219,7 +219,6 @@ mod tests {
         let dir_mode = fs::metadata(&nested).unwrap().permissions().mode() & 0o777;
         assert_eq!(dir_mode, 0o700);
 
-        // Overwrite existing file atomically and verify no leftover temp files.
         write_private_atomic(&target, b"{\"v\":2}\n").unwrap();
         assert_eq!(fs::read(&target).unwrap(), b"{\"v\":2}\n");
         let entries: Vec<_> = fs::read_dir(&nested)

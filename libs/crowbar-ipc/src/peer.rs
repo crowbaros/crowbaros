@@ -18,8 +18,7 @@ pub struct PeerCred {
 pub fn peer_cred(socket: &impl AsRawFd) -> io::Result<PeerCred> {
     let mut cred = libc::ucred { pid: 0, uid: 0, gid: 0 };
     let mut len = size_of::<libc::ucred>() as libc::socklen_t;
-    // SAFETY: `cred` and `len` describe a valid writable `libc::ucred` buffer
-    // matching what `SO_PEERCRED` populates on Linux.
+    // SAFETY: `cred` and `len` describe a valid writable `libc::ucred` buffer for `SO_PEERCRED`.
     let rc = unsafe {
         libc::getsockopt(
             socket.as_raw_fd(),
@@ -85,8 +84,7 @@ pub fn peer_pidfd(socket: &impl AsRawFd) -> io::Result<Option<OwnedFd>> {
     };
     let mut raw_fd: libc::c_int = -1;
     let mut len = size_of::<libc::c_int>() as libc::socklen_t;
-    // SAFETY: `raw_fd` and `len` describe a valid writable `c_int` buffer for
-    // `SO_PEERPIDFD`, which populates a fresh `O_CLOEXEC` pidfd on success.
+    // SAFETY: `raw_fd` and `len` describe a valid writable `c_int` buffer for `SO_PEERPIDFD`.
     let rc = unsafe {
         libc::getsockopt(
             socket.as_raw_fd(),

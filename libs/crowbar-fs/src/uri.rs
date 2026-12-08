@@ -273,12 +273,10 @@ mod tests {
         let encoded = percent_encode_path(&raw);
         assert_eq!(encoded, "/tmp/My%20Docs/50%25%20%FF.txt");
         assert_eq!(percent_decode_lenient(&encoded), raw.as_os_str().as_bytes());
-        // Literal invalid `%` preserved leniently, including signed-digit forms and trailing escapes.
         assert_eq!(percent_decode_lenient("/tmp/100%_ok"), b"/tmp/100%_ok");
         assert_eq!(percent_decode_lenient("/a%20"), b"/a ");
         assert_eq!(percent_decode_lenient("/a%+1"), b"/a%+1");
 
-        // Lenient file:// URI parsing strips authority and preserves raw non-UTF-8 bytes.
         assert_eq!(
             parse_file_uri_lenient(OsStr::new("file://laptop/tmp/x%20y")),
             Some(PathBuf::from("/tmp/x y"))

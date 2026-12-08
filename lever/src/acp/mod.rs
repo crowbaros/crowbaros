@@ -276,7 +276,7 @@ impl AcpHarness {
         dialect: Box<dyn AcpDialect>,
     ) -> Result<Self, HarnessSpawnError> {
         let cgroup_dir = options.cgroup_dir.clone();
-        // A run of Lever's own, such as a title's, is not told it is a thread.
+        // Unsaved runs (e.g. title generation) do not pass ENV_THREAD_ID.
         let thread_id = options.thread_id.clone().filter(|_| !options.unsaved);
         let wayland_display = options.wayland_display.clone();
         let (mut env_set, mut env_remove) = dialect.prepare_spawn_env(config, options);
@@ -721,9 +721,7 @@ impl Harness for AcpHarness {
             self.request_new_session(thread_id, turn, cwd, false, mcp_servers, cur_epoch);
             return;
         };
-        // A session another thread holds, or is loading, is not this thread's
-        // to load, whatever ID the harness once gave it. Nor is one the
-        // record says was given to another thread since: its ID is empty.
+        // Treat empty, already-bound, or loading session IDs as unavailable so threads never cross-load.
         let taken = sid.is_empty()
             || self.session_to_thread.get(sid).is_some_and(|owner| owner != thread_id)
             || self.loading_sessions.contains(sid)

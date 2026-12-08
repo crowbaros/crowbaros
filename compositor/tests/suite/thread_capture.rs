@@ -95,7 +95,6 @@ fn two_threads_get_two_distinct_sockets_isolated_by_shares_and_cleaned_up_on_des
     assert_eq!(ids.len(), 2, "expected 2 windows: {ids:?}");
     let (id_a, id_b) = (&ids[0], &ids[1]);
 
-    // Two threads get two distinct sockets inside the threads directory with 0660 permissions.
     let sock_a = lever.create_thread_socket("thread-alpha").expect("alpha socket");
     let sock_b = lever.create_thread_socket("thread-beta").expect("beta socket");
     assert_ne!(sock_a.path, sock_b.path);
@@ -112,11 +111,9 @@ fn two_threads_get_two_distinct_sockets_isolated_by_shares_and_cleaned_up_on_des
     let mut client_a = ThreadWayland::connect(&sock_a.path).expect("connect alpha");
     let mut client_b = ThreadWayland::connect(&sock_b.path).expect("connect beta");
 
-    // Neither thread sees any window before shares are granted.
     assert!(client_a.visible_window_ids().unwrap().is_empty());
     assert!(client_b.visible_window_ids().unwrap().is_empty());
 
-    // Grant window A to thread-alpha and window B to thread-beta.
     human_key(&compositor);
     assert_eq!(
         ask_reply(
@@ -138,7 +135,6 @@ fn two_threads_get_two_distinct_sockets_isolated_by_shares_and_cleaned_up_on_des
         r#"{"reply":"ok"}"#
     );
 
-    // Each thread's ext_foreign_toplevel_list_v1 holds ONLY the window it may see.
     assert_eq!(client_a.visible_window_ids().unwrap(), vec![id_a.clone()]);
     assert_eq!(client_b.visible_window_ids().unwrap(), vec![id_b.clone()]);
     assert_eq!(
@@ -148,7 +144,6 @@ fn two_threads_get_two_distinct_sockets_isolated_by_shares_and_cleaned_up_on_des
     assert!(client_a.toplevel_by_id(id_b).is_none());
     assert!(client_b.toplevel_by_id(id_a).is_none());
 
-    // Live title update reaches thread-alpha without leaking window A to thread-beta.
     app_a
         .request(
             win_a.toplevel,
@@ -166,7 +161,6 @@ fn two_threads_get_two_distinct_sockets_isolated_by_shares_and_cleaned_up_on_des
     );
     assert_eq!(client_b.visible_window_ids().unwrap(), vec![id_b.clone()]);
 
-    // bind_share promotes a pending share onto thread-alpha and exposes window B there immediately.
     human_key(&compositor);
     assert_eq!(
         ask_reply(
@@ -188,7 +182,6 @@ fn two_threads_get_two_distinct_sockets_isolated_by_shares_and_cleaned_up_on_des
     expected_both.sort();
     assert_eq!(client_a.visible_window_ids().unwrap(), expected_both);
 
-    // Destroying thread-beta's socket removes its path and disconnects its client, while alpha keeps working.
     lever.destroy_thread_socket(&sock_b).unwrap();
     assert!(!sock_b.path.exists(), "destroying thread socket must unlink its file");
     assert!(
@@ -203,7 +196,6 @@ fn two_threads_get_two_distinct_sockets_isolated_by_shares_and_cleaned_up_on_des
         [0xee, 0x33, 0x22, 0xff]
     );
 
-    // Disconnecting Lever removes all remaining thread sockets and disconnects their clients.
     let alpha_path = sock_a.path.clone();
     drop(lever);
     let deadline = Instant::now() + Duration::from_secs(2);
@@ -253,13 +245,11 @@ fn capture_session_reports_full_then_partial_then_empty_damage_and_handles_bad_b
     assert!(session.shm_formats.contains(&wl_shm::format::ARGB8888));
     assert!(session.shm_formats.contains(&wl_shm::format::XRGB8888));
 
-    // Frame 1: first frame reports full damage and transform NORMAL (0).
     let frame1 = client.take_frame(&mut session).expect("frame 1");
     assert_eq!(frame1.transform, 0);
     assert_eq!(frame1.damage, vec![(0, 0, 300, 200)]);
     assert_eq!(frame1.pixel_rgba(50, 50), [0x10, 0x20, 0x30, 0xff]);
 
-    // Commit a partial damage update to (10, 20, 40, 30) with a new color.
     let buf = app.shm_buffer((300, 200), 0xff44_88cc).unwrap();
     app.request(
         win.surface,
@@ -283,7 +273,6 @@ fn capture_session_reports_full_then_partial_then_empty_damage_and_handles_bad_b
     app.request(win.surface, wl_surface::Request::Commit).unwrap();
     app.roundtrip().unwrap();
 
-    // Frame 2 reports partial damage covering (10, 20, 40, 30), not the whole 300x200 window.
     let frame2 = client.take_frame(&mut session).expect("frame 2");
     assert_eq!(
         frame2.damage,
@@ -292,7 +281,6 @@ fn capture_session_reports_full_then_partial_then_empty_damage_and_handles_bad_b
     );
     assert_eq!(frame2.pixel_rgba(25, 35), [0x44, 0x88, 0xcc, 0xff]);
 
-    // Commit a fresh update and verify Frame 3 in XRGB8888 succeeds cleanly.
     let buf2 = app.shm_buffer((300, 200), 0xff55_99dd).unwrap();
     app.request(
         win.surface,
@@ -320,7 +308,6 @@ fn capture_session_reports_full_then_partial_then_empty_damage_and_handles_bad_b
         .expect("XRGB8888 frame");
     assert_eq!(frame3.pixel_rgba(25, 35), [0x55, 0x99, 0xdd, 0xff]);
 
-    // A wrongly sized buffer returns BUFFER_CONSTRAINTS without closing the session.
     let bad_fd = memfd_create("bad-cap", MemfdFlags::CLOEXEC).unwrap();
     ftruncate(&bad_fd, 16).unwrap();
     let bad_pool = client.raw.alloc_id();
@@ -403,7 +390,6 @@ fn capture_session_reports_full_then_partial_then_empty_damage_and_handles_bad_b
     client.raw.send(bad_buf, wl_buffer::Request::Destroy).unwrap();
     client.raw.send(bad_pool, wl_shm_pool::Request::Destroy).unwrap();
 
-    // Revoking the share stops the active session immediately.
     assert_eq!(
         ask_reply(
             &mut control,
@@ -429,8 +415,6 @@ fn capture_client_limits_cap_sessions_sources_toplevel_lists_and_thread_sockets(
     let compositor = Compositor::start();
     let mut lever = compositor.lever_wayland();
 
-    // 1. Thread socket cap (MAX_THREAD_SOCKETS = 64): creating 64 succeeds, 65th gets Failed,
-    //    destroying one frees room for a new socket, and Lever stays connected throughout.
     let mut sockets = Vec::new();
     for i in 0..limits::MAX_THREAD_SOCKETS {
         sockets.push(
@@ -453,7 +437,6 @@ fn capture_client_limits_cap_sessions_sources_toplevel_lists_and_thread_sockets(
 
     let test_path = sockets[0].path.clone();
 
-    // 2. Client session cap (CLIENT_CAPTURE_SESSIONS = 16).
     {
         compositor.with(|s| s.set_yolo_mode(true));
         let mut client = ThreadWayland::connect(&test_path).unwrap();
@@ -505,7 +488,6 @@ fn capture_client_limits_cap_sessions_sources_toplevel_lists_and_thread_sockets(
         );
     }
 
-    // 3. Client source cap (CLIENT_CAPTURE_SOURCES = 64).
     {
         let mut client = ThreadWayland::connect(&test_path).unwrap();
         let output_id = *client.outputs.keys().next().unwrap();
@@ -543,7 +525,6 @@ fn capture_client_limits_cap_sessions_sources_toplevel_lists_and_thread_sockets(
         );
     }
 
-    // 4. Client toplevel list cap (CLIENT_TOPLEVEL_LISTS = 16; ThreadWayland already bound 1).
     {
         let mut client = ThreadWayland::connect(&test_path).unwrap();
         for _ in 1..limits::CLIENT_TOPLEVEL_LISTS {
@@ -563,7 +544,6 @@ fn capture_client_limits_cap_sessions_sources_toplevel_lists_and_thread_sockets(
         );
     }
 
-    // Fulcrum remains healthy and serves both shell and other clients after all limit hits.
     compositor.shell().roundtrip().unwrap();
     let mut healthy = ThreadWayland::connect(&test_path).unwrap();
     healthy.roundtrip().unwrap();
@@ -599,7 +579,6 @@ fn session_cap_holds_when_session_is_destroyed_with_live_frame_and_toplevel_dest
         r#"{"reply":"ok"}"#
     );
 
-    // 1. Destroying a session while holding its active frame must NOT bypass CLIENT_CAPTURE_SESSIONS.
     {
         let mut client = ThreadWayland::connect(&sock.path).unwrap();
         let output_id = *client.outputs.keys().next().unwrap();
@@ -662,8 +641,6 @@ fn session_cap_holds_when_session_is_destroyed_with_live_frame_and_toplevel_dest
         );
     }
 
-    // 2. Destroying an ext_foreign_toplevel_handle_v1 must NOT cause Fulcrum to
-    //    re-emit a handle while the window remains shared; only after unshare + re-share.
     let mut client = ThreadWayland::connect(&sock.path).unwrap();
     client.roundtrip().unwrap();
     let handle_obj = client
@@ -683,7 +660,6 @@ fn session_cap_holds_when_session_is_destroyed_with_live_frame_and_toplevel_dest
         "destroyed handle must not be re-emitted while window remains visible"
     );
 
-    // Revoking and re-granting makes the window leave and re-enter visibility, so a new handle arrives.
     assert_eq!(
         ask_reply(
             &mut control,
@@ -708,15 +684,12 @@ fn session_cap_holds_when_session_is_destroyed_with_live_frame_and_toplevel_dest
         "re-shared window must emit a new handle"
     );
 
-    // 3. Second capture frame on the same session waits until source changes,
-    //    then completes with Ready once the app commits new content.
     let mut session = client.open_window_session(&win_id).unwrap();
     let first = client
         .take_frame(&mut session)
         .expect("first frame must complete immediately");
     assert!(!first.damage.is_empty());
 
-    // Queue a second frame with no changes to the window: it must stay parked.
     let stride = session.width * 4;
     let byte_len = (stride * session.height) as usize;
     let file = memfd_create("cap-pace", MemfdFlags::CLOEXEC).unwrap();
@@ -773,7 +746,6 @@ fn session_cap_holds_when_session_is_destroyed_with_live_frame_and_toplevel_dest
         "second frame on unchanged source must wait for damage rather than completing immediately"
     );
 
-    // Now commit a new solid colour in the app: the parked frame must wake and emit Ready.
     let new_buf = app.shm_buffer((160, 120), 0xff44_cc55).unwrap();
     app.request(
         win.surface,
@@ -852,8 +824,6 @@ fn two_concurrent_parked_sessions_each_receive_exactly_one_ready_without_reentra
 
     let mut client = ThreadWayland::connect(&sock.path).unwrap();
 
-    // Open two concurrent capture sessions on the same shared window and take
-    // frame 1 on each so frame 2 on both sessions parks for pacing.
     let mut sess1 = client.open_window_session(&win_id).unwrap();
     let _f1 = client.take_frame(&mut sess1).expect("sess1 frame 1");
 
@@ -918,7 +888,6 @@ fn two_concurrent_parked_sessions_each_receive_exactly_one_ready_without_reentra
     let (frame_b, buf_b, pool_b) = queue_frame(sess2.session_id, sess2.width, sess2.height);
     client.roundtrip().unwrap();
 
-    // Commit a new colour: both parked frames must complete once.
     let commit_colour = |app: &mut crowbar_probe::Client, colour: u32| {
         let b = app.shm_buffer((160, 120), colour).unwrap();
         app.request(
@@ -977,9 +946,6 @@ fn two_concurrent_parked_sessions_each_receive_exactly_one_ready_without_reentra
     assert_eq!(ready_b, 1, "frame B must receive Ready once");
     assert_eq!(failed_any, 0, "neither frame may fail");
 
-    // Deliberately keep frame_a and frame_b alive and commit another change
-    // plus revoke the share: neither completed frame may receive a second
-    // Ready or a post-Ready Failed event.
     let _c2 = commit_colour(&mut app, 0xffcc_6622);
     lever.revoke_thread_shares("t-dual-park").unwrap();
     client.roundtrip().unwrap();
@@ -1053,10 +1019,6 @@ fn open_capture_stream_keeps_standing_outline_and_paint_cursors_draws_person_cur
         "no capture outline before a stream opens"
     );
 
-    // 1. Opening a session alone or taking a single capture does NOT become a
-    //    stream: frame 1 draws only the brief outline, while a 2nd frame within
-    //    the cadence window promotes to a stream (standing outline + active_streams),
-    //    and closing the session removes both immediately.
     let mut client = ThreadWayland::connect(&sock.path).unwrap();
     let mut sess = client.open_window_session(&win_id).unwrap();
     client.roundtrip().unwrap();
@@ -1083,7 +1045,6 @@ fn open_capture_stream_keeps_standing_outline_and_paint_cursors_draws_person_cur
         "one capture must not report active_streams: {shares_after_one}"
     );
 
-    // Commit a change and take frame 2 within the cadence window -> promotes to stream.
     let buf2 = app.shm_buffer((200, 160), 0xff44_88bb).unwrap();
     app.request(
         win.surface,
@@ -1134,8 +1095,6 @@ fn open_capture_stream_keeps_standing_outline_and_paint_cursors_draws_person_cur
         "closing the capture stream must clear active_streams immediately: {shares_after_close}"
     );
 
-    // 2. Honoring PAINT_CURSORS on a window capture composites the person's
-    //    pointer when over the window, while options=0 omits it.
     compositor.pointer(120, 100);
     let mut sess_no_cursor = client.open_window_session_with_options(&win_id, 0).unwrap();
     let frame_no_cursor = client.take_frame(&mut sess_no_cursor).expect("capture without cursor");
@@ -1176,7 +1135,6 @@ fn display_capture_replaces_wallpaper_with_flat_canvas_colour_and_keeps_windows_
     let mut shell = compositor.shell();
     shell.listen_to_keyboard().unwrap();
 
-    // Shell mounts a full-output BACKGROUND wallpaper layer and a TOP bar layer.
     let wallpaper = shell
         .open_layer(
             LayerRequest {
@@ -1219,14 +1177,12 @@ fn display_capture_replaces_wallpaper_with_flat_canvas_colour_and_keeps_windows_
     assert_eq!(ask_reply(&mut control, r#"{"op":"focus_agent"}"#), r#"{"reply":"ok"}"#);
     shell.roundtrip().unwrap();
 
-    // Open an app window on the display.
     let mut app = compositor.app();
     let win = app
         .open_toplevel("FlatWallApp", "com.crowbaros.Editor", (200, 140), WINDOW_COLOUR)
         .unwrap();
     app.roundtrip().unwrap();
 
-    // Confirm the live output shows the wallpaper at an uncovered bottom-right pixel.
     let live = compositor.screen(0);
     let wall_x = live.width - 10;
     let wall_y = live.height - 10;
@@ -1236,7 +1192,6 @@ fn display_capture_replaces_wallpaper_with_flat_canvas_colour_and_keeps_windows_
         "live display must render the shell's wallpaper layer"
     );
 
-    // Grant display allowance and capture the display on a thread socket.
     let disp_name = compositor.with(|s| s.outputs()[0].name.clone());
     let mut lever = compositor.lever_wayland();
     assert_eq!(ask_reply(&mut control, r#"{"op":"focus_agent"}"#), r#"{"reply":"ok"}"#);
@@ -1256,7 +1211,6 @@ fn display_capture_replaces_wallpaper_with_flat_canvas_colour_and_keeps_windows_
     let mut session = client.open_display_session(&disp_name).expect("open display session");
     let frame = client.take_frame(&mut session).expect("display capture frame");
 
-    // Wallpaper region is drawn with Fulcrum's flat canvas colour, never the wallpaper pixels.
     let expected_bg = [
         ((crowbar_compositor::BACKGROUND >> 16) & 0xff) as u8,
         ((crowbar_compositor::BACKGROUND >> 8) & 0xff) as u8,
@@ -1269,7 +1223,6 @@ fn display_capture_replaces_wallpaper_with_flat_canvas_colour_and_keeps_windows_
         "display capture must replace the wallpaper with the flat canvas colour"
     );
 
-    // Top bar layer and app window remain visible in the capture.
     assert_eq!(
         frame.pixel_rgba(20, 10),
         [0x22, 0x44, 0x66, 0xff],
@@ -1289,7 +1242,6 @@ fn display_capture_replaces_wallpaper_with_flat_canvas_colour_and_keeps_windows_
     }
     assert!(saw_window_pixel, "display capture must keep the app window pixels");
 
-    // Updating the wallpaper surface must NOT trigger damage on an open display capture session.
     let buf2 = shell.shm_buffer((live.width, live.height), 0xffaa_bb11).unwrap();
     shell
         .request(
@@ -1315,8 +1267,6 @@ fn display_capture_replaces_wallpaper_with_flat_canvas_colour_and_keeps_windows_
     shell.request(wallpaper.surface, wl_surface::Request::Commit).unwrap();
     shell.roundtrip().unwrap();
 
-    // Queue a second frame on the same session: because only the excluded wallpaper changed,
-    // Fulcrum's damage tracker sees no change and keeps the frame parked.
     let stride = session.width * 4;
     let byte_len = (stride * session.height) as usize;
     let file = memfd_create("cap-wall-noop", MemfdFlags::CLOEXEC).unwrap();
@@ -1373,7 +1323,6 @@ fn display_capture_replaces_wallpaper_with_flat_canvas_colour_and_keeps_windows_
         "changing only the excluded wallpaper must not damage an open display capture session"
     );
 
-    // Now commit a real change to the app window: the parked frame must wake and deliver `Ready`.
     let updated_win_buf = app.shm_buffer((200, 140), 0xff22_ee88).unwrap();
     app.request(
         win.surface,
@@ -1461,8 +1410,6 @@ fn capture_sync_contract_and_idle_session_standing_outline() {
 
     let mut client = ThreadWayland::connect(&sock.path).unwrap();
     let mut sess = client.open_window_session(&win_id).unwrap();
-    // 1. Frame 1 delivers immediately, and once its frame object is destroyed,
-    //    the idle session no longer holds a standing stream outline (#538).
     let _frame1 = client.take_frame(&mut sess).expect("first frame");
     client.roundtrip().unwrap();
     assert!(
@@ -1470,7 +1417,7 @@ fn capture_sync_contract_and_idle_session_standing_outline() {
         "an idle session left open after Frame 1 with no active frame must not hold a standing outline"
     );
 
-    // Wait past Fulcrum's pacing interval so any real change renders immediately.
+    // Wait past Fulcrum's capture pacing interval so changes render immediately.
     std::thread::sleep(Duration::from_millis(30));
 
     let submit_probe = |client: &mut ThreadWayland, sess: &OpenCaptureSession| -> (u32, u32, u32, u32) {
@@ -1532,10 +1479,6 @@ fn capture_sync_contract_and_idle_session_standing_outline() {
         (pool, buf, frame, sync)
     };
 
-    // 2. With no damage: `wl_display.sync` Done arrives BEFORE any `Ready`, and
-    //    Lever's instant probe (destroying before STREAM_PARK_GRACE) NEVER
-    //    triggers a stream. Waiting past STREAM_PARK_GRACE DOES promote a
-    //    parked watcher to a stream until destroyed/closed.
     let (pool2, buf2, frame2, sync2) = submit_probe(&mut client, &sess);
     loop {
         let msg = client
@@ -1568,7 +1511,6 @@ fn capture_sync_contract_and_idle_session_standing_outline() {
         "an idle session after Lever's unchanged probe must not hold a standing stream"
     );
 
-    // Leaving a parked frame open past STREAM_PARK_GRACE promotes the session to a stream.
     let (pool_p, buf_p, frame_p, sync_p) = submit_probe(&mut client, &sess);
     loop {
         let msg = client
@@ -1595,7 +1537,6 @@ fn capture_sync_contract_and_idle_session_standing_outline() {
     client.raw.send(pool_p, wl_shm_pool::Request::Destroy).unwrap();
     client.roundtrip().unwrap();
 
-    // 3. After a real window commit + pacing interval: `Ready` arrives strictly BEFORE `sync.Done`.
     let new_buf = app.shm_buffer((180, 120), 0xffaa_5522).unwrap();
     app.request(
         win.surface,
@@ -1695,8 +1636,7 @@ fn dmabuf_capture_session_offers_device_and_formats_and_draws_without_cpu_readba
     const COLOR_A: u32 = 0xff22_66cc;
     const COLOR_B: u32 = 0xffcc_5533;
 
-    // Prefer a real render node (GBM + hardware/Mesa GPU); fall back to surfaceless
-    // Mesa with memfds for headless CI runners without /dev/dri/renderD*.
+    // Prefer GBM/render-node; fall back to surfaceless Mesa on headless CI without /dev/dri/renderD*.
     let use_render_node = render_node_gpu().is_some();
     let compositor = Compositor::start_with(own_uid(), own_uid(), move |state| {
         state.add_output("TEST-1", OUTPUT_SIZE, 60_000);
@@ -1774,7 +1714,6 @@ fn dmabuf_capture_session_offers_device_and_formats_and_draws_without_cpu_readba
         .bind_global(zwp_linux_dmabuf_v1::NAME, 4)
         .expect("thread socket offers zwp_linux_dmabuf_v1");
 
-    // Allocate a client dmabuf matching the advertised constraints.
     enum ClientDmabuf {
         Gbm {
             _device: gbm::Device,
@@ -2008,7 +1947,6 @@ fn dmabuf_capture_session_offers_device_and_formats_and_draws_without_cpu_readba
         outcome
     };
 
-    // Frame 1: drawn straight into the client's dmabuf with full damage and ZERO CPU readback.
     let dmg1 = capture_into(&mut client, wl_buf_id, &[]).expect("frame 1 into dmabuf");
     assert_eq!(dmg1, vec![(0, 0, 160, 120)]);
     assert_eq!(
@@ -2022,8 +1960,6 @@ fn dmabuf_capture_session_offers_device_and_formats_and_draws_without_cpu_readba
         "client dmabuf must hold the window's pixels drawn directly by Fulcrum"
     );
 
-    // Commit a partial damage update to (10, 20, 40, 30) in COLOR_B and capture Frame 2
-    // into the SAME dmabuf.
     let updated_buf = app.shm_buffer((160, 120), COLOR_B).unwrap();
     app.request(
         win.surface,
@@ -2066,8 +2002,6 @@ fn dmabuf_capture_session_offers_device_and_formats_and_draws_without_cpu_readba
         "undamaged region of the reused dmabuf must keep previous frame pixels"
     );
 
-    // Frame 3: switch to a fresh second dmabuf with NO client damage_buffer ->
-    // Fulcrum must draw the whole buffer so regions from previous frames appear too.
     const COLOR_C: u32 = 0xff22_aa66;
     let updated_buf3 = app.shm_buffer((160, 120), COLOR_C).unwrap();
     app.request(
@@ -2112,10 +2046,6 @@ fn dmabuf_capture_session_offers_device_and_formats_and_draws_without_cpu_readba
         "switching to a new buffer with no damage_buffer must also redraw Frame 1's untouched region"
     );
 
-    // Frame 4: switch back to the first dmabuf WITH a partial client damage_buffer
-    // covering Frame 3's rect (90, 70, 30, 20) while the window damages (120, 90, 20, 20)
-    // -> Fulcrum draws the union (updating (100, 80) to Frame 3's COLOR_C and (130, 100)
-    // to Frame 4's COLOR_D while leaving (25, 35) at Frame 2's COLOR_B).
     const COLOR_D: u32 = 0xffcc_3399;
     let updated_buf4 = app.shm_buffer((160, 120), COLOR_D).unwrap();
     app.request(
@@ -2161,8 +2091,7 @@ fn dmabuf_capture_session_offers_device_and_formats_and_draws_without_cpu_readba
         "region outside compositor damage union client damage_buffer must stay intact"
     );
 
-    // A dmabuf currently held by a live wl_surface must be rejected cleanly with
-    // BUFFER_CONSTRAINTS (preventing a GLES read/write feedback loop).
+    // Reject dmabuf held by a live wl_surface to prevent a GLES read/write feedback loop.
     let held_compositor = client.raw.bind_global("wl_compositor", 6).unwrap();
     let held_surface = client.raw.alloc_id();
     client
@@ -2195,7 +2124,6 @@ fn dmabuf_capture_session_offers_device_and_formats_and_draws_without_cpu_readba
     );
     client.raw.send(held_surface, wl_surface::Request::Destroy).unwrap();
 
-    // Wrong-sized dmabuf fails cleanly with BUFFER_CONSTRAINTS without crashing or closing client.
     if use_render_node {
         let (device, _gles) = render_node_gpu().unwrap();
         let bad_gbm = device
@@ -2271,8 +2199,6 @@ fn stream_excludes_agent_layers_reports_display_and_window_streams_and_stops_on_
     let mut shell = compositor.shell();
     shell.listen_to_keyboard().unwrap();
 
-    // Open the Agent's surface, floating mark overlay, and an ask surface, each
-    // in a distinct bright colour, to verify a stream leaves every one of them out.
     const DRAWER_COLOR: u32 = 0xffff_00aa;
     const MARK_COLOR: u32 = 0xffaa_ff00;
     const ASK_COLOR: u32 = 0xff00_aaff;
@@ -2332,16 +2258,11 @@ fn stream_excludes_agent_layers_reports_display_and_window_streams_and_stops_on_
     let sock = lever.create_thread_socket("t-stream").unwrap();
     let mut client = ThreadWayland::connect(&sock.path).unwrap();
 
-    // 1. Without a share, opening a display stream is refused immediately with Stopped.
     assert!(matches!(
         client.open_display_session("TEST-1"),
         Err(CaptureFailure::SessionStopped)
     ));
 
-    // 2. Grant display allowance -> open display stream, verify frame 1 + frame 2
-    //    promote to a live display stream, report `active_streams` for display,
-    //    draw the standing display outline on screen, and exclude Agent surface,
-    //    mark overlay, ask surface, and the standing outline from stream frames.
     assert_eq!(ask_reply(&mut control, r#"{"op":"focus_agent"}"#), r#"{"reply":"ok"}"#);
     human_key(&compositor);
     assert_eq!(
@@ -2355,7 +2276,6 @@ fn stream_excludes_agent_layers_reports_display_and_window_streams_and_stops_on_
     let disp_f1 = client.take_frame(&mut disp_sess).expect("display frame 1");
     assert!(!compositor.with(|s| s.has_open_capture_stream()));
 
-    // Update the window so frame 2 renders within cadence and promotes to a stream.
     let buf2 = app.shm_buffer((220, 160), WIN_COLOR_2).unwrap();
     app.request(
         win.surface,
@@ -2389,14 +2309,12 @@ fn stream_excludes_agent_layers_reports_display_and_window_streams_and_stops_on_
         shares.contains(r#""active_streams":[{"thread":"t-stream","kind":"display","target":"TEST-1"}]"#),
         "display stream must report active_streams to shell: {shares}"
     );
-    // Live compositor output shows the standing accent outline at (0, 0).
     let screen = compositor.screen(0);
     assert_eq!(
         screen.pixel(0, 0),
         Some(crowbar_compositor::FRAME_FOCUSED),
         "watched display must show its standing outline on screen"
     );
-    // Stream frames must leave out Agent surface, mark, ask, and the standing outline itself.
     for frame in [&disp_f1, &disp_f2] {
         let mut saw_forbidden = false;
         for &chunk in frame.pixels.as_chunks::<4>().0 {
@@ -2410,7 +2328,6 @@ fn stream_excludes_agent_layers_reports_display_and_window_streams_and_stops_on_
             !saw_forbidden,
             "stream frame must exclude Agent surface, mark overlay, and ask cards"
         );
-        // Top-left corner (0, 0) in the captured frame must be flat canvas, not the standing outline.
         let tl = frame.pixel_rgba(0, 0);
         let bg = crowbar_compositor::BACKGROUND;
         assert_eq!(
@@ -2425,7 +2342,6 @@ fn stream_excludes_agent_layers_reports_display_and_window_streams_and_stops_on_
         );
     }
 
-    // 3. Desktop lock stops the display stream immediately and clears outline + active_streams.
     assert_eq!(ask_reply(&mut control, r#"{"op":"lock"}"#), r#"{"reply":"ok"}"#);
     assert!(
         !compositor.with(|s| s.has_open_capture_stream()),
@@ -2443,7 +2359,6 @@ fn stream_excludes_agent_layers_reports_display_and_window_streams_and_stops_on_
     ));
     client.close_session(&disp_sess).unwrap();
 
-    // Unlock and verify revoke + window close + idle timeout each end a window stream cleanly.
     assert_eq!(ask_reply(&mut control, r#"{"op":"unlock"}"#), r#"{"reply":"ok"}"#);
     assert_eq!(
         ask_reply(
@@ -2463,7 +2378,6 @@ fn stream_excludes_agent_layers_reports_display_and_window_streams_and_stops_on_
         r#"{"reply":"ok"}"#
     );
 
-    // 4. Parked frame promoted to stream -> share revocation fails parked frame with STOPPED and clears stream.
     let mut win_sess = client.open_window_session(&win_id).expect("open window session");
     let _wf1 = client.take_frame(&mut win_sess).expect("window frame 1");
     let stride = win_sess.width * 4;
@@ -2564,8 +2478,6 @@ fn stream_excludes_agent_layers_reports_display_and_window_streams_and_stops_on_
     client.close_session(&win_sess).unwrap();
     client.roundtrip().unwrap();
 
-    // 5. Re-grant window share, promote a new stream, and verify closing the window
-    //    stops the stream and clears active_streams immediately.
     human_key(&compositor);
     assert_eq!(
         ask_reply(
@@ -2617,8 +2529,6 @@ fn stream_excludes_agent_layers_reports_display_and_window_streams_and_stops_on_
     assert!(!ask_reply(&mut control, r#"{"op":"list_shares"}"#).contains("active_streams"));
     client.close_session(&win_sess2).unwrap();
 
-    // 6. Idle timeout: an open stream that stops asking for frames clears its
-    //    standing outline and active_streams after STREAM_IDLE_TIMEOUT (2s).
     let mut app2 = compositor.app();
     let win2 = app2
         .open_toplevel("IdleStreamWin", "com.crowbaros.Editor", (180, 120), WIN_COLOR_1)
@@ -2693,8 +2603,6 @@ fn abrupt_watcher_or_watched_app_disconnect_immediately_notifies_shell_and_stops
         panic!("timed out waiting for expected control event");
     };
 
-    // Open a window on workspace 1, then switch to workspace 2 so the watched window
-    // lives on a hidden workspace (no screen redraws to wake the event loop).
     let mut app = compositor.app();
     let win = app
         .open_toplevel("HiddenWatch", "com.crowbaros.Editor", (160, 120), 0xff22_5588)
@@ -2720,9 +2628,6 @@ fn abrupt_watcher_or_watched_app_disconnect_immediately_notifies_shell_and_stops
     );
     let sock = lever.create_thread_socket("t-abrupt").unwrap();
 
-    // 1. Watcher promotes a stream on the hidden window, then drops its socket abruptly
-    //    without sending session.destroy. Fulcrum must push `shares_changed` clearing
-    //    `active_streams` without waiting for any unrelated event.
     let mut watcher = ThreadWayland::connect(&sock.path).unwrap();
     let mut sess = watcher.open_window_session(&win_id).unwrap();
     let _ = watcher.take_frame(&mut sess).unwrap();
@@ -2767,9 +2672,6 @@ fn abrupt_watcher_or_watched_app_disconnect_immediately_notifies_shell_and_stops
         "abrupt watcher disconnect must immediately push shares_changed clearing active_streams: {saw_cleared}"
     );
 
-    // 2. Open a second watcher stream on the hidden window, then drop the watched app
-    //    abruptly. Fulcrum must immediately send `Stopped` to the watcher AND push
-    //    `shares_changed` clearing `active_streams` to the shell.
     let mut watcher2 = ThreadWayland::connect(&sock.path).unwrap();
     let mut sess2 = watcher2.open_window_session(&win_id).unwrap();
     let _ = watcher2.take_frame(&mut sess2).unwrap();
@@ -2835,7 +2737,7 @@ fn abrupt_watcher_or_watched_app_disconnect_immediately_notifies_shell_and_stops
 /// stream, so the old timer must not end it.
 #[test]
 fn a_frame_completed_in_the_turn_the_idle_timer_runs_out_keeps_the_stream() {
-    // Fulcrum's `STREAM_IDLE_TIMEOUT`, and a little more.
+    // Past Fulcrum's 2s STREAM_IDLE_TIMEOUT.
     const PAST_IDLE: Duration = Duration::from_millis(2300);
 
     let compositor = Compositor::start();
@@ -2889,8 +2791,6 @@ fn a_frame_completed_in_the_turn_the_idle_timer_runs_out_keeps_the_stream() {
         std::thread::sleep(Duration::from_millis(25));
     };
 
-    // Two frames close together make the session a stream, and the second
-    // sets its idle timer.
     let mut watcher = ThreadWayland::connect(&sock.path).unwrap();
     let mut sess = watcher.open_window_session(&win_id).unwrap();
     let _ = watcher.take_frame(&mut sess).unwrap();
@@ -2902,9 +2802,7 @@ fn a_frame_completed_in_the_turn_the_idle_timer_runs_out_keeps_the_stream() {
         "two frames close together must make a stream: {streaming}"
     );
 
-    // The window changes, so the next frame completes as soon as it is asked
-    // for. Fulcrum is then held past the idle timer's deadline while the
-    // watcher asks, so one turn finds both the request and the timer.
+    // Hold compositor past idle deadline while watcher requests a frame so both land in one turn.
     redraw(&mut app, 0xff44_aa44);
     let (held_tx, held_rx) = std::sync::mpsc::channel();
     let frame = std::thread::scope(|scope| {
@@ -2927,7 +2825,6 @@ fn a_frame_completed_in_the_turn_the_idle_timer_runs_out_keeps_the_stream() {
         "the idle timer the new frame replaced must not end the stream: {renewed}"
     );
 
-    // The renewed stream still ends once it has been idle for its timeout.
     std::thread::sleep(PAST_IDLE);
     let ended = ask_reply(&mut control, r#"{"op":"list_shares"}"#);
     assert!(

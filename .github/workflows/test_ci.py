@@ -12,7 +12,7 @@ import tempfile
 import tomllib
 import unittest
 
-# Git as the runner has it: no configuration but its own defaults.
+# Isolate git from host/system config so tests match CI runner defaults.
 GIT_ENV = {'GIT_CONFIG_GLOBAL': os.devnull, 'GIT_CONFIG_SYSTEM': os.devnull,
            'GIT_AUTHOR_NAME': 'A test', 'GIT_AUTHOR_EMAIL': 'test@example.org',
            'GIT_COMMITTER_NAME': 'A test', 'GIT_COMMITTER_EMAIL': 'test@example.org'}
@@ -58,8 +58,7 @@ class Changes(unittest.TestCase):
         self.env = {'PATH': os.environ['PATH'], 'HOME': temporary.name, 'LC_ALL': 'C.UTF-8', **GIT_ENV}
         self.git('init', '-q', '-b', 'main')
 
-        # Copy the real workspace Cargo.toml and member Cargo.tomls so tests
-        # verify the exact live dependency graph.
+        # Copy live workspace Cargo manifests so tests verify the exact dependency graph.
         root_toml = REPO_ROOT / 'Cargo.toml'
         shutil.copy2(root_toml, self.repo / 'Cargo.toml')
         members = tomllib.loads(root_toml.read_text())['workspace']['members']
@@ -172,8 +171,6 @@ class Changes(unittest.TestCase):
                 self.assertEqual(needs['interface_packages'].split(), [pkg])
 
     def test_parity_scanned_apps_also_run_crowbar_actions(self):
-        # Every app scanned by libs/crowbar-actions/tests/suite/parity.rs must
-        # trigger crowbar-actions tests without pulling in unrelated Rust crates.
         parity_rs = (REPO_ROOT / 'libs/crowbar-actions/tests/suite/parity.rs').read_text()
         block = parity_rs.split('const ALL_DESKTOP_SURFACES', 1)[1].split('];', 1)[0]
         scanned_dirs = [
@@ -269,11 +266,10 @@ class Changes(unittest.TestCase):
         self.assertIn(f'RUST_PACKAGES_ALL: "{" ".join(expected_rust)}"', text)
         self.assertIn(f'INTERFACE_PACKAGES_ALL: "{" ".join(expected_iface)}"', text)
         self.assertIn('needs: [changes, check, rust, shell, compositor, boot]', text)
-        # Base boot cache keys on root Cargo.lock and compositor/Cargo.lock.
         self.assertIn("hashFiles('base/config.json', 'Cargo.lock', 'compositor/Cargo.lock')", text)
 
     def test_a_pull_request_never_boots(self):
-        # Base boots on main and as each week starts (ADR 0056).
+        # Base boots only on main and weekly schedules (ADR 0056).
         self.assertIn("    name: Base boots\n    needs: changes\n"
                       "    if: github.event_name != 'pull_request' && needs.changes.outputs.boot == 'true'\n",
                       WORKFLOW.read_text())
@@ -291,6 +287,23 @@ class Changes(unittest.TestCase):
         self.assertIn('cargo clippy --all-targets --features nested --locked -- -D warnings', text)
         self.assertIn('cargo test --locked --features nested --test suite nested::', text)
         self.assertIn("ci-compositor-${{ hashFiles('compositor/Cargo.lock') }}", text)
+
+    def test_ci_syntax_checks_every_base_shell_script(self):
+        script = step_script('Lab scripts compile and pass their tests')
+        tracked = subprocess.run(
+            ['git', 'ls-files', 'base/'], cwd=REPO_ROOT, check=True, capture_output=True, text=True,
+        ).stdout.splitlines()
+        scripts = []
+        for rel in sorted(tracked):
+            path = REPO_ROOT / rel
+            if not path.is_file():
+                continue
+            first = path.read_bytes().splitlines()[:1]
+            if rel.endswith('.sh') or (first and first[0].startswith(b'#!/bin/sh')):
+                scripts.append(rel)
+        self.assertTrue(scripts)
+        for rel in scripts:
+            self.assertIn(f'sh -n {rel}', script)
 
     def test_code_moved_into_docs_is_still_a_change_to_the_code(self):
         head = self.commit(moves=[('base/void_base.py', 'docs/void_base.py')])
@@ -367,7 +380,6 @@ class Changes(unittest.TestCase):
         self.assertIn('crowbaros-shell', needs['interface_packages'].split())
 
 
-# The old time the step gives a file, and a stand-in for prepare-gpui.py.
 OLD = 946684800
 PREPARE = 'from pathlib import Path\nPath("apps/shell/gpui-source").mkdir(exist_ok=True)\n' \
           'Path("apps/shell/gpui-source/lib.rs").write_text("GPUI\\n")\n'

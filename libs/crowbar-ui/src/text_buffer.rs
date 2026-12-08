@@ -477,10 +477,7 @@ impl TextBuffer {
 
     pub fn replace_text_in_range(&mut self, range_utf16: Option<Range<usize>>, new_text: &str) -> bool {
         let Some((start, clean)) = self.splice_range(range_utf16, new_text) else {
-            // For Reject-policy single-line fields, discard an uncommitted marked span when
-            // an IME commit exceeds max_len rather than silently promoting it or leaving the
-            // field stuck in composition mode. Truncate-policy multiline buffers keep their
-            // existing text and marked range untouched when nothing fits.
+            // Discard uncommitted IME preedit on Reject-policy overflow so the field does not stay stuck composing.
             if self.overflow == OverflowPolicy::Reject
                 && let Some(marked) = self.marked_range.take()
             {
@@ -729,16 +726,13 @@ mod tests {
         assert!(buf.insert_newline());
         assert_eq!(buf.text(), "ab\ncd\n");
 
-        // Remaining room is 4 bytes; "ééé" (6 bytes) truncates cleanly to "éé" (4 bytes).
         assert!(buf.paste_text("ééé"));
         assert_eq!(buf.text(), "ab\ncd\néé");
         assert_eq!(buf.text().len(), 10);
 
-        // Once full, additional inserts with empty selection are a no-op.
         assert!(!buf.replace_text_in_range(None, "x"));
         assert_eq!(buf.text(), "ab\ncd\néé");
 
-        // UTF-16 round-trip across emoji surrogate pairs.
         let mut emoji = TextBuffer::new_multiline("Msg", 64);
         emoji.set_text("a🌱b");
         assert_eq!(emoji.offset_to_utf16(1), 1);
@@ -748,24 +742,18 @@ mod tests {
 
     #[test]
     fn multiline_preserves_tabs_selection_on_zero_fit_and_ime_mark_across_navigation() {
-        // Tabs survive paste and set_text in multiline mode (while other control chars strip).
         let mut tabs = TextBuffer::new_multiline("Message", 64);
         assert!(tabs.paste_text("fn main() {\r\n\tprintln!(\"hi\");\x07\n}"));
         assert_eq!(tabs.text(), "fn main() {\n\tprintln!(\"hi\");\n}");
         tabs.set_text("\tindented\tline");
         assert_eq!(tabs.text(), "\tindented\tline");
 
-        // Replacing a 1-byte ASCII selection in a full buffer with a 2-byte UTF-8 char
-        // truncates to 0 bytes and must leave the selection intact instead of deleting it.
         let mut bounded = TextBuffer::new_multiline("Message", 4);
         bounded.set_text_selected("abcd", 3..4);
         assert!(!bounded.replace_text_in_range(None, "é"));
         assert_eq!(bounded.text(), "abcd");
         assert_eq!(bounded.selected_range(), 3..4);
 
-        // Moving the caret or selecting all during multiline IME composition preserves
-        // marked_range so a subsequent IME commit replaces the preedit rather than stranding it
-        // or wiping the full selection.
         let mut ime = TextBuffer::new_multiline("Message", 64);
         ime.set_text("hi ");
         assert!(ime.replace_and_mark_text_in_range(None, "nihon", None));
@@ -780,8 +768,6 @@ mod tests {
         assert_eq!(ime.text(), "hi 日本");
         assert!(!ime.is_composing());
 
-        // When a multiline IME commit cannot fit even one character in a full buffer, keep
-        // the existing text and marked_range intact instead of deleting the preedit.
         let mut full_ime = TextBuffer::new_multiline("Message", 4);
         full_ime.set_text("abc");
         assert!(full_ime.replace_and_mark_text_in_range(None, "d", None));
@@ -790,7 +776,6 @@ mod tests {
         assert_eq!(full_ime.text(), "abcd");
         assert_eq!(full_ime.marked_range(), Some(3..4));
 
-        // Backspace at start or Delete at end clears an active marked span.
         let mut del_ime = TextBuffer::new_multiline("Message", 64);
         del_ime.set_text("hi ");
         assert!(del_ime.replace_and_mark_text_in_range(None, "pre", None));
@@ -809,7 +794,6 @@ mod tests {
     fn set_text_selected_clamps_ranges_to_char_boundaries() {
         let mut buf = TextBuffer::new("Rename", 128);
         buf.set_text_selected("café.txt", 0..4);
-        // Byte 4 is inside 'é' (bytes 3..5); clamps down to 3.
         assert_eq!(buf.selected_range(), 0..3);
         buf.set_text_selected("report.pdf", 0..6);
         assert_eq!(buf.selected_range(), 0..6);

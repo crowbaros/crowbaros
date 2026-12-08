@@ -877,8 +877,7 @@ impl Device {
         };
         let mut flips = Vec::new();
         let mut at = 0;
-        // Each event: type, length, then for a flip the user data, the time,
-        // the sequence, and the CRTC.
+        // drm_event_vblank layout: type (0), length (4), user_data (8), time (16, 20), sequence (24), crtc (28).
         while at + 8 <= read {
             let kind = u32::from_ne_bytes(buffer[at..at + 4].try_into().expect("four bytes"));
             let length = u32::from_ne_bytes(buffer[at + 4..at + 8].try_into().expect("four bytes")) as usize;

@@ -329,7 +329,6 @@ impl Composer {
     }
 
     fn take(&mut self, _: &Take, window: &mut Window, cx: &mut Context<Self>) {
-        // Tab takes a row of an open list. With none open it moves on.
         if self.list_open {
             cx.propagate();
         } else {
@@ -837,7 +836,6 @@ mod tests {
         assert_eq!(utf8.text(), "aé");
         assert!(utf8.text().is_char_boundary(utf8.cursor_offset()));
 
-        // Full buffer rejects further insertion while still allowing deletion.
         assert!(!buf.replace_text_in_range(None, "x"));
         assert!(buf.replace_text_in_range(Some(2..5), ""));
         assert_eq!(buf.text(), "ab");

@@ -156,7 +156,6 @@ impl Home {
     /// had; and a folder with no record and no earlier one to go back to
     /// goes.
     pub fn lock(&self) -> Result<Lock, String> {
-        // Made, and opened, with no link followed on the way, the lock too.
         let file = self.apps_dir()?.open_file(".lock".as_ref())?;
         file.lock().map_err(|e| format!("cannot take the apps' lock: {e}"))?;
         let apps = self.apps();
@@ -210,8 +209,7 @@ impl Home {
         crate::vendor_apps::recipe::check_name(name)?;
         let (app, backup) = (self.app(name), self.backup(name));
         if app.join(RECORD).exists() {
-            // The install is whole; what it set aside going is tidying, and
-            // the next run tries again.
+            // Backup cleanup after a committed record is best-effort; retry on the next run.
             if let Err(e) = self.drop_backup(name) {
                 crate::vendor_apps::emit_err_line(&format!(
                     "crowbar-install: {name} is installed, but {e}; the next run tries again"
@@ -568,8 +566,6 @@ mod tests {
         };
         assert!(record.is_file("codex-1", &sha256));
         assert!(!record.is_file("codex-2", &sha256));
-        // A record from before SHA-512s were kept is never taken for a file
-        // checked against one.
         assert!(!record.is_file("codex-1", &sha512));
         record.sha512 = Some("5".repeat(128));
         assert!(record.is_file("codex-1", &sha512));
@@ -608,7 +604,6 @@ mod tests {
         drop(home.lock().unwrap());
         assert!(!home.backup("codex").exists());
         assert!(home.app("codex").join(RECORD).exists());
-        // A folder with no record and nothing to go back to goes.
         fs::create_dir_all(home.app("new")).unwrap();
         drop(home.lock().unwrap());
         assert!(!home.app("new").exists());
@@ -667,12 +662,9 @@ mod tests {
         drop(home.lock().unwrap());
         fs::create_dir_all(home.app("codex")).unwrap();
         fs::write(home.app("codex").join(RECORD), "{}").unwrap();
-        // Something at the set-aside name that removing a folder cannot take.
         fs::write(home.backup("codex"), "not a folder").unwrap();
         drop(home.lock().unwrap());
         assert!(home.app("codex").join(RECORD).exists());
-        // And a folder with one of its own made read-only, for an account
-        // that is not root.
         fs::remove_file(home.backup("codex")).unwrap();
         fs::create_dir_all(home.backup("codex").join("sub/inner")).unwrap();
         use std::os::unix::fs::PermissionsExt;

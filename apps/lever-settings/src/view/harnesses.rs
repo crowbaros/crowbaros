@@ -38,7 +38,6 @@ pub fn render_harnesses(
         .flex()
         .flex_col()
         .gap(px(12.0))
-        // Quiet top bar: "Harnesses +" on left, borderless "Check again" on right.
         .child(
             div()
                 .w_full()
@@ -99,7 +98,6 @@ pub fn render_harnesses(
                 palette,
             ))
         })
-        // ONE unified split container (left flat list | right flat detail)
         .child(
             div()
                 .flex_1()
@@ -281,7 +279,6 @@ fn render_left_rail(
         ));
     }
 
-    // Flat "+ Add harness" row at bottom of list
     if !state.instances.is_empty() {
         rail = rail.child(hairline(palette));
     }
@@ -346,7 +343,6 @@ fn render_instance_detail(
 
     let mut pane = div().w_full().py(px(16.0)).flex().flex_col();
 
-    // 1. Instance Header (icon + name | version + quiet reset/remove + save only when dirty)
     pane = pane.child(
         div()
             .w_full()
@@ -466,7 +462,6 @@ fn render_instance_detail(
             ),
     );
 
-    // 2. Status row (flat, quiet Sign in link on right if applicable)
     pane = pane.child(
         div()
             .w_full()
@@ -554,7 +549,6 @@ fn render_instance_detail(
             }),
     );
 
-    // 3. Display name + compact inline accent colour dot (opens swatch strip on click)
     let accent_trig_focus = view.focus_for("detail-accent-trigger", cx);
     let accent_trig_focused = accent_trig_focus.is_focused(window);
     let accent_trigger = attach_activation_custom_border(
@@ -632,7 +626,6 @@ fn render_instance_detail(
             ))
         });
 
-    // 4. OpenCode free hosted Models (flat inline row, OpenCode only)
     if inst.config.kind == HarnessKind::OpenCode {
         let id_free = id.clone();
         let free_on = inst.config.free_hosted_models;
@@ -690,7 +683,6 @@ fn render_instance_detail(
         );
     }
 
-    // 5. Runtime section (flat horizontal rows: Program path, Config folder, Launch arguments)
     pane = pane
         .child(
             div()
@@ -723,7 +715,6 @@ fn render_instance_detail(
             palette,
         ));
 
-    // 6. Environment section (plain and sensitive variables; + Add variable reveals inputs inline)
     let draft_env: Vec<(String, String)> = draft
         .map(|d| d.env.clone())
         .unwrap_or_else(|| inst.config.env.iter().map(|(k, v)| (k.clone(), v.clone())).collect());
@@ -1079,7 +1070,6 @@ fn render_instance_detail(
         );
     }
 
-    // 7. Models section (dense flat rows)
     pane = pane.child(render_models_section(view, state, inst, palette, window, cx));
 
     pane
@@ -1432,7 +1422,6 @@ fn render_add_wizard(
     window: &Window,
     cx: &mut Context<LeverSettingsView>,
 ) -> Div {
-    // 3-step pill stepper bar: "1 Kind | 2 Identity | 3 Settings"
     let steps = [
         (AddStep::Kind, "1", "Kind"),
         (AddStep::Identity, "2", "Identity"),

@@ -77,7 +77,6 @@ pub(super) fn extract_modes(options: &[SessionConfigOption], dialect: &dyn AcpDi
         .filter(|(_, value)| values.iter().any(|v| v == value))
         .map(|(id, _)| (*id).to_string())
         .collect();
-    // A selector that offers none of Lever's modes is one Lever leaves alone.
     if modes.is_empty() {
         return None;
     }
@@ -127,8 +126,7 @@ pub(super) fn request_detail(
             .and_then(Value::as_str)
             .map(str::to_string)
     };
-    // A path or a command is something only when it says something. A text
-    // a change takes out or puts in may be empty, as when lines are deleted.
+    // Paths and commands must be non-empty; edit texts may be empty (e.g. deletions).
     let field = |name: &str| text(name).filter(|s| !s.is_empty());
     let path = field("path").or_else(|| field("filePath")).or_else(|| {
         fields
@@ -447,7 +445,7 @@ pub(super) fn tool_detail(
     } else {
         parts.join("\n")
     };
-    // A share's text never enters the record, whatever the call was titled.
+    // Strip share fences even on non-share titles so shared content never enters SQLite.
     let stripped = crate::fulcrum::strip_share_fences(&detail);
     (!stripped.trim().is_empty()).then_some(stripped)
 }
@@ -456,9 +454,7 @@ fn raw_output_to_detail(val: &Value) -> Option<String> {
     if let Some(detail) = value_to_detail(val) {
         return Some(detail);
     }
-    // Extract OpenCode's `rawOutput.output` or raw MCP `rawOutput.content` text
-    // strictly when the payload is a `desktop_context` JSON snapshot so
-    // unrelated tools keep their existing fallback behavior.
+    // Only unwrap rawOutput.output/content when it parses as DesktopContext so other tools keep fallback behavior.
     let map = val.as_object()?;
     let candidate = map
         .get("output")
@@ -525,8 +521,7 @@ pub(crate) fn redact_ids(input: &str, mut ids: Vec<&str>) -> String {
         let mut redacted = String::with_capacity(out.len());
         let mut from = 0;
         while let Some(found) = out[from..].find(id) {
-            // Both neighbors are read from the whole text, so a match that
-            // follows another at once still has the character before it.
+            // Index `out` directly so back-to-back matches still inspect the true preceding char.
             let (at, end) = (from + found, from + found + id.len());
             let before = out[..at].chars().next_back();
             let after = out[end..].chars().next();

@@ -24,3 +24,6 @@ crowbar-ui = { path = "../../libs/crowbar-ui", features = ["gpui-component"], op
 name = "crowbaros-monitor"
 path = "src/main.rs"
 required-features = ["ui"]
+
+[lints]
+workspace = true

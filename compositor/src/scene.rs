@@ -98,8 +98,7 @@ impl State {
         let origin = output.position;
         let to_output = |(x, y): (i32, i32)| (x - origin.0, y - origin.1);
         let mut elements = Vec::new();
-        // Locked, an output shows the lock screen on it and nothing else:
-        // blank where there is none (see `lock.rs`).
+        // When locked, render only the lock screen (or blank if none, see `lock.rs`).
         if self.locked() {
             for layer in self
                 .layers
@@ -150,9 +149,7 @@ impl State {
             ],
             &mut elements,
         );
-        // An Agent's workspace the person is looking at shows at its own
-        // size: the theme's canvas colour fills the display around it, and a
-        // line marks its edge (`agent_workspaces.rs`).
+        // Draw agent workspaces at their own size centered over the canvas with a border (`agent_workspaces.rs`).
         if crate::agent_workspaces::is_agent_workspace(on_output)
             && let Some(area) = self.agent_workspace_rect(on_output)
         {
@@ -166,11 +163,7 @@ impl State {
                 &mut elements,
             );
         }
-        // Draw each active Agent pointer (and any Agent DnD drag icon) above
-        // sibling app windows in its band so partial overlap never hides where
-        // the Agent is clicking, while skipping fully covered windows, keeping
-        // normal windows' pointers below TOP layers (bar/dock), and staying
-        // below OVERLAY layers (drawer, asks, lock screen).
+        // Draw active agent pointers/drag icons above sibling windows per band, skipping covered ones and staying below overlays.
         let push_agent_pointers = |band: &[&Window], elements: &mut Vec<Element>| {
             for window in band {
                 let Some(owner) = self.agent_input.window_owner.get(&window.surface) else {
@@ -233,10 +226,7 @@ impl State {
                 );
             }
         }
-        // Draw every active capture outline (transient single-capture flashes
-        // plus standing outlines for open capture streams per ADR 0047) above
-        // OVERLAY layers and popups so an open Agent drawer can never conceal
-        // a take's visual indicator.
+        // Draw capture outlines above OVERLAY layers and popups so drawers cannot hide active takes (ADR 0047).
         let mut outline_targets: Vec<crate::shares::CaptureOutlineTarget> =
             self.shares.capture_outlines.iter().map(|o| o.target.clone()).collect();
         for target in self.open_capture_stream_targets() {
@@ -273,9 +263,7 @@ impl State {
                 crate::shares::CaptureOutlineTarget::Display(_) => {}
             }
         }
-        // Trusted ask overlay: drawn last above every window, layer,
-        // popup, and outline (below only the person's cursor), and omitted
-        // from all capture scenes (ADR 0054).
+        // Draw trusted asks last above everything except the human cursor, and exclude them from captures (ADR 0054).
         if let Some((scrim_rect, card_rect, serial)) = self.ask_scene_elements(number) {
             elements.push(Element::Scrim {
                 rect: scrim_rect,
@@ -386,8 +374,7 @@ impl State {
                 self.push_window(window, focused, origin, output_bounds, false, elements);
             }
         };
-        // Omit BACKGROUND layers (the shell's wallpaper) so display captures
-        // show the flat canvas colour (`scene.background`) behind windows.
+        // Omit BACKGROUND wallpaper layers so display captures show the flat canvas background.
         layers(&[zwlr_layer_shell_v1::layer::BOTTOM], &mut elements);
         windows(&showing[..split], &mut elements);
         layers(&[zwlr_layer_shell_v1::layer::TOP], &mut elements);
@@ -603,16 +590,13 @@ impl State {
             }
         }
         if fullscreen {
-            // A fullscreen window keeps its focus frame along the output's edge
-            // even while the Agent owns it, so keyboard focus stays unmistakable.
+            // Keep focus frame on fullscreen edges even during agent ownership so keyboard focus stays visible.
             for side in frame_inside(rect) {
                 elements.push(Element::Solid { rect: side, colour });
             }
         }
         if agent_owner.is_some() {
-            // Keep the focus frame outside non-fullscreen windows (or along the
-            // outer 2px edge of fullscreen windows) and draw the standing
-            // double-rail use outline cleanly inside it.
+            // Inset fullscreen agent outline by 2px so it sits cleanly inside the focus frame.
             let outline_bounds = if fullscreen {
                 Rect::new(
                     rect.x.saturating_add(FRAME_WIDTH),
@@ -848,7 +832,6 @@ pub(crate) fn scale_rect(rect: Rect, scale_120: u32) -> Rect {
     Rect::new(left, top, right - left, bottom - top)
 }
 
-/// A frame's four sides around a rectangle.
 fn frame_outside(rect: Rect) -> [Rect; 4] {
     let width = FRAME_WIDTH;
     [
@@ -859,7 +842,6 @@ fn frame_outside(rect: Rect) -> [Rect; 4] {
     ]
 }
 
-/// A frame's four sides just inside a rectangle.
 fn frame_inside(rect: Rect) -> [Rect; 4] {
     frame_inside_width(rect, FRAME_WIDTH)
 }

@@ -565,10 +565,7 @@ where
         ));
     }
 
-    // Snapshot the active theme before writing `appearance.json` so a
-    // studio-only update can preserve a custom theme in `current-theme.json`,
-    // and verify `current-theme.json` is already up to date with `appearance.json`
-    // before skipping a theme-store sync on a reduced-motion-only update.
+    // Snapshot before writing `appearance.json` so mtime freshness reflects pre-save state.
     let theme_store = paths.theme_store();
     let current_theme_up_to_date = current_theme_is_up_to_date(&theme_store.current_theme_path(), &appearance_path);
     let prior_custom_theme = if theme_sync == ThemeSyncMode::PreserveCustomTheme && current_theme_up_to_date {
@@ -611,7 +608,7 @@ where
                 Err(r) => format!("Could not save preferences ({e}); motion could not be restored ({r})."),
             }));
         }
-        // The atomic rename is the commit point.
+        // Rename already committed; ignore dir-fsync failure rather than rolling back.
         let _ = crowbar_fs::sync_parent_dir(&appearance_path);
         Ok(())
     })();
@@ -795,7 +792,6 @@ mod tests {
         );
         assert_eq!(get(&fx.paths).unwrap(), updated);
 
-        // Strict schema-1 appearance.json preserved.
         let prefs = load_preferences(&fx.paths).unwrap().unwrap();
         assert_eq!(prefs.schema_version, 1);
         assert_eq!(prefs.theme, Theme::Light);
@@ -803,7 +799,6 @@ mod tests {
         assert!(!prefs.studio);
         assert!(!prefs.reduced_motion);
 
-        // ThemeStore outputs written alongside appearance.json.
         let ts = fx.paths.theme_store();
         let active = ts.load_active();
         assert_eq!(active.theme_id, "nullkeel-light");
@@ -814,7 +809,6 @@ mod tests {
         assert!(ts.xdg_config_dir().join("gtk-3.0/colors.css").is_file());
         assert!(ts.xdg_config_dir().join("gtk-4.0/colors.css").is_file());
 
-        // Partial update preserves untouched fields.
         let partial = set(
             &fx.paths,
             &AppearanceSetArgs {
@@ -892,7 +886,6 @@ mod tests {
 
         assert!(get(&fx.paths).unwrap().custom_wallpaper);
 
-        // Changing theme alone keeps the custom wallpaper.
         let after_theme = set(
             &fx.paths,
             &AppearanceSetArgs {
@@ -904,7 +897,6 @@ mod tests {
         assert!(after_theme.custom_wallpaper);
         assert_eq!(fs::read(&custom).unwrap(), b"custom pixels");
 
-        // Explicitly setting a built-in wallpaper clears the custom override.
         let after_wp = set(
             &fx.paths,
             &AppearanceSetArgs {
@@ -954,7 +946,6 @@ mod tests {
         save_checked(&fx.paths, &first, &None, false, &ok_motion).unwrap();
         assert!(ok_motion.reduced.get());
 
-        // Stale expected state fails with Conflict without modifying disk.
         let second = AppearancePreferences {
             theme: Theme::Light,
             ..first.clone()
@@ -1005,8 +996,6 @@ mod tests {
         };
         save_checked(&fx.paths, &first, &None, false, &NoAnimations).unwrap();
 
-        // Another holder of the lock, such as a forked child that inherited its
-        // descriptor before exec, lets go a moment later.
         let held = OpenOptions::new()
             .read(true)
             .write(true)
@@ -1030,8 +1019,7 @@ mod tests {
     #[test]
     fn theme_sync_failure_after_commit_returns_ok_with_warning_and_allows_subsequent_save() {
         let fx = Fixture::new("theme-sync-warning");
-        // Block `gtk-4.0/colors.css` with a directory so `sync_theme_store` fails after
-        // `appearance.json` has already committed.
+        // Block gtk-4.0/colors.css with a directory so sync_theme_store fails post-commit.
         let blocking_dir = fx.paths.xdg_config_dir().join("gtk-4.0/colors.css");
         fs::create_dir_all(&blocking_dir).unwrap();
 
@@ -1044,7 +1032,6 @@ mod tests {
         assert!(saved.theme_sync_warning.is_some());
         assert_eq!(load_preferences(&fx.paths).unwrap(), Some(first.clone()));
 
-        // A follow-up save using the committed `first` as `expected` must not hit Conflict.
         let second = AppearancePreferences {
             theme: Theme::WarmPaper,
             ..first.clone()
@@ -1074,7 +1061,6 @@ mod tests {
         let applied = ts.apply_theme("my-custom", None, Some(false)).unwrap();
         let gen_before = applied.generation;
 
-        // Remove the custom theme bundle on disk after it was applied.
         fs::remove_dir_all(&custom_dir).unwrap();
         assert!(ts.get_theme("my-custom").is_none());
 
@@ -1089,7 +1075,6 @@ mod tests {
         .unwrap();
         assert!(!result.appearance.reduced_motion);
         assert!(result.theme_sync_warning.is_none());
-        // `current-theme.json` was not rewritten, so the custom theme and generation survive.
         let active = ts.load_active();
         assert_eq!(active.theme_id, "my-custom");
         assert_eq!(active.generation, gen_before);
@@ -1120,7 +1105,6 @@ mod tests {
     #[test]
     fn reduced_motion_only_after_failed_theme_sync_does_not_resurrect_stale_theme() {
         let fx = Fixture::new("stale-theme-after-failed-sync");
-        // Seed Dark cleanly so `current-theme.json` holds `nullkeel-dark`.
         set(
             &fx.paths,
             &AppearanceSetArgs {
@@ -1132,8 +1116,6 @@ mod tests {
         let ts = fx.paths.theme_store();
         assert_eq!(ts.load_active().theme_id, "nullkeel-dark");
 
-        // Simulate a save of Light where `appearance.json` committed but
-        // `current-theme.json` was left behind (stale Dark, older mtime).
         let stale_cur = fs::read(ts.current_theme_path()).unwrap();
         let blocking_dir = fx.paths.xdg_config_dir().join("gtk-4.0/colors.css");
         fs::remove_file(&blocking_dir).unwrap();
@@ -1150,9 +1132,7 @@ mod tests {
         .unwrap();
         assert!(light_res.theme_sync_warning.is_some());
 
-        // Put stale Dark `current-theme.json` back with an older mtime than
-        // `appearance.json`, representing a sync failure before `current-theme.json`
-        // was renamed (e.g. ENOSPC).
+        // Restore stale Dark with an older mtime to simulate ENOSPC before renaming current-theme.json.
         fs::write(ts.current_theme_path(), &stale_cur).unwrap();
         let older = std::time::SystemTime::now() - std::time::Duration::from_secs(60);
         OpenOptions::new()
@@ -1163,8 +1143,6 @@ mod tests {
             .unwrap();
         assert_eq!(ts.load_active().theme_id, "nullkeel-light");
 
-        // Running a reduced_motion-only update while `current-theme.json` is stale
-        // must NOT blindly touch `current-theme.json`'s mtime and resurrect `nullkeel-dark`.
         let rm_res = set_with_motion(
             &fx.paths,
             &AppearanceSetArgs {
@@ -1179,7 +1157,6 @@ mod tests {
         assert_eq!(rm_res.active_theme.theme_id, "nullkeel-light");
         assert_eq!(ts.load_active().theme_id, "nullkeel-light");
 
-        // Once the block is removed, a reduced_motion-only update succeeds cleanly without warning.
         fs::remove_dir_all(&blocking_dir).unwrap();
         let healed = set_with_motion(
             &fx.paths,

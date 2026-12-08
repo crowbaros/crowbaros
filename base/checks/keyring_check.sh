@@ -1,25 +1,4 @@
 #!/bin/sh
-# Guest script for the boot checks of the person's keyring (ADR 0041). Each
-# check runs it as root and then one of its steps, in order:
-#
-#   before     before any unlock: no keyring, and no secret anyone can read
-#   unlock     the person gets a check password of their own, which the
-#              unlock helper, sent it as the shell sends it, makes the
-#              keyring with; a secret stored through libsecret reads back
-#   restart    the keyring's daemon is killed, the one the bus starts in its
-#              place is locked, and the unlock helper unlocks it again, with
-#              no prompt
-#   differ     with a login password that is not the keyring's, the desktop
-#              unlocks and the helper logs that the keyring stayed locked
-#   passwd     `passwd` as the person gives the keyring their new password,
-#              the lab's again, and locking the desktop leaves it unlocked
-#   hidden     after all of that, the check password is in no process's
-#              arguments and no log
-#
-# The check password is random, so it can be looked for, and it is kept in
-# FILE, root's alone, and handed on through standard input or a pipe, never
-# in a command's arguments; the last steps keep it in CHECK_FILE once FILE
-# holds the lab's. Each step prints `label value` lines.
 
 PERSON_UID="${PERSON_UID:-1003}"
 LAB_PASSWORD="${LAB_PASSWORD:-crowbar}"
@@ -31,11 +10,9 @@ SECRET=stored-by-the-boot-check
 u=$(getent passwd "$PERSON_UID" | cut -d: -f1)
 h=$(getent passwd "$PERSON_UID" | cut -d: -f6)
 
-# A program as the person, in the environment the launcher gives apps.
 app() { chpst -u "$u" /usr/local/bin/crowbar-launcher as-app "$@"; }
 
-# `true` or `false` as the session bus says the login keyring is locked, or
-# nothing. The bus starts the keyring's daemon on demand to answer.
+# Query login keyring Locked state; D-Bus auto-activates gnome-keyring-daemon on demand.
 locked() {
     app dbus-send --session --print-reply --reply-timeout=5000 --dest=org.freedesktop.secrets \
         /org/freedesktop/secrets/collection/login org.freedesktop.DBus.Properties.Get \
@@ -43,20 +20,15 @@ locked() {
         awk '$1 == "variant" {print $3}'
 }
 
-# The process that holds the secret store's name on the bus, or nothing.
 daemon() {
     app dbus-send --session --print-reply --dest=org.freedesktop.DBus /org/freedesktop/DBus \
         org.freedesktop.DBus.GetConnectionUnixProcessID string:org.freedesktop.secrets 2>/dev/null |
         awk '$1 == "uint32" {print $2}'
 }
 
-# The secret the checks store, as an app reads it through libsecret.
 lookup() { app timeout 20 secret-tool lookup crowbaros keyring-check 2>/dev/null; }
 
-# Sends the password in FILE to the unlock helper as the shell's account,
-# the way the lock screen does, and waits for the helper's word on the
-# keyring, which comes after its answer. Prints that word only if a new one
-# came.
+# Unlock helper logs KEYRING asynchronously after replying on the socket; wait for a new log line.
 unlock() {
     n=$(grep -c '^KEYRING ' "$LOG")
     chpst -u crowbar-shell python3 -c '
@@ -75,7 +47,6 @@ print("reply", s.makefile().readline().strip())
     [ "$(grep -c '^KEYRING ' "$LOG")" -gt "$n" ] && echo "keyring $(grep '^KEYRING ' "$LOG" | tail -n 1)"
 }
 
-# Kills the keyring's daemon, as a crash would, and waits until it is gone.
 kill_daemon() {
     d=$(daemon)
     [ -n "$d" ] && kill "$d"
@@ -83,9 +54,7 @@ kill_daemon() {
     while [ -n "$d" ] && [ -e "/proc/$d" ] && [ "$(date +%s)" -lt "$t" ]; do sleep 0.2; done
 }
 
-# Sets the person's login password to what the file holds, as root may: a
-# hash from libcrypt, as /etc/shadow keeps it. Void's PAM leaves a plain
-# `chpasswd` to pam_permit, which changes nothing.
+# Pass a libcrypt $6$ hash to chpasswd -e because Void's PAM uses pam_permit for plain chpasswd.
 set_password() {
     hash=$(python3 -c '
 import base64, ctypes, os, sys
@@ -138,22 +107,17 @@ step_restart() {
 }
 
 step_differ() {
-    # The login's password becomes the lab's, and the keyring's stays the
-    # check password.
     (umask 077; printf '%s' "$LAB_PASSWORD" > "$FILE.lab")
     set_password "$FILE.lab"
     kill_daemon
     mv "$FILE" "$FILE.keyring" && mv "$FILE.lab" "$FILE"
     unlock
     echo "locked $(locked)"
-    # Back to the check password for both, for the next step.
     mv "$FILE.keyring" "$FILE"
     set_password
 }
 
 step_passwd() {
-    # The person changes their password from the check's to the lab's, as
-    # at a terminal: the old one, then the new one twice.
     { cat "$FILE"; printf '\n%s\n%s\n' "$LAB_PASSWORD" "$LAB_PASSWORD"; } |
         su -l "$u" -c passwd >/dev/null 2>&1
     echo "passwd $?"

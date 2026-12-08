@@ -49,7 +49,6 @@ fn making_a_project_uses_an_existing_folder_as_is_and_refuses_an_uncreatable_pla
     let tid = read_frame(&mut client).unwrap()["thread"].as_str().unwrap().to_string();
     let _ = read_until(&mut client, |f| f["event"] == "done");
 
-    // Existing folder via explicit `path` is used as-is and nothing inside changes.
     write_frame(
         &mut client,
         &json!({ "op": "make-project", "thread": tid, "path": "~/ExistingWork" }),
@@ -63,7 +62,6 @@ fn making_a_project_uses_an_existing_folder_as_is_and_refuses_an_uncreatable_pla
     assert_eq!(std::fs::read_dir(&existing).unwrap().count(), 1);
     let _ = read_until(&mut client, |f| f["event"] == "thread-updated");
 
-    // Uncreatable place (blocked by a regular file) fails cleanly and keeps thread cwd unchanged.
     write_frame(
         &mut client,
         &json!({ "op": "make-project", "thread": tid, "name": "sub", "place": "~/regular-file" }),
@@ -73,7 +71,6 @@ fn making_a_project_uses_an_existing_folder_as_is_and_refuses_an_uncreatable_pla
     assert_eq!(err["reply"], "error");
     assert_eq!(err["code"], "project-error");
 
-    // Existing regular file as exact path also fails cleanly.
     write_frame(
         &mut client,
         &json!({ "op": "make-project", "thread": tid, "path": "~/regular-file" }),
@@ -83,7 +80,6 @@ fn making_a_project_uses_an_existing_folder_as_is_and_refuses_an_uncreatable_pla
     assert_eq!(err2["reply"], "error");
     assert_eq!(err2["code"], "project-error");
 
-    // Invalid project names fail with invalid-request.
     for bad in ["", "a/b", ".."] {
         write_frame(
             &mut client,
@@ -95,12 +91,10 @@ fn making_a_project_uses_an_existing_folder_as_is_and_refuses_an_uncreatable_pla
         assert_eq!(bad_reply["code"], "invalid-request");
     }
 
-    // Thread still points at ~/ExistingWork.
     write_frame(&mut client, &json!({ "op": "list" })).unwrap();
     let list = read_frame(&mut client).unwrap();
     assert_eq!(list["threads"][0]["cwd"], existing.to_str().unwrap());
 
-    // Control call refused while a turn is working.
     write_frame(&mut client, &json!({ "op": "send", "thread": tid, "text": "hold" })).unwrap();
     assert_eq!(read_until(&mut client, |f| f.get("reply").is_some())["reply"], "sent");
     let _ = read_until(&mut client, |f| f["event"] == "text");
@@ -169,7 +163,6 @@ fn a_thread_becomes_a_project_by_the_mcp_tool_respecting_mode_and_named_place() 
     let mut client = handshake(&lever.person);
     client.set_read_timeout(Some(Duration::from_secs(10))).unwrap();
 
-    // Turn 1 in Ask first: MCP call raises a permission request; denying it creates nothing.
     write_frame(&mut client, &json!({ "op": "send", "text": "make beta in ~/Code" })).unwrap();
     let sent1 = read_frame(&mut client).unwrap();
     let tid = sent1["thread"].as_str().unwrap().to_string();
@@ -186,7 +179,6 @@ fn a_thread_becomes_a_project_by_the_mcp_tool_respecting_mode_and_named_place() 
     let beta_path = home.join("Code").join("beta");
     assert!(!beta_path.exists(), "denied MCP call must not create project folder");
 
-    // Turn 2 in Ask first: answering `once` runs the real `crowbar-lever mcp-bridge` over stdio.
     write_frame(
         &mut client,
         &json!({ "op": "send", "thread": tid, "text": "make beta in ~/Code (approved)" }),
@@ -222,7 +214,6 @@ fn a_thread_becomes_a_project_by_the_mcp_tool_respecting_mode_and_named_place() 
         "got: {saw_mcp_text}"
     );
 
-    // Turn 3 runs in a fresh session in ~/Code/beta and receives `<thread-history>` from before.
     write_frame(
         &mut client,
         &json!({ "op": "send", "thread": tid, "text": "where am i" }),
@@ -246,7 +237,6 @@ fn a_thread_becomes_a_project_by_the_mcp_tool_respecting_mode_and_named_place() 
     assert!(turn3.contains("<thread-history>"), "got: {turn3}");
     assert!(turn3.contains("make beta in ~/Code"), "got: {turn3}");
 
-    // Second thread in full-access: MCP call runs with no permission request.
     write_frame(
         &mut client,
         &json!({ "op": "send", "text": "make gamma", "mode": "full-access" }),
@@ -318,7 +308,6 @@ fn mcp_tool_routes_correctly_for_both_per_session_and_shared_cwd_harnesses() {
     let mut client = handshake(&lever.person);
     client.set_read_timeout(Some(Duration::from_secs(10))).unwrap();
 
-    // Start two threads in the same folder ($HOME): T1 first, then T2 (overwriting `cwd_mcps[$HOME]`).
     write_frame(&mut client, &json!({ "op": "send", "text": "warmup t1" })).unwrap();
     let t1 = read_frame(&mut client).unwrap()["thread"].as_str().unwrap().to_string();
     let _ = read_until(&mut client, |f| f["event"] == "done" && f["thread"] == t1);
@@ -327,7 +316,6 @@ fn mcp_tool_routes_correctly_for_both_per_session_and_shared_cwd_harnesses() {
     let t2 = read_frame(&mut client).unwrap()["thread"].as_str().unwrap().to_string();
     let _ = read_until(&mut client, |f| f["event"] == "done" && f["thread"] == t2);
 
-    // T1 calls the shared-per-cwd MCP bridge (which carries T2's env token) with T1's `_meta` session ID.
     write_frame(
         &mut client,
         &json!({ "op": "send", "thread": t1, "text": "shared-mcp-call" }),
@@ -338,7 +326,6 @@ fn mcp_tool_routes_correctly_for_both_per_session_and_shared_cwd_harnesses() {
         f["event"] == "done" && f["thread"] == t1 && f["turn"] == 2
     });
 
-    // T2 calls its per-session MCP bridge with NO `_meta` session ID (as Codex/Claude/Pi/Antigravity do).
     write_frame(
         &mut client,
         &json!({ "op": "send", "thread": t2, "text": "token-mcp-call" }),
@@ -349,7 +336,6 @@ fn mcp_tool_routes_correctly_for_both_per_session_and_shared_cwd_harnesses() {
         f["event"] == "done" && f["thread"] == t2 && f["turn"] == 2
     });
 
-    // Verify each thread moved to its own project folder, with zero cross-talk.
     write_frame(&mut client, &json!({ "op": "list" })).unwrap();
     let list = read_frame(&mut client).unwrap();
     let threads = list["threads"].as_array().unwrap();
@@ -388,7 +374,6 @@ fn late_session_reply_after_stop_and_make_project_does_not_rebind_old_folder() {
     let mut client = handshake(&lever.person);
     client.set_read_timeout(Some(Duration::from_secs(10))).unwrap();
 
-    // Start turn 1 so `session/new` in `$HOME` is in flight, then stop before it answers.
     write_frame(&mut client, &json!({ "op": "send", "text": "first" })).unwrap();
     let sent1 = read_frame(&mut client).unwrap();
     assert_eq!(sent1["reply"], "sent");
@@ -397,7 +382,6 @@ fn late_session_reply_after_stop_and_make_project_does_not_rebind_old_folder() {
     write_frame(&mut client, &json!({ "op": "stop", "thread": tid })).unwrap();
     let _ = read_until(&mut client, |f| f["event"] == "stopped");
 
-    // Move the thread while the old `$HOME` `session/new` RPC is still in flight.
     let target = home.join("Projects").join("late-move");
     write_frame(
         &mut client,
@@ -408,10 +392,8 @@ fn late_session_reply_after_stop_and_make_project_does_not_rebind_old_folder() {
     assert_eq!(made["reply"], "project-made");
     assert_eq!(made["cwd"], target.to_str().unwrap());
 
-    // Let the stale old-folder `session/new` reply arrive and be discarded.
     std::thread::sleep(Duration::from_millis(500));
 
-    // Turn 2 must open a fresh session in the project folder, not inherit the stale `$HOME` session.
     write_frame(&mut client, &json!({ "op": "send", "thread": tid, "text": "second" })).unwrap();
     assert_eq!(read_until(&mut client, |f| f.get("reply").is_some())["reply"], "sent");
     let mut answer = String::new();
@@ -474,7 +456,6 @@ fn handoff_survives_harness_crash_before_first_post_move_prompt_is_accepted() {
     let made = read_until(&mut client, |f| f.get("reply").is_some());
     assert_eq!(made["reply"], "project-made");
 
-    // First post-move turn crashes the harness before any output/acknowledgment.
     write_frame(
         &mut client,
         &json!({ "op": "send", "thread": tid, "text": "crash-before-answer" }),
@@ -483,7 +464,6 @@ fn handoff_survives_harness_crash_before_first_post_move_prompt_is_accepted() {
     assert_eq!(read_until(&mut client, |f| f.get("reply").is_some())["reply"], "sent");
     let _ = read_until(&mut client, |f| f["event"] == "interrupted" && f["turn"] == 2);
 
-    // Next turn restarts the harness in the project folder and STILL delivers `<thread-history>`.
     write_frame(
         &mut client,
         &json!({ "op": "send", "thread": tid, "text": "after-crash" }),
@@ -592,7 +572,6 @@ fn moving_a_thread_respects_outliving_subagents_and_stopped_quiet_turns() {
     let mut client = handshake(&lever.person);
     client.set_read_timeout(Some(Duration::from_secs(10))).unwrap();
 
-    // Part A: `make-project` control is refused while an outliving subagent/request is active.
     write_frame(&mut client, &json!({ "op": "send", "text": "ctrl-subagent" })).unwrap();
     let t1 = read_frame(&mut client).unwrap()["thread"].as_str().unwrap().to_string();
     let _ = read_until(&mut client, |f| f["event"] == "done" && f["thread"] == t1);
@@ -610,7 +589,6 @@ fn moving_a_thread_respects_outliving_subagents_and_stopped_quiet_turns() {
     assert_eq!(refused["reply"], "error");
     assert_eq!(refused["code"], "working");
 
-    // Answer the subagent's request, wait for the subagent to finish, then `make-project` succeeds.
     write_frame(
         &mut client,
         &json!({ "op": "answer", "thread": t1, "request": req1_id, "answer": "once" }),
@@ -627,8 +605,6 @@ fn moving_a_thread_respects_outliving_subagents_and_stopped_quiet_turns() {
     let made1 = read_until(&mut client, |f| f.get("reply").is_some());
     assert_eq!(made1["reply"], "project-made");
 
-    // Part B: MCP `make_project` during a turn with an outliving subagent keeps the old session
-    // attached until the subagent and its request finish, then opens the next turn in the project folder.
     write_frame(&mut client, &json!({ "op": "send", "text": "mcp-with-subagent" })).unwrap();
     let t2 = read_until(&mut client, |f| f["reply"] == "sent")["thread"]
         .as_str()
@@ -667,8 +643,6 @@ fn moving_a_thread_respects_outliving_subagents_and_stopped_quiet_turns() {
     );
     assert!(t2_answer.contains("<thread-history>"), "{t2_answer}");
 
-    // Part C: Harness-started turn moves thread via MCP, then person stops it and it goes quiet
-    // (`stopped_quiet` path). The old session must still detach so the next turn runs in the project folder.
     write_frame(&mut client, &json!({ "op": "send", "text": "quiet-stop-move" })).unwrap();
     let t3 = read_until(&mut client, |f| f["reply"] == "sent")["thread"]
         .as_str()
@@ -724,7 +698,6 @@ fn deleting_a_moved_thread_deletes_retired_sessions_and_warns_when_unsupported()
     let mut client = handshake(&lever.person);
     client.set_read_timeout(Some(Duration::from_secs(10))).unwrap();
 
-    // Thread 1: start turn, move to project, delete immediately before any post-move turn.
     write_frame(&mut client, &json!({ "op": "send", "text": "one" })).unwrap();
     let t1 = read_frame(&mut client).unwrap()["thread"].as_str().unwrap().to_string();
     let _ = read_until(&mut client, |f| f["event"] == "done" && f["thread"] == t1);
@@ -741,7 +714,6 @@ fn deleting_a_moved_thread_deletes_retired_sessions_and_warns_when_unsupported()
     let del1 = read_until(&mut client, |f| f["reply"] == "deleted");
     assert!(del1["warning"].is_null(), "{del1}");
 
-    // Thread 2: start turn, move to project, run post-move turn, delete.
     write_frame(&mut client, &json!({ "op": "send", "text": "two" })).unwrap();
     let t2 = read_until(&mut client, |f| f["reply"] == "sent")["thread"]
         .as_str()
@@ -787,7 +759,6 @@ fn deleting_a_moved_thread_deletes_retired_sessions_and_warns_when_unsupported()
     lever.signal(libc::SIGTERM);
     assert_eq!(lever.wait().code(), Some(0));
 
-    // When the harness does NOT support `session/delete`, deleting right after a move still warns.
     let dir2 = TempDir::new();
     let home2 = dir2.0.join("lever-home");
     std::fs::create_dir_all(&home2).unwrap();
@@ -877,12 +848,10 @@ fn mcp_make_project_rejects_uncreatable_place_and_list_dirs_browses_home() {
         "{answer}"
     );
 
-    // Thread remains in `$HOME`.
     write_frame(&mut client, &json!({ "op": "list" })).unwrap();
     let list = read_frame(&mut client).unwrap();
     assert_eq!(list["threads"][0]["cwd"], home.to_str().unwrap());
 
-    // `make-project` rejects combining `name` and `path`.
     write_frame(
         &mut client,
         &json!({ "op": "make-project", "thread": tid, "name": "foo", "path": "~/Code/bar" }),
@@ -892,7 +861,6 @@ fn mcp_make_project_rejects_uncreatable_place_and_list_dirs_browses_home() {
     assert_eq!(combo["reply"], "error");
     assert_eq!(combo["code"], "invalid-request");
 
-    // `list-dirs` over the surface socket lists non-hidden subdirectories as the person.
     let mut surface = handshake(&lever.surface);
     surface.set_read_timeout(Some(Duration::from_secs(10))).unwrap();
     write_frame(
@@ -927,8 +895,6 @@ fn reassigned_session_id_is_never_deleted_when_old_moved_thread_is_deleted() {
     let dir = TempDir::new();
     let home = dir.0.join("lever-home");
     std::fs::create_dir_all(&home).unwrap();
-    // Harness reuses the same session ID for every new session, simulating
-    // session ID reassignment after the first thread moved and detached.
     let script = write_script(
         &dir.0,
         &json!({
@@ -946,7 +912,6 @@ fn reassigned_session_id_is_never_deleted_when_old_moved_thread_is_deleted() {
     let mut client = handshake(&lever.person);
     client.set_read_timeout(Some(Duration::from_secs(10))).unwrap();
 
-    // Thread 1 starts on `ses-reused-live`, then moves to a project (retiring `ses-reused-live`).
     write_frame(&mut client, &json!({ "op": "send", "text": "first thread" })).unwrap();
     let t1 = read_frame(&mut client).unwrap()["thread"].as_str().unwrap().to_string();
     let _ = read_until(&mut client, |f| f["event"] == "done" && f["thread"] == t1);
@@ -960,7 +925,6 @@ fn reassigned_session_id_is_never_deleted_when_old_moved_thread_is_deleted() {
         "project-made"
     );
 
-    // Thread 2 now receives the reassigned `ses-reused-live`.
     write_frame(&mut client, &json!({ "op": "send", "text": "second thread" })).unwrap();
     let t2 = read_until(&mut client, |f| f["reply"] == "sent")["thread"]
         .as_str()
@@ -968,7 +932,6 @@ fn reassigned_session_id_is_never_deleted_when_old_moved_thread_is_deleted() {
         .to_string();
     let _ = read_until(&mut client, |f| f["event"] == "done" && f["thread"] == t2);
 
-    // Deleting thread 1 must NOT send `session/delete` for `ses-reused-live` (now owned by thread 2).
     write_frame(&mut client, &json!({ "op": "delete", "thread": t1 })).unwrap();
     let del = read_until(&mut client, |f| f["reply"] == "deleted");
     assert_eq!(del["thread"], t1);
@@ -985,7 +948,6 @@ fn reassigned_session_id_is_never_deleted_when_old_moved_thread_is_deleted() {
         "must not delete session owned by thread 2: {deleted_sids:?}"
     );
 
-    // Thread 2 continues working normally.
     write_frame(
         &mut client,
         &json!({ "op": "send", "thread": t2, "text": "still alive" }),
@@ -1052,7 +1014,6 @@ fn chained_mcp_move_on_first_post_move_turn_preserves_handoff_and_post_turn_suba
     let mut client = handshake(&lever.person);
     client.set_read_timeout(Some(Duration::from_secs(10))).unwrap();
 
-    // Turn 1 in `$HOME`, then control moves thread to `proj-a`.
     write_frame(&mut client, &json!({ "op": "send", "text": "seed-chain" })).unwrap();
     let tid = read_frame(&mut client).unwrap()["thread"].as_str().unwrap().to_string();
     let _ = read_until(&mut client, |f| f["event"] == "done" && f["turn"] == 1);
@@ -1066,8 +1027,6 @@ fn chained_mcp_move_on_first_post_move_turn_preserves_handoff_and_post_turn_suba
         "project-made"
     );
 
-    // Turn 2 (first turn in `proj-a`, carrying `proj-a` handoff) immediately calls MCP `make_project`
-    // for `proj-b`, finishes, and starts a subagent right after `PromptResponse`.
     write_frame(
         &mut client,
         &json!({ "op": "send", "thread": tid, "text": "move-to-b" }),
@@ -1076,7 +1035,6 @@ fn chained_mcp_move_on_first_post_move_turn_preserves_handoff_and_post_turn_suba
     assert_eq!(read_until(&mut client, |f| f.get("reply").is_some())["reply"], "sent");
     let _ = read_until(&mut client, |f| f["event"] == "done" && f["turn"] == 2);
 
-    // Subagent started right after `PromptResponse` must still be routed and answerable.
     let req = read_until(&mut client, |f| f["event"] == "request" && f["state"] == "waiting");
     let req_id = req["request"].as_str().unwrap().to_string();
     write_frame(
@@ -1086,7 +1044,6 @@ fn chained_mcp_move_on_first_post_move_turn_preserves_handoff_and_post_turn_suba
     .unwrap();
     let _ = read_until(&mut client, |f| f["event"] == "subagent" && f["state"] == "done");
 
-    // Turn 3 must run in `proj-b` AND still receive `<thread-history>` containing `CHAIN_SEED_TOKEN`.
     let proj_b = home.join("Projects").join("proj-b");
     write_frame(&mut client, &json!({ "op": "send", "thread": tid, "text": "check-b" })).unwrap();
     assert_eq!(read_until(&mut client, |f| f.get("reply").is_some())["reply"], "sent");
@@ -1156,14 +1113,12 @@ fn stopping_first_project_turn_before_output_preserves_handoff() {
         "project-made"
     );
 
-    // Turn 2 carries `<thread-history>`, emits nothing, and is cancelled via RequestCancelled.
     write_frame(
         &mut client,
         &json!({ "op": "send", "thread": tid, "text": "cancel-before-output" }),
     )
     .unwrap();
     assert_eq!(read_until(&mut client, |f| f.get("reply").is_some())["reply"], "sent");
-    // Wait deterministically until Turn 2's `session/prompt` has actually been sent.
     let deadline = Instant::now() + Duration::from_secs(5);
     loop {
         let prompt_count = std::fs::read_to_string(&rpc_log_path)
@@ -1181,7 +1136,6 @@ fn stopping_first_project_turn_before_output_preserves_handoff() {
     write_frame(&mut client, &json!({ "op": "stop", "thread": tid })).unwrap();
     let _ = read_until(&mut client, |f| f["event"] == "stopped" && f["turn"] == 2);
 
-    // Turn 3 must STILL receive `<thread-history>` containing `STOP_HANDOFF_SEED`.
     write_frame(
         &mut client,
         &json!({ "op": "send", "thread": tid, "text": "check-after-stop" }),
@@ -1209,8 +1163,6 @@ fn stopping_first_project_turn_before_output_preserves_handoff() {
 fn partial_delete_retries_only_remaining_session_and_warns_on_missing_retired() {
     let uid = unsafe { libc::geteuid() };
 
-    // Part A: retired session delete succeeds, current session delete fails once;
-    // retry must NOT send session/delete for the already-deleted retired session again.
     {
         let dir = TempDir::new();
         let home = dir.0.join("lever-home");
@@ -1247,13 +1199,11 @@ fn partial_delete_retries_only_remaining_session_and_warns_on_missing_retired() 
         assert_eq!(read_until(&mut client, |f| f.get("reply").is_some())["reply"], "sent");
         let _ = read_until(&mut client, |f| f["event"] == "done" && f["turn"] == 2);
 
-        // First delete fails on `ses-partial-2` after deleting `ses-partial-1`.
         write_frame(&mut client, &json!({ "op": "delete", "thread": tid })).unwrap();
         let err = read_until(&mut client, |f| f.get("reply").is_some());
         assert_eq!(err["reply"], "error", "{err}");
         assert_eq!(err["code"], "harness-error", "{err}");
 
-        // Second delete retries ONLY `ses-partial-2` and succeeds cleanly.
         write_frame(&mut client, &json!({ "op": "delete", "thread": tid })).unwrap();
         let ok = read_until(&mut client, |f| f["reply"] == "deleted");
         assert!(ok["warning"].is_null(), "{ok}");
@@ -1279,8 +1229,6 @@ fn partial_delete_retries_only_remaining_session_and_warns_on_missing_retired() 
         assert_eq!(lever.wait().code(), Some(0));
     }
 
-    // Part B: a retired session that permanently fails deletion warns instead
-    // of blocking deletion of the current session and thread record.
     {
         let dir = TempDir::new();
         let home = dir.0.join("lever-home");
@@ -1337,8 +1285,6 @@ fn partial_delete_retries_only_remaining_session_and_warns_on_missing_retired() 
         assert_eq!(lever.wait().code(), Some(0));
     }
 
-    // Part C: retired session fails permanently AND current session fails once;
-    // retry must still surface the warning for the unresolved retired session.
     {
         let dir = TempDir::new();
         let home = dir.0.join("lever-home");
@@ -1376,13 +1322,11 @@ fn partial_delete_retries_only_remaining_session_and_warns_on_missing_retired() 
         assert_eq!(read_until(&mut client, |f| f.get("reply").is_some())["reply"], "sent");
         let _ = read_until(&mut client, |f| f["event"] == "done" && f["turn"] == 2);
 
-        // First delete fails on `ses-both-2` after `ses-both-1` failed.
         write_frame(&mut client, &json!({ "op": "delete", "thread": tid })).unwrap();
         let err = read_until(&mut client, |f| f.get("reply").is_some());
         assert_eq!(err["reply"], "error", "{err}");
         assert_eq!(err["code"], "harness-error", "{err}");
 
-        // Retry still attempts `ses-both-1`, succeeds on `ses-both-2`, and keeps the warning.
         write_frame(&mut client, &json!({ "op": "delete", "thread": tid })).unwrap();
         let ok = read_until(&mut client, |f| f["reply"] == "deleted");
         assert!(ok["warning"].as_str().is_some(), "warning must survive retry: {ok}");
@@ -1470,13 +1414,10 @@ fn queued_message_draining_after_move_still_routes_delayed_old_session_subagent(
     let mut client = handshake(&lever.person);
     client.set_read_timeout(Some(Duration::from_secs(10))).unwrap();
 
-    // Turn 1 runs a parent subagent that finishes on Turn 1.
     write_frame(&mut client, &json!({ "op": "send", "text": "turn1-parent" })).unwrap();
     let tid = read_frame(&mut client).unwrap()["thread"].as_str().unwrap().to_string();
     let _ = read_until(&mut client, |f| f["event"] == "done" && f["turn"] == 1);
 
-    // Turn 2 calls `make_project`, and while Turn 2 is finishing its pause we
-    // queue Turn 3 behind it.
     write_frame(
         &mut client,
         &json!({ "op": "send", "thread": tid, "text": "move-and-queue" }),
@@ -1494,10 +1435,6 @@ fn queued_message_draining_after_move_still_routes_delayed_old_session_subagent(
     let q_reply = read_until(&mut client, |f| f.get("reply").is_some());
     assert_eq!(q_reply["reply"], "queued", "{q_reply}");
 
-    // Turn 2 ends, queued Turn 3 drains immediately into `proj-queued`, AND:
-    // - `Delayed helper` (direct child of retired `ses-1` on Turn 2) lands on Turn 2,
-    // - `Delayed nested helper` (child of Turn 1's finished parent) lands on Turn 1,
-    // - Turn 3 owns neither.
     let proj_q = home.join("Projects").join("proj-queued");
     let mut saw_direct_done = false;
     let mut saw_nested_done = false;
@@ -1555,7 +1492,6 @@ fn queued_message_draining_after_move_still_routes_delayed_old_session_subagent(
     assert!(saw_subagent_text, "late subagent text was not routed");
     assert!(saw_nested_text, "late nested subagent text was not routed");
 
-    // Verify saved record attributes each subagent to its true turn.
     write_frame(&mut client, &json!({ "op": "resume", "thread": tid })).unwrap();
     let resumed = read_until(&mut client, |f| f["reply"] == "resumed");
     let turn1_titles: Vec<&str> = resumed["turns"][0]["subagents"]
@@ -1626,7 +1562,6 @@ fn mcp_make_project_rejected_after_stop_leaves_folder_and_thread_unchanged() {
     write_frame(&mut client, &json!({ "op": "send", "text": "stop-before-mcp" })).unwrap();
     let tid = read_frame(&mut client).unwrap()["thread"].as_str().unwrap().to_string();
 
-    // Wait until `session/prompt` is in flight, then send Stop before the MCP call fires.
     let deadline = Instant::now() + Duration::from_secs(5);
     loop {
         let prompt_sent = std::fs::read_to_string(&rpc_log_path)
@@ -1646,7 +1581,6 @@ fn mcp_make_project_rejected_after_stop_leaves_folder_and_thread_unchanged() {
         (f["event"] == "done" || f["event"] == "stopped") && f["turn"] == 1
     });
 
-    // Neither the folder on disk nor the thread's cwd may have changed.
     assert!(
         !home.join("Projects").join("proj-after-stop").exists(),
         "make_project created folder after Stop"
@@ -1703,12 +1637,10 @@ fn failed_delete_and_rejected_model_preserve_pending_session_reset() {
     let mut client = handshake(&lever.person);
     client.set_read_timeout(Some(Duration::from_secs(10))).unwrap();
 
-    // Turn 1 moves mid-turn, leaving `pending_session_resets` populated while idle.
     write_frame(&mut client, &json!({ "op": "send", "text": "move-mid-turn" })).unwrap();
     let tid = read_frame(&mut client).unwrap()["thread"].as_str().unwrap().to_string();
     let _ = read_until(&mut client, |f| f["event"] == "done" && f["turn"] == 1);
 
-    // 1. A rejected `set-model` must NOT flush the pending reset or send `session/close`.
     write_frame(
         &mut client,
         &json!({ "op": "set-model", "thread": tid, "model": "stub/nonexistent" }),
@@ -1722,8 +1654,6 @@ fn failed_delete_and_rejected_model_preserve_pending_session_reset() {
         "rejected set-model flushed pending reset early: {rpc_after_bad}"
     );
 
-    // 2. A failed SQLite `delete` must NOT clear `pending_session_resets` so
-    // the next turn still detaches the old session and runs in the new project.
     let db = rusqlite::Connection::open(lever.state.join("lever.sqlite")).unwrap();
     refuse_writes(&db, "DELETE ON threads");
     write_frame(&mut client, &json!({ "op": "delete", "thread": tid })).unwrap();
@@ -1906,7 +1836,6 @@ fn mcp_make_project_works_with_relative_and_long_state_directories() {
 
         let mut client = handshake(&lever.person);
         client.set_read_timeout(Some(Duration::from_secs(10))).unwrap();
-        // Verify the surface listener is ALSO still reachable and wasn't replaced by MCP.
         let mut surface_client = handshake(&lever.surface);
         surface_client.set_read_timeout(Some(Duration::from_secs(10))).unwrap();
         write_frame(&mut surface_client, &json!({ "op": "status" })).unwrap();

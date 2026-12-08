@@ -136,7 +136,7 @@ fn change_store_after_listing(script: &Script, before: bool, listed: u64) {
         return;
     }
     if !before {
-        // After the answer has gone out, which a writer thread sends.
+        // Wait briefly so the writer thread flushes the response before modifying the store.
         std::thread::sleep(Duration::from_millis(50));
     }
     let tmp = format!("{file}.tmp");
@@ -782,7 +782,6 @@ impl CancelFlag {
         *guard
     }
 
-    /// Blocks until cancelled.
     fn wait_cancelled(&self) {
         let mut guard = self.cancelled.lock().unwrap();
         while !*guard {
@@ -814,7 +813,6 @@ struct ScriptPicker {
 
 impl ScriptPicker {
     fn pick(&mut self, prompt_text: &str) -> TurnScript {
-        // Check for explicit substring matches first.
         if let Some(found) = self
             .turns
             .iter()
@@ -822,7 +820,6 @@ impl ScriptPicker {
         {
             return found.clone();
         }
-        // Otherwise take the next sequential unmatched entry.
         while self.next_unmatched < self.turns.len() {
             let idx = self.next_unmatched;
             self.next_unmatched += 1;
@@ -897,8 +894,6 @@ impl Modes {
                 if agent.get("mode").and_then(Value::as_str) != Some("primary") {
                     continue;
                 }
-                // A rule for a permission, or rules by pattern, of which
-                // the stub takes the one for every pattern.
                 let permission = agent
                     .get("permission")
                     .and_then(Value::as_object)
@@ -1217,9 +1212,7 @@ fn run_subagent_step(
             name_after_ms,
             ..
         } => {
-            // OpenCode 2.4.1 reports a subagent's own launcher call as an
-            // update of that subagent's session: its ID and title carry the
-            // subagent's, and its output names the new child's session.
+            // Mirror OpenCode 2.4.1: nested subagent launches emit updates on the parent subagent session.
             subagent_titles.insert(id.clone(), title.clone());
             active_cancels
                 .lock()
@@ -1312,8 +1305,7 @@ fn run_subagent_step(
                     );
                 }
             } else {
-                // Mirror real OpenCode 2.4.1: parent `subagent` wrapper tool
-                // call + `opencode/session/child_update` status notifications.
+                // Mirror OpenCode 2.4.1: parent subagent wrapper call + child_update notifications.
                 let wrapper_id = format!("call_subagent_{id}");
                 let mut input = json!({ "description": title, "agent": "general" });
                 if let Some(p) = prompt {
@@ -1333,7 +1325,7 @@ fn run_subagent_step(
                 if *hold_launcher {
                     return;
                 }
-                // A launch that fails says nothing of its child before it does.
+                // Failed/unfollowed launches skip the initial child status update.
                 if !*launch_fails && !*unfollowed {
                     send_opencode_child_status(writer, session_id, id, Some(title), "created", None);
                 }
@@ -1786,11 +1778,10 @@ fn emit_step(
             };
             if let Ok(child) = spawned {
                 let _ = std::fs::write(pid_file, child.id().to_string());
-                // Left running: the stub's own end must take it, or Lever.
+                // Leave child running intentionally so Lever or stub shutdown handles it.
                 std::mem::forget(child);
             }
         }
-        // Carried out by the turn, which has what they need.
         Step::Ask(_)
         | Step::AwaitSteer { .. }
         | Step::ModeChange { .. }
@@ -2266,7 +2257,6 @@ fn run(options: Options) -> Result<(), String> {
             continue;
         };
         let Some(method) = raw.get("method").and_then(Value::as_str) else {
-            // An answer to one of the stub's own requests.
             if let Some(id) = raw.get("id")
                 && let Some(waiting) = replies
                     .lock()
@@ -2278,7 +2268,6 @@ fn run(options: Options) -> Result<(), String> {
             continue;
         };
 
-        // Notification (no "id")
         if raw.get("id").is_none() {
             if method == AGENT_METHOD_NAMES.session_cancel
                 && let Some(params) = raw.get("params")
@@ -2323,8 +2312,7 @@ fn run(options: Options) -> Result<(), String> {
                         .agent_info(Implementation::new("crowbar-stub-harness", "0.1.0"));
                     let mut resp = serde_json::to_value(resp).expect("serialize initialize response");
                     if script.steering {
-                        // Where OpenCode 2.4.1 says it, beside the
-                        // capabilities ACP's first version names.
+                        // Attach steering capability in _meta to match OpenCode 2.4.1.
                         resp["_meta"] = json!({ "steering": { "supported": true } });
                     }
                     writer.send_result(id, resp);
@@ -2499,7 +2487,7 @@ fn run(options: Options) -> Result<(), String> {
                             writer.send_error(id, AcpError::invalid_params().data(json!("unknown mode")));
                             continue;
                         }
-                        // The mode takes at once; the answer may come later.
+                        // Update mode immediately even when the RPC reply is delayed.
                         session_modes.lock().unwrap().insert(sid.clone(), val.clone());
                         let model = session_models.lock().unwrap().get(&sid).cloned();
                         let effort = session_efforts.lock().unwrap().get(&sid).cloned();
@@ -2614,8 +2602,7 @@ fn run(options: Options) -> Result<(), String> {
                         if script.partial_config_replies {
                             opts.retain(|o| o.id.0.as_ref() == "effort");
                         }
-                        // The answer that lags says the effort before, and
-                        // the update after it the effort now.
+                        // When simulating effort lag, reply with the prior effort before emitting the update.
                         let lagging = script.effort_answer_lags.then(|| options(before.as_deref()));
                         let delay = Duration::from_millis(script.set_config_delay_ms);
                         let writer = writer.clone();
@@ -2801,8 +2788,6 @@ fn run(options: Options) -> Result<(), String> {
                             .get(&sid)
                             .cloned()
                             .or_else(|| default_model.clone());
-                        // A session this process did not begin is at the
-                        // default Model, as a new one is.
                         if let Some(model) = &cur {
                             session_models
                                 .lock()
@@ -2840,8 +2825,7 @@ fn run(options: Options) -> Result<(), String> {
                 Err(e) => writer.send_error(id, AcpError::invalid_params().data(json!(e.to_string()))),
             }
         } else if script.steering && req.method.as_ref() == "_session/steering" {
-            // OpenCode 2.4.1's own extension: the message goes into the
-            // session's running prompt, which takes it at its next step.
+            // Handle OpenCode's custom _session/steering extension by queuing into the active turn.
             let session = params
                 .get("sessionId")
                 .and_then(Value::as_str)
@@ -2871,7 +2855,6 @@ fn run(options: Options) -> Result<(), String> {
                 }
             };
             if script.steer_delay_ms > 0 {
-                // Answered later, by whether a prompt runs then.
                 let (writer, active_cancels, delay) = (writer.clone(), active_cancels.clone(), script.steer_delay_ms);
                 let outcome = answer(true);
                 workers.push(thread::spawn(move || {
@@ -2931,11 +2914,9 @@ fn run(options: Options) -> Result<(), String> {
                     replies: &replies,
                     next_request: &next_request,
                 };
-                // A harness that takes no notice of a cancel never sees one.
                 let unheard = CancelFlag::new();
                 let heard = if turn_script.ignore_cancel { &unheard } else { &*cancel };
                 let mut was_cancelled = false;
-                // `{effort}` in a text step is the effort the session is at.
                 let levels = effort_levels(script_models.as_deref(), model.as_deref());
                 let at_effort = match &effort {
                     Some(effort) if levels.contains(effort) => effort.clone(),
@@ -3083,7 +3064,6 @@ fn run(options: Options) -> Result<(), String> {
                     std::process::exit(0);
                 }
                 active_cancels.lock().unwrap().remove(&sid_key);
-                // What no step took goes with the prompt.
                 steers.lock().unwrap().remove(&sid_key);
 
                 if was_cancelled && turn_script.cancel_with_error {
@@ -3096,9 +3076,7 @@ fn run(options: Options) -> Result<(), String> {
                     writer.send_result(id, PromptResponse::new(parse_stop_reason(&turn_script.stop_reason)));
                 }
 
-                // After the turn, as a subagent of OpenCode's goes on: an
-                // `ask` or subagent step here waits for its answer or cancel as
-                // one in the turn does.
+                // Run post-turn steps to simulate background subagent work continuing after PromptResponse.
                 for step in &turn_script.after {
                     match step {
                         Step::Ask(step) => {

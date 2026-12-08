@@ -331,7 +331,6 @@ fn formats_edit_diff_ask_question_and_exit_plan_mode() {
     assert_eq!(title, "Approve this plan?");
     assert_eq!(body.as_deref(), Some("1. Disk step\n2. Second disk step"));
 
-    // Outside file and symlink escaping `plans_dir` must be rejected.
     let (_, outside_body) = format_exit_plan_mode(
         &json!({ "planFilePath": outside_file.to_string_lossy() }),
         &plans_dir,
@@ -347,7 +346,6 @@ fn formats_edit_diff_ask_question_and_exit_plan_mode() {
     );
     assert_eq!(sym_body, None);
 
-    // Custom CLAUDE_CONFIG_DIR/plans works identically.
     let custom_plans = tmp_plans.join("custom-cfg/plans");
     std::fs::create_dir_all(&custom_plans).unwrap();
     let custom_file = custom_plans.join("c.md");
@@ -486,7 +484,6 @@ fn initialize_error_and_version_floor_clear_pending_state_without_retry() {
         h
     };
 
-    // 1. Non-missing-session InitializeThread error clears pending_session & resuming_existing.
     for resuming in [true, false] {
         let mut h = make_harness(true, resuming);
         let mut events = Vec::new();
@@ -514,7 +511,6 @@ fn initialize_error_and_version_floor_clear_pending_state_without_retry() {
         );
     }
 
-    // 2. Old claude_code_version in initialize fails both probe and thread immediately.
     let mut probe_h = make_harness(false, false);
     let mut probe_events = Vec::new();
     probe_h.handle_message(
@@ -582,7 +578,6 @@ fn stream_events_require_active_turn_and_dedup_multiple_assistant_text_blocks() 
     )
     .unwrap();
 
-    // Stray main-thread stream_event with no active turn emits nothing.
     let mut stray_events = Vec::new();
     h.handle_message(
         json!({
@@ -596,7 +591,6 @@ fn stream_events_require_active_turn_and_dedup_multiple_assistant_text_blocks() 
     );
     assert!(stray_events.is_empty());
 
-    // Active turn with streamed delta followed by two text blocks in `assistant` emits zero duplicates.
     h.active_turn = Some((1, "t-stream".into()));
     let mut events = Vec::new();
     h.handle_message(
@@ -665,7 +659,6 @@ fn can_use_tool_omits_and_rejects_always_without_usable_rules_and_edit_invalidat
     .unwrap();
     h.active_turn = Some((1, "t-perm".into()));
 
-    // Empty and setMode-only suggestions must not offer or accept "always".
     let mut events = Vec::new();
     h.handle_message(
         json!({
@@ -689,7 +682,6 @@ fn can_use_tool_omits_and_rejects_always_without_usable_rules_and_edit_invalidat
     assert!(!h.answer_permission(*handle, Some("always")));
     assert!(h.answer_permission(*handle, Some("once")));
 
-    // Write staged then completed caches plan; Edit clears cached plan rather than storing fragment.
     let mut ev2 = Vec::new();
     h.handle_message(
         json!({
@@ -745,7 +737,6 @@ fn private_mcp_config_refuses_symlinks_and_sweeps_dead_pid_orphans() {
     let rt = tmp.join("runtime");
     std::fs::create_dir_all(&rt).unwrap();
 
-    // 1. Valid runtime dir produces 0600 file inside 0700 dir and unlinks on drop.
     let spec = McpServerSpec::crowbar(
         PathBuf::from("/usr/bin/crowbar-lever"),
         Path::new("/tmp/tools.sock"),
@@ -762,7 +753,6 @@ fn private_mcp_config_refuses_symlinks_and_sweeps_dead_pid_orphans() {
     };
     assert!(!dropped_path.exists());
 
-    // 2. Orphan sweep deletes dead-PID files and preserves live-PID files.
     let mcp_dir = rt.join("crowbar-lever/claude-mcp");
     let dead_orphan = mcp_dir.join("mcp-9999999-deadbeef.json");
     let live_file = mcp_dir.join(format!("mcp-{}-feedface.json", std::process::id()));
@@ -772,7 +762,6 @@ fn private_mcp_config_refuses_symlinks_and_sweeps_dead_pid_orphans() {
     assert!(!dead_orphan.exists(), "dead-PID orphan must be swept");
     assert!(live_file.exists(), "live-PID config file must not be removed");
 
-    // 3. Symlinked XDG_RUNTIME_DIR or claude-mcp subdir is refused.
     let sym_rt = tmp.join("sym-runtime");
     std::os::unix::fs::symlink(&rt, &sym_rt).unwrap();
     assert!(write_private_mcp_config_in(Some(sym_rt.as_os_str()), std::slice::from_ref(&spec)).is_err());
@@ -907,7 +896,6 @@ fn cancel_async_message_distinguishes_confirmed_cancel_stop_and_unconfirmed() {
         h
     };
 
-    // Normal completion + cancelled: true => Err (requeue).
     let mut h1 = make_harness(TurnOutcome::Done);
     let mut ev1 = Vec::new();
     h1.handle_message(
@@ -925,7 +913,6 @@ fn cancel_async_message_distinguishes_confirmed_cancel_stop_and_unconfirmed() {
         })
     ));
 
-    // Normal completion + cancelled: false => Ok(()) (do not double-replay).
     let mut h2 = make_harness(TurnOutcome::Done);
     let mut ev2 = Vec::new();
     h2.handle_message(
@@ -943,7 +930,6 @@ fn cancel_async_message_distinguishes_confirmed_cancel_stop_and_unconfirmed() {
         })
     ));
 
-    // Normal completion + error => Ok(()).
     let mut h3 = make_harness(TurnOutcome::Done);
     let mut ev3 = Vec::new();
     h3.handle_message(
@@ -961,7 +947,6 @@ fn cancel_async_message_distinguishes_confirmed_cancel_stop_and_unconfirmed() {
         })
     ));
 
-    // Stopped + cancelled: false => Err("Stopped before the message was taken.").
     let mut h4 = make_harness(TurnOutcome::Stopped);
     let mut ev4 = Vec::new();
     h4.handle_message(
@@ -1066,8 +1051,6 @@ fn an_os_actions_call_carries_every_field_of_its_input() {
     let input: serde_json::Value = serde_json::from_str(&search.detail.expect("the input")).unwrap();
     assert_eq!(input, json!({ "query": "firefox", "limit": 5 }));
 
-    // The act's own row keeps the one field that says what it does, and so
-    // does a request for one of Lever's own tools.
     let act = format_tool_call(
         "mcp__crowbar__software_search",
         &json!({ "query": "firefox", "limit": 5 }),
@@ -1082,4 +1065,21 @@ fn an_os_actions_call_carries_every_field_of_its_input() {
         None,
     );
     assert_eq!(terminal.detail.as_deref(), Some("/dev/pts/3"));
+}
+
+#[test]
+fn claude_auto_allow_classifies_every_builtin_mcp_tool_consistently() {
+    use super::format::should_auto_allow_crowbar_mcp;
+    let defs = crate::mcp::tool_definitions();
+    let tools = defs.as_array().expect("tool_definitions array");
+    assert!(!tools.is_empty());
+    for def in tools {
+        let name = def["name"].as_str().expect("tool name");
+        let auto = should_auto_allow_crowbar_mcp(name, &[]);
+        let expected_gated = matches!(name, crate::mcp::TOOL_MAKE_PROJECT | crate::mcp::TOOL_SET_WAIT);
+        assert_eq!(auto, !expected_gated, "tool {name}");
+        if def["annotations"]["readOnlyHint"].as_bool() == Some(true) {
+            assert!(auto, "read-only tool {name} must be auto-allowed");
+        }
+    }
 }

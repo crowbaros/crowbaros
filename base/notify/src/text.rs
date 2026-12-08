@@ -28,9 +28,7 @@ pub fn body(text: &str) -> String {
 pub fn strip_markup(text: &str) -> String {
     let mut out = String::with_capacity(text.len());
     let mut rest = text;
-    // Whether a `>` is still ahead. Once none is, no later `<` can start a
-    // tag, so the text is not searched again for each: one pass, however
-    // many `<` an app sends.
+    // Track whether a '>' remains ahead so unclosed '<' runs stay O(n) without rescanning.
     let mut closes_ahead = true;
     while let Some(c) = rest.chars().next() {
         if c == '<' && closes_ahead {
@@ -70,7 +68,6 @@ enum Tag<'a> {
     Text,
 }
 
-/// What the `<` `text` starts with starts.
 fn tag_at(text: &str) -> Tag<'_> {
     let inner = &text[1..];
     let Some(first) = inner.chars().next() else {
@@ -150,8 +147,7 @@ mod tests {
 
     #[test]
     fn many_tags_left_open_are_read_in_one_pass() {
-        // Searched again from each `<`, this took tens of seconds; the
-        // bound on what a card shows comes only after.
+        // strip_markup runs before card truncation, so large unclosed inputs must stay linear.
         for open in ["<a", "<a&amp;"] {
             let text = open.repeat(400_000);
             let started = std::time::Instant::now();
@@ -177,7 +173,6 @@ mod tests {
             "&copy; &bogus; & alone &#xZZ; &#1114112;"
         );
         assert_eq!(strip_markup("&amp"), "&amp");
-        // A decoded `<b>` is text, not a tag, and is not stripped again.
         assert_eq!(strip_markup("&lt;b&gt;"), "<b>");
     }
 

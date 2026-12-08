@@ -310,7 +310,6 @@ mod tests {
     #[test]
     fn roles_are_accesskits_by_name() {
         let none = AtspiStates::default();
-        // What GTK 4, Qt 6, and Chromium gave on Base.
         assert_eq!(role_name(role(43, none)), "button");
         assert_eq!(role_name(role(7, none)), "check_box");
         assert_eq!(role_name(role(23, none)), "window");
@@ -331,7 +330,6 @@ mod tests {
 
     #[test]
     fn states_map_to_the_trees_bits() {
-        // GTK's check box: sensitive, not enabled, checked.
         let gtk = AtspiStates::of(&[
             atspi_state::CHECKED,
             atspi_state::FOCUSABLE,
@@ -342,13 +340,11 @@ mod tests {
         ]);
         assert!(gtk.showing());
         assert_eq!(states(gtk), state::CHECKED | state::FOCUSABLE);
-        // Neither sensitive nor enabled: disabled.
         assert_eq!(states(AtspiStates::of(&[atspi_state::SHOWING])), state::DISABLED);
         let mixed = AtspiStates::of(&[atspi_state::ENABLED, atspi_state::CHECKED, atspi_state::INDETERMINATE]);
         assert_eq!(states(mixed), state::MIXED);
         let menu = AtspiStates::of(&[atspi_state::ENABLED, atspi_state::EXPANDABLE]);
         assert_eq!(states(menu), state::COLLAPSED);
-        // Both words count: read-only is in the second.
         let words = AtspiStates::from_words(&[1 << atspi_state::ENABLED, 1 << (atspi_state::READ_ONLY - 32)]);
         assert_eq!(states(words), state::READ_ONLY);
         assert!(!AtspiStates::of(&[atspi_state::SHOWING]).showing());
@@ -357,20 +353,16 @@ mod tests {
     #[test]
     fn acts_are_what_the_bus_names_for_each_toolkit() {
         let names = |n: &[&str]| n.iter().map(|s| s.to_string()).collect::<Vec<_>>();
-        // GTK 4's button and entry.
         assert_eq!(actions(&names(&["click"]), true, false), action::CLICK);
         assert_eq!(
             actions(&names(&["activate"]), true, true),
             action::CLICK | action::SET_VALUE
         );
-        // GTK 4's check box names none.
         assert_eq!(actions(&[], true, false), 0);
-        // Qt 6.
         assert_eq!(
             actions(&names(&["Toggle", "Press", "SetFocus"]), true, false),
             action::CLICK | action::FOCUS
         );
-        // Chromium: doDefault is a click only where the keyboard can go.
         assert_eq!(
             actions(&names(&["doDefault", "showContextMenu"]), true, false),
             action::CLICK | action::SHOW_CONTEXT_MENU
@@ -379,7 +371,6 @@ mod tests {
             actions(&names(&["doDefault", "showContextMenu"]), false, false),
             action::SHOW_CONTEXT_MENU
         );
-        // GTK's label offers clipboard acts, none of which is a control's.
         assert_eq!(actions(&names(&["clipboard.copy", "link.open"]), false, false), 0);
         assert_eq!(
             action_names(action::CLICK | action::SET_VALUE),

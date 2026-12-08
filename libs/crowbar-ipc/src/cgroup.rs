@@ -231,9 +231,7 @@ pub fn caller_from_proc_cgroup_bytes_under(content: &[u8], lever_subtree: &str) 
     if !is_valid_cgroup_subtree(lever_subtree) {
         return CgroupCaller::Other;
     }
-    // Only a group read as outside Lever's subtree is the person's own
-    // program: contents that are not those of `/proc/<pid>/cgroup`, or a
-    // path inside the subtree that is not UTF-8, are the Agent's side.
+    // Fail closed to UnderLever on unparseable /proc/<pid>/cgroup or non-UTF-8 subtree paths.
     let Some(raw) = extract_v2_cgroup_bytes(content) else {
         return CgroupCaller::UnderLever;
     };
@@ -502,17 +500,14 @@ mod tests {
 
     #[test]
     fn parses_direct_thread_process_and_nested_subgroups() {
-        // Direct thread harness or child/grandchild in the same leaf.
         assert_eq!(
             thread_id_from_proc_cgroup("0::/crowbar-lever/threads/t-0123456789ab\n").as_deref(),
             Some("t-0123456789ab")
         );
-        // Without trailing newline.
         assert_eq!(
             thread_id_from_proc_cgroup("0::/crowbar-lever/threads/t-0123456789ab").as_deref(),
             Some("t-0123456789ab")
         );
-        // Grandchild or worker in a nested subgroup under the thread's cgroup.
         assert_eq!(
             thread_id_from_proc_cgroup("0::/crowbar-lever/threads/t-0123456789ab/worker\n").as_deref(),
             Some("t-0123456789ab")
@@ -521,7 +516,6 @@ mod tests {
             thread_id_from_proc_cgroup("0::/crowbar-lever/threads/t-0123456789ab/a/b.scope/sub 1\n").as_deref(),
             Some("t-0123456789ab")
         );
-        // Hybrid v1 + v2 /proc/<pid>/cgroup where v2 is in a thread's cgroup.
         let hybrid = "\
 12:pids:/user.slice/user-1003.slice
 1:name=systemd:/crowbar-lever/threads/t-ignored-v1
@@ -532,14 +526,12 @@ mod tests {
 
     #[test]
     fn non_utf8_cgroup_bytes_do_not_error_and_only_affect_v2_line() {
-        // Non-UTF-8 bytes on an unrelated v1 line do not prevent parsing a valid v2 line.
         let hybrid_non_utf8_v1 = b"1:name=systemd:/bad-\xff-name\n0::/crowbar-lever/threads/t-0123456789ab\n";
         assert_eq!(
             thread_id_from_proc_cgroup_bytes_under(hybrid_non_utf8_v1, DEFAULT_LEVER_CGROUP_PATH).as_deref(),
             Some("t-0123456789ab")
         );
 
-        // Non-UTF-8 bytes on the v2 line return None cleanly (outside Lever or nested).
         assert_eq!(
             thread_id_from_proc_cgroup_bytes_under(b"0::/other-\xff\n", DEFAULT_LEVER_CGROUP_PATH),
             None
@@ -582,39 +574,31 @@ mod tests {
     #[test]
     fn malformed_and_spoofed_paths_outside_lever_subtree_return_none() {
         for content in [
-            // Empty or missing v2 line.
             "",
             "\n",
-            // Spoofed via cgroup v1 line while v2 is outside Lever.
             "1:name=systemd:/crowbar-lever/threads/t-0123456789ab\n0::/user.slice/session-1.scope\n",
             "12:pids:/crowbar-lever/threads/t-0123456789ab\n",
-            // Wrong hierarchy ID or non-empty controller list.
             "1::/crowbar-lever/threads/t-0123456789ab\n",
             "10::/crowbar-lever/threads/t-0123456789ab\n",
             "0:cpu:/crowbar-lever/threads/t-0123456789ab\n",
             "::/crowbar-lever/threads/t-0123456789ab\n",
-            // Newline-injected continuation lines, trailing blank lines, or malformed companion lines.
             "0::/crowbar-lever/threads/t-0123456789ab/sub\nbad\n",
             "0::/crowbar-lever/threads/t-0123456789ab\n/../../lever\n",
             "0::/crowbar-lever/threads/t-0123456789ab\n\n",
             "garbage\n0::/crowbar-lever/threads/t-0123456789ab\n",
             "0:cpu:/other\n0::/crowbar-lever/threads/t-0123456789ab\n",
             "1:pids:relative/path\n0::/crowbar-lever/threads/t-0123456789ab\n",
-            // Leading/trailing whitespace or missing leading slash.
             " 0::/crowbar-lever/threads/t-0123456789ab\n",
             "0::crowbar-lever/threads/t-0123456789ab\n",
             "0::/crowbar-lever/threads/t-0123456789ab \n",
             "0::/crowbar-lever/threads/t-0123456789ab\r\n",
-            // Duplicate unified hierarchy lines.
             "0::/crowbar-lever/threads/t-111111111111\n0::/crowbar-lever/threads/t-222222222222\n",
             "0::/user.slice\n0::/crowbar-lever/threads/t-111111111111\n",
-            // Prefix and sibling spoofs outside /crowbar-lever/threads/.
             "0::/other/crowbar-lever/threads/t-0123456789ab\n",
             "0::/user.slice/crowbar-lever/threads/t-0123456789ab\n",
             "0::/crowbar-lever-evil/threads/t-0123456789ab\n",
             "0::/crowbar-lever/threads-evil/t-0123456789ab\n",
             "0::/crowbar-lever/threads2/t-0123456789ab\n",
-            // Path traversal and empty segments.
             "0::/crowbar-lever/threads/..\n",
             "0::/crowbar-lever/threads/.\n",
             "0::/crowbar-lever/threads/../threads/t-0123456789ab\n",
@@ -626,7 +610,6 @@ mod tests {
             "0::/crowbar-lever/threads/t-0123456789ab/\n",
             "0::/crowbar-lever/threads//t-0123456789ab\n",
             "0::/crowbar-lever/threads/t-0123456789ab//sub\n",
-            // Deleted cgroups (at both thread leaf and nested subgroup depth) and control bytes.
             "0::/crowbar-lever/threads/t-0123456789ab (deleted)\n",
             "0::/crowbar-lever/threads/t-0123456789ab/worker (deleted)\n",
             "0::/crowbar-lever/threads/t-0123456789ab/sub\0bad\n",
@@ -651,16 +634,13 @@ mod tests {
             thread_id_from_proc_cgroup_under(&line, &subtree).as_deref(),
             Some("t-abcdef012345")
         );
-        // Same line does not match Base's default /crowbar-lever subtree.
         assert_eq!(thread_id_from_proc_cgroup(&line), None);
 
-        // Single trailing slash on directory is normalized cleanly.
         assert_eq!(
             cgroup_path_from_dir(Path::new("/sys/fs/cgroup/crowbar-lever/")).as_deref(),
             Some("/crowbar-lever")
         );
 
-        // Invalid directories and subtree prefixes are rejected (including `.` and `//`).
         for bad_dir in [
             "/sys/fs/cgroup",
             "/sys/fs/cgroup/",
@@ -697,24 +677,20 @@ mod tests {
     #[test]
     fn thread_id_for_pid_handles_live_process_invalid_inputs_and_missing_pid() {
         let pid = std::process::id();
-        // Calling against Base's default subtree succeeds whether this test runs
-        // on a host or inside a CrowbarOS thread.
+        // May return Ok(Some(_)) inside a CrowbarOS thread or Ok(None) on host, so only assert is_ok().
         assert!(thread_id_for_pid(pid).is_ok());
 
-        // Against a subtree this process cannot live in, returns Ok(None).
         assert_eq!(
             thread_id_for_pid_under(pid, "/crowbar-lever-unit-test-nonexistent").unwrap(),
             None
         );
 
-        // PID 0 and invalid subtree paths fail fast with InvalidInput.
         assert_eq!(thread_id_for_pid(0).unwrap_err().kind(), io::ErrorKind::InvalidInput);
         assert_eq!(
             thread_id_for_pid_under(pid, "/crowbar-lever/").unwrap_err().kind(),
             io::ErrorKind::InvalidInput
         );
 
-        // Nonexistent PID surfaces NotFound from /proc/<pid>/cgroup.
         assert_eq!(thread_id_for_pid(u32::MAX).unwrap_err().kind(), io::ErrorKind::NotFound);
     }
 
@@ -736,8 +712,6 @@ mod tests {
             caller_from_proc_cgroup("0::/crowbar-lever/lever/child\n"),
             CgroupCaller::Lever
         );
-        // Spoofed, deleted, and sibling groups inside Lever's subtree are
-        // neither a thread nor Lever, and never the person's own program.
         for under in [
             "0::/crowbar-lever/lever-evil\n",
             "0::/crowbar-lever/lever/\n",
@@ -750,7 +724,6 @@ mod tests {
             "0::/crowbar-lever/threads/t-0123456789ab/..\n",
             "0::/crowbar-lever/threads/t-0123456789ab (deleted)\n",
             "0::/crowbar-lever/made-by-a-thread\n",
-            // Not the contents of `/proc/<pid>/cgroup`: not shown outside.
             "",
             "0::/a\n0::/b\n",
         ] {
@@ -760,7 +733,6 @@ mod tests {
                 "for {under:?}"
             );
         }
-        // Outside Lever's subtree, the person's own program.
         for other in ["0::/crowbar-lever-evil\n", "0::/user.slice/user-1003.slice\n", "0::/\n"] {
             assert_eq!(caller_from_proc_cgroup(other), CgroupCaller::Other, "for {other:?}");
         }

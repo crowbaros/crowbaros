@@ -72,7 +72,6 @@ mod tests {
         assert_eq!(get_u8(&props, "Percentage"), Some(82));
         assert_eq!(get_object_path(&props, "Adapter").as_deref(), Some("/org/bluez/hci0"));
 
-        // Wrong type or missing key returns None safely.
         assert_eq!(get_string(&props, "Powered"), None);
         assert_eq!(get_bool(&props, "Name"), None);
         assert_eq!(get_object_path(&props, "Missing"), None);

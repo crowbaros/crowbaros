@@ -49,7 +49,6 @@ pub struct LeverSettingsView {
     root_focus: FocusHandle,
     sidebar_focus: [FocusHandle; PageId::ALL.len()],
     focus_pool: RefCell<FocusPool<String>>,
-    // Detail inputs
     pub name_input: Entity<TextInput>,
     pub accent_input: Entity<TextInput>,
     pub program_input: Entity<TextInput>,
@@ -61,7 +60,6 @@ pub struct LeverSettingsView {
     pub edit_secret_input: Entity<TextInput>,
     pub new_model_id_input: Entity<TextInput>,
     pub new_model_name_input: Entity<TextInput>,
-    // Add-wizard inputs
     pub wiz_name_input: Entity<TextInput>,
     pub wiz_id_input: Entity<TextInput>,
     pub wiz_accent_input: Entity<TextInput>,
@@ -207,8 +205,7 @@ impl LeverSettingsView {
             if matches!(ev, TextInputEvent::Changed) {
                 let text = entity.read(cx).text().to_string();
                 let cfg = if let Some(w) = this.state.add_wizard.as_mut() {
-                    // Ignore queued Changed events emitted by programmatic `set_text`
-                    // when `wiz_name_input` or `sync_wizard_inputs` synced `w.id`.
+                    // Skip queued Changed events from programmatic set_text when w.id already matches.
                     if w.id == text {
                         None
                     } else {
@@ -676,15 +673,13 @@ impl LeverSettingsView {
                     }
                 }
             }
-            // A thread that ended without saying how still ends the install.
             let res = ended.unwrap_or_else(|| {
                 Err(BackendError::Transport(
                     "The install stopped without saying how it ended.".into(),
                 ))
             });
             let _ = this.update(cx, |this, cx| {
-                // Look at every instance: another may run the program the
-                // recipe just put in place.
+                // Re-check all instances because another may point to the newly installed binary.
                 if this.state.apply_install_result(res, this.backend.as_ref()) {
                     this.spawn_check_again(true, cx);
                 }
@@ -1146,7 +1141,6 @@ impl Render for LeverSettingsView {
         let close_focus = self.focus_for("titlebar-close", cx);
         let close_focused = close_focus.is_focused(window);
 
-        // Quiet breadcrumb titlebar ("Lever Settings / <Page>" + close button)
         let topbar = div()
             .w_full()
             .h(px(44.0))

@@ -61,7 +61,7 @@ impl Group {
 /// When a process started, in clock ticks since boot, from `/proc/<pid>/stat`.
 fn started(pid: u32) -> Option<u64> {
     let stat = std::fs::read_to_string(format!("/proc/{pid}/stat")).ok()?;
-    // The fields after the name, which may hold spaces, in its brackets.
+    // Split at the last ')' because comm may contain spaces or parentheses.
     let fields: Vec<&str> = stat.rsplit_once(')')?.1.split_whitespace().collect();
     // `starttime` is field 22; these start at field 3.
     fields.get(19)?.parse().ok()
@@ -122,8 +122,7 @@ pub fn wait_until_marked(pid: u32, id: &str) {
 
 /// Whether `group` is still the step's group, and some of it runs.
 fn still_the_step_s(group: Group) -> bool {
-    // The leader, if it still runs, must be the one that started then; with
-    // it gone, Linux gives no new process the number while the group has any.
+    // Linux keeps the PGID reserved while any member runs; if the leader exists, verify its start time.
     group.id > 1
         && group_runs(group.id)
         && !started(group.id as u32).is_some_and(|now| group.started == 0 || now != group.started)
@@ -198,11 +197,9 @@ pub fn run(
         command.env_remove(variable);
     }
     command.env(MARKER, id);
-    // The step dies with crowbar-install, however that ends; what it
-    // started is stopped by the next run, from the journal.
+    // Tie step lifetime to crowbar-install via PDEATHSIG; grandchildren are cleaned up from the journal.
     let parent = std::process::id() as libc::pid_t;
-    // SAFETY: prctl(2), getppid(2), and _exit(2) may be called between fork
-    // and exec.
+    // SAFETY: prctl(2), getppid(2), and _exit(2) are async-signal-safe between fork and exec.
     unsafe {
         command.pre_exec(move || {
             libc::prctl(libc::PR_SET_PDEATHSIG, libc::SIGKILL);
@@ -217,8 +214,6 @@ pub fn run(
         Ok(status) => Some(format!("{name} {version}'s install step failed ({status})")),
         Err(e) => Some(format!("{name} {version}'s install step did not run to its end: {e}")),
     };
-    // Whether what was there before is put back is the journal's to say:
-    // not while anything the step left still runs.
     match failed {
         None => Ok(()),
         Some(why) => Err(format!("{why}, so {name} is not installed")),
@@ -233,8 +228,7 @@ static STEP_GROUP: AtomicI32 = AtomicI32::new(0);
 /// undoes what it made, from the install's journal.
 extern "C" fn stop_step(signal: libc::c_int) {
     let group = STEP_GROUP.load(Ordering::SeqCst);
-    // SAFETY: kill(2), signal(2), and raise(3) may be called in a signal
-    // handler; this one ends as the signal would have ended the process.
+    // SAFETY: kill(2), signal(2), and raise(3) are async-signal-safe in a signal handler.
     unsafe {
         if group > 0 {
             libc::kill(-group, libc::SIGKILL);
@@ -248,8 +242,7 @@ const STOPPING: [libc::c_int; 3] = [libc::SIGINT, libc::SIGTERM, libc::SIGHUP];
 
 /// Whether this process ignores `signal`.
 fn ignored(signal: libc::c_int) -> bool {
-    // SAFETY: an all-zero sigaction is a valid value to be filled in, and
-    // sigaction(2) with no new action only reads the current one.
+    // SAFETY: zeroed sigaction is valid; null newact only queries the current action.
     unsafe {
         let mut current: libc::sigaction = std::mem::zeroed();
         libc::sigaction(signal, std::ptr::null(), &mut current) == 0 && current.sa_sigaction == libc::SIG_IGN
@@ -279,15 +272,11 @@ fn wait_in_own_group(
     reap_wait: Duration,
     started: &mut dyn FnMut(Group) -> Result<(), String>,
 ) -> Result<ExitStatus, String> {
-    // Serialize process-wide signal handler swaps with terminal password prompts
-    // and any concurrent tests.
+    // Serialize process-wide signal handler swaps with terminal prompts and concurrent tests.
     let _signal_lock = crate::terminal::SIGNAL_HANDLER_LOCK
         .lock()
         .unwrap_or_else(|e| e.into_inner());
-    // Stopping crowbar-install stops the step from the moment it starts. A
-    // signal it was started to ignore, as `nohup` does a hang-up, it keeps
-    // ignoring. Use `sigaction` so original flags and signal masks are restored
-    // cleanly when invoked in-process (e.g. from Software).
+    // Preserve ignored signals (e.g. nohup SIGHUP); use sigaction so in-process callers keep flags/masks.
     let mut new_action: libc::sigaction = unsafe { std::mem::zeroed() };
     new_action.sa_sigaction = stop_step as extern "C" fn(libc::c_int) as libc::sighandler_t;
     let mut replaced: Vec<(libc::c_int, libc::sigaction)> = Vec::new();
@@ -359,14 +348,12 @@ fn wait_in_own_group(
     };
     let group = child.id() as i32;
     STEP_GROUP.store(group, Ordering::SeqCst);
-    // A step that ended at once leaves no leader to read; its group is then
-    // known by its number alone.
+    // Fall back to started = 0 if the leader already exited before /proc/<pid>/stat was read.
     let known = Group::of(child.id()).unwrap_or(Group { id: group, started: 0 });
     if let Err(e) = started(known) {
         // SAFETY: kill(2) on the group the child leads.
         unsafe { libc::kill(-group, libc::SIGKILL) };
-        // Bounded, as at the time limit: one that will not go is the
-        // journal's to keep.
+        // Bound reap wait in case a process is stuck uninterruptibly; the journal handles leftovers.
         reap_within(&mut child, reap_wait);
         drain_output();
         put_back_handlers();
@@ -379,12 +366,9 @@ fn wait_in_own_group(
             Ok(Some(status)) => break Ok(status),
             Err(e) => break Err(e.to_string()),
             Ok(None) if Instant::now() >= deadline => {
-                // SAFETY: kill(2) on the group the child leads, which Linux
-                // gives no new process while any is still in it.
+                // SAFETY: kill(2) on the child's process group, whose PGID Linux reserves while any member runs.
                 unsafe { libc::kill(-group, libc::SIGKILL) };
-                // A process stuck in the kernel outlives even that, for a
-                // while: the wait for it is bounded too, and what is left is
-                // the journal's to keep.
+                // Bound reap wait in case a process is stuck in kernel state.
                 if !reap_within(&mut child, reap_wait) {
                     break Err(format!(
                         "it took more than {} seconds, and is still there after it was stopped",
@@ -399,9 +383,7 @@ fn wait_in_own_group(
             Ok(None) => std::thread::sleep(Duration::from_millis(50)),
         }
     };
-    // Briefly wait for reader threads to flush final bytes after normal exit
-    // (skipping unbounded joins if the process was killed and a grand-child
-    // may still hold a pipe open).
+    // Bound stdout/stderr flush on normal exit and skip on kill so grandchildren holding pipes cannot hang.
     if status.is_ok() {
         let flush_until = Instant::now() + Duration::from_millis(200);
         while Instant::now() < flush_until {
@@ -479,7 +461,6 @@ mod tests {
         )
         .unwrap_err();
         assert!(error.starts_with("tool 1.2.3's install step failed"), "{error}");
-        // Whether anything is put back is not the step's to say.
         assert!(!error.contains("put back"), "{error}");
     }
 
@@ -494,7 +475,6 @@ mod tests {
         let error = check_free(&home, "tool", &step, &[]).unwrap_err();
         assert!(error.starts_with("~/.local/bin/tool is there already"), "{error}");
         check_free(&home, "tool", &step, &[".local/bin/tool".into()]).unwrap();
-        // A path the recipe adds after an install is not the app's for that.
         fs::create_dir_all(dir.path().join("home/.local/share/tool")).unwrap();
         let error = check_free(&home, "tool", &step, &[".local/bin/tool".into()]).unwrap_err();
         assert!(error.starts_with("~/.local/share/tool is there already"), "{error}");
@@ -530,7 +510,6 @@ mod tests {
         use std::os::unix::process::CommandExt;
         let mut sleeper = Command::new("sleep").arg("30").process_group(0).spawn().unwrap();
         let group = Group::of(sleeper.id()).unwrap();
-        // Another process that came to have the number is not stopped.
         let other = Group {
             started: group.started + 1,
             ..group
@@ -548,7 +527,6 @@ mod tests {
         let mut marked_sleeper = Command::new("sleep").arg("30").env(MARKER, &id).spawn().unwrap();
         let mut other = Command::new("sleep").arg("30").env(MARKER, "another").spawn().unwrap();
         wait_until_marked(marked_sleeper.id(), &id);
-        // One that outlasts the wait is named, and left.
         let error = stop_left(None, &id, Duration::ZERO).unwrap_err();
         assert!(error.contains(&marked_sleeper.id().to_string()), "{error}");
         assert!(marked_sleeper.try_wait().unwrap().is_none());
@@ -562,7 +540,6 @@ mod tests {
 
     #[test]
     fn a_step_still_there_after_its_time_is_up_is_left_to_the_journal_without_waiting_on_it() {
-        // A reap that finds it still there, as one stuck in the kernel would be.
         let start = Instant::now();
         let error = wait_in_own_group(
             {

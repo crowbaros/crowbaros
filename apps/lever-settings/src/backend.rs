@@ -210,9 +210,7 @@ impl LiveLeverBackend {
                                 )));
                             }
                         };
-                        // Subscribe to `watch` BEFORE fetching the initial
-                        // `instances` snapshot so no settings edit committed
-                        // between the two can be missed.
+                        // Subscribe to watch before fetching instances so concurrent edits are not missed.
                         stream
                             .write_frame_before(&ClientRequest::Watch, deadline)
                             .map_err(|e| BackendError::Disconnected(e.to_string()))?;
@@ -325,7 +323,6 @@ fn check_drawer_change(
     Ok(())
 }
 
-/// An OS action's error, with its kind as the code.
 fn action_refusal(err: crowbar_actions::ActionError) -> BackendError {
     BackendError::Refused {
         code: err.kind.as_str().to_string(),
@@ -591,8 +588,7 @@ mod tests {
 
     #[test]
     fn live_backend_installs_through_the_vendor_apps_action_and_reports_its_refusal() {
-        // The name is refused by the action itself before anything is read or
-        // fetched, so this touches nothing in the person's home.
+        // Action validation rejects "../claude-code" before touching $HOME or sockets.
         let dir = std::env::temp_dir().join(format!("crowbar-ls-install-{}", std::process::id()));
         let backend = LiveLeverBackend::new(dir.join("missing.sock"), None, dir.join("launcher.sock"));
         let mut output = Vec::new();
@@ -631,7 +627,6 @@ mod tests {
 
         let server = std::thread::spawn(move || {
             let mut seen = Vec::new();
-            // Each request is its own connection: handshake, one request, one reply.
             for _ in 0..2 {
                 let (mut stream, _) = listener.accept().unwrap();
                 let _ = read_frame_bytes(&mut stream, LARGE_MAX_FRAME).unwrap();
@@ -704,7 +699,6 @@ mod tests {
                 .write_all(&encode_frame(&serde_json::json!({"version": VERSION_1})))
                 .unwrap();
 
-            // 1. status
             let req: ClientRequest =
                 serde_json::from_slice(&read_frame_bytes(&mut stream, LARGE_MAX_FRAME).unwrap()).unwrap();
             assert!(matches!(req, ClientRequest::Status));
@@ -724,15 +718,16 @@ mod tests {
                 .write_all(&encode_frame(&ServerMessage::Reply(Reply::Status(status))))
                 .unwrap();
 
-            // 2. watch (subscribed before instances so no edit can slip in between)
             let req: ClientRequest =
                 serde_json::from_slice(&read_frame_bytes(&mut stream, LARGE_MAX_FRAME).unwrap()).unwrap();
-            assert!(matches!(req, ClientRequest::Watch));
+            assert!(
+                matches!(req, ClientRequest::Watch),
+                "watch must be subscribed before instances"
+            );
             stream
                 .write_all(&encode_frame(&ServerMessage::Reply(Reply::Ok)))
                 .unwrap();
 
-            // 3. instances
             let req: ClientRequest =
                 serde_json::from_slice(&read_frame_bytes(&mut stream, LARGE_MAX_FRAME).unwrap()).unwrap();
             assert!(matches!(req, ClientRequest::Instances));
@@ -742,14 +737,12 @@ mod tests {
                 )))
                 .unwrap();
 
-            // 4. Push live instances event (simulating file edit on disk!)
             let mut updated = sample_snapshot();
             updated.instances[0].config.name = "OpenCode Edited".into();
             stream
                 .write_all(&encode_frame(&ServerMessage::Event(Event::Instances(updated))))
                 .unwrap();
 
-            // Close cleanly to test disconnect detection.
             drop(stream);
         });
 

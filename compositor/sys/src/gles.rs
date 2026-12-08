@@ -229,7 +229,9 @@ fn libraries() -> Option<&'static Libraries> {
         .get_or_init(|| {
             let egl = Library::open(&[c"libEGL.so.1", c"libEGL.so"])?;
             let gles = Library::open(&[c"libGLESv2.so.2", c"libGLESv2.so"])?;
-            // A library is never closed, so the functions stay valid.
+            const {
+                assert!(!std::mem::needs_drop::<Library>());
+            };
             Some(Libraries {
                 egl: EglFunctions::load(|name| egl.symbol(name)).ok()?,
                 gl: GlFunctions::load(|name| gles.symbol(name)).ok()?,
@@ -333,10 +335,7 @@ impl Drop for Inner {
             (self.egl.eglMakeCurrent)(self.display, ptr::null_mut(), ptr::null_mut(), ptr::null_mut());
             (self.egl.eglDestroyContext)(self.display, self.context);
         }
-        // The display is not terminated. EGL gives one display for each
-        // platform and device to the whole process, so every other context
-        // on it would end with it: as the tests' contexts on the surfaceless
-        // display, which crashed when one test's ended another's.
+        // Never call eglTerminate: EGL displays are process-global per platform/device, so terminating kills sibling contexts.
     }
 }
 
@@ -475,8 +474,7 @@ impl Gles {
         let display_extensions = unsafe { CStr::from_ptr((egl.eglQueryString)(display, EGL_EXTENSIONS)) }
             .to_string_lossy()
             .into_owned();
-        // On an error the display is left initialized: it is the whole
-        // process's, and another context may be on it (see `Drop for Inner`).
+        // Leave the display initialized on error: EGL displays are process-global and may serve sibling contexts.
         for needed in ["EGL_KHR_surfaceless_context", "EGL_KHR_image_base"] {
             if !has_extension(&display_extensions, needed) {
                 return Err(io::Error::other(format!("the EGL display has no {needed}")));
@@ -858,8 +856,7 @@ impl Gles {
         }
         inner.current();
         let gl = inner.gl;
-        // Prefer an EGLImage-backed renderbuffer (matching KMS scanout targets),
-        // falling back to attaching the 2D texture directly if a driver prefers it.
+        // Prefer an EGLImage renderbuffer (matching KMS scanout targets); fall back to 2D texture attachment if unsupported.
         if let (Some(images), Some(image)) = (&inner.images, texture.image) {
             let (mut framebuffer, mut renderbuffer) = (0, 0);
             // Safety: the context is current and `texture` (and its EGLImage) stays alive
@@ -1243,7 +1240,6 @@ mod tests {
     #[test]
     fn a_shared_memory_texture_draws_its_own_colours_where_it_is_put() {
         let Some(gles) = gles() else { return };
-        // Red over blue, premultiplied ARGB.
         let pixels: Vec<u32> = (0..4 * 4)
             .map(|index| if index < 8 { 0xffff_0000 } else { 0xff00_00ff })
             .collect();
@@ -1266,7 +1262,6 @@ mod tests {
     #[test]
     fn a_draw_stays_inside_its_clip_and_blends_premultiplied() {
         let Some(gles) = gles() else { return };
-        // Half-transparent white, premultiplied.
         let texture = gles.upload(1, 1, &[0x8080_8080]).unwrap();
         let target = gles.offscreen(8, 8).unwrap();
 

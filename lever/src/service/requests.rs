@@ -45,8 +45,7 @@ impl Service {
                 );
             }
         };
-        // A request Lever holds is answered whether or not the database can
-        // be read; the record is asked only to say why one is not held.
+        // Query SQLite only on miss to explain why no request is held.
         let no_request = || error_outcome("no-request", "That request no longer waits.");
         let Some(waiting) = self.turns.waiting.get(request_id).filter(|w| w.thread_id == thread_id) else {
             return match self.store.thread_meta(thread_id) {
@@ -92,7 +91,6 @@ impl Service {
             (ok, stored)
         };
         if !answered {
-            // The harness has it no longer: it is withdrawn, in the record too.
             let broadcasts = self.end_request(request_id, "withdrawn", None, log);
             return RequestOutcome {
                 reply: Some(error_json("no-request", "That request no longer waits.")),
@@ -183,10 +181,7 @@ impl Service {
         log: &mut Log,
     ) -> Effects {
         let mut effects = Effects::default();
-        // A turn or subagent the person asked to stop asks nothing more of
-        // them, nor does a thread being deleted. A Stop of one turn leaves a
-        // subagent of an older turn to ask; one Lever has yet to hear of is
-        // stopped with the turn it joins, below.
+        // Reject requests on deleting/stopped turns or subagents; older-turn subagents stay allowed unless their turn stopped.
         let stopped_turn = self
             .turns
             .working_turns
@@ -204,7 +199,7 @@ impl Service {
                     .find(|s| s.thread_id == thread_id && s.harness_session_id == cid)
                     .is_some_and(|s| s.stop_asked.is_some() || stopped_turn == Some(s.turn)),
             };
-        // What the thread's own session asks wakes a thread whose subagents ran.
+        // Main-session requests can start a wake turn after subagents ran; subagent requests stay on the current turn.
         let turn = if stopping {
             None
         } else if harness_subagent_id.is_none() {
@@ -218,9 +213,7 @@ impl Service {
             }
             return effects;
         };
-        // A request that begins a turn under a Stop that holds asks nothing
-        // of the person either, nor one that comes under it to a turn that
-        // has ended.
+        // Cancel main-session requests if a held Stop caught or started this turn.
         if harness_subagent_id.is_none()
             && (self.turns.held_stops.contains(thread_id)
                 || self
@@ -243,9 +236,7 @@ impl Service {
                 }
                 return effects;
             };
-            // A subagent first heard of in what it asks, after the person
-            // stopped its work, was just stopped: it asks nothing of them.
-            // Nor does one that has ended.
+            // Cancel if ensure_subagent created/found it already stopped or ended.
             if sub.state != "working"
                 || self
                     .turns
@@ -287,9 +278,7 @@ impl Service {
             };
             (sub_turn, Some(sub.id), act)
         } else {
-            // The act it asks about, so the request and the act are one thing in
-            // the thread. Requests without an act (such as questions) pass an
-            // empty `harness_call_id`.
+            // Link to the act via harness_call_id when non-empty (questions omit it).
             let act = if harness_call_id.is_empty() {
                 None
             } else {
@@ -298,8 +287,6 @@ impl Service {
                     turn_number: turn,
                     harness_call_id,
                     is_new: false,
-                    // A request that does not say what kind of act it is leaves the
-                    // kind the act has.
                     kind,
                     title: Some(title),
                     state: None,
@@ -308,8 +295,7 @@ impl Service {
                 };
                 match self.store.upsert_act(&patch, unix_now()) {
                     Ok((act_turn, act)) => {
-                        // An act a request is the first word of is open as one
-                        // the harness told of first is.
+                        // Track the act in working_turns even when the permission request arrives before the tool-call event.
                         self.turns.note_harness_act(thread_id, act_turn, &act.id, &act.state);
                         effects.broadcasts.push(Broadcast {
                             thread_id: thread_id.to_string(),

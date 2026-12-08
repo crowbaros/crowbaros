@@ -32,7 +32,7 @@ def packages(session):
     repo = session.run('mktemp -d /tmp/packages-check-XXXXXXXX').strip()
     try:
         publish(session, repo, 1)
-        # Shadow the two Base mirror configs. Refuse to overwrite a local override.
+        # Shadow Base's two mirror configs so XBPS queries only the local fixture.
         session.run(f"""set -eu
 chmod 755 {repo}
 for conf in 00-repository-main 10-repository-nonfree; do
@@ -45,8 +45,7 @@ ln -s {repo}/nonfree.conf /etc/xbps.d/10-repository-nonfree.conf""")
         repos = session.run('xbps-query -L').splitlines()
         session.check('the only configured XBPS repository is the local fixture',
                       len(repos) == 1 and repos[0].split()[1:2] == [repo], str(repos))
-        # Launch from the seat. Processes started through SSH have a login UID
-        # and correctly take the helper's off-desktop password path.
+        # Launch via the seat launcher because SSH-spawned processes carry a loginuid and hit the password path.
         opens = session.shell_log().count('SHELL launcher open=true')
         session.key('meta_l')
         session.wait('launcher opens', lambda: session.shell_log().count('SHELL launcher open=true') > opens)
@@ -54,8 +53,7 @@ ln -s {repo}/nonfree.conf /etc/xbps.d/10-repository-nonfree.conf""")
         session.key('ret')
         session.wait('Packages opens', lambda: session.snapshot()['active'].get('class') == 'com.crowbaros.Software')
 
-        # The lab display is 1280×960. Maximizing makes the controls land in
-        # the same places even if another app is already on this workspace.
+        # Maximize so control coordinates stay fixed on 1280x960 even if another window shares the workspace.
         session.key('meta_l', 'up')
 
         def click(x, y):
@@ -105,13 +103,12 @@ ln -s {repo}/nonfree.conf /etc/xbps.d/10-repository-nonfree.conf""")
         publish(session, repo, 2)
         click(200, 101)  # Check updates
         transaction('update', first, second, '2')
-        search()  # Filter the installed inventory
+        search()
         click(1210, 351)  # Remove the selected row
         transaction('remove', second, '', None)
     finally:
         if session.snapshot()['active'].get('class') == 'com.crowbaros.Software':
             session.key('ctrl', 'q')
-        # Only remove overrides installed by this run.
         session.run(f"""set -eu
 for pair in '00-repository-main main' '10-repository-nonfree nonfree'; do
     set -- $pair
@@ -188,8 +185,7 @@ with conf.open('a') as stream:
             session.key('meta_l', 'left')
             time.sleep(0.5)
             session.capture('files-' + kind)
-            # Enter the new tiled window even when the last row was at the
-            # same coordinates. Double-click the first row in List view.
+            # Move pointer off-window first so pointer focus enters the tiled window before double-clicking row 1.
             session.qmp.pointer(0.75, 0.5)
             session.qmp.pointer(290 / 1280, 94 / 960)
             for down in (True, False, True, False):

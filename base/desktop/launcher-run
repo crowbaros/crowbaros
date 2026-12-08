@@ -1,10 +1,5 @@
 #!/bin/sh
-# The launcher service. Root makes what the person cannot: their runtime
-# directory, with the compositor's socket for apps linked into it as
-# `wayland-0`, and the launch socket's directory, which root owns and only the
-# shell's group may enter. The launcher binds its socket there and then
-# becomes the person, so the apps it starts are the person's. It starts the
-# person's session bus in their runtime directory, at `bus`, before it serves.
+# Runs as root first to create /run dirs and the wayland-0 link before crowbar-launcher drops to the person.
 set -eu
 exec >>/var/log/crowbar-launcher.log 2>&1
 PERSON_UID=1003

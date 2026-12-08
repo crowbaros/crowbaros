@@ -106,7 +106,6 @@ def run_snapshots(session, built):
     snapshots.rollback(session)
 
 
-# What `--only` may run in place of the whole suite.
 ONLY = {'default-apps': run_default_apps, 'portal': run_portal, 'launcher': run_launcher_entries,
         'lever-settings-install': run_lever_settings_install, 'snapshots': run_snapshots}
 
@@ -134,8 +133,7 @@ def main():
         vm.wait_ssh()
         (ONLY[args.only] if args.only else run_suite)(session, built)
     except BaseException as error:
-        # Whatever stopped the run, a person's Ctrl-C included: a run that
-        # did not reach its end did not pass, and keeps its disk.
+        # Catch BaseException (including Ctrl-C) so an aborted run records failure and keeps its disk.
         error_text = repr(error)
         if all(row['passed'] for row in session.results):
             session.results.append({'name': 'smoke run completed', 'passed': False, 'detail': error_text})

@@ -224,7 +224,7 @@ pub fn parse_ip_addr_json(raw: &str, wireless_ifaces: &HashSet<String>) -> Resul
         if link.link_type == "loopback" || link.ifname == "lo" {
             continue;
         }
-        // Only surface Ethernet-class interfaces (wired NICs & Wi-Fi radios).
+        // Keep only Ethernet-class links (includes wired NICs and Wi-Fi radios).
         if link.link_type != "ether" {
             continue;
         }
@@ -288,7 +288,6 @@ pub fn parse_iwd_objects(
     ordered_signals: &HashMap<String, i16>,
     iface_addrs: &HashMap<String, Vec<String>>,
 ) -> WifiState {
-    // Collect stations/devices.
     let mut stations: Vec<(&str, &PropMap, &PropMap)> = Vec::new();
     for (path, ifaces) in objects {
         if let (Some(device), Some(station)) = (
@@ -310,7 +309,6 @@ pub fn parse_iwd_objects(
     let scanning = get_bool(station_props, "Scanning").unwrap_or(false);
     let connected_path = get_object_path(station_props, "ConnectedNetwork");
 
-    // Collect visible networks for this station.
     let mut networks = Vec::new();
     let mut connected_ssid = None;
     for (path, ifaces) in objects {
@@ -345,7 +343,6 @@ pub fn parse_iwd_objects(
         });
     }
 
-    // Connected first, then strongest signal, then alphabetical SSID.
     networks.sort_by(|a, b| {
         b.connected
             .cmp(&a.connected)

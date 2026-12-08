@@ -184,8 +184,7 @@ pub fn render_header(app: &FilesApp, p: Palette, cx: &mut Context<FilesApp>) -> 
                         );
                 }
             }
-            // The space after the path moves the window. It is the header's only drag area, so a
-            // press on a button or a crumb reaches that control and nothing else.
+            // Restrict window-drag area to trailing empty space so header buttons and crumbs receive clicks.
             div()
                 .flex_1()
                 .min_w(px(0.))

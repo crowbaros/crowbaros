@@ -61,7 +61,6 @@ SSH_CONTROLS = Path(tempfile.gettempdir()) / (
 LAB_ACCOUNT = image.LAB_ACCOUNT
 PERSON_UID = image.PERSON_UID
 
-# Re-exported for lab/void/guest.py and callers.
 run = rootfs.run
 sha256 = rootfs.sha256
 binaries = image.binaries
@@ -87,12 +86,9 @@ def launch(window):
         path.unlink(missing_ok=True)
     vm.close_ssh_controls(SSH_CONTROLS)
     SSH_CONTROLS.mkdir(mode=0o700, exist_ok=True)
-    # QEMU's window blanks the pointer on full screen, a grab, or a change of
-    # mouse, until the guest sends a new pointer image; show-cursor has it
-    # fall back to the host's pointer there instead.
+    # GTK blanks the cursor after fullscreen, grab, or mouse change; show-cursor falls back to the host cursor.
     display = ["-display", "gtk,show-cursor=on"] if window else ["-display", "none"]
-    # GTK plugs in every connector, and the tablet's absolute pointer spans
-    # every display, so a window that shows one display has one connector.
+    # GTK plugs every connector and the tablet spans all displays, so single-window mode uses one output.
     outputs = 1 if window else 2
     run(*qemu("crowbaros-base", DISK, NVRAM, CFG["ssh_port"], outputs=outputs),
         "-chardev", f"socket,id=ser0,path={SERIAL_SOCK},server=on,wait=off,logfile={SERIAL_LOG}",
@@ -192,8 +188,7 @@ def check():
                           capture_output=True).stdout.strip()
     image.preflight(vm=True, build=True)
     image.build(force=False, lab_account=True)
-    # The image is hashed while its copy boots: the guest writes only the
-    # copy, and hashing 8 GB takes as long as the boot does.
+    # Hash the immutable base disk concurrently while its copy boots.
     hashed = {}
 
     def hash_image():
@@ -201,8 +196,7 @@ def check():
             hashed["sha256"] = sha256(BASE_DISK)
         except OSError as error:
             hashed["error"] = error
-    # A daemon, so a boot that fails, or a person's Ctrl-C, does not wait
-    # for the rest of the hash.
+    # Daemon thread so a failed boot or Ctrl-C exits without waiting for the 8 GB hash.
     hashing = threading.Thread(target=hash_image, daemon=True)
     hashing.start()
     to_login = boot()

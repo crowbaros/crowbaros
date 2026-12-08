@@ -67,7 +67,6 @@ impl AcpTransport {
             .ok_or_else(|| HarnessSpawnError::Harness("harness child had no stdout pipe".to_string()))?;
         if let Err(e) = sys::set_nonblocking(stdin.as_raw_fd()).and_then(|()| sys::set_nonblocking(stdout.as_raw_fd()))
         {
-            // The child is running and nothing will ever speak to it.
             let _ = child.kill();
             let _ = child.wait();
             return Err(HarnessSpawnError::Harness(format!(
@@ -198,7 +197,7 @@ impl AcpTransport {
                     taken += n;
                     self.read_buf.extend_from_slice(&buf[..n]);
                     self.drain_lines(&mut on_message);
-                    // What is left is the start of a line with no end yet.
+                    // Catch unterminated lines exceeding MAX_LINE before buffering indefinitely.
                     if self.read_buf.len() > MAX_LINE {
                         self.fault = Some(LONG_LINE);
                     }
@@ -217,8 +216,6 @@ impl AcpTransport {
     fn drain_lines(&mut self, on_message: &mut impl FnMut(Value)) {
         while let Some(found) = self.read_buf[self.scanned..].iter().position(|&b| b == b'\n') {
             let pos = self.scanned + found;
-            // A line that is too long is too long wherever its end came in
-            // what was read.
             if pos > MAX_LINE {
                 self.fault = Some(LONG_LINE);
                 return;
@@ -241,8 +238,6 @@ impl AcpTransport {
         self.scanned = self.read_buf.len();
     }
 
-    /// Ends the harness and every process under it at once without touching
-    /// PIDs in `keep_pids`.
     pub(super) fn kill_tree(mut self, keep_pids: &[u32]) {
         self.stdin.take();
         let pid = self.child.id();
@@ -252,8 +247,7 @@ impl AcpTransport {
             let _ = self.child.wait();
             self.exited = true;
         }
-        // What it left behind ended too, and is Lever's to wait for. One
-        // that is still there is ended again.
+        // Reap exited descendants and re-kill any survivors that escaped the initial signal.
         let deadline = Instant::now() + Duration::from_secs(1);
         loop {
             sys::reap_orphans(keep_pids);
@@ -265,7 +259,6 @@ impl AcpTransport {
         }
     }
 
-    /// Gracefully stops and reaps the harness child process.
     pub(super) fn stop(mut self) {
         self.stdin.take();
         if self.exited {

@@ -108,9 +108,7 @@ impl Service {
         let mut outcome = self.handle_op(peer_id, is_person, is_tool, value, log);
         self.request_peer = None;
         outcome.broadcasts.extend(self.drain_queues(log));
-        // An answer can free a prompt that waited on it.
         outcome.broadcasts.extend(self.send_held_prompts(log));
-        // An answer or a Stop can leave a harness with nothing to do.
         self.refresh_idle_timers();
         outcome.broadcasts.extend(self.turns.activity_changed());
         outcome
@@ -172,8 +170,7 @@ impl Service {
             "list-dirs" => self.handle_list_dirs(value),
             "send" => {
                 let outcome = self.send_message(peer_id, is_person, value, false, log);
-                // The person's next message lifts the hold a Stop put on the
-                // thread's waits; one from inside a thread does not (ADR 0058).
+                // Only user-initiated sends lift a Stop wait hold; thread-originated sends do not (ADR 0058).
                 if self.request_from_thread() {
                     outcome
                 } else {
@@ -203,7 +200,7 @@ impl Service {
             "set-new-thread" if is_person => self.handle_set_new_thread(value, log),
             "set-last-pick" => self.handle_set_last_pick(value, log),
             "terminal-text" if is_person => self.handle_terminal_text(value),
-            // Only the shell's account reaches the surface socket.
+            // Surface socket (`!is_person`) accepts notifications only from the shell's account.
             "notified" if !is_person => self.handle_notified(value, log),
             _ => error_outcome("unsupported", "This request is not supported."),
         }
@@ -227,8 +224,6 @@ impl Service {
             Some(reply) => matches!(reply["reply"].as_str(), Some("sent" | "steered" | "queued"))
                 .then(|| reply["thread"].as_str().map(str::to_string))
                 .flatten(),
-            // Its reply waits on a capture it carries, or on the thread's
-            // history: it lifts the hold once it goes, there.
             None => None,
         };
         if let Some(thread) = went {
@@ -332,8 +327,6 @@ impl Service {
             Ok(None) => return error_outcome("no-thread", &format!("There is no thread {thread_id}.")),
             Err(err) => return error_outcome("storage-error", &err),
         };
-        // A thread discovered from a harness's own store reads its history from
-        // the harness into Lever's record when opened, before answering.
         if meta.needs_history
             && let Some(session_id) = meta.harness_session_id.as_deref().filter(|s| !s.is_empty())
         {
@@ -359,8 +352,6 @@ impl Service {
     pub(super) fn resume_from_store(&self, thread_id: &str) -> RequestOutcome {
         match self.store.get_thread(thread_id) {
             Ok(Some(mut record)) => {
-                // As in `list`: whoever resumes the thread now was not
-                // watching when its turn ended, and no event will say so again.
                 self.journal.overlay_thread_record(thread_id, &mut record);
                 record.working = record.turns.last().is_some_and(|turn| turn.state == "working")
                     || record
@@ -574,9 +565,7 @@ impl Service {
             self.check_mode(Some(&instance_id), m)?;
         }
 
-        // If a client sends directly to an unopened discovered thread before
-        // calling `resume`, load its history into Lever's record first so the
-        // new message becomes turn N+1.
+        // Load discovered history before sending so the new message becomes turn N+1.
         if !from_queue
             && meta.needs_history
             && let Some(session_id) = meta.harness_session_id.as_deref().filter(|s| !s.is_empty())
@@ -609,7 +598,6 @@ impl Service {
             model: parsed.requested_model,
             effort: parsed.requested_effort,
         };
-        // A message for a thread with messages waiting waits behind them.
         let steer_pending = !self.turns.working_turns.contains_key(tid) && self.turns.has_pending_steer(tid);
         if !from_queue && (self.has_queued(tid) || steer_pending) {
             return Err(self.queue_message(
@@ -626,8 +614,6 @@ impl Service {
             ));
         }
         if busy {
-            // A message sent while the person's turn works is taken into that
-            // turn, where the harness can, and otherwise waits behind it.
             if woken.is_none()
                 && let Some((turn, session_id)) = self.steerable_turn(tid)
             {
@@ -740,9 +726,7 @@ impl Service {
             Err(outcome) => return outcome,
         };
 
-        // A thread whose last turn has ended, with that end still to be
-        // saved, is not working, and is not free either: the record must
-        // have how the turn ended before the next one begins.
+        // Refuse new turns while the previous turn's ending is still unsaved in SQLite.
         self.save_endings();
         if let Some(tid) = parsed.requested_thread
             && self.journal.has_unsaved_for_thread(tid)
@@ -792,9 +776,7 @@ impl Service {
             return outcome;
         }
 
-        // Validate and fetch explicit Shares before creating a turn in SQLite
-        // so an invalid `share_thread`, locked desktop, or failed Fulcrum read
-        // fails cleanly without starting an unshared turn.
+        // Validate and fetch Shares before begin_turn so share failures do not record an unshared turn.
         let attached = if let Some(pre) = queued_share {
             pre
         } else if !is_person && !parsed.shares.is_empty() {
@@ -823,10 +805,7 @@ impl Service {
             AttachedSharePayload::default()
         };
 
-        // If this send needs to start a harness process for an instance with
-        // `sensitive_env`, read the keyring BEFORE recording the thread or
-        // turn in SQLite so a locked keyring refuses cleanly and leaves no
-        // thread behind (Issue #631 / ADR 0062).
+        // Read keyring before begin_turn when spawning with sensitive_env so locked keyrings leave no orphaned thread (ADR 0062, #631).
         let thread_key = HarnessKey::Thread(target.thread_id.clone());
         let needs_spawn = !self.harnesses.contains_key(&thread_key)
             || (self.harnesses.get(&thread_key).is_some_and(|s| s.env_stale)
@@ -864,9 +843,7 @@ impl Service {
         let now = unix_now();
         let title = initial_title(parsed.text);
 
-        // A new thread's requested Model is persisted only after the harness
-        // accepts it (in `SessionReady` or `ModelSet`), so a rejected `--model`
-        // does not stick on later turns.
+        // Persist a new thread's requested Model only after the harness accepts it so a rejected model never sticks.
         let thread = target.new_thread.then_some(NewThread {
             title: &title,
             cwd: &target.cwd,
@@ -877,8 +854,6 @@ impl Service {
         let mut broadcasts = Vec::new();
         if let (Some(tid), Some(turn)) = (parsed.requested_thread, target.woken) {
             broadcasts.extend(self.end_harness_turn(tid, turn, log));
-            // The record must have how that turn ended before the next one
-            // begins, as for any turn.
             if self.journal.has_unsaved_turn_ending(tid) {
                 let mut outcome = error_outcome(
                     "storage-error",
@@ -888,10 +863,7 @@ impl Service {
                 return outcome;
             }
         }
-        // Start turns with `NULL` context; ambient desktop context is computed,
-        // saved, and published in `continue_turn` at the prompt dispatch
-        // boundary so turns stopped or failed before dispatch never record
-        // phantom context.
+        // Pass None context to begin_turn; compute ambient context at prompt dispatch so early stops/failures record no phantom context.
         let turn = match self.store.begin_turn(
             &target.thread_id,
             thread,
@@ -906,7 +878,7 @@ impl Service {
             }
             Err(err) => {
                 store_failed(log, &err);
-                // The turn the harness began has ended all the same.
+                // Keep broadcasts from ending the woken harness turn even though begin_turn failed.
                 let mut outcome = error_outcome("storage-error", &err);
                 outcome.broadcasts = broadcasts;
                 return outcome;
@@ -925,9 +897,7 @@ impl Service {
                 message: json!({ "event": "thread-updated", "thread": target.thread_id, "mode": target.mode }),
             });
         }
-        // The effort a message asks for is the thread's from this turn on.
-        // Where the thread's Model turns out not to offer it, the thread
-        // takes the effort the harness has it at.
+        // Persist requested effort upfront; on_effort_set_failed reverts via mirror_effort if unsupported.
         if target.effort_changed {
             broadcasts.extend(self.save_effort(&target.thread_id, target.desired_effort.as_deref(), log));
         }
@@ -966,8 +936,7 @@ impl Service {
             None
         };
 
-        // Detach any pre-move session that stayed mapped while idle so this
-        // turn opens a fresh session in the project's folder.
+        // Detach any pre-move idle session so this turn opens a fresh session in the new project folder.
         self.flush_pending_session_reset(&target.thread_id);
 
         if let Some(alias) = attached.pending_alias
@@ -1006,7 +975,6 @@ impl Service {
             },
         );
 
-        // Ensure this thread's own harness process is running, then dispatch session/prompt.
         if let Err(err) = self.ensure_harness_with_config(thread_key, &target.instance_id, pre_resolved_cfg, log) {
             broadcasts.extend(self.fail_turn(&target.thread_id, turn, &err, log));
             return RequestOutcome {
@@ -1102,7 +1070,6 @@ mod sender_tests {
     fn only_the_process_that_connected_and_is_in_no_thread_counts_as_the_person() {
         assert!(!sender_is_a_thread(Some(7), Some(7), || false));
         assert!(sender_is_a_thread(Some(7), Some(7), || true));
-        // Gone, or its ID given to another process since it connected.
         assert!(sender_is_a_thread(Some(7), None, || false));
         assert!(sender_is_a_thread(Some(7), Some(9), || false));
         assert!(sender_is_a_thread(None, Some(7), || false));

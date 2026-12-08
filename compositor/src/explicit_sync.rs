@@ -283,11 +283,7 @@ impl State {
         let Some(acquire) = waiting else {
             return Ok(Some(state));
         };
-        // The wait costs an eventfd, which an app may not take from the
-        // shell's reserve. A commit in a held one's place takes its
-        // eventfd's place, and no more. With no room, the commit is applied
-        // now, as it is where the kernel has no eventfd to give: ending the
-        // app would give the shell nothing back.
+        // Only charge the fd reserve for new waits; fall back to immediate commit if exhausted.
         if !replaces
             && let Some(client) = self.surfaces.get(&id).map(|surface| surface.client)
             && self.may_hold_descriptor(client).is_err()
@@ -302,8 +298,7 @@ impl State {
                 self.explicit_sync.held.insert(id, Held { state, event });
                 Ok(None)
             }
-            // A kernel without the eventfd ioctl: the commit is applied, as
-            // implicit sync would have it.
+            // Fall back to implicit-sync immediate commit when the kernel lacks the eventfd ioctl.
             Err(_) => Ok(Some(state)),
         }
     }

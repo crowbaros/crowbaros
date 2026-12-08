@@ -167,8 +167,6 @@ const COVERED_SURFACES: &[ParityRule] = &[
                 &["crowbar_actions::apps::launch_desktop_at"],
             ),
         ],
-        // The shell reads launcher entries and asks Base's launcher service to
-        // start one only through `crowbar_actions::apps`.
         forbidden_writes: &[(
             &["apps/shell/src"],
             &["[Desktop Entry]", "TryExec", "\"op\": \"launch\"", "\"op\":\"launch\""],
@@ -195,8 +193,6 @@ const COVERED_SURFACES: &[ParityRule] = &[
                 "crowbar_actions::snapshots::restore(",
             ],
         )],
-        // Storage opened a terminal running `sudo crowbar-snapshots` before
-        // the root helper took snapshot changes behind the ask (#567).
         forbidden_writes: &[(
             &["apps/studio-settings/src"],
             &["/usr/bin/sudo", "/usr/bin/foot", "\"sudo\"", "crowbar-snapshots"],
@@ -206,8 +202,7 @@ const COVERED_SURFACES: &[ParityRule] = &[
     ParityRule {
         surface: "Quick Settings — power (restart, power off, sleep)",
         actions: &[ActionId::PowerRestart, ActionId::PowerOff, ActionId::PowerSleep],
-        // The shell stays off the root helper's socket: Quick Settings asks
-        // Base's launcher, which runs as the person and calls the action.
+        // Quick Settings delegates via Base's launcher so the shell stays off the root helper socket.
         required_calls: &[(
             "base/helpers/src/launcher/quick_controls.rs",
             &["crowbar_actions::power::run_act("],
@@ -317,9 +312,6 @@ const COVERED_SURFACES: &[ParityRule] = &[
                 "crowbar_actions::services::run_act_at(",
             ],
         )],
-        // Monitor read Base's report itself before `services list` (#587).
-        // Neither it nor any other surface reads the report, runs `sv`, or
-        // reaches runit's directories with code of its own.
         forbidden_writes: &[
             (
                 ALL_DESKTOP_SURFACES,
@@ -346,12 +338,7 @@ const COVERED_SURFACES: &[ParityRule] = &[
             ActionId::WindowsFocus,
             ActionId::WindowsClose,
         ],
-        // No surface moves onto these actions. ADR 0057 keeps the shell on its
-        // control channel: its bar and its keys are the person's own hand, and
-        // nothing the shell does needs a thread's rules. What the rule holds
-        // is the other half: the windows protocol and the person's actions
-        // socket are spoken only by `crowbar_actions::windows`, so no desktop
-        // surface grows a second client of its own for them.
+        // ADR 0057 keeps the shell on its own control channel (`required_calls: &[]`), only banning direct protocol clients.
         required_calls: &[],
         forbidden_writes: &[(ALL_DESKTOP_SURFACES, WINDOWS_PROTOCOL_TOKENS)],
         forbidden_files: &[],
@@ -487,34 +474,29 @@ fn production_source(source: &str) -> String {
     let mut i = 0;
 
     while i < bytes.len() {
-        // Skip line comments outside strings.
         if bytes[i] == b'/' && i + 1 < bytes.len() && bytes[i + 1] == b'/' {
             while i < bytes.len() && bytes[i] != b'\n' {
                 i += 1;
             }
             continue;
         }
-        // Skip block comments outside strings.
         if bytes[i] == b'/' && i + 1 < bytes.len() && bytes[i + 1] == b'*' {
             i = skip_block_comment(bytes, i);
             out.push(' ');
             continue;
         }
-        // Preserve raw strings verbatim (so `//` or `#[cfg(test)]` inside a string is kept).
         if let Some((quote_idx, hashes)) = raw_string_start(bytes, i) {
             let end = skip_raw_string(bytes, quote_idx, hashes);
             out.push_str(&source[i..end]);
             i = end;
             continue;
         }
-        // Preserve normal strings verbatim.
         if bytes[i] == b'"' {
             let end = skip_normal_string(bytes, i);
             out.push_str(&source[i..end]);
             i = end;
             continue;
         }
-        // Strip inline `#[cfg(test)] mod <name> { ... }` blocks.
         if source[i..].starts_with("#[cfg(test)]") {
             let mut j = i + "#[cfg(test)]".len();
             while j < bytes.len() && bytes[j].is_ascii_whitespace() {
@@ -647,7 +629,6 @@ fn parity_checker_fails_when_a_surface_speaks_the_windows_protocol_itself() {
         .unwrap();
     assert!(check_rule_against(&fake_root, rule).is_empty());
 
-    // Calling the action through the library is what a surface may do.
     fs::write(
         fake_root.join("apps/monitor/src/main.rs"),
         "use crowbar_actions::windows;\nfn main() { let _ = windows::list; }\n",
@@ -772,7 +753,6 @@ fn parity_checker_fails_when_input_or_power_page_writes_its_own_file_again() {
     fs::write(fake_root.join("apps/monitor/src/main.rs"), "fn main() {}\n").unwrap();
     fs::write(fake_root.join("apps/shell/src/main.rs"), "fn main() {}\n").unwrap();
 
-    // Regression 1a: Input page writes input.json directly again.
     fs::write(
         fake_root.join("apps/studio-settings/src/pages/input.rs"),
         "use crowbar_actions::input;\npub fn rogue() { let _ = std::fs::write(\"input.json\", \"{}\"); }\n",
@@ -788,7 +768,6 @@ fn parity_checker_fails_when_input_or_power_page_writes_its_own_file_again() {
         "Input parity rule must fail when input.rs writes input.json: {input_violations:?}"
     );
 
-    // Regression 1b: Input page writes directly via InputPaths::input_path().
     fs::write(
         fake_root.join("apps/studio-settings/src/pages/input.rs"),
         "use crowbar_actions::input::InputPaths;\npub fn rogue(p: &InputPaths) { let _ = std::fs::write(p.input_path(), \"{}\"); }\n",
@@ -800,7 +779,6 @@ fn parity_checker_fails_when_input_or_power_page_writes_its_own_file_again() {
         "Input parity rule must fail when input.rs writes via input_path(): {input_accessor_violations:?}"
     );
 
-    // Regression 2a: Power page writes power.json directly again.
     fs::write(
         fake_root.join("apps/studio-settings/src/pages/power.rs"),
         "use crowbar_actions::power;\npub fn rogue() { let _ = crowbar_fs::write_private_atomic(std::path::Path::new(\"power.json\"), b\"{}\"); }\n",
@@ -816,7 +794,6 @@ fn parity_checker_fails_when_input_or_power_page_writes_its_own_file_again() {
         "Power parity rule must fail when power.rs writes power.json: {power_violations:?}"
     );
 
-    // Regression 2b: Power page writes directly via PowerPaths::power_path().
     fs::write(
         fake_root.join("apps/studio-settings/src/pages/power.rs"),
         "use crowbar_actions::power::PowerPaths;\npub fn rogue(p: &PowerPaths) { let _ = crowbar_fs::write_private_atomic(&p.power_path(), b\"{}\"); }\n",
@@ -828,8 +805,6 @@ fn parity_checker_fails_when_input_or_power_page_writes_its_own_file_again() {
         "Power parity rule must fail when power.rs writes via power_path(): {power_accessor_violations:?}"
     );
 
-    // Regression 3: Another desktop app (Monitor) writes via AppearancePaths::appearance_path()
-    // or InputPaths::lock_path().
     fs::write(
         fake_root.join("apps/studio-settings/src/pages/appearance.rs"),
         "use crowbar_actions::appearance;\n",

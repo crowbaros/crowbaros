@@ -114,10 +114,7 @@ impl State {
                 ObjectKind::Output(number) => number,
                 _ => unreachable!("the dispatch checked the argument's interface"),
             },
-            // The compositor chooses: the first output, or for the Agent's
-            // surface the one it was summoned on (see `agent.rs`). With no
-            // output there is nowhere to show it. It is made and closed at
-            // once.
+            // Default `None` output to the summon/first output; close immediately if none exist.
             None if namespace == "crowbaros-capture" => self
                 .screenshot_output
                 .take()
@@ -429,9 +426,7 @@ impl State {
             }
         }
         self.usable.insert(output, usable);
-        // A maximized or snapped window fills the room the layers leave.
         self.refit_windows(output);
-        // An Agent's workspace is centred in that room.
         self.agent_workspaces_outputs_changed();
         let windows: Vec<SurfaceId> = self.windows.iter().map(|window| window.surface).collect();
         for surface in windows {

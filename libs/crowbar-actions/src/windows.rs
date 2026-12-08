@@ -52,8 +52,6 @@ const MAX_LISTED_WINDOWS: usize = 4096;
 
 const DISPLAY_ID: u32 = 1;
 
-// Arguments and answers.
-
 /// Typed arguments for `windows list` (none).
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -147,8 +145,6 @@ pub struct WindowCloseAsked {
     pub asked_to_close: bool,
 }
 
-// Validation.
-
 /// Checks a workspace number is 1 to 9.
 pub fn validate_workspace(workspace: u32) -> Result<(), ActionError> {
     if (MIN_WORKSPACE..=MAX_WORKSPACE).contains(&workspace) {
@@ -175,8 +171,6 @@ pub fn validate_window_id(window: &str) -> Result<(), ActionError> {
         )))
     }
 }
-
-// The port.
 
 /// One action that changes where windows are.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -254,8 +248,6 @@ fn settle<T>(answer: Answer<T>) -> Result<T, ActionError> {
     }
 }
 
-// The actions.
-
 /// `windows list`: every window's ID, app, title, workspace, display, and
 /// whether it has the keyboard, and the workspace that shows.
 pub fn list(port: &dyn WindowsPort) -> Result<WindowList, ActionError> {
@@ -316,8 +308,6 @@ pub fn close_window(port: &dyn WindowsPort, args: &WindowsCloseArgs) -> Result<W
     })
 }
 
-// Which door.
-
 /// The socket a call goes to, and whose call it is.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Door {
@@ -368,8 +358,6 @@ pub fn resolve_door(var: impl Fn(&str) -> Option<OsString>) -> Result<Door, Acti
         None => Ok(Door::Person(PathBuf::from(DEFAULT_ACTIONS_SOCKET))),
     }
 }
-
-// The client.
 
 #[derive(Clone, Debug)]
 enum SocketMode {
@@ -525,8 +513,7 @@ fn wait_for(stream: &UnixStream, flags: PollFlags, deadline: Instant) -> bool {
 
 fn connect_bounded(path: &Path, deadline: Instant) -> std::io::Result<UnixStream> {
     let fd = rustix::net::socket_with(AddressFamily::UNIX, SocketType::STREAM, SocketFlags::CLOEXEC, None)?;
-    // A Fulcrum whose accept queue is full must not hold the call past its
-    // deadline: a Unix stream's connect waits no longer than its send timeout.
+    // Bound Unix connect() on a full accept queue via SO_SNDTIMEO.
     let left = deadline
         .saturating_duration_since(Instant::now())
         .max(Duration::from_millis(1));
@@ -956,7 +943,6 @@ mod tests {
     #[test]
     fn the_persons_call_goes_to_the_actions_socket() {
         assert_eq!(door(&[]).unwrap(), Door::Person(PathBuf::from(DEFAULT_ACTIONS_SOCKET)));
-        // An empty thread ID is no thread, and WAYLAND_DISPLAY is not the person's door.
         assert_eq!(
             door(&[("CROWBAR_THREAD_ID", ""), ("WAYLAND_DISPLAY", "wayland-1")]).unwrap(),
             Door::Person(PathBuf::from(DEFAULT_ACTIONS_SOCKET))

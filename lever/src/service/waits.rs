@@ -47,6 +47,10 @@ pub const DEFAULT_EVENT_WAIT_MS: u64 = 30_000;
 pub const MAX_EVENT_WAIT_MS: u64 = 180_000;
 /// Maximum allowed timeout for `window_drawn` (matches Fulcrum's `MAX_WAIT_MS`).
 pub const MAX_DRAW_WAIT_MS: u64 = 5_000;
+const _: () = assert!(
+    (MAX_EVENT_WAIT_MS as u128) < crate::mcp::BRIDGE_LONG_CALL_TIMEOUT.as_millis()
+        && MAX_DRAW_WAIT_MS < MAX_EVENT_WAIT_MS
+);
 
 /// Maximum recent events kept per kind / per thread before a wait consumes them.
 const MAX_BUFFERED_EVENTS: usize = 64;
@@ -212,7 +216,6 @@ impl EventMatcher {
         }
     }
 
-    /// The act's title while the wait is in progress.
     fn act_title_in_progress(&self) -> String {
         self.act_title().replacen("Waited", "Waiting", 1)
     }
@@ -409,7 +412,6 @@ pub(super) fn parse_wait_args(arguments: &Value) -> Result<ParsedWait, String> {
     };
 
     let has_field = |k: &str| map.get(k).is_some_and(|v| !v.is_null());
-    // The arguments each kind takes, besides 'on' and the timeout.
     let takes: &[&str] = match on {
         Some("window_opened" | "window_closed") => &["id", "app_id", "title"],
         Some("process_exited") => &["pid", "command"],
@@ -427,8 +429,6 @@ pub(super) fn parse_wait_args(arguments: &Value) -> Result<ParsedWait, String> {
         }
     }
 
-    // Effective mode: explicit `on`, or legacy shorthand `wait(id, wait_ms?, capture?)`
-    // when `on` is omitted and `id` is provided.
     let mode = match on {
         Some(kind) => kind,
         None if has_field("id") => "window_drawn",
@@ -779,7 +779,7 @@ impl WaitCoordinator {
             .cloned()?;
         let taken = self.machine.consumed.entry(thread_id.to_string()).or_default();
         taken.insert(found.seq);
-        // What has left the buffers needs no mark.
+        // Prune consumed sequence numbers already evicted from the event buffers.
         if taken.len() > MAX_BUFFERED_EVENTS * 4 {
             let live: HashSet<u64> = self.machine.events_after(thread_id, 0).iter().map(|e| e.seq).collect();
             if let Some(taken) = self.machine.consumed.get_mut(thread_id) {
@@ -955,8 +955,6 @@ impl WaitCoordinator {
         }
     }
 
-    /// Reads the kernel's process events that wait and records each exit of a
-    /// followed process.
     fn read_proc_events(&mut self) {
         let Some(events) = self.proc_events.as_ref() else {
             return;
@@ -971,7 +969,6 @@ impl WaitCoordinator {
         self.stop_following_processes_that_are_over();
     }
 
-    /// Notes that `pid` is over: a pidfd said so, or the kernel's exit event.
     fn process_is_over(&mut self, thread_id: &str, pid: u32) {
         if let Some(process) = self.followed.get_mut(thread_id).and_then(|p| p.get_mut(&pid)) {
             process.over = true;
@@ -995,15 +992,13 @@ impl WaitCoordinator {
         };
         match event {
             ProcEvent::Fork { parent, child } => {
-                // A process ID given out again is no longer the process that
-                // was followed, whichever thread that was for.
+                // Drop any stale followed entry for `child` across all threads in case its PID was recycled.
                 for processes in self.followed.values_mut() {
                     processes.remove(&child);
                 }
                 let Some(thread_id) = thread_of(&self.followed, parent) else {
                     return;
                 };
-                // Until it runs another program, the child's command is its parent's.
                 self.followed.entry(thread_id).or_default().insert(
                     child,
                     FollowedProcess {
@@ -1031,12 +1026,10 @@ impl WaitCoordinator {
                     return;
                 };
                 let harness = process.harness;
-                // What is left of an ended process still names its command.
+                // Prefer cached command fallback when `/proc` is already gone after exit.
                 let command = sys::process_command(pid).or_else(|| process.command.clone());
                 let start_time = process.start_time.or_else(|| sys::start_time(pid));
-                // A process whose first thread ended is over only when the
-                // rest are, and until then what they fork is the thread's. A
-                // pidfd says when it is over, and with what status.
+                // Keep following a multithreaded process via pidfd after its main thread exits until all threads end.
                 if !harness && !is_mcp_bridge_process(pid, command.as_deref()) && sys::has_other_threads(pid) {
                     let holds = |wait: &ActiveWait| wait.watched_pids.iter().any(|wp| wp.pidfd.pid() == pid);
                     let mut held = self.active.iter().any(holds);
@@ -1065,14 +1058,12 @@ impl WaitCoordinator {
                             Err(_) => {}
                         }
                     }
-                    // A pidfd held gives the status the process ended with,
-                    // which may not be its first thread's.
+                    // Defer exit recording to the pidfd when other threads keep the process alive.
                     if held || !gone {
                         return;
                     }
                 }
-                // Followed to the end of this read: a fork by one of its
-                // other threads may come after its first thread's exit.
+                // Mark over rather than removing immediately so trailing fork events in this read batch still attribute.
                 self.process_is_over(&thread_id, pid);
                 if !harness && !is_mcp_bridge_process(pid, command.as_deref()) {
                     self.record_process_exit(&thread_id, pid, start_time, command, status);
@@ -1153,9 +1144,7 @@ impl WaitCoordinator {
         command: Option<String>,
         status: ProcessExitStatus,
     ) {
-        // Suppress re-observing an already-delivered process instance `(pid,
-        // start_time)` even after 64+ newer exits evicted it from the ring
-        // buffer (prevents an unreaped zombie from ever being delivered twice).
+        // Suppress re-observing delivered `(pid, start_time)` zombies even after eviction from the 64-entry buffer.
         if let Some(st) = start_time
             && self
                 .delivered_process_instances
@@ -1166,12 +1155,7 @@ impl WaitCoordinator {
         }
         let consumed = self.consumed_process_seqs.get(thread_id);
         let buf = self.process_events.entry(thread_id.to_string()).or_default();
-        // Deduplicate against an existing buffered event:
-        // - For an already-consumed entry, require positive identity evidence
-        //   (`Some(a) == Some(b)`) so a consumed `start_time: None` exit never
-        //   suppresses a later process that reuses the PID.
-        // - For an unconsumed entry (e.g. subreaper + pidfd observing the same
-        //   pending exit), merge richer status/command unless start_times differ.
+        // Merge duplicate unconsumed exits (subreaper + pidfd); only suppress consumed matches with identical known start_times.
         if let Some(existing) = buf.iter_mut().rev().find(|e| {
             if e.pid != pid {
                 return false;
@@ -1242,10 +1226,7 @@ impl WaitCoordinator {
         let buf = self.process_events.get(thread_id)?;
         let is_unconsumed = |ev: &SequencedProcessEvent| !consumed.is_some_and(|s| s.contains(&ev.seq));
         let found = if explicit_pid {
-            // For an explicit PID, prefer an unconsumed match from the current
-            // turn, then fall back to an earlier unconsumed exit in the bounded
-            // buffer (e.g. a background process started in an earlier turn that
-            // finished between turns).
+            // For explicit PIDs, prefer current-turn exits, falling back to prior buffered exits (e.g. pre-turn background jobs).
             buf.iter()
                 .rev()
                 .find(|ev| ev.seq > min_seq && is_unconsumed(ev) && matcher.matches_process_event(ev))
@@ -1270,9 +1251,7 @@ impl WaitCoordinator {
                 .entry(thread_id.to_string())
                 .or_default();
             delivered.insert((found.pid, st));
-            // Keep delivered-instance memory bounded by dropping entries whose
-            // process has already been reaped from `/proc` while retaining every
-            // still-observable unreaped zombie.
+            // Prune reaped entries from delivered_process_instances while retaining any still-observable zombies.
             if delivered.len() > MAX_BUFFERED_EVENTS * 4 {
                 delivered.retain(|&(pid, start)| sys::start_time(pid) == Some(start));
             }
@@ -1400,11 +1379,8 @@ impl Service {
     /// and per-thread `crowbar_agent_context_v1` watchers.
     pub fn wait_poll_fds(&self) -> Vec<RawFd> {
         let mut fds = self.waits.poll_fds();
-        // Read only by `process_waits`, which every wake runs.
         fds.extend(self.later.poll_fds());
-        // An act as root's answer wakes Lever too (#566).
         fds.extend(self.root_ask_wake_fd());
-        // Background non-root OS actions wake Lever when finished.
         fds.extend(self.pending_actions.wake_fd());
         fds
     }
@@ -1418,8 +1394,7 @@ impl Service {
         let _ = self.ensure_thread_context_watcher_with_timeout(thread_id, THREAD_CONTEXT_CONNECT_TIMEOUT);
         self.drain_thread_watchers();
         self.harvest_reaped_orphans();
-        // A turn works now: Lever reads Base's service report, so a wait in
-        // it hears what changed since it began.
+        // Start watching Base's service report at turn start so in-turn waits see changes since the turn began.
         self.sync_machine_sources();
         self.drain_machine_sources();
         let primed = self.waits.thread_watchers.contains_key(thread_id);
@@ -1811,7 +1786,6 @@ impl Service {
                     broadcasts,
                 };
             }
-            // Drain any events already queued on the watcher before checking buffer.
             self.drain_thread_watchers();
             if let Some(ev) = self.waits.find_buffered_window_match(thread_id, &spec.matcher) {
                 let payload = format_window_event_json(&ev);
@@ -1860,7 +1834,6 @@ impl Service {
             };
         }
 
-        // Process exit wait.
         self.harvest_reaped_orphans();
         if let Some(ev) = self.waits.find_buffered_process_match(thread_id, &spec.matcher) {
             let payload = format_process_event_json(&ev);
@@ -1880,9 +1853,7 @@ impl Service {
             EventMatcher::ProcessExited {
                 pid: Some(target_pid), ..
             } => {
-                // Capture `(start_time, command)` BEFORE membership validation
-                // so a zombie reaped right after membership succeeds still
-                // carries its verified identity into the `ESRCH` path.
+                // Capture `(start_time, command)` before membership check so a zombie reaped mid-check retains verified identity for ESRCH.
                 let pre_start = sys::start_time(*target_pid);
                 let pre_cmd = sys::process_command(*target_pid);
                 if !self
@@ -1927,9 +1898,7 @@ impl Service {
                                     broadcasts,
                                 };
                             }
-                            // The process exited, but the caller's filter (e.g.
-                            // `command`) excluded it or it was already delivered:
-                            // fall through to timeout instead of fabricating a match.
+                            // Filtered out or already delivered: fall through to timeout instead of fabricating a match.
                         } else {
                             watched_pids.push(WatchedPid {
                                 pidfd,
@@ -1980,9 +1949,7 @@ impl Service {
                                 };
                             }
                             Ok(None) => {
-                                // Excluded by filter (e.g. `command`) or already
-                                // delivered for `(target_pid, proc_start)`: fall
-                                // through to timeout without fabricating a match.
+                                // Filtered out or already delivered for `(target_pid, proc_start)`: fall through to timeout.
                             }
                             Err(msg) => {
                                 let broadcasts = self.record_wait_act(
@@ -2036,8 +2003,7 @@ impl Service {
                 self.waits.proc_events = ProcEvents::open().ok();
             }
             if self.waits.proc_events.is_some() {
-                // Listed once the kernel sends its events, so a process of
-                // the thread's is in this list or in a fork event that follows.
+                // Open ProcEvents before listing thread_child_pids so no child forked during setup can be missed.
                 let pids = self.cgroups.thread_child_pids(thread_id, harness_pid, &other_harnesses);
                 self.waits.follow_processes(thread_id, harness_pid, &pids);
             }
@@ -2109,8 +2075,7 @@ impl Service {
             _ => {}
         }
         self.drain_machine_sources();
-        // A file wait hears what changes once its folders are watched, so
-        // only a service's or a notification's event can be waiting already.
+        // Only check pre-existing buffered events for service/notification waits; file waits match only post-watch changes.
         if file_owner.is_none()
             && let Some(ev) = self.waits.find_buffered_machine_match(thread_id, &spec.matcher, None)
         {
@@ -2125,7 +2090,7 @@ impl Service {
             };
         }
         if spec.timeout.is_zero() {
-            // No wait holds its scope now: the sync below lets it go.
+            // Release any file scope added above since timeout=0 parks no wait.
             let payload = format_timeout_json(&spec.matcher, 0, false);
             let detail = format_event_act_detail(&payload);
             let broadcasts =
@@ -2206,10 +2171,7 @@ impl Service {
     /// Reaps orphaned descendants via `waitpid(WNOHANG)` and records every exit
     /// that belongs to a thread's control group / process group.
     pub(super) fn harvest_reaped_orphans(&mut self) {
-        // The kernel's process events are read first, so the fork of an
-        // orphan is read while `/proc` still tells when it started. That
-        // start time is what keeps its exit, which both this and the kernel
-        // report, in either order, from being recorded twice.
+        // Read kernel proc events before reaping orphans so fork events capture /proc start_time for deduplication.
         self.waits.read_proc_events();
         let keep = self.active_harness_pids(None);
         let reaped = sys::reap_orphans_with_info(&keep);
@@ -2256,7 +2218,6 @@ impl Service {
 
         let mut effects = Effects::default();
 
-        // Advance active `window_drawn` waits.
         if !self.waits.active_draws.is_empty() {
             let active_draws = std::mem::take(&mut self.waits.active_draws);
             let mut remaining_draws = Vec::with_capacity(active_draws.len());
@@ -2316,8 +2277,6 @@ impl Service {
             return effects;
         }
 
-        // Check `pidfd` readiness across active process waits and rescan for
-        // newly spawned processes in unfiltered process waits.
         struct ObservedProcessExit {
             thread_id: String,
             pid: u32,
@@ -2393,7 +2352,6 @@ impl Service {
             self.waits.active[idx].watched_pids.extend(extra);
         }
 
-        // Resolve matched, disconnected, or timed-out event waits.
         let active = std::mem::take(&mut self.waits.active);
         let mut remaining = Vec::with_capacity(active.len());
         for wait in active {
@@ -2516,8 +2474,7 @@ impl Service {
                             false,
                             Some(reason),
                         ));
-                        // Answered while it waited: the wait's cancelling
-                        // does not undo the person's answer or share.
+                        // Cancelling the wait does not undo the person's share answer already received.
                         let answered = self.answered_card_event(waiting, &ctx.answer);
                         broadcasts.push(answered);
                         true
@@ -2627,7 +2584,6 @@ impl Service {
         (call_id, broadcasts)
     }
 
-    /// Ends the act [`Self::record_wait_in_progress`] made for `wait`.
     fn record_wait_ended(&mut self, wait: &ActiveWait, ok: bool, detail: &str) -> Vec<Broadcast> {
         let state = if ok { "done" } else { "failed" };
         self.upsert_wait_act(
@@ -2782,17 +2738,12 @@ mod tests {
             })
         );
 
-        // Exceeds cap.
         assert!(parse_wait_args(&json!({ "on": "window_opened", "timeout_ms": MAX_EVENT_WAIT_MS + 1 })).is_err());
-        // Both timeout_ms and wait_ms.
         assert!(parse_wait_args(&json!({ "on": "window_opened", "timeout_ms": 100, "wait_ms": 100 })).is_err());
-        // Capture not allowed on non-window_drawn.
         assert!(parse_wait_args(&json!({ "on": "window_opened", "capture": true })).is_err());
         assert!(parse_wait_args(&json!({ "on": "process_exited", "capture": true })).is_err());
-        // Wrong filters rejected.
         assert!(parse_wait_args(&json!({ "on": "window_opened", "pid": 42 })).is_err());
         assert!(parse_wait_args(&json!({ "on": "process_exited", "app_id": "foot" })).is_err());
-        // Missing both `on` and `id`.
         assert!(parse_wait_args(&json!({})).is_err());
     }
 
@@ -2863,7 +2814,6 @@ mod tests {
             title: None,
         };
 
-        // Matching the later event (`beta`) first must NOT discard `alpha`.
         let got_b = coord
             .find_buffered_window_match("t-1", &match_beta)
             .expect("beta matches");
@@ -2874,11 +2824,9 @@ mod tests {
             .expect("earlier alpha must remain unconsumed");
         assert!(matches!(got_a, WindowEvent::Opened(w) if w.id == "0x1"));
 
-        // Neither event is delivered a second time.
         assert!(coord.find_buffered_window_match("t-1", &match_alpha).is_none());
         assert!(coord.find_buffered_window_match("t-1", &match_beta).is_none());
 
-        // Same invariant for process exits.
         coord.record_process_exit(
             "t-1",
             101,
@@ -2911,8 +2859,6 @@ mod tests {
         assert_eq!(coord.find_buffered_process_match("t-1", &proc_alpha).unwrap().pid, 101);
         assert!(coord.find_buffered_process_match("t-1", &proc_alpha).is_none());
 
-        // Re-observing the same unreaped zombie `(pid=101, start_time=1000)`
-        // after delivery must NOT assign a new sequence or re-deliver it.
         coord.record_process_exit(
             "t-1",
             101,
@@ -2932,7 +2878,6 @@ mod tests {
             "already-delivered zombie exit must not be returned a second time"
         );
 
-        // A genuinely recycled PID with a newer `start_time` gets a fresh event.
         coord.record_process_exit(
             "t-1",
             101,
@@ -2948,9 +2893,6 @@ mod tests {
             .expect("recycled PID with different start_time must deliver");
         assert_eq!(recycled.status.exit_code, Some(7));
 
-        // S7: Even after 70 newer exits evict `(pid=101, start_time=2000)` from
-        // the 64-entry ring buffer, re-observing that same unreaped zombie must
-        // NOT deliver it again.
         for extra_pid in 1000..1070u32 {
             coord.record_process_exit(
                 "t-1",
@@ -2978,9 +2920,6 @@ mod tests {
             "delivered zombie must remain suppressed even after buffer eviction"
         );
 
-        // S13: A consumed exit with unknown `start_time: None` (e.g. ESRCH) must
-        // NOT suppress a later process that reuses the same PID with a known
-        // `start_time`.
         let match_pid_202 = EventMatcher::ProcessExited {
             pid: Some(202),
             command: None,
@@ -3015,9 +2954,6 @@ mod tests {
         assert_eq!(reused.status.exit_code, Some(11));
         assert_eq!(reused.command.as_deref(), Some("reused"));
 
-        // S14: `record_esrch_exit` suppresses a re-observed `(pid, start_time)`
-        // that was already delivered, and reports an unverified-identity error
-        // when `start_time` is `None` instead of bypassing deduplication.
         assert!(
             coord
                 .record_esrch_exit("t-1", 202, Some(9999), Some("reused".to_string()), &match_pid_202)
@@ -3033,8 +2969,6 @@ mod tests {
             "ESRCH with no captured start_time must report an unverified exit: {err}"
         );
 
-        // S6: Losing a thread watcher clears the turn's primed-baseline mark so
-        // any later rebind reports `baseline_incomplete` on timeout.
         assert!(coord.is_window_baseline_primed("t-1"));
         coord.on_thread_watcher_lost("t-1");
         assert!(!coord.is_window_baseline_primed("t-1"));
@@ -3061,8 +2995,6 @@ mod tests {
                 signal: None,
             },
         };
-        // A process of the thread's forks, and so does what it forked; the
-        // harness forks; a process that is not the thread's forks.
         coord.apply_proc_event(ProcEvent::Fork { parent, child });
         coord.apply_proc_event(ProcEvent::Fork {
             parent: child,
@@ -3102,14 +3034,9 @@ mod tests {
             coord.find_buffered_process_match("t-1", &any).map(|ev| ev.pid),
             Some(grandchild)
         );
-        // A process that ended is followed no longer once the read is done,
-        // so its ID, used again by a process that is not the thread's,
-        // records nothing.
         coord.stop_following_processes_that_are_over();
         coord.apply_proc_event(exit(grandchild, 9));
         assert_eq!(coord.process_events["t-1"].len(), 3);
-        // So does the ID of a process whose exit was never read, once a
-        // process that is not the thread's is forked with it.
         coord.apply_proc_event(ProcEvent::Fork {
             parent: NO_SUCH_PID + 100,
             child: parent,
@@ -3117,10 +3044,6 @@ mod tests {
         coord.apply_proc_event(exit(parent, 9));
         assert_eq!(coord.process_events["t-1"].len(), 3);
 
-        // A process that is over, by a pidfd's word and then by the kernel's
-        // exit event for its first thread, is followed until the events are
-        // read to their end, so a child one of its other threads forked
-        // before the process ended is still the thread's.
         let (late_parent, late_child) = (NO_SUCH_PID + 7, NO_SUCH_PID + 8);
         coord.follow_processes("t-1", Some(harness), &[late_parent]);
         coord.process_is_over("t-1", late_parent);
@@ -3139,7 +3062,6 @@ mod tests {
         coord.stop_following_processes_that_are_over();
         assert!(!coord.followed["t-1"].contains_key(&late_parent));
 
-        // With no wait parked, nothing is followed.
         coord.stop_following_idle_threads();
         assert!(coord.followed.is_empty());
     }

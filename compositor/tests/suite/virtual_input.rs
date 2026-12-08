@@ -161,7 +161,6 @@ impl Hands {
         id.0
     }
 
-    /// Sends a virtual keyboard the keymap again, as a new one.
     fn send_keymap(&mut self, keyboard: u32) {
         use rustix::fs::{MemfdFlags, memfd_create};
         let file = memfd_create("keymap", MemfdFlags::CLOEXEC).unwrap();
@@ -304,8 +303,7 @@ impl Hands {
                 },
             )
             .unwrap();
-        // It waits its turn behind the thread's keys, so the answer may
-        // come after a roundtrip.
+        // Give-keyboard waits behind queued thread keys, so roundtrip alone is insufficient.
         let deadline = Instant::now() + Duration::from_secs(5);
         while !self.client.events.iter().any(|event| event.object == id.0) {
             assert!(Instant::now() < deadline, "give_keyboard({window}) was not answered");
@@ -447,7 +445,6 @@ fn virtual_keys_reach_the_window_given_the_agents_keyboard_in_their_own_keymap_a
     mine.listen_to_keyboard().unwrap();
     mine.open_toplevel("Mine", "editor", (300, 200), 0xff40_2080).unwrap();
     let mine_window = window(&mut desk.lever, "Mine");
-    // The person works in Mine.
     desk.compositor.click(mine_window.x + 20, mine_window.y + 20);
     let before = context(&mut desk.lever).active_window;
     assert_eq!(before.as_deref(), Some(mine_window.id.as_str()));
@@ -486,8 +483,6 @@ fn virtual_keys_reach_the_window_given_the_agents_keyboard_in_their_own_keymap_a
         "the person's keyboard did not move"
     );
 
-    // The person comes to Work and types: their keys are read in their own
-    // keymap again.
     let work_window = window(&mut desk.lever, "Work");
     desk.compositor.click(work_window.x + 20, work_window.y + 20);
     desk.compositor.key(KEY_A, true);
@@ -580,7 +575,6 @@ fn the_stop_releases_a_held_virtual_key_and_drops_what_follows_and_the_lock_hold
     let keys = keys_until(&mut desk.work, |keys| presses(keys, KEY_ALPHA) > 0);
     assert_eq!(presses(&keys, KEY_ALPHA), 1);
 
-    // The person's Super+Escape.
     desk.compositor.chord(&[KEY_LEFTMETA, KEY_ESC]);
     let after = keys_until(&mut desk.work, |keys| {
         keys.iter().any(|e| {
@@ -666,7 +660,6 @@ fn virtual_keys_never_fire_fulcrums_bindings() {
     assert_eq!(hands.give_keyboard(&desk.work_id), None);
     let keyboard = hands.keyboard();
 
-    // Super+Escape, the person's stop, from a virtual keyboard.
     hands.key(keyboard, KEY_LEFTMETA, true);
     hands.key(keyboard, KEY_ESC, true);
     hands.key(keyboard, KEY_ESC, false);
@@ -686,7 +679,6 @@ fn virtual_keys_never_fire_fulcrums_bindings() {
 fn a_virtual_key_offers_the_window_the_agents_clipboard_never_the_persons() {
     use fulcrum_wire::protocol::wayland::wl_data_offer;
     let mut desk = desk();
-    // The person copies in another app.
     let mut person = desk.compositor.app();
     person.listen_to_keyboard().unwrap();
     person
@@ -745,7 +737,6 @@ fn a_virtual_key_offers_the_window_the_agents_clipboard_never_the_persons() {
         .unwrap();
     person.roundtrip().unwrap();
 
-    // Work has a data device, and the Agent types there.
     let wddm = desk.work.bind(wl_data_device_manager::NAME, 3).unwrap();
     let wseat = desk.work.bind("wl_seat", 7).unwrap();
     let wdevice = desk.work.new_id(wl_data_device::NAME);
@@ -812,7 +803,6 @@ fn a_virtual_pointer_on_an_output_clicks_the_window_under_it_and_never_the_shell
         extent,
     );
     hands.click(pointer);
-    // Both the press and the release, then nothing more.
     let deadline = Instant::now() + Duration::from_secs(5);
     let mut events = Vec::new();
     while events
@@ -831,13 +821,11 @@ fn a_virtual_pointer_on_an_output_clicks_the_window_under_it_and_never_the_shell
     events.extend(desk.work.take_pointer_events().unwrap());
     assert_eq!(events.iter().filter(|e| e.name == "button").count(), 2, "{names:?}");
 
-    // The press gave Work the Agent's keyboard.
     let keyboard = hands.keyboard();
     hands.tap(keyboard, KEY_ALPHA);
     let keys = keys_until(&mut desk.work, |keys| presses(keys, KEY_ALPHA) > 0);
     assert_eq!(presses(&keys, KEY_ALPHA), 1, "{keys:?}");
 
-    // The Agent's drawer, on the right, is out of reach.
     let dropped = desk.compositor.with(|state| state.virtual_events_dropped());
     hands.move_to(pointer, (extent.0 - 20, extent.1 / 2), extent);
     hands.click(pointer);
@@ -862,8 +850,6 @@ fn a_virtual_pointer_on_an_output_clicks_the_window_under_it_and_never_the_shell
 fn a_virtual_pointer_with_no_output_moves_within_the_window_with_the_agents_keyboard_off_screen_too() {
     let mut desk = desk();
     let socket = desk.lever.create_thread_socket("t-v").unwrap();
-    // A window the thread opened lives in the Agent's workspace, on no
-    // display, and is the thread's to use with no share.
     let mut own = common::connect(&socket.path).unwrap();
     own.listen_to_pointer().unwrap();
     own.listen_to_keyboard().unwrap();
@@ -888,7 +874,6 @@ fn a_virtual_pointer_with_no_output_moves_within_the_window_with_the_agents_keyb
     assert_eq!(place, (100.0, 50.0), "the middle of the window, at its own size");
     assert!(events.iter().any(|e| e.name == "button"));
 
-    // A wheel step is one scroll op, at the Agent's pointer.
     hands
         .client
         .request(
@@ -913,7 +898,6 @@ fn a_virtual_pointer_with_no_output_moves_within_the_window_with_the_agents_keyb
         wheel.iter().map(|e| e.name).collect::<Vec<_>>()
     );
 
-    // Off screen, keys go at once: no pace.
     let keyboard = hands.keyboard();
     for _ in 0..6 {
         hands.key(keyboard, KEY_ALPHA, true);
@@ -1138,8 +1122,6 @@ fn keys_sent_before_give_keyboard_go_where_they_were_aimed() {
     assert_eq!(hands.give_keyboard(&desk.work_id), None);
     let keyboard = hands.keyboard();
     desk.work.take_keys().unwrap();
-    // Paced on screen: these three still wait in the queue when the
-    // keyboard is given to Other.
     for _ in 0..3 {
         hands.key(keyboard, KEY_ALPHA, true);
         hands.key(keyboard, KEY_ALPHA, false);
@@ -1201,7 +1183,6 @@ fn a_virtual_release_is_never_dropped_while_levers_paced_op_runs() {
     hands.client.roundtrip().unwrap();
     keys_until(&mut desk.work, |keys| presses(keys, KEY_ALPHA) > 0);
 
-    // Lever types for over a second, paced, while the virtual key is held.
     let op = lever_ops.start_text(&desk.work_id, &"b".repeat(60), 0).unwrap();
     lever_ops.roundtrip().unwrap();
     hands.key(keyboard, KEY_ALPHA, false);
@@ -1331,7 +1312,6 @@ fn a_scroll_gesture_that_stopped_is_not_carried_into_the_next() {
 #[test]
 fn the_agents_keyboard_leaves_a_window_when_its_use_ends() {
     let mut desk = desk();
-    // Seeing Work stays; only its use ends.
     assert_eq!(
         ask_reply(&mut desk.control, r#"{"op":"focus_agent"}"#),
         r#"{"reply":"ok"}"#
@@ -1446,7 +1426,6 @@ fn a_windowless_pointer_moves_in_the_window_a_queued_give_keyboard_chose() {
     let pointer = hands.pointer(None);
     desk.work.take_pointer_events().unwrap();
     other.take_pointer_events().unwrap();
-    // Keys paced in Work hold the queue while the rest is sent.
     for _ in 0..3 {
         hands.key(keyboard, KEY_ALPHA, true);
         hands.key(keyboard, KEY_ALPHA, false);
@@ -1483,7 +1462,6 @@ fn a_drag_past_the_windows_edge_is_let_go_in_the_window() {
     );
     hands.button(pointer, true);
     pointer_until(&mut desk.work, "button");
-    // Far past Work's edge, to the display's corner.
     hands.move_to(pointer, (extent.0 - 1, extent.1 - 1), extent);
     hands.button(pointer, false);
     let events = pointer_until(&mut desk.work, "button");
@@ -1522,8 +1500,6 @@ fn a_glide_refused_partway_leaves_no_click_where_it_stopped() {
     settle();
     shrinking.take_pointer_events().unwrap();
 
-    // A long glide to the far corner, a click queued behind it, and the
-    // window shrinks under the glide, so its end is refused.
     hands.move_to(pointer, at(w.x + w.width - 10, w.y + w.height - 10), extent);
     hands.click(pointer);
     let small = shrinking.shm_buffer((100, 80), 0xff30_5050).unwrap();
@@ -1544,7 +1520,6 @@ fn a_virtual_key_release_passes_the_descriptor_reserve() {
     hands.key(keyboard, KEY_ALPHA, true);
     hands.client.roundtrip().unwrap();
     keys_until(&mut desk.work, |keys| presses(keys, KEY_ALPHA) > 0);
-    // Fulcrum is down to its reserve for the shell.
     desk.compositor.with(|state| {
         let held = state.descriptors_held();
         state.set_descriptor_limit(held + 10);
@@ -1582,11 +1557,12 @@ fn releases_with_no_press_take_no_room_in_the_queue() {
     let mut hands = Hands::connect(&socket.path);
     assert_eq!(hands.give_keyboard(&desk.work_id), None);
     let keyboard = hands.keyboard();
-    // A paced press holds the queue while the releases come.
     hands.key(keyboard, KEY_ALPHA, true);
     hands.key(keyboard, KEY_ALPHA, false);
     hands.key(keyboard, KEY_ALPHA, true);
-    // More than the queue's bound of 512.
+    const {
+        assert!(6 * 100 > crowbar_compositor::MAX_QUEUED_VIRTUAL_EVENTS);
+    }
     for _ in 0..6 {
         for _ in 0..100 {
             hands.key(keyboard, KEY_ESC, false);
@@ -1701,7 +1677,9 @@ fn a_press_dropped_at_the_queues_bound_brings_no_release_past_it() {
     assert_eq!(hands.give_keyboard(&desk.work_id), None);
     let keyboard = hands.keyboard();
     let dropped = desk.compositor.with(|state| state.virtual_events_dropped());
-    // Paced in a window on screen, taps fill the queue and then pass it.
+    const {
+        assert!(12 * 50 * 2 > crowbar_compositor::MAX_QUEUED_VIRTUAL_EVENTS);
+    }
     for _ in 0..12 {
         for _ in 0..50 {
             hands.key(keyboard, KEY_ALPHA, true);
@@ -1714,8 +1692,7 @@ fn a_press_dropped_at_the_queues_bound_brings_no_release_past_it() {
         desk.compositor.with(|state| state.virtual_events_dropped()) > dropped,
         "the queue never reached its bound"
     );
-    // The release of the one key a queued press holds may pass the bound;
-    // nothing else does.
+    // Allow +1 past MAX_QUEUED_VIRTUAL_EVENTS for the paired release of a queued press.
     assert!(
         waiting <= crowbar_compositor::MAX_QUEUED_VIRTUAL_EVENTS + 1,
         "{waiting} events wait in the queue"
@@ -1756,7 +1733,6 @@ fn a_release_refused_after_the_window_shrank_is_let_go_all_the_same() {
     hands.button(pointer, true);
     pointer_until(&mut shrinking, "button");
     shrinking.take_pointer_events().unwrap();
-    // The press's place is now outside the window.
     let small = shrinking.shm_buffer((100, 80), 0xff30_5050).unwrap();
     shrinking.show(window.surface, Some(&small)).unwrap();
     settle();
@@ -1779,8 +1755,6 @@ fn a_key_release_refused_at_the_descriptor_reserve_is_let_go_all_the_same() {
     hands.key(keyboard, KEY_ALPHA, true);
     hands.client.roundtrip().unwrap();
     keys_until(&mut desk.work, |keys| presses(keys, KEY_ALPHA) > 0);
-    // A new keymap: the release would have to send it, and Fulcrum is at
-    // its reserve.
     hands.send_keymap(keyboard);
     desk.compositor.with(|state| {
         let held = state.descriptors_held();
@@ -1824,14 +1798,12 @@ fn a_windowless_pointers_drag_stays_in_the_window_it_was_pressed_in() {
     pointer_until(&mut desk.work, "button");
     desk.work.take_pointer_events().unwrap();
     other.take_pointer_events().unwrap();
-    // The keyboard moves to Other mid-drag; the drag does not.
     assert_eq!(hands.give_keyboard(&other_id), None);
     hands.move_to(pointer, (3, 3), (4, 4));
     hands.button(pointer, false);
     let events = pointer_until(&mut desk.work, "button");
     let names: Vec<&str> = events.iter().map(|e| e.name).collect();
     assert!(!names.contains(&"leave"), "the drag left Work: {names:?}");
-    // Three quarters of Work's 300 by 200: the move, made in Work.
     let moved = events.iter().any(|e| {
         e.name == "motion"
             && matches!(e.args.as_slice(), [_, Arg::Fixed(x), Arg::Fixed(y)] if x.to_f64() == 225.0 && y.to_f64() == 150.0)
@@ -1914,7 +1886,6 @@ fn a_refused_release_ends_the_drag_and_drop_the_app_made_of_the_press() {
             _ => None,
         })
         .expect("the press came");
-    // The app makes a drag-and-drop of the Agent's press.
     let source = shrinking.new_id(wl_data_source::NAME);
     shrinking
         .request(ddm, wl_data_device_manager::Request::CreateDataSource { id: source })
@@ -1939,7 +1910,6 @@ fn a_refused_release_ends_the_drag_and_drop_the_app_made_of_the_press() {
         )
         .unwrap();
     shrinking.roundtrip().unwrap();
-    // The press's place is now outside the window, so the release is refused.
     let small = shrinking.shm_buffer((100, 80), 0xff30_5050).unwrap();
     shrinking.show(window.surface, Some(&small)).unwrap();
     settle();
@@ -1955,8 +1925,6 @@ fn a_refused_release_ends_the_drag_and_drop_the_app_made_of_the_press() {
     );
 }
 
-/// Waits until no virtual event waits in any queue, for up to fifteen
-/// seconds.
 fn drained(compositor: &Compositor) {
     let deadline = Instant::now() + Duration::from_secs(15);
     while compositor.with(|state| state.virtual_events_waiting()) > 0 {
@@ -1965,7 +1933,6 @@ fn drained(compositor: &Compositor) {
     }
 }
 
-/// Waits until the queue has room for a few more events.
 fn room(compositor: &Compositor) {
     let deadline = Instant::now() + Duration::from_secs(10);
     while compositor.with(|state| state.virtual_events_waiting()) > crowbar_compositor::MAX_QUEUED_VIRTUAL_EVENTS - 10 {
@@ -1974,8 +1941,10 @@ fn room(compositor: &Compositor) {
     }
 }
 
-/// Fills the thread's queue with taps paced in a window on screen.
 fn fill_queue(hands: &mut Hands, keyboard: u32) {
+    const {
+        assert!(6 * 50 * 2 > crowbar_compositor::MAX_QUEUED_VIRTUAL_EVENTS);
+    }
     for _ in 0..6 {
         for _ in 0..50 {
             hands.key(keyboard, KEY_ALPHA, true);
@@ -2005,7 +1974,6 @@ fn a_move_dropped_at_the_queues_bound_leaves_no_click_for_the_window_before() {
     assert_eq!(hands.give_keyboard(&desk.work_id), None);
     let keyboard = hands.keyboard();
     fill_queue(&mut hands, keyboard);
-    // The move is dropped at the bound; the click comes once there is room.
     let dropped = desk.compositor.with(|state| state.virtual_events_dropped());
     hands.move_to(
         pointer,
@@ -2068,7 +2036,6 @@ fn a_change_of_modifiers_dropped_at_the_bound_is_put_right_by_the_next_key() {
             .unwrap();
         hands.client.roundtrip().unwrap();
     };
-    // Shift, then taps that fill the queue, then Shift let go: dropped.
     modifiers(&mut hands, 1);
     fill_queue(&mut hands, keyboard);
     modifiers(&mut hands, 0);
@@ -2106,8 +2073,6 @@ fn a_refused_release_never_reaches_another_threads_window_of_the_same_app() {
     grant_use(&desk.compositor, &mut desk.control, "t-b", &b.id);
     let inside =
         |w: &ContextWindow, (x, y): (i32, i32)| x >= w.x && y >= w.y && x < w.x + w.width && y < w.y + w.height;
-    // Right in First, above where Second covers it, and outside First once
-    // it shrinks.
     let on_a = (a.x + a.width - 10, a.y + 10);
     let on_b = (b.x + b.width - 10, b.y + b.height - 10);
     assert!(
@@ -2130,12 +2095,10 @@ fn a_refused_release_never_reaches_another_threads_window_of_the_same_app() {
     hands_a.move_to(pointer_a, at(on_a), extent);
     hands_a.button(pointer_a, true);
     pointer_until(&mut app, "button");
-    // The other thread's pointer comes into Second, of the same app.
     hands_b.move_to(pointer_b, at(on_b), extent);
     pointer_until(&mut app, "enter");
     settle();
     app.take_pointer_events().unwrap();
-    // First shrinks, so the release is refused.
     let small = app.shm_buffer((100, 80), 0xff30_5050).unwrap();
     app.show(first.surface, Some(&small)).unwrap();
     settle();
@@ -2155,7 +2118,6 @@ fn a_windowless_move_with_no_window_to_go_to_leaves_no_click_for_the_window_befo
     hands.move_to(pointer, (1, 1), (2, 2));
     pointer_until(&mut desk.work, "enter");
     assert_eq!(hands.give_keyboard(&other_id), None);
-    // Other closes: no window has the Agent's keyboard now.
     drop(other);
     settle();
     desk.work.take_pointer_events().unwrap();
@@ -2218,7 +2180,6 @@ fn a_refused_release_ends_the_drag_and_drop_while_another_button_is_held() {
         ),
         extent,
     );
-    // The right button is held, then the left starts the drag-and-drop.
     hands.button_code(pointer, 0x111, true);
     pointer_until(&mut shrinking, "button");
     shrinking.take_pointer_events().unwrap();
@@ -2303,8 +2264,6 @@ fn a_relative_move_after_one_dropped_at_the_bound_leaves_no_click() {
     let dropped = desk.compositor.with(|state| state.virtual_events_dropped());
     relative(&mut hands, 40.0);
     assert!(desk.compositor.with(|state| state.virtual_events_dropped()) > dropped);
-    // Once there is room, a move by a distance comes, and then a click:
-    // the place it is relative to was lost.
     room(&desk.compositor);
     relative(&mut hands, 5.0);
     desk.work.take_pointer_events().unwrap();
@@ -2418,7 +2377,6 @@ fn a_destroyed_wlr_handle_is_not_announced_again_while_its_window_stays() {
         .request(handles[0], zwlr_foreign_toplevel_handle_v1::Request::Destroy)
         .unwrap();
     hands.client.roundtrip().unwrap();
-    // Something makes the list look again: Work is given the keyboard.
     assert_eq!(hands.give_keyboard(&desk.work_id), None);
     hands.client.roundtrip().unwrap();
     hands.client.roundtrip().unwrap();
@@ -2444,8 +2402,6 @@ fn a_move_dropped_while_levers_op_runs_leaves_no_click_for_the_window_before() {
     hands.move_to(pointer, at(work.x + 15, work.y + 15), extent);
     pointer_until(&mut desk.work, "enter");
     settle();
-    // Lever types in Work, paced; the move to Other comes meanwhile and is
-    // dropped as busy.
     let op = lever_ops.start_text(&desk.work_id, &"b".repeat(20), 0).unwrap();
     lever_ops.roundtrip().unwrap();
     hands.move_to(
@@ -2467,7 +2423,6 @@ fn a_move_dropped_while_levers_op_runs_leaves_no_click_for_the_window_before() {
 #[test]
 fn a_keymap_is_sent_only_when_every_keyboard_of_the_app_can_take_it() {
     let mut desk = desk();
-    // Work holds a second keyboard.
     desk.work.listen_to_keyboard().unwrap();
     grant_use(&desk.compositor, &mut desk.control, "t-v", &desk.work_id);
     let socket = desk.lever.create_thread_socket("t-v").unwrap();
@@ -2475,7 +2430,7 @@ fn a_keymap_is_sent_only_when_every_keyboard_of_the_app_can_take_it() {
     assert_eq!(hands.give_keyboard(&desk.work_id), None);
     let keyboard = hands.keyboard();
     desk.work.take_keys().unwrap();
-    // Room for one descriptor above the reserve, and the keymap needs two.
+    // Work holds two wl_keyboards (keymap forwarding needs 2 fds), so RESERVE + 1 falls 1 short.
     desk.compositor.with(|state| {
         let held = state.descriptors_held();
         state.set_descriptor_limit(held + crowbar_compositor::limits::RESERVE + 1);
@@ -2499,7 +2454,6 @@ fn a_new_keyboard_gets_one_keymap_and_a_thread_that_ends_takes_its_keymap_with_i
     let keyboard = hands.keyboard();
     hands.tap(keyboard, KEY_ALPHA);
     keys_until(&mut desk.work, |keys| presses(keys, KEY_ALPHA) > 0);
-    // A keyboard made while the thread has Work's keys hears one keymap.
     let before = desk.work.keymaps.len();
     desk.work.listen_to_keyboard().unwrap();
     assert_eq!(
@@ -2508,7 +2462,6 @@ fn a_new_keyboard_gets_one_keymap_and_a_thread_that_ends_takes_its_keymap_with_i
         "a new keyboard was sent two keymaps"
     );
     assert!(desk.work.keymaps.last().is_some_and(|text| is_virtual_keymap(text)));
-    // Lever goes, and every thread ends with it.
     let Desk { lever, mut work, .. } = desk;
     drop(lever);
     settle();
@@ -2581,7 +2534,6 @@ fn a_window_the_thread_typed_in_takes_its_keymap_when_it_closes() {
     keys_until(&mut app, |keys| presses(keys, KEY_ALPHA) > 0);
     assert!(app.keymaps.last().is_some_and(|text| is_virtual_keymap(text)));
 
-    // First closes; Second stays.
     app.request(first.toplevel, xdg_toplevel::Request::Destroy).unwrap();
     app.request(first.xdg_surface, xdg_surface::Request::Destroy).unwrap();
     app.request(first.surface, wl_surface::Request::Destroy).unwrap();
@@ -2592,7 +2544,6 @@ fn a_window_the_thread_typed_in_takes_its_keymap_when_it_closes() {
         app.keymaps.last().is_some_and(|text| !is_virtual_keymap(text)),
         "the app was left reading keys in the thread's keymap"
     );
-    // A keyboard the app makes now hears one keymap, the person's.
     let before = app.keymaps.len();
     app.listen_to_keyboard().unwrap();
     assert_eq!(app.keymaps.len(), before + 1, "a new keyboard was sent two keymaps");

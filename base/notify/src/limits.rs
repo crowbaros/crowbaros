@@ -115,7 +115,6 @@ mod tests {
         assert!(!limits.allow("flood", start + Duration::from_millis(500)));
         assert!(limits.allow("flood", start + Duration::from_millis(1000)));
         assert!(!limits.allow("flood", start + Duration::from_millis(1100)));
-        // Another app is not held back by the first.
         assert!(limits.allow("other", start + Duration::from_millis(1100)));
     }
 

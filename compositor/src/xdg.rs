@@ -404,10 +404,7 @@ impl State {
                     ObjectKind::Toplevel(parent) => parent,
                     _ => unreachable!("the dispatch checked the argument's interface"),
                 });
-                // A toplevel may not be its own ancestor. Where the loop
-                // runs through another client's window, given by
-                // xdg-foreign, that client decided part of it: the parent is
-                // not set, and no client is ended for it.
+                // Ignore cyclic parents without kicking the client because xdg-foreign chains span other clients.
                 if let Some(parent) = parent
                     && self.is_ancestor_or_self(surface, parent)
                 {
@@ -455,8 +452,7 @@ impl State {
                     self.set_mode(surface, crate::modes::Mode::Floating);
                 }
             }
-            // The output a client names is not taken: it goes fullscreen on
-            // the output it is on.
+            // Ignore client-requested output; fullscreen on the window's current output.
             xdg_toplevel::Request::SetFullscreen { .. } => {
                 self.xdg_mut(surface).toplevel.fullscreen = true;
                 self.set_mode(surface, crate::modes::Mode::Fullscreen);
@@ -470,8 +466,6 @@ impl State {
             xdg_toplevel::Request::Resize { edges, .. } if edges > xdg_toplevel::resize_edge::BOTTOM_RIGHT => {
                 return Err(fail(xdg_toplevel::error::INVALID_RESIZE_EDGE, "an unknown edge"));
             }
-            // A move or a resize is taken only while a button is held on
-            // the window, as after the press that asked for it.
             xdg_toplevel::Request::Move { .. } => {
                 if let Some(button) = self.button_held_on(surface) {
                     self.start_move(surface, button);
@@ -482,8 +476,7 @@ impl State {
                     self.start_resize(surface, button, edges);
                 }
             }
-            // No window menu, and no minimized state: the bar and
-            // workspaces stand for them.
+            // Ignore window menu and minimize requests; the bar and workspaces replace them.
             xdg_toplevel::Request::ShowWindowMenu { .. } | xdg_toplevel::Request::SetMinimized => {}
         }
         Ok(())
@@ -548,7 +541,6 @@ impl State {
                     xdg.role = XdgRole::None;
                 }
             }
-            // Grabs come with the seat.
             xdg_popup::Request::Grab { .. } => {}
             xdg_popup::Request::Reposition { positioner, token } => {
                 let client = self.xdg[&surface].client;
@@ -730,7 +722,6 @@ impl State {
                     );
                 }
                 if version >= 5 {
-                    // What a client may ask the window manager for.
                     let capabilities: Vec<u8> = [
                         xdg_toplevel::wm_capabilities::MAXIMIZE,
                         xdg_toplevel::wm_capabilities::FULLSCREEN,

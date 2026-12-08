@@ -26,3 +26,6 @@ zvariant = "5"
 [dev-dependencies]
 gpui = { package = "gpui-pre", version = "=0.3.15", features = ["test-support"] }
 crowbar-ui = { path = "../../libs/crowbar-ui", features = ["test-support"] }
+
+[lints]
+workspace = true

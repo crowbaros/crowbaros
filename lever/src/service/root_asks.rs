@@ -302,8 +302,7 @@ fn run_root_request(stream: UnixStream, request: &RootRequest, on_running: &mut 
                     output: String::new(),
                 };
             }
-            // A thread's act never takes a password (ADR 0054): hanging up
-            // runs nothing.
+            // Thread root acts never take a password (ADR 0054); return Failed and drop the connection.
             Ok(RootReply::Password { .. }) => {
                 return RootOutcome::Failed {
                     message: "The root helper asked for the person's password, which a thread's act never gives. Nothing ran.".into(),
@@ -527,8 +526,7 @@ impl Service {
             request,
             title,
         };
-        // Kept before it is sent, so a Lever that stops while the person
-        // decides sends it again when it starts.
+        // Persist before dispatching so restarts can re-send unanswered asks.
         if let Err(err) = self.store.insert_root_ask(&record, unix_now()) {
             let _ = log.write(Event::Error, "an act as root could not be kept in Lever's record");
             return mcp_error(&format!("Lever could not keep the act as root: {err}"));
@@ -542,7 +540,6 @@ impl Service {
             let _ = self.store.forget_root_ask(&id);
             return mcp_error(&err);
         }
-        // Answered when the person answers, or when the act is parked.
         RequestOutcome {
             reply: None,
             subscribe: None,
@@ -565,8 +562,7 @@ impl Service {
         while let Ok((id, news)) = self.root_asks.rx.try_recv() {
             let outcome = match news {
                 WorkerNews::Running => {
-                    // From here on the act is not to be asked for again,
-                    // even if Lever restarts before it ends.
+                    // Delete persisted ask once running so a restart cannot re-prompt or re-run it.
                     if let Some(ask) = self.root_asks.asks.get_mut(&id) {
                         ask.running = true;
                         if let Err(err) = self.store.forget_root_ask(&id) {
@@ -577,7 +573,6 @@ impl Service {
                 }
                 WorkerNews::Done(outcome) => outcome,
             };
-            // One withdrawn by a Stop is over already.
             let Some(ask) = self.root_asks.asks.remove(&id) else {
                 continue;
             };
@@ -596,7 +591,6 @@ impl Service {
                         subscribe: None,
                     });
                 }
-                // Nothing starts work after the person said stop.
                 None if outcome == RootOutcome::Stopped => {}
                 None => {
                     let text = parked_answer_message(&ask.record.title, &outcome);
@@ -634,7 +628,6 @@ impl Service {
             }
         };
         for record in records {
-            // One raised since Lever started is already on its way.
             if self.root_asks.asks.contains_key(&record.id) {
                 continue;
             }
@@ -642,8 +635,7 @@ impl Service {
             let thread_id = record.thread_id.clone();
             let title = record.title.clone();
             if let Err(err) = self.root_asks.start(record, None) {
-                // The root helper is not there yet: the act stays kept, and
-                // is sent when it is.
+                // Keep the row and retry if the root helper is not up yet.
                 if err.starts_with(ROOT_HELPER_UNAVAILABLE) {
                     self.root_asks.resume_retry_at = Some(Instant::now() + RESUME_RETRY);
                     continue;
@@ -698,8 +690,7 @@ impl Service {
                 });
             }
         }
-        // As well as those kept for a root helper that is not there yet, which
-        // are not on their way and would otherwise be sent after the Stop.
+        // Also purge unstarted DB rows queued for an unavailable root helper so they do not run after Stop.
         if let Err(err) = self.store.forget_root_asks_of(thread_id) {
             let _ = log.write(
                 Event::Error,

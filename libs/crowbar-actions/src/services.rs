@@ -310,8 +310,7 @@ pub fn parse_report(text: &str) -> Vec<Service> {
 
 fn parse_line(line: &str) -> Option<Service> {
     let (word, rest) = line.split_once(": ")?;
-    // A name may hold ": " itself, so on a status line the path ends at the
-    // ": " that comes before `(pid N)` or the seconds in the state.
+    // Service names may contain ": ", so split before "(pid " or the duration field.
     let status_at = matches!(word, "run" | "down" | "finish")
         .then(|| {
             rest.match_indices(": ").map(|(at, _)| at).find(|&at| {
@@ -325,7 +324,6 @@ fn parse_line(line: &str) -> Option<Service> {
         Some(at) => (&rest[..at], &rest[at + 2..]),
         None => (rest.strip_suffix(':').unwrap_or(rest), ""),
     };
-    // A service in Base's directory; never another path.
     let name = path.strip_prefix(SERVICE_DIR)?.strip_prefix('/')?;
     if !is_listable_name(name) {
         return None;
@@ -363,8 +361,7 @@ fn parse_line(line: &str) -> Option<Service> {
         .next()
         .and_then(|s| s.strip_suffix('s'))
         .and_then(|s| s.parse::<u64>().ok());
-    // `sv` says "normally down" of a running service, and "normally up" of
-    // one that is not, only when that differs from what it is now.
+    // sv omits "normally up/down" when it matches the current state, so default from pid presence.
     let mut normally_up = pid.is_some();
     let mut paused = false;
     let mut want = None;
@@ -548,13 +545,11 @@ run: /var/service/../etc: (pid 1) 1s
         );
         let names: Vec<&str> = services.iter().map(|s| s.name.as_str()).collect();
         assert_eq!(names, ["_worker", "sshd"]);
-        // Every name runit shows is listed, though only some may be changed.
         let odd = parse_report("run: /var/service/worker+metrics: (pid 6) 3s\n");
         assert_eq!(odd[0].name, "worker+metrics");
         assert!(!is_valid_service_name("worker+metrics"));
         assert!(!is_listable_name(".hidden") && !is_listable_name("a/b") && !is_listable_name("a\nb"));
         assert!(parse_report("run: /var/service/sshd: (pid 9) 5s").is_empty());
-        // A name holding ": " is read whole.
         let colon = parse_report("run: /var/service/worker: metrics: (pid 7) 4s\ndown: /var/service/a: b: 2s\n");
         let names: Vec<&str> = colon.iter().map(|s| s.name.as_str()).collect();
         assert_eq!(names, ["a: b", "worker: metrics"]);
@@ -680,8 +675,7 @@ run: /var/service/../etc: (pid 1) 1s
 
     #[test]
     fn a_kept_up_stop_or_restart_and_a_bad_name_are_refused_before_the_root_helper_is_asked() {
-        // Nothing listens here: a call that reached for the root helper would
-        // be `unavailable`, not refused.
+        // No listener on this socket: reaching it would fail with Unavailable instead of refusing locally.
         let missing = Temp::new("never-asked");
         for act in [ServiceAct::Stop, ServiceAct::Restart] {
             let err = run_act_at(&missing.0, act, "crowbar-lever", |_, _| {}).unwrap_err();

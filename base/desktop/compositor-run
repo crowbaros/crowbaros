@@ -1,22 +1,7 @@
 #!/bin/sh
 set -eu
 exec >>/var/log/crowbar-compositor.log 2>&1
-# The shell reaches the compositor's Wayland socket and its control channel in
-# a directory only the compositor and the shell's group can enter, and the
-# person's apps reach theirs in one only the compositor and the person's group
-# can. The Harness, which runs as the person (ADR 0034), reaches Fulcrum's
-# Harness socket in a directory only the compositor and the person's group can
-# enter. The compositor accepts each by the peer's user ID as well (ADR 0032),
-# and the launcher links the apps' socket into the person's runtime directory
-# as `wayland-0`. The person's `crowbar` command reaches the actions on
-# windows and workspaces at the person's actions socket beside it, at a
-# terminal, a console, or over SSH; a caller in one of Lever's thread control
-# groups there is held to that thread's rules (ADR 0057). The
-# unlock helper, as root, reaches the compositor's unlock socket in a
-# directory no one else can enter; once it listens, only the helper's word
-# unlocks, and the desktop starts locked (ADR 0032).
-# Ctrl+Alt+Del, which the kernel never sees while the compositor reads the
-# keyboard, goes to a root service that reboots, as a console would.
+# Socket dirs enforce group access alongside SO_PEERCRED (ADR 0032, ADR 0057); compositor forwards Ctrl+Alt+Del while holding the seat.
 install -d -m 0755 /run/crowbar-trusted
 install -d -o crowbar-compositor -g crowbar-shell -m 2750 /run/crowbar-trusted/compositor
 PERSON_UID=1003

@@ -159,14 +159,12 @@ mod tests {
         );
         check_free(&home, &files, &[]).unwrap();
         write(&home, &files).unwrap();
-        // A PNG of a size hicolor has no folder for goes at the icons' top.
         let top = super::files(&home, "t3-code", String::new(), vec![icon("")]);
         assert_eq!(top[1].0, PathBuf::from(".local/share/icons/t3-code.png"));
         assert_eq!(
             fs::read(dir.path().join(".local/share/icons/hicolor/64x64/apps/t3-code.png")).unwrap(),
             b"png"
         );
-        // Its own files are free for it again, and for no one else.
         check_free(&home, &files, &paths).unwrap();
         assert!(
             check_free(&home, &files, &[])

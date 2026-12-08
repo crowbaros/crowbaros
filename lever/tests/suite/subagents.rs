@@ -82,7 +82,6 @@ fn subagent_outlives_turn_raises_request_keeps_harness_alive_and_hides_harness_n
     let mut seen_frames: Vec<Value> = Vec::new();
     let mut subagent_id: Option<String> = None;
 
-    // Wait for the parent turn to end (`done`), recording every event.
     loop {
         let frame = read_frame(&mut peer).unwrap();
         seen_frames.push(frame.clone());
@@ -96,7 +95,6 @@ fn subagent_outlives_turn_raises_request_keeps_harness_alive_and_hides_harness_n
     let sub_id = subagent_id.expect("subagent event before turn ended");
     assert!(sub_id.starts_with("sub-"), "expected Lever sub-... id, got {sub_id}");
 
-    // Wait past the 350ms idle timeout while the subagent is still working.
     std::thread::sleep(Duration::from_millis(450));
 
     let mut inspector = handshake(&lever.person);
@@ -121,7 +119,6 @@ fn subagent_outlives_turn_raises_request_keeps_harness_alive_and_hides_harness_n
     assert_eq!(threads[0]["state"], "working");
     assert_eq!(threads[0]["subagents"], 1);
 
-    // Subagent raises a request after its parent turn has ended.
     let req = loop {
         let frame = read_frame(&mut peer).unwrap();
         seen_frames.push(frame.clone());
@@ -138,7 +135,6 @@ fn subagent_outlives_turn_raises_request_keeps_harness_alive_and_hides_harness_n
     );
     let req_id = req["request"].as_str().unwrap().to_string();
 
-    // Activity reports the thread as both working and waiting.
     let waiting_activity = read_until(&mut watcher, |v| {
         v["event"] == "activity" && v["waiting"].as_array().is_some_and(|w| w.iter().any(|t| t == &thread))
     });
@@ -151,7 +147,6 @@ fn subagent_outlives_turn_raises_request_keeps_harness_alive_and_hides_harness_n
         "{waiting_activity}"
     );
 
-    // Answer the subagent's request and wait for the subagent to finish.
     write_frame(
         &mut peer,
         &json!({ "op": "answer", "thread": thread, "request": req_id, "answer": "once" }),
@@ -169,7 +164,6 @@ fn subagent_outlives_turn_raises_request_keeps_harness_alive_and_hides_harness_n
     };
     assert_eq!(sub_done["subagent"], sub_id);
 
-    // Activity clears working and waiting once the subagent ends.
     let clear = read_until(&mut watcher, |v| {
         v["event"] == "activity"
             && v["working"].as_array().is_some_and(Vec::is_empty)
@@ -177,7 +171,6 @@ fn subagent_outlives_turn_raises_request_keeps_harness_alive_and_hides_harness_n
     });
     assert_eq!(clear["working"], json!([]));
 
-    // Resumed record keeps the subagent's title, messages, acts, state, and request link.
     let rec = resume(&mut inspector, &thread);
     seen_frames.push(rec.clone());
     assert_eq!(rec["working"], false);
@@ -208,7 +201,6 @@ fn subagent_outlives_turn_raises_request_keeps_harness_alive_and_hides_harness_n
     assert_eq!(rec["turns"][0]["requests"][0]["state"], "answered");
     assert_eq!(rec["turns"][0]["requests"][0]["answer"], "once");
 
-    // No harness/OpenCode session or tool call identifier crosses Lever's sockets.
     for frame in &seen_frames {
         let raw = frame.to_string();
         for forbidden in [
@@ -226,7 +218,6 @@ fn subagent_outlives_turn_raises_request_keeps_harness_alive_and_hides_harness_n
         }
     }
 
-    // Once the subagent ends, the idle timeout stops the harness as usual.
     wait_until("idle harness to stop after subagent ends", || {
         write_frame(&mut inspector, &json!({ "op": "status" })).unwrap();
         read_frame(&mut inspector).unwrap()["harness_started"] == false
@@ -288,13 +279,11 @@ fn acp_v1_subagent_works_and_stop_cancels_subagent_outliving_its_turn() {
     read_until(&mut peer, |v| v["event"] == "done" && v["turn"] == turn);
     read_until(&mut peer, |v| v["event"] == "subagent-text");
 
-    // Thread is still working while its ACP v1 subagent runs.
     let mut inspector = handshake(&lever.person);
     let rec = resume(&mut inspector, &thread);
     assert_eq!(rec["working"], true);
     assert_eq!(rec["turns"][0]["subagents"][0]["state"], "working");
 
-    // Stop cancels the subagent and marks it stopped.
     write_frame(&mut peer, &json!({ "op": "stop", "thread": thread })).unwrap();
     let stopped_sub = read_until(&mut peer, |v| v["event"] == "subagent" && v["state"] == "stopped");
     assert_eq!(stopped_sub["title"], "Audit tree");
@@ -354,11 +343,9 @@ fn lever_restart_marks_working_subagent_interrupted_and_withdraws_its_request() 
     read_until(&mut peer, |v| v["event"] == "request" && v["state"] == "waiting");
     drop(peer);
 
-    // Stop Lever while the subagent is working and waiting on its request.
     lever.signal(libc::SIGTERM);
     assert_eq!(lever.wait().code(), Some(0));
 
-    // Reopen Lever: subagent is interrupted, request is withdrawn, thread is idle.
     let mut lever2 = RunningLever::start_with_stub(&dir.0, uid, &script, None, None);
     let mut peer2 = handshake(&lever2.person);
     let rec = resume(&mut peer2, &thread);
@@ -417,8 +404,6 @@ fn subagent_ending_withdraws_waiting_request_and_maps_cancelled_to_stopped() {
     let req = read_until(&mut peer, |v| v["event"] == "request" && v["state"] == "waiting");
     let req_id = req["request"].as_str().unwrap().to_string();
 
-    // Subagent ends with status "cancelled" without cancelling the request first:
-    // Lever withdraws the waiting request and maps cancelled -> stopped.
     let withdrawn = read_until(&mut peer, |v| {
         v["event"] == "request" && v["request"] == req_id && v["state"] == "withdrawn"
     });
@@ -432,7 +417,6 @@ fn subagent_ending_withdraws_waiting_request_and_maps_cancelled_to_stopped() {
     assert_eq!(rec["turns"][0]["subagents"][0]["state"], "stopped");
     assert_eq!(rec["turns"][0]["requests"][0]["state"], "withdrawn");
 
-    // Because the subagent ended and its request was withdrawn, the harness idles out.
     wait_until("idle harness stops after cancelled subagent", || {
         write_frame(&mut inspector, &json!({ "op": "status" })).unwrap();
         read_frame(&mut inspector).unwrap()["harness_started"] == false
@@ -458,8 +442,6 @@ fn what_the_harness_says_after_a_subagent_reports_is_a_turn_of_its_own_that_ends
                     { "kind": "pause_ms", "ms": 100 },
                     { "kind": "subagent_text", "subagent": "ses_wake_1", "text": "Found it." },
                     { "kind": "subagent_end", "subagent": "ses_wake_1", "status": "completed" },
-                    // OpenCode wakes the parent session with the report, and
-                    // its Model answers there.
                     { "kind": "text", "text": "The subagent reported." },
                     { "kind": "pause_ms", "ms": 900 },
                     { "kind": "text", "text": " One more thing." }
@@ -482,10 +464,8 @@ fn what_the_harness_says_after_a_subagent_reports_is_a_turn_of_its_own_that_ends
         (text["turn"].clone(), text["text"].clone()),
         (json!(turn + 1), json!("The subagent reported."))
     );
-    // No end comes from the harness: Lever ends the turn once it is quiet.
     read_until(&mut peer, |v| v["event"] == "done" && v["turn"] == turn + 1);
 
-    // What comes after reopens that turn, the thread's newest.
     let again = read_until(&mut peer, |v| v["event"] == "message");
     assert_eq!(
         (again["turn"].clone(), again["origin"].clone()),
@@ -542,13 +522,10 @@ fn a_message_is_sent_while_a_subagent_works_and_takes_over_a_turn_the_harness_be
     let (thread, turn) = send(&mut peer, None, "first");
     read_until(&mut peer, |v| v["event"] == "done" && v["turn"] == turn);
 
-    // The subagent works on, and the person's message is sent all the same.
     let (_, second) = send(&mut peer, Some(&thread), "second");
     assert_eq!(second, turn + 1);
     read_until(&mut peer, |v| v["event"] == "done" && v["turn"] == second);
 
-    // The subagent reports, the harness begins a turn, and the person's
-    // next message takes it over.
     let woke = read_until(&mut peer, |v| v["event"] == "message" && v["origin"] == "harness");
     assert_eq!(woke["turn"], second + 1);
     read_until(&mut peer, |v| v["event"] == "text" && v["text"] == "Report in.");
@@ -595,7 +572,6 @@ fn a_subagent_first_heard_of_after_its_turn_was_stopped_is_stopped() {
             "turns": [{
                 "steps": [{ "kind": "text", "text": "Working." }],
                 "stall": true,
-                // The harness says of the subagent only after it answered the Stop.
                 "after": [
                     { "kind": "subagent_start", "id": "ses_late_1", "title": "Late", "prompt": "Go on" },
                     { "kind": "subagent_stall", "subagent": "ses_late_1" }
@@ -707,7 +683,6 @@ fn a_launch_the_harness_has_yet_to_report_lends_its_prompt_to_no_other_subagent(
                         "prompt": "Beta prompt",
                         "hold_launcher": true
                     },
-                    // Alpha's status comes again while Beta's launch names no child.
                     { "kind": "subagent_end", "subagent": "ses_alpha", "status": "running" },
                     { "kind": "subagent_end", "subagent": "ses_alpha", "status": "completed" },
                     { "kind": "text", "text": "ok" }
@@ -756,7 +731,6 @@ fn an_act_of_one_thread_is_not_taken_for_another_threads_launch_with_the_same_ca
                 {
                     "match": "beta",
                     "steps": [
-                        // A call ID is unique only within its session.
                         { "kind": "act", "id": "call_subagent_ses_hold", "tool_kind": "read", "title": "List files", "status": "pending" },
                         { "kind": "act_update", "id": "call_subagent_ses_hold", "status": "completed", "content": "a.txt" },
                         { "kind": "text", "text": "Listed." }
@@ -787,8 +761,6 @@ fn an_act_of_one_thread_is_not_taken_for_another_threads_launch_with_the_same_ca
 fn a_subagent_id_from_a_harness_that_ended_routes_no_new_session_to_its_thread() {
     let dir = TempDir::new();
     let uid = my_uid();
-    // Every stub gives the same IDs; the first stub's subagent has the ID the
-    // second stub gives a new session.
     let script = write_script(
         &dir.0,
         &json!({
@@ -818,8 +790,6 @@ fn a_subagent_id_from_a_harness_that_ended_routes_no_new_session_to_its_thread()
         read_frame(&mut inspector).unwrap()["harness_started"] == false
     });
 
-    // A new harness on thread B creates s-1, then moves to a project so its
-    // next session on the same harness gets s-2 (the ID of thread A's old subagent).
     let (thread_b, again) = send(&mut peer, None, "again");
     read_until(&mut peer, |v| {
         v["event"] == "done" && v["thread"] == thread_b && v["turn"] == again
@@ -922,7 +892,6 @@ fn a_stop_of_a_quiet_turn_the_harness_began_ends_it_and_no_message_takes_it_over
     read_until(&mut peer, |v| v["event"] == "text" && v["turn"] == turn + 1);
 
     write_frame(&mut peer, &json!({ "op": "stop", "thread": thread })).unwrap();
-    // A message while the Stop goes through does not take the turn over.
     write_frame(
         &mut peer,
         &json!({ "op": "send", "thread": thread, "text": "more", "cwd": "/tmp" }),
@@ -942,7 +911,6 @@ fn a_stop_of_a_quiet_turn_the_harness_began_ends_it_and_no_message_takes_it_over
         (json!("stopped"), json!(turn + 1))
     );
 
-    // The harness said nothing after the Stop: it is not stopped for it.
     write_frame(&mut peer, &json!({ "op": "status" })).unwrap();
     let status = read_until(&mut peer, |v| v["reply"] == "status");
     assert_eq!(status["harness_started"], true, "{status}");
@@ -1066,8 +1034,6 @@ fn a_subagent_that_starts_and_asks_while_its_thread_is_deleted_goes_nowhere() {
         &dir.0,
         &json!({
             "delete_session": true,
-            // The harness takes its time over the delete, and meanwhile a
-            // subagent of the thread starts and asks.
             "delete_delay_ms": 1500,
             "turns": [{
                 "steps": [{ "kind": "text", "text": "Done." }],
@@ -1128,9 +1094,6 @@ fn a_stop_of_a_turn_the_harness_began_spares_an_older_turns_subagent_and_the_har
                 "after": [
                     { "kind": "subagent_end", "subagent": "ses_quick", "status": "completed" },
                     { "kind": "text", "text": "Quick reported." },
-                    // The person stops the turn the harness began here. The
-                    // slow subagent of the first turn asks while that Stop
-                    // waits, and goes on past the stop timeout.
                     { "kind": "pause_ms", "ms": 600 },
                     {
                         "kind": "subagent_ask",
@@ -1206,8 +1169,6 @@ fn a_subagent_whose_end_is_unsaved_stays_ended_though_it_says_more() {
                 "after": [
                     { "kind": "pause_ms", "ms": 400 },
                     { "kind": "subagent_end", "subagent": "ses_said_more", "status": "completed" },
-                    // A last word of the subagent's, after the harness said
-                    // it ended, while the database still refuses that end.
                     { "kind": "pause_ms", "ms": 200 },
                     { "kind": "subagent_text", "subagent": "ses_said_more", "text": "One more thing." }
                 ]
@@ -1234,7 +1195,6 @@ fn a_subagent_whose_end_is_unsaved_stays_ended_though_it_says_more() {
         v["event"] == "subagent-text"
     });
     db.execute_batch("DROP TRIGGER refuse_subagent_end").unwrap();
-    // The end is saved on Lever's next try, and the thread is free.
     std::thread::sleep(Duration::from_millis(600));
     let state: String = db.query_row("SELECT state FROM subagents", [], |r| r.get(0)).unwrap();
     assert_eq!(state, "done");
@@ -1263,8 +1223,6 @@ fn a_stop_holds_against_a_turn_the_harness_begins_on_a_stopped_subagents_report(
                     { "kind": "text", "text": "Handed off." }
                 ],
                 "after": [
-                    // Stopped, the subagent reports, and the harness answers
-                    // its report with another try.
                     { "kind": "subagent_stall", "subagent": "ses_dig_1" },
                     { "kind": "text", "text": "The subagent was cancelled; trying again." },
                     { "kind": "subagent_start", "id": "ses_dig_2", "title": "Dig again", "prompt": "Dig again" },
@@ -1278,7 +1236,6 @@ fn a_stop_holds_against_a_turn_the_harness_begins_on_a_stopped_subagents_report(
     let mut peer = handshake(&lever.person);
     let (thread, first) = send(&mut peer, None, "Go");
     read_until(&mut peer, |v| v["event"] == "done" && v["turn"] == first);
-    // As the drawer does, by the turn it shows.
     write_frame(&mut peer, &json!({ "op": "stop", "thread": thread, "turn": first })).unwrap();
     read_until(&mut peer, |v| {
         v["event"] == "subagent" && v["title"] == "Dig" && v["state"] == "stopped"
@@ -1295,10 +1252,8 @@ fn a_stop_holds_against_a_turn_the_harness_begins_on_a_stopped_subagents_report(
     assert_eq!(ended["event"], "stopped", "{ended}");
     let listed = ask_lever(&mut peer, json!({ "op": "list" }));
     assert_eq!(listed["threads"][0]["working"], false, "{listed}");
-    // It said nothing once told to stop: the harness is spared.
     assert_eq!(ask_lever(&mut peer, json!({ "op": "status" }))["harness_started"], true);
 
-    // The person's next message lifts the Stop.
     let (_, next) = send(&mut peer, Some(&thread), "Go on");
     assert!(next > second);
 
@@ -1322,9 +1277,6 @@ fn a_stop_of_a_newer_turn_is_not_taken_on_by_an_older_turns_subagent_that_says_m
                 "after": [
                     { "kind": "subagent_end", "subagent": "ses_brief", "status": "completed" },
                     { "kind": "text", "text": "Brief reported." },
-                    // While the Stop of the turn the harness began waits, the
-                    // first turn's long subagent says it still runs, and it
-                    // ends well past the stop timeout.
                     { "kind": "pause_ms", "ms": 300 },
                     { "kind": "subagent_end", "subagent": "ses_long", "status": "running" },
                     { "kind": "pause_ms", "ms": 1200 },
@@ -1419,8 +1371,6 @@ fn a_turn_the_harness_began_waits_its_quiet_from_when_its_subagent_ended() {
                 ],
                 "after": [
                     { "kind": "text", "text": "Reported." },
-                    // The harness's turn starts another subagent, which runs past
-                    // the quiet period, and answers its report soon after.
                     { "kind": "subagent_start", "id": "ses_second", "title": "Second", "prompt": "Two" },
                     { "kind": "pause_ms", "ms": 900 },
                     { "kind": "subagent_end", "subagent": "ses_second", "status": "completed" },
@@ -1494,7 +1444,6 @@ fn a_subagent_stopped_with_a_quiet_harness_turn_spares_the_harness() {
         v["event"] == "subagent" && v["title"] == "Linger" && v["state"] == "working"
     });
     write_frame(&mut peer, &json!({ "op": "stop", "thread": thread })).unwrap();
-    // The subagent stops when told, and the harness says nothing more.
     read_until(&mut peer, |v| {
         v["event"] == "subagent" && v["title"] == "Linger" && v["state"] == "stopped"
     });
@@ -1552,7 +1501,6 @@ fn a_harness_turn_whose_end_or_answer_the_database_refuses_begins_no_turn_after_
     let (thread, turn) = send(&mut peer, None, "Look");
     read_until(&mut peer, |v| v["event"] == "text" && v["turn"] == turn + 1);
 
-    // The end of the harness's turn is refused: the person's message waits.
     let db = rusqlite::Connection::open(lever.state.join("lever.sqlite")).unwrap();
     db.execute_batch(
         "CREATE TRIGGER refuse_end BEFORE UPDATE OF state ON turns WHEN OLD.origin = 'harness' \
@@ -1667,7 +1615,6 @@ fn an_act_a_stopped_harness_turn_closes_spares_the_harness() {
             { "kind": "text", "text": "Reported." },
             { "kind": "act", "id": "call_cut", "tool_kind": "command", "title": "long", "status": "in_progress" },
             { "kind": "pause_ms", "ms": 400 },
-            // The harness closes the act when it stops, and says nothing more.
             { "kind": "act_update", "id": "call_cut", "status": "failed", "content": "Cancelled" }
         ]),
     );
@@ -1827,8 +1774,6 @@ fn a_nested_subagent_told_of_before_its_launcher_names_it_keeps_its_launchers_tu
                     { "kind": "subagent_end", "subagent": "ses_first", "status": "completed" },
                     { "kind": "text", "text": "First reported." },
                     { "kind": "pause_ms", "ms": 300 },
-                    // OpenCode tells of the child before the launcher's output
-                    // names it.
                     {
                         "kind": "subagent_start", "id": "ses_nested", "title": "Nested", "prompt": "Nested",
                         "launched_by": "ses_older", "name_after_ms": 300
@@ -1879,9 +1824,6 @@ fn a_stop_of_each_turn_in_turn_holds_as_a_stop_of_the_thread_does() {
                 "after": [
                     { "kind": "subagent_end", "subagent": "ses_quick", "status": "completed" },
                     { "kind": "text", "text": "Quick reported." },
-                    // Stopped after the turn the harness began was, the slow
-                    // subagent reports, and the harness answers well after
-                    // that turn ended.
                     { "kind": "subagent_stall", "subagent": "ses_slow" },
                     { "kind": "pause_ms", "ms": 1200 },
                     { "kind": "text", "text": "Slow reported." }
@@ -1930,8 +1872,6 @@ fn a_quiet_stopped_turn_ends_without_waiting_on_an_older_turns_subagent_stopped_
                 "after": [
                     { "kind": "subagent_end", "subagent": "ses_quick", "status": "completed" },
                     { "kind": "text", "text": "Quick reported." },
-                    // Told to stop half a stop timeout after the turn the
-                    // harness began, the slow subagent stops within its own.
                     { "kind": "subagent_stall", "subagent": "ses_slow", "linger_ms": 800 }
                 ]
             }]
@@ -2018,8 +1958,6 @@ fn a_mode_set_while_a_subagent_works_is_the_sessions_before_the_harness_goes_on(
                     { "kind": "subagent_ask", "subagent": "ses_waits", "id": "call_child", "tool_kind": "read",
                       "title": "Read /tmp/example", "raw_input": { "path": "/tmp/example" }, "output": "example" },
                     { "kind": "subagent_end", "subagent": "ses_waits", "status": "completed" },
-                    // The harness answers the report with a command, in the
-                    // mode its session is in.
                     { "kind": "text", "text": "Reported." },
                     { "kind": "ask", "id": "call_make", "title": "make", "raw_input": { "command": "make" } }
                 ]
@@ -2041,8 +1979,6 @@ fn a_mode_set_while_a_subagent_works_is_the_sessions_before_the_harness_goes_on(
     read_until(&mut peer, |v| v["event"] == "done" && v["turn"] == turn);
     let asked = read_until(&mut peer, |v| v["event"] == "request" && v["state"] == "waiting");
 
-    // Ask first, while the subagent waits: the mode is the thread's once the
-    // session has it.
     let set = ask_lever(
         &mut peer,
         json!({ "op": "set-mode", "thread": thread, "mode": "ask-first" }),
@@ -2086,13 +2022,10 @@ fn a_subagent_taken_up_again_after_its_harness_restarted_is_not_shown_working_on
                 {
                     "match": "again",
                     "steps": [
-                        // As OpenCode 2.4.1 does after it restarted: only the
-                        // launcher names the child it takes up again.
+                        // Models OpenCode 2.4.1 post-restart behavior where only the launcher names the resumed child.
                         { "kind": "subagent_start", "id": "ses_again", "title": "Again", "prompt": "Look again", "unfollowed": true },
                         { "kind": "text", "text": "Took it up again." }
                     ],
-                    // It goes on, and reports after the person stopped the
-                    // thread, within the harness's idle timeout.
                     "after": [
                         { "kind": "pause_ms", "ms": 200 },
                         { "kind": "text", "text": "Late report." }
@@ -2127,7 +2060,6 @@ fn a_subagent_taken_up_again_after_its_harness_restarted_is_not_shown_working_on
     }
 
     let (_, again) = send(&mut peer, Some(&thread), "again");
-    // A subagent keeps the turn that first started it.
     let shown = read_until(&mut peer, |v| {
         assert!(
             !(v["event"] == "done" && v["turn"] == again),
@@ -2146,7 +2078,6 @@ fn a_subagent_taken_up_again_after_its_harness_restarted_is_not_shown_working_on
         "ok"
     );
 
-    // Its report is a turn the harness began, which the Stop stops.
     let woke = read_until(&mut peer, |v| v["event"] == "message" && v["origin"] == "harness");
     assert_eq!(woke["turn"], again + 1, "{woke}");
     read_until(&mut peer, |v| v["event"] == "stopped" && v["turn"] == again + 1);
@@ -2173,8 +2104,6 @@ fn what_a_held_stop_catches_after_a_turn_the_harness_began_ended_is_a_turn_of_it
                 ],
                 "after": [
                     { "kind": "text", "text": "Reported." },
-                    // That turn goes quiet and ends; the person stops the
-                    // thread; the harness says more.
                     { "kind": "pause_ms", "ms": 1200 },
                     { "kind": "text", "text": "More." }
                 ]
@@ -2212,9 +2141,6 @@ fn a_request_after_a_stop_of_a_thread_at_rest_is_put_to_nobody() {
             "modes": true,
             "turns": [{
                 "steps": [{ "kind": "text", "text": "Done." }],
-                // The harness asks after its turn ended, and after the person
-                // stopped the thread, with nothing of it working, so no
-                // session was told to stop.
                 "after": [
                     { "kind": "pause_ms", "ms": 600 },
                     { "kind": "ask", "id": "call_late", "title": "make", "raw_input": { "command": "make" } }
@@ -2279,7 +2205,6 @@ fn a_mode_the_record_does_not_take_is_taken_back_from_the_session() {
     read_until(&mut peer, |v| v["event"] == "done" && v["turn"] == turn);
     let asked = read_until(&mut peer, |v| v["event"] == "request" && v["state"] == "waiting");
 
-    // The harness takes Full access, and the record does not.
     let db = rusqlite::Connection::open(lever.state.join("lever.sqlite")).unwrap();
     db.busy_timeout(Duration::from_secs(5)).unwrap();
     db.execute_batch(
@@ -2298,7 +2223,6 @@ fn a_mode_the_record_does_not_take_is_taken_back_from_the_session() {
     db.execute_batch("DROP TRIGGER refuse_mode").unwrap();
     drop(db);
 
-    // What the harness goes on with runs in Ask first.
     let answered = ask_lever(
         &mut peer,
         json!({ "op": "answer", "thread": thread, "request": asked["request"], "answer": "once" }),
@@ -2340,7 +2264,6 @@ fn a_mode_the_live_session_refuses_between_turns_leaves_the_thread_as_it_was() {
     assert_eq!(refused["code"], "harness-error", "{refused}");
     let record = resume(&mut peer, &thread);
     assert_eq!(record["mode"], "ask-first", "{record}");
-    // The thread is free again.
     let (_, next) = send(&mut peer, Some(&thread), "Again");
     read_until(&mut peer, |v| v["event"] == "done" && v["turn"] == next);
 
@@ -2380,7 +2303,6 @@ fn a_turn_the_record_cannot_take_under_a_held_stop_stops_the_harness() {
     let db = rusqlite::Connection::open(lever.state.join("lever.sqlite")).unwrap();
     refuse_writes(&db, "INSERT ON turns");
 
-    // The harness goes on, and the record takes no turn for it.
     wait_until("the harness is stopped", || {
         ask_lever(&mut peer, json!({ "op": "status" }))["harness_started"] == false
     });
@@ -2401,8 +2323,6 @@ fn what_comes_in_one_read_after_the_harness_is_stopped_is_not_taken() {
         &dir.0,
         &json!({
             "modes": true,
-            // The session takes Full access, and refuses to go back to Ask
-            // first, with a word that the subagent runs in the same read.
             "refuse_mode": "crowbar-ask-first",
             "refusal_rides_with": "ses_bg",
             "turns": [{
@@ -2477,7 +2397,6 @@ fn what_the_harness_says_of_a_mode_that_settles_is_not_told_until_it_has() {
         v.get("reply").is_some()
     });
     assert_eq!(reply["code"], "storage-error", "{reply}");
-    // The session goes back to Ask first, and still nobody is told of Full access.
     std::thread::sleep(Duration::from_millis(400));
     write_frame(&mut peer, &json!({ "op": "status" })).unwrap();
     read_until(&mut peer, |v| {
@@ -2505,8 +2424,6 @@ fn what_the_harness_begins_under_a_held_stop_while_the_last_end_is_unsaved_stops
         &dir.0,
         json!([
             { "kind": "text", "text": "Reported." },
-            // Stopped, that turn ends and its end is not saved; the harness
-            // goes on while it waits to be.
             { "kind": "pause_ms", "ms": 1500 },
             { "kind": "text", "text": "Again." }
         ]),
@@ -2551,8 +2468,6 @@ fn a_subagent_under_a_held_stop_that_the_record_cannot_take_stops_the_harness() 
                     { "kind": "subagent_end", "subagent": "ses_first", "status": "completed" },
                     { "kind": "text", "text": "Handed off." }
                 ],
-                // After the Stop, the harness starts another, which goes on
-                // saying nothing.
                 "after": [
                     { "kind": "pause_ms", "ms": 800 },
                     { "kind": "subagent_start", "id": "ses_quiet", "title": "Quiet", "prompt": "Quietly" },
@@ -2614,7 +2529,6 @@ fn what_the_harness_begins_under_a_held_stop_when_its_thread_cannot_be_read_stop
         ask_lever(&mut peer, json!({ "op": "stop", "thread": thread }))["reply"],
         "ok"
     );
-    // The record of threads cannot be read when the harness goes on.
     let db = rusqlite::Connection::open(lever.state.join("lever.sqlite")).unwrap();
     db.busy_timeout(Duration::from_secs(5)).unwrap();
     db.execute_batch("ALTER TABLE threads RENAME TO threads_away").unwrap();
@@ -2662,14 +2576,12 @@ fn a_message_waits_while_a_subagent_of_its_thread_asks() {
     read_until(&mut peer, |v| v["event"] == "done" && v["turn"] == turn);
     let asked = read_until(&mut peer, |v| v["event"] == "request" && v["state"] == "waiting");
 
-    // The message waits on the subagent's request.
     let held = ask_lever(
         &mut peer,
         json!({ "op": "send", "thread": thread, "text": "Next", "cwd": "/tmp" }),
     );
     assert_eq!(held["code"], "subagent-asks", "{held}");
 
-    // Answered, the subagent finishes, and the message goes.
     let answered = ask_lever(
         &mut peer,
         json!({ "op": "answer", "thread": thread, "request": asked["request"], "answer": "once" }),
@@ -2690,7 +2602,6 @@ fn a_prompt_that_waited_on_a_mode_waits_too_while_a_subagent_asks() {
         &dir.0,
         &json!({
             "modes": true,
-            // The mode takes long enough for the subagent to ask meanwhile.
             "set_config_delay_ms": 600,
             "turns": [
                 {
@@ -2725,7 +2636,6 @@ fn a_prompt_that_waited_on_a_mode_waits_too_while_a_subagent_asks() {
     let next = sent["turn"].as_u64().unwrap();
     let asked = read_until(&mut peer, |v| v["event"] == "request" && v["state"] == "waiting");
 
-    // The mode is set, and the prompt waits while the subagent asks.
     wait_until("the mode is set", || stub_modes_set(&stub_log) == ["build"]);
     std::thread::sleep(Duration::from_millis(900));
     assert_eq!(stub_prompts(&stub_log).len(), 1, "a prompt went while a subagent asked");
@@ -2807,8 +2717,6 @@ fn a_message_held_for_a_subagent_ends_unsent_when_the_harness_goes_on_by_itself(
                         { "kind": "text", "text": "Handed off." }
                     ],
                     "after": [
-                        // One subagent asks while the next message's mode is
-                        // set; the other reports, and the harness answers it.
                         { "kind": "pause_ms", "ms": 200 },
                         { "kind": "subagent_ask", "subagent": "ses_asker", "id": "call_asker", "tool_kind": "read",
                           "title": "Read /tmp/asker", "raw_input": { "path": "/tmp/asker" }, "output": "asker",
@@ -2863,7 +2771,6 @@ fn a_message_waiting_on_its_mode_ends_unsent_when_the_harness_goes_on_by_itself(
         &dir.0,
         &json!({
             "modes": true,
-            // The mode is answered only after the other subagent reports.
             "set_config_delay_ms": 1500,
             "turns": [
                 {
@@ -2874,8 +2781,6 @@ fn a_message_waiting_on_its_mode_ends_unsent_when_the_harness_goes_on_by_itself(
                         { "kind": "text", "text": "Handed off." }
                     ],
                     "after": [
-                        // One subagent asks while the next message's mode is
-                        // set; the other reports, and the harness answers it.
                         { "kind": "pause_ms", "ms": 200 },
                         { "kind": "subagent_ask", "subagent": "ses_asker", "id": "call_asker", "tool_kind": "read",
                           "title": "Read /tmp/asker", "raw_input": { "path": "/tmp/asker" }, "output": "asker",
@@ -2917,7 +2822,6 @@ fn a_message_waiting_on_its_mode_ends_unsent_when_the_harness_goes_on_by_itself(
     let turns = record["turns"].as_array().unwrap();
     assert_eq!(turns[1]["answer"], "", "{record}");
     assert_eq!(turns[2]["answer"], "Background report.", "{record}");
-    // The mode is answered after, and the message still does not go.
     std::thread::sleep(Duration::from_millis(1000));
     assert_eq!(stub_prompts(&stub_log).len(), 1, "the unsent message was sent");
 
@@ -2933,7 +2837,6 @@ fn a_message_that_takes_over_with_a_mode_keeps_what_the_harness_says_as_its_mode
         &dir.0,
         &json!({
             "modes": true,
-            // The answer to the mode comes with more of what the harness says.
             "mode_reply_rides_with_text": " Still reporting.",
             "turns": [
                 {
@@ -2957,7 +2860,6 @@ fn a_message_that_takes_over_with_a_mode_keeps_what_the_harness_says_as_its_mode
     read_until(&mut peer, |v| v["event"] == "done" && v["turn"] == turn);
     read_until(&mut peer, |v| v["event"] == "text" && v["text"] == "Report in.");
 
-    // The person's message, with a mode, takes over the turn the harness began.
     let sent = ask_lever(
         &mut peer,
         json!({ "op": "send", "thread": thread, "text": "next", "cwd": "/tmp", "mode": "full-access" }),
@@ -2995,9 +2897,6 @@ fn a_report_the_persons_message_took_over_stays_whole_when_a_subagent_asks_after
                         { "kind": "text", "text": "Handed off." }
                     ],
                     "after": [
-                        // While the next message's mode is set, one subagent
-                        // reports and the harness begins to answer it; the
-                        // other asks before the answer is done.
                         { "kind": "pause_ms", "ms": 150 },
                         { "kind": "subagent_end", "subagent": "ses_reporter", "status": "completed" },
                         { "kind": "text", "text": "Report part one." },

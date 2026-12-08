@@ -61,8 +61,7 @@ fn expand_tilde_candidate(candidate: &str, home: &Path, label: &str) -> Result<P
     let expanded = if candidate == "~" {
         home.to_path_buf()
     } else if let Some(rest) = candidate.strip_prefix("~/") {
-        // Strip repeated slashes after `~/` so `~//Code` stays under `home`
-        // instead of `PathBuf::join` replacing `home` with `/Code`.
+        // Strip leading '/' after ~/ so PathBuf::join does not replace home with root.
         let relative = rest.trim_start_matches('/');
         if relative.is_empty() {
             home.to_path_buf()
@@ -150,8 +149,7 @@ pub fn list_subdirectories(raw: Option<&str>, home: &Path) -> Result<DirListing,
     let mut entries: Vec<(String, PathBuf)> = read
         .flatten()
         .filter_map(|entry| {
-            // Skip names or paths that cannot round-trip cleanly through the
-            // UTF-8 JSON protocol (non-UTF-8 bytes or control characters).
+            // Skip non-UTF-8 or control-character names that cannot round-trip over JSON.
             let raw_name = entry.file_name();
             let name = raw_name.to_str()?;
             if name.starts_with('.') || name.chars().any(char::is_control) {
@@ -222,8 +220,7 @@ fn normalize_path(path: &Path, label: &str) -> Result<PathBuf, ProjectError> {
         match component {
             Component::CurDir => {}
             Component::ParentDir => {
-                // Before traversing `..`, resolve any existing symlink at `out`
-                // and refuse traversal through an existing non-directory.
+                // Resolve existing symlinks before popping .. so traversal matches real OS directory resolution.
                 match std::fs::metadata(&out) {
                     Ok(meta) if !meta.is_dir() => {
                         return Err(ProjectError::Filesystem(format!(
@@ -254,7 +251,6 @@ fn normalize_path(path: &Path, label: &str) -> Result<PathBuf, ProjectError> {
                         )));
                     }
                 }
-                // Never pop past root.
                 if out.components().count() > 1 {
                     out.pop();
                 }
@@ -339,20 +335,16 @@ mod tests {
         std::fs::create_dir_all(&real_parent).unwrap();
         std::os::unix::fs::symlink(&real_parent, fake_home.join("link")).unwrap();
 
-        // Without `..`, the symlink name is kept under home.
         assert_eq!(
             resolve_project_path("demo", Some("~/link"), &fake_home).unwrap(),
             fake_home.join("link/demo")
         );
-        // With `..`, symlink target is resolved first so traversal matches the OS.
         let expected = std::fs::canonicalize(base.join("external")).unwrap().join("demo");
         assert_eq!(
             resolve_project_path("demo", Some("~/link/.."), &fake_home).unwrap(),
             expected
         );
 
-        // Traversing `..` through a regular file, a non-directory ancestor, or
-        // a symlink loop fails cleanly rather than popping past the error.
         let blocker = fake_home.join("file.txt");
         std::fs::write(&blocker, "x").unwrap();
         assert!(resolve_project_path("demo", Some("~/file.txt/.."), &fake_home).is_err());
@@ -362,7 +354,6 @@ mod tests {
         std::os::unix::fs::symlink(fake_home.join("loop_a"), fake_home.join("loop_b")).unwrap();
         assert!(resolve_project_path("demo", Some("~/loop_a/.."), &fake_home).is_err());
 
-        // Directory listing walks up from non-existent leaf, skips hidden dirs, and sorts.
         std::fs::create_dir_all(fake_home.join("Projects")).unwrap();
         std::fs::create_dir_all(fake_home.join("Code")).unwrap();
         std::fs::create_dir_all(fake_home.join(".secret")).unwrap();
@@ -377,8 +368,6 @@ mod tests {
         assert!(!names.contains(&".secret"));
         assert!(!names.contains(&"file.txt"));
 
-        // Sibling directories differing only by a trailing space remain distinct,
-        // even if the trailing-space directory is missing or renamed before confirm.
         let plain = base.join("notes");
         let trailing = base.join("notes ");
         std::fs::create_dir_all(plain.join("plain-child")).unwrap();
@@ -405,9 +394,6 @@ mod tests {
             missing_trailing.join("my-app")
         );
 
-        // Control-character directory names are omitted from listings, and
-        // symlink traversal into a control-character path via `..` is rejected
-        // by `normalize_path`.
         let ctrl = base.join("bad\tdir");
         let ctrl_sub = ctrl.join("sub");
         std::fs::create_dir_all(&ctrl_sub).unwrap();
@@ -436,9 +422,6 @@ mod tests {
             ));
         }
 
-        // Non-UTF-8 directory names are omitted from listings, and symlinks
-        // that traverse into a non-UTF-8 path via `..` are rejected before any
-        // folder is created or returned to the picker.
         #[cfg(unix)]
         {
             use std::ffi::OsStr;
@@ -483,19 +466,16 @@ mod tests {
         assert!(ensure_project_dir(&fresh).unwrap());
         assert!(fresh.is_dir());
 
-        // Put a marker file inside and re-run ensure_project_dir: nothing changes.
         let marker = fresh.join("keep.txt");
         std::fs::write(&marker, "unchanged").unwrap();
         assert!(!ensure_project_dir(&fresh).unwrap());
         assert_eq!(std::fs::read_to_string(&marker).unwrap(), "unchanged");
 
-        // File blocking the target fails cleanly.
         let blocker = base.join("existing-file");
         std::fs::write(&blocker, "hello").unwrap();
         assert!(ensure_project_dir(&blocker).is_err());
         assert!(ensure_project_dir(&blocker.join("child")).is_err());
 
-        // Read-only parent fails cleanly (skip when running as root).
         if unsafe { libc::geteuid() } != 0 {
             let ro = base.join("readonly");
             std::fs::create_dir_all(&ro).unwrap();

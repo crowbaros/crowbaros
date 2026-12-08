@@ -437,7 +437,6 @@ def run_guest_check(vm, log):
         raise RuntimeError(f"Timed out waiting for Lever person socket at {LEVER_PERSON_SOCKET}")
 
     try:
-        # 1. Install real Claude Code via crowbar-install.
         log.log("Installing real Claude Code inside the guest via crowbar-install...")
         install_res = sh_person(
             "PATH=/home/crowbar/.local/bin:/usr/local/bin:/usr/bin:/bin /usr/local/bin/crowbar-install claude-code",
@@ -447,7 +446,6 @@ def run_guest_check(vm, log):
         cli_ver = ver_res.stdout.strip()
         log.log(f"Installed claude-code: {cli_ver} (rc={install_res.returncode})")
 
-        # 2. Seed person ~/.claude/settings.json sentinel.
         vm.ssh(f"rm -rf {tmp} && mkdir -p {tmp} && chown {person}:{person} {tmp}")
         sh_person(f"mkdir -p {shlex.quote(home)}/.claude && chmod 700 {shlex.quote(home)}/.claude")
         settings_path = f"{home}/.claude/settings.json"
@@ -459,7 +457,6 @@ def run_guest_check(vm, log):
             vm.ssh(f"cat {shlex.quote(settings_path)}").stdout.encode("utf-8")
         ).hexdigest()
 
-        # 3. Start stub_model.py inside the guest.
         script_json = json.dumps(claude_stub_script(), indent=2)
         vm.ssh(
             f"cat > {tmp}/script.json <<'EOF'\n{script_json}\nEOF\n"
@@ -482,7 +479,6 @@ def run_guest_check(vm, log):
             raise RuntimeError("stub_model.py failed to write port file")
         log.log(f"Started stub_model.py on 127.0.0.1:{port}")
 
-        # 4. Point crowbar-lever at the stub-backed Claude Code instance and restart it.
         lever_cfg = json.dumps({
             "version": 1,
             "instances": [
@@ -511,7 +507,6 @@ def run_guest_check(vm, log):
         wait_lever_person()
         log.log("Lever restarted with claude-code enabled")
 
-        # 5. Drive the full conversation + permission + MCP sequence as crowbar.
         driver_res = sh_person(
             f"python3 {tmp}/driver.py {shlex.quote(LEVER_PERSON_SOCKET)} {tmp}",
             timeout=180,

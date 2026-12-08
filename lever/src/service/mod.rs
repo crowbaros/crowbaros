@@ -27,6 +27,7 @@ mod wire;
 
 pub use discovery::DEFAULT_DISCOVERY_DEBOUNCE;
 pub use instances::sanitize_instances_event_for_surface;
+pub(crate) use root_asks::IN_TURN_ROOT_WAIT;
 pub use shares::sweep_stale_captures_dir;
 pub use wire::{Broadcast, Effects, PeerReply, RequestOutcome, THREAD_LIST_SUBSCRIPTION, unix_now};
 
@@ -1041,8 +1042,7 @@ impl Service {
         .min()
         {
             None => -1,
-            // Rounded up: the last part of a millisecond is waited for, not
-            // spun through.
+            // Round sub-millisecond waits up so poll does not busy-spin.
             Some(wait) => wait.as_nanos().div_ceil(1_000_000).min(i32::MAX as u128) as libc::c_int,
         }
     }
@@ -1136,9 +1136,7 @@ impl Service {
         effects.broadcasts.extend(expired_terminal);
         effects.extend(wait_effects);
         effects.broadcasts.extend(self.send_held_prompts(log));
-        // A turn the harness began that it has said nothing in since the
-        // person stopped it, with nothing of it still working, has stopped:
-        // the harness need not be.
+        // Quiet HarnessStarted turns with no active work after Stop end as stopped without killing the harness.
         let mut stopped_quiet: Vec<(String, u64)> = self
             .turns
             .working_turns
@@ -1150,8 +1148,7 @@ impl Service {
                 else {
                     return false;
                 };
-                // What an older turn still does does not hold this one: a
-                // subagent of it stopped on its own is given its own time.
+                // Scope hold checks to `t.turn` so work on older turns (with their own stop timers) does not block.
                 t.stop_asked
                     .is_some_and(|asked| asked.elapsed() >= self.stop_timeout && *last_heard <= asked)
                     && open_acts.is_empty()
@@ -1199,7 +1196,6 @@ impl Service {
         for (thread_id, turn) in overdue {
             effects.extend(self.force_stop(&thread_id, turn, log));
         }
-        // A turn the harness began that has gone quiet is done.
         let mut quiet: Vec<(String, u64)> = self
             .turns
             .working_turns
@@ -1231,9 +1227,7 @@ impl Service {
                 log,
             ));
         }
-        // A harness that has not answered a mode change in that time, a
-        // stopped turn's or one set between turns, is ended too: until it
-        // answers, the thread is held, and its session's mode is not known.
+        // Kill harnesses failing to answer a mode change within stop_timeout since the thread stays held and mode is unknown.
         let overdue_mode_threads = self.catalog.overdue_mode_threads(self.stop_timeout);
         for tid in overdue_mode_threads {
             let key = HarnessKey::Thread(tid);
@@ -1243,8 +1237,7 @@ impl Service {
         }
         self.reap_stale_and_idle_harnesses(log);
         effects.broadcasts.extend(self.drain_queues(log));
-        // After the turns this wake ended, and the messages that wait: a
-        // wait's turn goes when its thread is free of both.
+        // Run later-waits after ended turns and drain_queues so queued user messages take precedence.
         effects.broadcasts.extend(self.run_later_waits(log));
         effects.broadcasts.extend(self.turns.activity_changed());
         effects.replies.extend(self.take_peer_replies());
@@ -1340,9 +1333,7 @@ impl Service {
             }
             None => return Effects::default(),
         };
-        // A session Lever opened only to read what the harness offers is
-        // never a thread, after this harness is gone too: it is remembered
-        // before anything in the batch can end the harness.
+        // Persist probe sessions as ignored before handling events in case an event ends the harness.
         for probe in probes {
             if let Err(err) = self
                 .store
@@ -1365,8 +1356,7 @@ impl Service {
             if let Some(why) = kill_why {
                 effects.extend(self.kill_harness_slot(key, why, log));
             }
-            // What came after in the same read was the stopped harness's:
-            // it says nothing of the work Lever has ended.
+            // Stop processing remaining events from the batch if the slot was replaced or stopped.
             if self.harnesses.get(key).is_none_or(|s| s.generation != batch_gen) {
                 break;
             }
@@ -1383,17 +1373,14 @@ impl Service {
                 replies: self.take_peer_replies(),
             };
         }
-        // What a turn changed before it ended is its own (#591).
+        // Mark file writes before draining harness events so a turn's own edits are not misattributed (#591).
         self.mark_own_turn_changes();
         let mut effects = self.drain_harness_readable_only(key, log);
-        // If the harness process itself already exited while a surviving child
-        // still holds stdout open (no EOF), tear down its group before running
-        // post-batch idle reaping or queue draining (#427).
+        // Tear down exited harness groups even without stdout EOF (surviving child) before reaping/draining (#427).
         if self.harnesses.get_mut(key).is_some_and(|s| s.harness.has_exited()) {
             effects.extend(self.on_harness_exited_for(key, log));
         }
-        // A request the harness withdrew, or a subagent's end, can free a
-        // prompt that waited on it, as can the end of the batch.
+        // Flush held prompts after the batch in case a withdrawn request or ended subagent unblocked one.
         effects.broadcasts.extend(self.send_held_prompts(log));
         self.refresh_idle_timers();
         self.reap_stale_and_idle_harnesses(log);
@@ -1421,9 +1408,7 @@ impl Service {
     pub fn shutdown(mut self, log: &mut Log) -> Result<(), String> {
         self.captures.shutdown();
         self.cleanup_all_captures();
-        // Dropping the persistent Fulcrum Wayland connection immediately clears
-        // any memory-only Allowances and per-thread Wayland sockets held by
-        // Fulcrum for this Lever instance.
+        // Drop Fulcrum Wayland connection early to immediately revoke memory-only allowances and thread sockets.
         if let Some(mut mgr) = self.fulcrum_wayland.take() {
             mgr.shutdown();
         }
@@ -1432,9 +1417,7 @@ impl Service {
             self.stop_harness_slot(&key, "on Lever stop", log);
         }
         self.stop_title_runs();
-        // How requests and turns ended goes in first, if the database takes
-        // it now. What was working ends here, and the record says so now,
-        // not at the next start.
+        // Flush pending endings before marking remaining working/waiting state closed so shutdown leaves SQLite consistent.
         self.save_endings();
         if let Err(err) = self.store.interrupt_all_working(unix_now()) {
             store_failed(log, &err);
@@ -1715,7 +1698,6 @@ impl Service {
         self.captures.cancel_for_thread(tid, why);
         replies.extend(self.take_peer_replies());
 
-        // What this thread's harness had yet to say it took waits behind it.
         let mut remaining_steers = Vec::new();
         for pending in std::mem::take(&mut self.turns.pending_steers) {
             if pending.thread_id == tid {
@@ -1728,8 +1710,6 @@ impl Service {
         }
         self.turns.pending_steers = remaining_steers;
 
-        // Every working subagent of this thread is interrupted, or stopped when
-        // the person had asked to stop it.
         let now = unix_now();
         let sub_ids: Vec<String> = self
             .turns
@@ -1766,8 +1746,6 @@ impl Service {
             });
         }
 
-        // This thread's working turn is interrupted, or stopped when the person
-        // had asked to stop it.
         if let Some(active) = self.turns.working_turns.remove(tid) {
             let state = if active.stop_asked.is_some() {
                 "stopped"

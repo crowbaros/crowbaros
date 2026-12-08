@@ -324,8 +324,7 @@ impl ClaudeHarness {
             .map(|m| m.action_permissions.clone())
             .unwrap_or_default();
 
-        // A run of Lever's own is no thread: it is not told it is one, and
-        // it starts as a probe does.
+        // Unsaved runs omit thread ID and start with probe-mode env.
         let unsaved = self.options.unsaved;
         let (env_set, env_remove) = prepare_spawn_env(
             &self.config.env,
@@ -355,8 +354,7 @@ impl ClaudeHarness {
         ) {
             Ok(t) => t,
             Err(HarnessSpawnError::Cgroup(_)) => {
-                // Retry once without cgroup placement; Service records our PID
-                // via `sync_fallback_pid` once spawned.
+                // Retry once without cgroup; Service records fallback PID via sync_fallback_pid.
                 let retry_cfg = write_private_mcp_config(&spawn.mcp_servers)?;
                 let mut retry_args = thread_args(&session_id, resume, retry_cfg.path());
                 if unsaved {
@@ -758,9 +756,7 @@ impl ClaudeHarness {
                     } else if stopped {
                         Err("Stopped before the message was taken.".to_string())
                     } else {
-                        // On normal completion, `cancelled: false` or an error means
-                        // Claude Code did not confirm dropping the message from its
-                        // queue, so do not hand it back to Lever to replay twice.
+                        // Without cancelled: true on normal completion, assume Claude took the steer so Lever does not replay it.
                         Ok(())
                     };
                     events.push(HarnessEvent::SteerAnswered {
@@ -793,8 +789,7 @@ impl ClaudeHarness {
     }
 
     fn handle_can_use_tool(&mut self, req: CanUseToolRequest, events: &mut Vec<HarnessEvent>) {
-        // Root / Fulcrum-guarded / read-only CrowbarOS MCP tools raise an Ask in
-        // Fulcrum directly in every mode so Claude never asks a second time.
+        // Auto-allow Fulcrum-guarded/root/read-only MCP tools so Claude never double-asks.
         if let Some(tool) = crowbar_mcp_tool_name(&req.tool_name)
             && should_auto_allow_crowbar_mcp(tool, &self.action_permissions)
         {
@@ -1692,7 +1687,7 @@ impl Harness for ClaudeHarness {
                     message: "Claude Code exited before completing startup.".to_string(),
                 });
             } else if !self.is_probe_slot && self.perform_missing_resume_retry(&mut events) {
-                // Retry respawned a fresh process with `--session-id`.
+                // Respawned fresh session; skip SessionFailed below.
             } else if !self.is_probe_slot && !self.session_initialized {
                 if let Some(spawn) = self.pending_session.take() {
                     events.push(HarnessEvent::SessionFailed {
@@ -1722,8 +1717,7 @@ impl Harness for ClaudeHarness {
         }
         if !self.is_probe_slot && self.can_retry_missing_resume() {
             let mut events = Vec::new();
-            // Drain any final lines emitted before exit (such as "No conversation found"),
-            // which may themselves trigger the retry, or fall back to retrying now.
+            // Drain final stdout lines before deciding whether to retry a missing resume.
             let mut raw_messages = Vec::new();
             if let Some(transport) = self.transport.as_mut() {
                 let _ = transport.read_messages(|msg| raw_messages.push(msg));

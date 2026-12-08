@@ -11,7 +11,6 @@ publish = false
 
 [workspace.dependencies]
 # System calls, sockets, and descriptor passing, with no `unsafe` of ours.
-# Not from the Smithay organization.
 rustix = { version = "1", default-features = false, features = ["std"] }
 
 [package]
@@ -30,8 +29,7 @@ name = "crowbar-compositor"
 path = "src/main.rs"
 
 [features]
-# The nested backend: the compositor as a window on a host Wayland session,
-# for development. Base never builds it (ADR 0016).
+# Development-only nested Wayland backend (ADR 0016).
 nested = []
 
 [dependencies]
@@ -43,10 +41,17 @@ rustix = { workspace = true, features = ["event", "fs", "net", "pipe", "process"
 [dev-dependencies]
 crowbar-probe = { path = "probe" }
 # Reads the built binary, for the guard on what is linked (tests/suite/linked.rs).
-# Not from the Smithay organization.
 object = { version = "0.39", default-features = false, features = ["read_core", "elf", "std"] }
 rustix = { workspace = true, features = ["event", "fs", "net", "pipe", "process"] }
 
 [profile.release]
 opt-level = 2
 debug = 0
+
+[workspace.lints.clippy]
+dbg_macro = "deny"
+todo = "deny"
+unimplemented = "deny"
+
+[lints]
+workspace = true

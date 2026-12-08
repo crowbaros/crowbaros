@@ -265,13 +265,7 @@ fn is_pw_mon_trigger(line: &str) -> bool {
         || trimmed.contains(":mute")
 }
 
-/// Trailing-edge coalescer for PipeWire watcher events: waits until a burst of
-/// monitor events settles (up to `max_wait`) before querying audio state, then
-/// emits a [`SoundSnapshot`] only when it differs from the previous emission.
-///
-/// Unlike a leading-edge drop filter, this never drops a `changed:` volume or
-/// mute event that arrives shortly after an `added:` client event or during
-/// initial `pw-mon` startup.
+/// Trailing-edge coalescer so a `changed:` volume/mute event arriving after `added:` is never dropped.
 fn coalesce_watcher_events<F>(
     ping_rx: Receiver<()>,
     tx: Sender<SoundSnapshot>,
@@ -486,10 +480,6 @@ Audio
             );
         });
 
-        // Simulate `wpctl` connecting (`added:`) while volume is still 100%,
-        // followed 5ms later by the actual volume mutation (`changed:`) to 65%
-        // well inside the debounce window. A leading-edge drop filter would
-        // drop the 65% change; trailing-edge coalescing must deliver 65%.
         ping_tx.send(()).unwrap();
         thread::sleep(Duration::from_millis(5));
         volume_pct.store(65, Ordering::SeqCst);
@@ -500,7 +490,6 @@ Audio
             .expect("coalesced snapshot must arrive");
         assert_eq!(first.sinks[0].volume_percent(), 65);
 
-        // An unchanged burst must emit nothing (preserving idle zero-commit behavior).
         ping_tx.send(()).unwrap();
         assert!(out_rx.recv_timeout(Duration::from_millis(80)).is_err());
 

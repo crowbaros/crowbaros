@@ -210,8 +210,7 @@ impl State {
         for manager in managers {
             self.reconcile_wlr_toplevel_manager(manager, meta);
         }
-        // A handle outlives a manager the client stopped or destroyed, and
-        // is still told when its window goes from the thread's sight.
+        // Keep handles alive past manager stop/destroy so they still receive `closed` when the window leaves sight.
         let orphans: Vec<(WlrHandleId, u64, SurfaceId)> = self
             .wlr_toplevels
             .handles
@@ -253,7 +252,6 @@ impl State {
         let keyboard_window = self.agent_input.threads.get(&thread).and_then(|st| st.keyboard_window);
         let visible: Vec<&WindowVisMeta> = meta.iter().filter(|m| self.thread_can_see_meta(&thread, m)).collect();
 
-        // Windows the thread can no longer see are closed.
         let gone: Vec<(SurfaceId, Option<WlrHandleId>)> = self.wlr_toplevels.managers[&manager_id]
             .handles
             .iter()

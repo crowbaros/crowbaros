@@ -135,7 +135,6 @@ pub fn timeout_for(urgency: Urgency, expire_timeout_ms: i64) -> Option<Duration>
     }
 }
 
-/// How long a card of this urgency stays when the app asked for nothing.
 fn default_timeout(urgency: Urgency) -> Duration {
     if urgency == Urgency::Low {
         LOW_TIMEOUT
@@ -211,7 +210,6 @@ mod tests {
         assert_eq!(timeout_for(Urgency::Normal, -1), Some(s(8)));
         assert_eq!(timeout_for(Urgency::Low, -1), Some(s(5)));
         assert_eq!(timeout_for(Urgency::Critical, -1), None);
-        // 0 means "never" in the spec: only a critical card may stay.
         assert_eq!(timeout_for(Urgency::Normal, 0), Some(s(8)));
         assert_eq!(timeout_for(Urgency::Low, 0), Some(s(5)));
         assert_eq!(timeout_for(Urgency::Critical, 0), None);
