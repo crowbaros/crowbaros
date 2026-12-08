@@ -2,8 +2,7 @@
 
 use super::turns::{DeleteTarget, PendingDelete};
 use super::wire::{
-    Broadcast, Effects, PeerReply, RequestOutcome, error_json, error_outcome, refusal_about, store_failed, to_wire,
-    unix_now,
+    Broadcast, Effects, PeerReply, RequestOutcome, error_outcome, error_reply, refusal_about, store_failed, unix_now,
 };
 use super::{HarnessKey, Service, session_owned_by_other_in};
 use crate::log::{Event, Log};
@@ -72,16 +71,20 @@ impl Service {
             }
             broadcasts.push(Broadcast {
                 thread_id: thread.into(),
-                message: to_wire(&WireEvent::Archived {
+                message: WireEvent::Archived {
                     thread: thread.to_string(),
                     archived,
-                }),
+                }
+                .into(),
             });
             return RequestOutcome {
-                reply: Some(to_wire(&WireReply::Archived {
-                    thread: thread.to_string(),
-                    archived,
-                })),
+                reply: Some(
+                    WireReply::Archived {
+                        thread: thread.to_string(),
+                        archived,
+                    }
+                    .into(),
+                ),
                 subscribe: None,
                 broadcasts,
             };
@@ -224,15 +227,19 @@ impl Service {
         broadcasts.extend(ended.broadcasts);
         broadcasts.push(Broadcast {
             thread_id: thread.into(),
-            message: to_wire(&WireEvent::Deleted {
+            message: WireEvent::Deleted {
                 thread: thread.to_string(),
-            }),
+            }
+            .into(),
         });
         RequestOutcome {
-            reply: Some(to_wire(&WireReply::Deleted {
-                thread: thread.to_string(),
-                warning: warning.map(str::to_string),
-            })),
+            reply: Some(
+                WireReply::Deleted {
+                    thread: thread.to_string(),
+                    warning: warning.map(str::to_string),
+                }
+                .into(),
+            ),
             subscribe: None,
             broadcasts,
         }
@@ -288,7 +295,7 @@ impl Service {
                     broadcasts: Vec::new(),
                     replies: vec![PeerReply {
                         peer_id: pending.peer_id,
-                        message: refusal_about(error_json("storage-error", &err), thread),
+                        message: refusal_about(error_reply("storage-error", &err), thread),
                         subscribe: None,
                     }],
                 };

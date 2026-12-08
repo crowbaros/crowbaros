@@ -4,8 +4,8 @@
 use super::shares::PendingInputOp;
 use super::turns::TurnDispatch;
 use super::wire::{
-    Broadcast, RequestOutcome, ThreadChange, default_cwd, error_outcome, mcp_result_json, store_failed, thread_updated,
-    to_wire, unix_now,
+    Broadcast, RequestOutcome, ThreadChange, default_cwd, error_outcome, mcp_result, store_failed, thread_updated,
+    unix_now,
 };
 use super::{HarnessKey, Service};
 use crate::fulcrum;
@@ -153,9 +153,12 @@ impl Service {
         }
         self.refresh_actions();
         RequestOutcome {
-            reply: Some(to_wire(&WireReply::McpTools {
-                tools: self.actions.mcp_tool_definitions(),
-            })),
+            reply: Some(
+                WireReply::McpTools {
+                    tools: self.actions.mcp_tool_definitions(),
+                }
+                .into(),
+            ),
             subscribe: None,
             broadcasts: Vec::new(),
         }
@@ -195,12 +198,15 @@ impl Service {
                     })
                     .collect();
                 RequestOutcome {
-                    reply: Some(to_wire(&WireReply::Dirs(DirListing {
-                        path,
-                        home: home_str,
-                        parent,
-                        entries,
-                    }))),
+                    reply: Some(
+                        WireReply::Dirs(DirListing {
+                            path,
+                            home: home_str,
+                            parent,
+                            entries,
+                        })
+                        .into(),
+                    ),
                     subscribe: None,
                     broadcasts: Vec::new(),
                 }
@@ -279,11 +285,14 @@ impl Service {
 
         match self.apply_make_project(thread_id, &meta, &target, false, log) {
             Ok((cwd, created, broadcasts)) => RequestOutcome {
-                reply: Some(to_wire(&WireReply::ProjectMade {
-                    thread: thread_id.to_string(),
-                    cwd,
-                    created,
-                })),
+                reply: Some(
+                    WireReply::ProjectMade {
+                        thread: thread_id.to_string(),
+                        cwd,
+                        created,
+                    }
+                    .into(),
+                ),
                 subscribe: None,
                 broadcasts,
             },
@@ -295,7 +304,7 @@ impl Service {
     /// private tool Unix socket.
     pub(super) fn handle_mcp_call(&mut self, peer_id: u64, value: &Value, log: &mut Log) -> RequestOutcome {
         let mcp_error = |text: &str| RequestOutcome {
-            reply: Some(mcp_result_json(false, text.to_string(), None)),
+            reply: Some(mcp_result(false, text.to_string(), None)),
             subscribe: None,
             broadcasts: Vec::new(),
         };
@@ -418,7 +427,7 @@ impl Service {
                             "{status} Subsequent turns will run in {cwd} automatically with the thread's conversation history preserved. If you run any command in this current turn, use {cwd} as the working directory."
                         );
                         RequestOutcome {
-                            reply: Some(mcp_result_json(true, text, None)),
+                            reply: Some(mcp_result(true, text, None)),
                             subscribe: None,
                             broadcasts,
                         }
@@ -462,7 +471,7 @@ impl Service {
                     }
                 }
                 RequestOutcome {
-                    reply: Some(mcp_result_json(
+                    reply: Some(mcp_result(
                         true,
                         fulcrum::format_desktop_context_json(&snapshot, Some(&thread_id)),
                         None,

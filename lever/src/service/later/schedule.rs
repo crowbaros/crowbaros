@@ -1,7 +1,7 @@
 //! Later-wait specs, schedule grid math, RFC 3339 timestamps, and event state.
 
 use super::super::waits::EventMatcher;
-use super::super::wire::{Broadcast, to_wire};
+use super::super::wire::Broadcast;
 use crate::store::WaitRecord;
 use crate::sys::{self, PidFd};
 use crowbar_protocol::lever::{Event as WireEvent, WaitWire};
@@ -161,11 +161,12 @@ pub(super) fn wait_wire(record: &WaitRecord) -> WaitWire {
 pub(super) fn wait_event(record: &WaitRecord, state: &str, why: Option<&str>) -> Broadcast {
     Broadcast {
         thread_id: WAITS_SUBSCRIPTION.to_string(),
-        message: to_wire(&WireEvent::Wait {
+        message: WireEvent::Wait {
             state: state.to_string(),
             wait: wait_wire(record),
             why: why.map(str::to_string),
-        }),
+        }
+        .into(),
     }
 }
 

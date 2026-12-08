@@ -31,7 +31,7 @@ pub(super) use spec::{EventMatcher, SequencedProcessEvent, format_process_event_
 use super::Service;
 use super::captures::CaptureSite;
 use super::machine_events::format_machine_event_json;
-use super::wire::{Broadcast, Effects, PeerReply, RequestOutcome, error_json_for_request, mcp_result_json, ok_json};
+use super::wire::{Broadcast, Effects, PeerReply, RequestOutcome, error_reply_for_request, mcp_result, ok_reply};
 use crate::fulcrum::{self, FulcrumError};
 use crate::sys::{self, PidFd, ProcEvents, ProcessExitStatus, ReapedOrphan};
 use crate::wayland::ThreadContextWatcher;
@@ -132,7 +132,7 @@ impl Service {
                 format!("Too many waits are already active on this thread (limit {MAX_ACTIVE_WAITS_PER_THREAD}).");
             let broadcasts = self.record_wait_act(thread_id, turn, subagent_id.as_deref(), &spec.matcher, false, &msg);
             return RequestOutcome {
-                reply: Some(mcp_result_json(false, msg, None)),
+                reply: Some(mcp_result(false, msg, None)),
                 subscribe: None,
                 broadcasts,
             };
@@ -147,7 +147,7 @@ impl Service {
                 let broadcasts =
                     self.record_wait_act(thread_id, turn, subagent_id.as_deref(), &spec.matcher, false, &msg);
                 return RequestOutcome {
-                    reply: Some(mcp_result_json(false, msg, None)),
+                    reply: Some(mcp_result(false, msg, None)),
                     subscribe: None,
                     broadcasts,
                 };
@@ -159,7 +159,7 @@ impl Service {
                 let broadcasts =
                     self.record_wait_act(thread_id, turn, subagent_id.as_deref(), &spec.matcher, true, &detail);
                 return RequestOutcome {
-                    reply: Some(mcp_result_json(true, payload.to_string(), None)),
+                    reply: Some(mcp_result(true, payload.to_string(), None)),
                     subscribe: None,
                     broadcasts,
                 };
@@ -171,7 +171,7 @@ impl Service {
                 let broadcasts =
                     self.record_wait_act(thread_id, turn, subagent_id.as_deref(), &spec.matcher, true, &detail);
                 return RequestOutcome {
-                    reply: Some(mcp_result_json(true, payload.to_string(), None)),
+                    reply: Some(mcp_result(true, payload.to_string(), None)),
                     subscribe: None,
                     broadcasts,
                 };
@@ -207,7 +207,7 @@ impl Service {
             let broadcasts =
                 self.record_wait_act(thread_id, turn, subagent_id.as_deref(), &spec.matcher, true, &detail);
             return RequestOutcome {
-                reply: Some(mcp_result_json(true, payload.to_string(), None)),
+                reply: Some(mcp_result(true, payload.to_string(), None)),
                 subscribe: None,
                 broadcasts,
             };
@@ -230,7 +230,7 @@ impl Service {
                     let broadcasts =
                         self.record_wait_act(thread_id, turn, subagent_id.as_deref(), &spec.matcher, false, &msg);
                     return RequestOutcome {
-                        reply: Some(mcp_result_json(false, msg, None)),
+                        reply: Some(mcp_result(false, msg, None)),
                         subscribe: None,
                         broadcasts,
                     };
@@ -259,7 +259,7 @@ impl Service {
                                     &detail,
                                 );
                                 return RequestOutcome {
-                                    reply: Some(mcp_result_json(true, payload.to_string(), None)),
+                                    reply: Some(mcp_result(true, payload.to_string(), None)),
                                     subscribe: None,
                                     broadcasts,
                                 };
@@ -288,7 +288,7 @@ impl Service {
                                 &detail,
                             );
                             return RequestOutcome {
-                                reply: Some(mcp_result_json(true, payload.to_string(), None)),
+                                reply: Some(mcp_result(true, payload.to_string(), None)),
                                 subscribe: None,
                                 broadcasts,
                             };
@@ -309,7 +309,7 @@ impl Service {
                                     &detail,
                                 );
                                 return RequestOutcome {
-                                    reply: Some(mcp_result_json(true, payload.to_string(), None)),
+                                    reply: Some(mcp_result(true, payload.to_string(), None)),
                                     subscribe: None,
                                     broadcasts,
                                 };
@@ -327,7 +327,7 @@ impl Service {
                                     &msg,
                                 );
                                 return RequestOutcome {
-                                    reply: Some(mcp_result_json(false, msg, None)),
+                                    reply: Some(mcp_result(false, msg, None)),
                                     subscribe: None,
                                     broadcasts,
                                 };
@@ -339,7 +339,7 @@ impl Service {
                         let broadcasts =
                             self.record_wait_act(thread_id, turn, subagent_id.as_deref(), &spec.matcher, false, &msg);
                         return RequestOutcome {
-                            reply: Some(mcp_result_json(false, msg, None)),
+                            reply: Some(mcp_result(false, msg, None)),
                             subscribe: None,
                             broadcasts,
                         };
@@ -358,7 +358,7 @@ impl Service {
             let broadcasts =
                 self.record_wait_act(thread_id, turn, subagent_id.as_deref(), &spec.matcher, true, &detail);
             return RequestOutcome {
-                reply: Some(mcp_result_json(true, payload.to_string(), None)),
+                reply: Some(mcp_result(true, payload.to_string(), None)),
                 subscribe: None,
                 broadcasts,
             };
@@ -411,7 +411,7 @@ impl Service {
         let refuse = |this: &mut Self, matcher: &EventMatcher, msg: String| {
             let broadcasts = this.record_wait_act(thread_id, turn, subagent_id.as_deref(), matcher, false, &msg);
             RequestOutcome {
-                reply: Some(mcp_result_json(false, msg, None)),
+                reply: Some(mcp_result(false, msg, None)),
                 subscribe: None,
                 broadcasts,
             }
@@ -450,7 +450,7 @@ impl Service {
             let broadcasts =
                 self.record_wait_act(thread_id, turn, subagent_id.as_deref(), &spec.matcher, true, &detail);
             return RequestOutcome {
-                reply: Some(mcp_result_json(true, payload.to_string(), None)),
+                reply: Some(mcp_result(true, payload.to_string(), None)),
                 subscribe: None,
                 broadcasts,
             };
@@ -462,7 +462,7 @@ impl Service {
             let broadcasts =
                 self.record_wait_act(thread_id, turn, subagent_id.as_deref(), &spec.matcher, true, &detail);
             let outcome = RequestOutcome {
-                reply: Some(mcp_result_json(true, payload.to_string(), None)),
+                reply: Some(mcp_result(true, payload.to_string(), None)),
                 subscribe: None,
                 broadcasts,
             };
@@ -627,7 +627,7 @@ impl Service {
                     result,
                 );
                 effects.broadcasts.extend(outcome.broadcasts);
-                effects.replies.extend(self.take_peer_replies());
+                effects.replies.extend(self.drain_peer_replies());
                 if let Some(msg) = outcome.reply {
                     effects.replies.push(PeerReply {
                         peer_id: reply_peer,
@@ -741,7 +741,7 @@ impl Service {
                 effects.broadcasts.extend(self.record_wait_ended(&wait, true, &detail));
                 effects.replies.push(PeerReply {
                     peer_id: wait.peer_id,
-                    message: mcp_result_json(true, payload.to_string(), None),
+                    message: mcp_result(true, payload.to_string(), None),
                     subscribe: None,
                 });
             } else if wait.matcher.is_window() && !self.waits.thread_watchers.contains_key(&wait.thread_id) {
@@ -749,7 +749,7 @@ impl Service {
                 effects.broadcasts.extend(self.record_wait_ended(&wait, false, msg));
                 effects.replies.push(PeerReply {
                     peer_id: wait.peer_id,
-                    message: mcp_result_json(false, msg.to_string(), None),
+                    message: mcp_result(false, msg.to_string(), None),
                     subscribe: None,
                 });
             } else if wait.is_overdue() {
@@ -759,7 +759,7 @@ impl Service {
                 effects.broadcasts.extend(self.record_wait_ended(&wait, true, &detail));
                 effects.replies.push(PeerReply {
                     peer_id: wait.peer_id,
-                    message: mcp_result_json(true, payload.to_string(), None),
+                    message: mcp_result(true, payload.to_string(), None),
                     subscribe: None,
                 });
             } else {
@@ -811,7 +811,7 @@ impl Service {
                 if reply_to_peer(wait.peer_id) {
                     self.pending_peer_replies.push(PeerReply {
                         peer_id: wait.peer_id,
-                        message: mcp_result_json(false, reason.to_string(), None),
+                        message: mcp_result(false, reason.to_string(), None),
                         subscribe: None,
                     });
                 }
@@ -853,9 +853,9 @@ impl Service {
                         self.pending_peer_replies.push(PeerReply {
                             peer_id: ctx.shell_peer_id,
                             message: if had_waiting {
-                                ok_json()
+                                ok_reply()
                             } else {
-                                error_json_for_request("cancelled", reason, &ctx.request_id)
+                                error_reply_for_request("cancelled", reason, &ctx.request_id)
                             },
                             subscribe: None,
                         });
@@ -863,7 +863,7 @@ impl Service {
                     if had_waiting && reply_to_peer(draw.peer_id) {
                         self.pending_peer_replies.push(PeerReply {
                             peer_id: draw.peer_id,
-                            message: mcp_result_json(false, reason.to_string(), None),
+                            message: mcp_result(false, reason.to_string(), None),
                             subscribe: None,
                         });
                     }
@@ -879,7 +879,7 @@ impl Service {
                     if reply_to_peer(draw.peer_id) {
                         self.pending_peer_replies.push(PeerReply {
                             peer_id: draw.peer_id,
-                            message: mcp_result_json(false, reason.to_string(), None),
+                            message: mcp_result(false, reason.to_string(), None),
                             subscribe: None,
                         });
                     }
@@ -896,11 +896,11 @@ impl Service {
 
     /// Called by Lever's main poll loop whenever any wait descriptor (`pidfd`
     /// or per-thread `crowbar_agent_context_v1` socket) becomes readable.
-    pub fn on_wait_fds_ready(&mut self) -> Effects {
+    pub(super) fn wait_fds_ready(&mut self) -> Effects {
         let mut effects = self.process_waits();
         self.refresh_idle_timers();
         effects.broadcasts.extend(self.turns.activity_changed());
-        effects.replies.extend(self.take_peer_replies());
+        effects.replies.extend(self.drain_peer_replies());
         effects
     }
 }

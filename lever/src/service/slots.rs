@@ -1,7 +1,7 @@
 //! Harness slot management, spawn/fallback, idle timeout calculation, and exit cleanup.
 
 use super::turns::WorkingSubagent;
-use super::wire::{Broadcast, Effects, PeerReply, TurnEnd, subagent_event_json, turn_ended_json, unix_now};
+use super::wire::{Broadcast, Effects, PeerReply, TurnEnd, subagent_event, turn_ended, unix_now};
 use super::{HarnessKey, ManagedHarness, Service, session_owned_by_other_in};
 use crate::harness::{Harness, HarnessConfig, HarnessLaunchOptions, HarnessSpawnError};
 use crate::log::{Event, Log};
@@ -456,7 +456,7 @@ impl Service {
         self.cancel_terminal_reads(|r| r.thread_id == tid, why, true);
         broadcasts.extend(self.cancel_waits(|t, _, _| t == tid, why, true));
         self.captures.cancel_for_thread(tid, why);
-        replies.extend(self.take_peer_replies());
+        replies.extend(self.drain_peer_replies());
 
         let mut remaining_steers = Vec::new();
         for pending in std::mem::take(&mut self.turns.pending_steers) {
@@ -502,7 +502,7 @@ impl Service {
             };
             broadcasts.push(Broadcast {
                 thread_id: sub.thread_id.clone(),
-                message: subagent_event_json(&sub.thread_id, sub.turn, &record),
+                message: subagent_event(&sub.thread_id, sub.turn, &record),
             });
         }
 
@@ -515,7 +515,7 @@ impl Service {
             broadcasts.extend(self.end_turn(tid, active.turn, state, None, log));
             broadcasts.push(Broadcast {
                 thread_id: tid.to_string(),
-                message: turn_ended_json(end, tid, active.turn),
+                message: turn_ended(end, tid, active.turn),
             });
         }
 

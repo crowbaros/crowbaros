@@ -1,7 +1,7 @@
 //! Peer wire handlers for instance CRUD, secrets, new-thread defaults, and last pick.
 
 use super::super::Service;
-use super::super::wire::{RequestOutcome, error_outcome, ok_json, store_failed, to_wire};
+use super::super::wire::{RequestOutcome, error_outcome, ok_reply, store_failed};
 use super::sanitize_snapshot_for_surface;
 use crate::keyring::{KeyringError, KeyringStatus};
 use crate::log::{Event, Log};
@@ -41,7 +41,7 @@ impl Service {
             sanitize_snapshot_for_surface(self.instances_snapshot())
         };
         RequestOutcome {
-            reply: Some(to_wire(&WireReply::Instances(snapshot))),
+            reply: Some(WireReply::Instances(snapshot).into()),
             subscribe: None,
             broadcasts: Vec::new(),
         }
@@ -81,7 +81,7 @@ impl Service {
             sanitize_snapshot_for_surface(self.instances_snapshot())
         };
         RequestOutcome {
-            reply: Some(to_wire(&WireReply::Instances(snapshot))),
+            reply: Some(WireReply::Instances(snapshot).into()),
             subscribe: None,
             broadcasts: Vec::new(),
         }
@@ -204,7 +204,7 @@ impl Service {
         };
         let status = self.instance_status(cfg);
         RequestOutcome {
-            reply: Some(to_wire(&WireReply::Instance { instance: status })),
+            reply: Some(WireReply::Instance { instance: status }.into()),
             subscribe: None,
             broadcasts: vec![self.instances_broadcast()],
         }
@@ -250,7 +250,7 @@ impl Service {
         };
         let status = self.instance_status(cfg);
         RequestOutcome {
-            reply: Some(to_wire(&WireReply::Instance { instance: status })),
+            reply: Some(WireReply::Instance { instance: status }.into()),
             subscribe: None,
             broadcasts: effects.broadcasts,
         }
@@ -300,7 +300,7 @@ impl Service {
         let effects = self.apply_settings_diff(&prev, false, log);
         self.pending_peer_replies.extend(effects.replies);
         RequestOutcome {
-            reply: Some(ok_json()),
+            reply: Some(ok_reply()),
             subscribe: None,
             broadcasts: effects.broadcasts,
         }
@@ -349,7 +349,7 @@ impl Service {
         };
         let status = self.instance_status(cfg);
         RequestOutcome {
-            reply: Some(to_wire(&WireReply::Instance { instance: status })),
+            reply: Some(WireReply::Instance { instance: status }.into()),
             subscribe: None,
             broadcasts: effects.broadcasts,
         }
@@ -419,7 +419,7 @@ impl Service {
         };
         let status = self.instance_status(cfg);
         RequestOutcome {
-            reply: Some(to_wire(&WireReply::Instance { instance: status })),
+            reply: Some(WireReply::Instance { instance: status }.into()),
             subscribe: None,
             broadcasts: effects.broadcasts,
         }
@@ -472,7 +472,7 @@ impl Service {
         };
         let status = self.instance_status(cfg);
         RequestOutcome {
-            reply: Some(to_wire(&WireReply::Instance { instance: status })),
+            reply: Some(WireReply::Instance { instance: status }.into()),
             subscribe: None,
             broadcasts: vec![self.instances_broadcast()],
         }
@@ -513,7 +513,7 @@ impl Service {
         }
         let _ = log.write(Event::Harness, "updated new-thread start settings");
         RequestOutcome {
-            reply: Some(to_wire(&WireReply::NewThread { new_thread: nt })),
+            reply: Some(WireReply::NewThread { new_thread: nt }.into()),
             subscribe: None,
             broadcasts: vec![self.instances_broadcast()],
         }
@@ -552,7 +552,7 @@ impl Service {
         }
         self.instances.last_pick = pick.clone();
         RequestOutcome {
-            reply: Some(to_wire(&WireReply::LastPick { last_pick: pick })),
+            reply: Some(WireReply::LastPick { last_pick: pick }.into()),
             subscribe: None,
             broadcasts: Vec::new(),
         }

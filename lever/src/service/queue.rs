@@ -4,8 +4,8 @@ use super::Service;
 use super::shares::AttachedSharePayload;
 use super::turns::{PendingSteer, TurnDispatch, Wanted};
 use super::wire::{
-    Broadcast, Effects, PeerReply, RequestOutcome, STEER_CHANGES_MESSAGE, error_json, error_outcome, ok_json,
-    queued_event_json, store_failed, to_wire, unix_now,
+    Broadcast, Effects, PeerReply, ReplyFrame, RequestOutcome, STEER_CHANGES_MESSAGE, error_outcome, error_reply,
+    ok_reply, queued_event, store_failed, to_wire, unix_now,
 };
 use crate::log::{Event, Log};
 use crate::store::{QueuedRecord, ThreadMeta};
@@ -319,7 +319,7 @@ impl Service {
                 replies: peer_id
                     .map(|peer_id| PeerReply {
                         peer_id,
-                        message: error_json("storage-error", &err),
+                        message: error_reply("storage-error", &err),
                         subscribe: None,
                     })
                     .into_iter()
@@ -382,7 +382,7 @@ impl Service {
                     replies: peer_id
                         .map(|peer_id| PeerReply {
                             peer_id,
-                            message: error_json("storage-error", &err),
+                            message: error_reply("storage-error", &err),
                             subscribe: None,
                         })
                         .into_iter()
@@ -407,16 +407,17 @@ impl Service {
         Effects {
             broadcasts: vec![Broadcast {
                 thread_id: thread_id.to_string(),
-                message: queued_event_json(thread_id, turn, queued),
+                message: queued_event(thread_id, turn, queued),
             }],
             replies: peer_id
                 .map(|peer_id| PeerReply {
                     peer_id,
-                    message: to_wire(&WireReply::Queued {
+                    message: WireReply::Queued {
                         thread: thread_id.to_string(),
                         turn,
                         queued: queued.id.clone(),
-                    }),
+                    }
+                    .into(),
                     subscribe: Some(thread_id.to_string()),
                 })
                 .into_iter()
@@ -443,7 +444,7 @@ impl Service {
                     }
                     Broadcast {
                         thread_id: thread_id.to_string(),
-                        message: queued_event_json(thread_id, turn, &q),
+                        message: queued_event(thread_id, turn, &q),
                     }
                 })
                 .collect(),
@@ -495,11 +496,11 @@ impl Service {
         }
         queued.state = "removed".to_string();
         RequestOutcome {
-            reply: Some(ok_json()),
+            reply: Some(ok_reply()),
             subscribe: None,
             broadcasts: vec![Broadcast {
                 thread_id: thread_id.to_string(),
-                message: queued_event_json(thread_id, turn, &queued),
+                message: queued_event(thread_id, turn, &queued),
             }],
         }
     }
@@ -565,7 +566,7 @@ impl Service {
             };
             let value = json!({ "op": "send", "thread": thread_id, "text": queued.text });
             let outcome = self.send_message_with_shares(0, is_person, &value, true, effective_share, log);
-            if outcome.reply.as_ref().is_none_or(|r| r["reply"] != "sent") {
+            if outcome.reply.as_ref().and_then(ReplyFrame::sent_turn).is_none() {
                 if let Some(share) = queued_share {
                     self.turns.queued_shares.insert(queued.id.clone(), share);
                 }
@@ -586,7 +587,7 @@ impl Service {
             sent.state = "sent".to_string();
             broadcasts.push(Broadcast {
                 thread_id: thread_id.clone(),
-                message: queued_event_json(&thread_id, behind, &sent),
+                message: queued_event(&thread_id, behind, &sent),
             });
             broadcasts.extend(outcome.broadcasts);
         }
@@ -627,7 +628,7 @@ impl Service {
         ) {
             self.could_not_save(&thread_id, &err, log);
         }
-        let event = to_wire(&WireEvent::Steered {
+        let event = WireEvent::Steered {
             thread: thread_id.clone(),
             turn: pending.turn,
             steer: SteerWire {
@@ -636,7 +637,8 @@ impl Service {
                 context: pending.context,
                 shares: pending.shares,
             },
-        });
+        }
+        .into();
         Effects {
             broadcasts: vec![Broadcast {
                 thread_id: thread_id.clone(),
@@ -646,10 +648,11 @@ impl Service {
                 .peer_id
                 .map(|peer_id| PeerReply {
                     peer_id,
-                    message: to_wire(&WireReply::Steered {
+                    message: WireReply::Steered {
                         thread: thread_id.clone(),
                         turn: pending.turn,
-                    }),
+                    }
+                    .into(),
                     subscribe: Some(thread_id.clone()),
                 })
                 .into_iter()

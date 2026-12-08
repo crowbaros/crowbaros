@@ -2,8 +2,8 @@ use super::super::Service;
 use super::super::captures::{AnswerShareCtx, CaptureSite, PostInputOutcome};
 use super::super::shares::{InputOpCall, PendingInputOp, describe_input_done, format_input_refusal};
 use super::super::wire::{
-    Broadcast, PeerReply, RequestOutcome, act_event_json, error_outcome_for_request, mcp_result_json, ok_json,
-    share_request_event_json, subagent_act_event_json, unix_now,
+    Broadcast, PeerReply, RequestOutcome, act_event, error_outcome_for_request, mcp_result, ok_reply,
+    share_request_event, subagent_act_event, unix_now,
 };
 use super::coordinator::{ActiveDrawWait, ActiveWait};
 use super::spec::{
@@ -45,7 +45,7 @@ impl Service {
                 let broadcasts =
                     self.record_failed_input_parse_act(thread_id, turn, subagent_id.as_deref(), mcp::TOOL_WAIT, &msg);
                 return RequestOutcome {
-                    reply: Some(mcp_result_json(false, msg, None)),
+                    reply: Some(mcp_result(false, msg, None)),
                     subscribe: None,
                     broadcasts,
                 };
@@ -297,7 +297,7 @@ impl Service {
         if let Some(waiting) = self.turns.waiting_shares.remove(&ctx.request_id) {
             self.pending_peer_replies.push(PeerReply {
                 peer_id: waiting.peer_id,
-                message: mcp_result_json(ok, text, None),
+                message: mcp_result(ok, text, None),
                 subscribe: None,
             });
             let mut record = waiting.record;
@@ -306,17 +306,17 @@ impl Service {
             self.turns.heard_from(thread_id);
             broadcasts.push(Broadcast {
                 thread_id: thread_id.to_string(),
-                message: share_request_event_json(thread_id, turn, &record),
+                message: share_request_event(thread_id, turn, &record),
             });
         } else {
             self.pending_peer_replies.push(PeerReply {
                 peer_id,
-                message: mcp_result_json(ok, text, None),
+                message: mcp_result(ok, text, None),
                 subscribe: None,
             });
         }
         RequestOutcome {
-            reply: Some(ok_json()),
+            reply: Some(ok_reply()),
             subscribe: None,
             broadcasts,
         }
@@ -414,7 +414,7 @@ impl Service {
             return match self.store.upsert_subagent_act(&patch, unix_now()) {
                 Ok(record) => vec![Broadcast {
                     thread_id: thread_id.to_string(),
-                    message: subagent_act_event_json(thread_id, turn, sub_id, &record),
+                    message: subagent_act_event(thread_id, turn, sub_id, &record),
                 }],
                 Err(_) => Vec::new(),
             };
@@ -433,7 +433,7 @@ impl Service {
         match self.store.upsert_act(&patch, unix_now()) {
             Ok((actual_turn, record)) => vec![Broadcast {
                 thread_id: thread_id.to_string(),
-                message: act_event_json(thread_id, actual_turn, &record),
+                message: act_event(thread_id, actual_turn, &record),
             }],
             Err(_) => Vec::new(),
         }

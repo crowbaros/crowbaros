@@ -6,8 +6,8 @@ use super::super::shares::{
     format_mcp_unchanged, normalize_window_id, share_locked_message, share_unavailable_message,
 };
 use super::super::wire::{
-    Broadcast, PeerReply, RequestOutcome, error_outcome, error_outcome_for_request, mcp_result_json, ok_json,
-    share_request_event_json, unix_now,
+    Broadcast, PeerReply, RequestOutcome, error_outcome, error_outcome_for_request, mcp_result, ok_reply,
+    share_request_event, unix_now,
 };
 use super::coordinator::{AnswerShareCtx, PendingCapture, PendingCaptureKind};
 use super::{CaptureSite, PostInputOutcome, VisualCaptureRequest, ZoomRegion};
@@ -226,7 +226,7 @@ impl Service {
             let msg = act_failed_text(kind, false, err);
             if let Some(answered) = self.answer_card_after_failed_act(&ctx.request_id, &ctx.answer, msg) {
                 return RequestOutcome {
-                    reply: Some(ok_json()),
+                    reply: Some(ok_reply()),
                     subscribe: None,
                     broadcasts: vec![answered],
                 };
@@ -245,7 +245,7 @@ impl Service {
             FulcrumError::NotShared => "Not shared.".to_string(),
         };
         RequestOutcome {
-            reply: Some(mcp_result_json(false, msg, None)),
+            reply: Some(mcp_result(false, msg, None)),
             subscribe: None,
             broadcasts: Vec::new(),
         }
@@ -274,7 +274,7 @@ impl Service {
                     if let Some(waiting) = self.turns.waiting_shares.remove(&ctx.request_id) {
                         self.pending_peer_replies.push(PeerReply {
                             peer_id: waiting.peer_id,
-                            message: mcp_result_json(false, msg, None),
+                            message: mcp_result(false, msg, None),
                             subscribe: None,
                         });
                         let mut record = waiting.record;
@@ -282,11 +282,11 @@ impl Service {
                         record.answer = Some(ctx.answer);
                         self.turns.heard_from(thread_id);
                         return RequestOutcome {
-                            reply: Some(ok_json()),
+                            reply: Some(ok_reply()),
                             subscribe: None,
                             broadcasts: vec![Broadcast {
                                 thread_id: thread_id.to_string(),
-                                message: share_request_event_json(thread_id, turn, &record),
+                                message: share_request_event(thread_id, turn, &record),
                             }],
                         };
                     }
@@ -297,7 +297,7 @@ impl Service {
                     );
                 }
                 return RequestOutcome {
-                    reply: Some(mcp_result_json(false, msg, None)),
+                    reply: Some(mcp_result(false, msg, None)),
                     subscribe: None,
                     broadcasts: Vec::new(),
                 };
@@ -339,7 +339,7 @@ impl Service {
                 if let Some(waiting) = self.turns.waiting_shares.remove(&ctx.request_id) {
                     self.pending_peer_replies.push(PeerReply {
                         peer_id: waiting.peer_id,
-                        message: mcp_result_json(false, msg, None),
+                        message: mcp_result(false, msg, None),
                         subscribe: None,
                     });
                     let mut record = waiting.record;
@@ -347,18 +347,18 @@ impl Service {
                     record.answer = Some(ctx.answer);
                     self.turns.heard_from(thread_id);
                     return RequestOutcome {
-                        reply: Some(ok_json()),
+                        reply: Some(ok_reply()),
                         subscribe: None,
                         broadcasts: vec![Broadcast {
                             thread_id: thread_id.to_string(),
-                            message: share_request_event_json(thread_id, turn, &record),
+                            message: share_request_event(thread_id, turn, &record),
                         }],
                     };
                 }
                 return error_outcome_for_request("no-request", "That share request no longer waits.", &ctx.request_id);
             }
             return RequestOutcome {
-                reply: Some(mcp_result_json(false, msg, None)),
+                reply: Some(mcp_result(false, msg, None)),
                 subscribe: None,
                 broadcasts: Vec::new(),
             };
@@ -423,7 +423,7 @@ impl Service {
             if let Some(waiting) = self.turns.waiting_shares.remove(&ctx.request_id) {
                 self.pending_peer_replies.push(PeerReply {
                     peer_id: waiting.peer_id,
-                    message: mcp_result_json(false, msg, None),
+                    message: mcp_result(false, msg, None),
                     subscribe: None,
                 });
                 let mut record = waiting.record;
@@ -431,18 +431,18 @@ impl Service {
                 record.answer = Some(ctx.answer);
                 self.turns.heard_from(thread_id);
                 return RequestOutcome {
-                    reply: Some(ok_json()),
+                    reply: Some(ok_reply()),
                     subscribe: None,
                     broadcasts: vec![Broadcast {
                         thread_id: thread_id.to_string(),
-                        message: share_request_event_json(thread_id, turn, &record),
+                        message: share_request_event(thread_id, turn, &record),
                     }],
                 };
             }
             return error_outcome_for_request("no-request", "That share request no longer waits.", &ctx.request_id);
         }
         RequestOutcome {
-            reply: Some(mcp_result_json(false, msg, None)),
+            reply: Some(mcp_result(false, msg, None)),
             subscribe: None,
             broadcasts: Vec::new(),
         }
@@ -553,7 +553,7 @@ impl Service {
             if let Some(waiting) = self.turns.waiting_shares.remove(&ctx.request_id) {
                 self.pending_peer_replies.push(PeerReply {
                     peer_id: waiting.peer_id,
-                    message: mcp_result_json(ok, text, image),
+                    message: mcp_result(ok, text, image),
                     subscribe: None,
                 });
                 let mut record = waiting.record;
@@ -562,10 +562,10 @@ impl Service {
                 self.turns.heard_from(thread_id);
                 broadcasts.push(Broadcast {
                     thread_id: thread_id.to_string(),
-                    message: share_request_event_json(thread_id, turn, &record),
+                    message: share_request_event(thread_id, turn, &record),
                 });
                 return RequestOutcome {
-                    reply: Some(ok_json()),
+                    reply: Some(ok_reply()),
                     subscribe: None,
                     broadcasts,
                 };
@@ -573,7 +573,7 @@ impl Service {
             return error_outcome_for_request("no-request", "That share request no longer waits.", &ctx.request_id);
         }
         RequestOutcome {
-            reply: Some(mcp_result_json(ok, text, image)),
+            reply: Some(mcp_result(ok, text, image)),
             subscribe: None,
             broadcasts,
         }

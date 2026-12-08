@@ -6,12 +6,12 @@ use super::shares::{AttachedSharePayload, parse_send_shares};
 use super::titles::refused_for_thread;
 use super::turns::{TurnDispatch, Wanted, WorkingTurn};
 use super::wire::{
-    ACTIVITY, Broadcast, NO_MODEL_MESSAGE, RequestOutcome, THREAD_LIST_SUBSCRIPTION, ThreadChange, default_cwd,
-    error_outcome, initial_title, refusal_about, store_failed, thread_record_json, thread_summary_wire, thread_updated,
-    to_wire, unix_now,
+    ACTIVITY, Broadcast, EventFrame, NO_MODEL_MESSAGE, ReplyFrame, RequestOutcome, THREAD_LIST_SUBSCRIPTION,
+    ThreadChange, default_cwd, error_outcome, initial_title, refusal_about, resumed_reply, store_failed,
+    thread_summary_wire, thread_updated, unix_now,
 };
 use super::{HarnessKey, Service};
-use crate::channel::{Channel, DispatchResult, PeerProcess, RequestDispatcher};
+use crate::channel::PeerProcess;
 use crate::fulcrum;
 use crate::handoff;
 use crate::log::Log;
@@ -69,28 +69,8 @@ struct SendTarget {
     woken: Option<u64>,
 }
 
-impl RequestDispatcher for Service {
-    type Broadcast = Broadcast;
-
-    fn dispatch_request(
-        &mut self,
-        peer_id: u64,
-        channel: Channel,
-        peer: Option<PeerProcess>,
-        request: &Value,
-        log: &mut Log,
-    ) -> DispatchResult<Broadcast> {
-        let outcome = self.handle_request_from(peer_id, channel.is_person, channel.is_tool, peer, request, log);
-        DispatchResult {
-            reply: outcome.reply,
-            subscribe: outcome.subscribe,
-            broadcasts: outcome.broadcasts,
-        }
-    }
-}
-
 impl Service {
-    pub fn handle_request(
+    pub(super) fn answer_request(
         &mut self,
         peer_id: u64,
         is_person: bool,
@@ -98,12 +78,12 @@ impl Service {
         value: &Value,
         log: &mut Log,
     ) -> RequestOutcome {
-        self.handle_request_from(peer_id, is_person, is_tool, None, value, log)
+        self.answer_request_from(peer_id, is_person, is_tool, None, value, log)
     }
 
     /// Handles a request from the process `pid`, when Lever knows which
     /// process sent it (`SO_PEERCRED`).
-    pub fn handle_request_from(
+    pub(super) fn answer_request_from(
         &mut self,
         peer_id: u64,
         is_person: bool,
@@ -154,7 +134,7 @@ impl Service {
             "watch" => {
                 let (working, waiting) = self.turns.current_activity();
                 RequestOutcome {
-                    reply: Some(to_wire(&WireReply::Activity { working, waiting })),
+                    reply: Some(WireReply::Activity { working, waiting }.into()),
                     subscribe: Some(ACTIVITY.to_string()),
                     broadcasts: Vec::new(),
                 }
@@ -228,11 +208,11 @@ impl Service {
     /// Lever took it: as a turn, into one, or behind one. One whose reply
     /// waits on a capture it carries lifts it once it goes with the capture.
     pub(super) fn lift_holds_on_message(&mut self, mut outcome: RequestOutcome, log: &mut Log) -> RequestOutcome {
-        let went = match outcome.reply.as_ref() {
-            Some(reply) => matches!(reply["reply"].as_str(), Some("sent" | "steered" | "queued"))
-                .then(|| reply["thread"].as_str().map(str::to_string))
-                .flatten(),
-            None => None,
+        let went = match outcome.reply.as_ref().and_then(ReplyFrame::as_reply) {
+            Some(
+                WireReply::Sent { thread, .. } | WireReply::Steered { thread, .. } | WireReply::Queued { thread, .. },
+            ) => Some(thread.clone()),
+            _ => None,
         };
         if let Some(thread) = went {
             outcome.broadcasts.extend(self.lift_waits(&thread, log));
@@ -261,7 +241,7 @@ impl Service {
             settings_error,
         };
         RequestOutcome {
-            reply: Some(to_wire(&WireReply::Status(status))),
+            reply: Some(WireReply::Status(status).into()),
             subscribe: None,
             broadcasts: Vec::new(),
         }
@@ -277,7 +257,7 @@ impl Service {
         let archived = value.get("archived").and_then(Value::as_bool).unwrap_or(false);
         match self.thread_summaries(watch || archived) {
             Ok(threads) => RequestOutcome {
-                reply: Some(to_wire(&WireReply::List { threads })),
+                reply: Some(WireReply::List { threads }.into()),
                 subscribe: watch.then(|| THREAD_LIST_SUBSCRIPTION.into()),
                 broadcasts: Vec::new(),
             },
@@ -309,12 +289,15 @@ impl Service {
     }
 
     /// A list watch is a metadata-only subscription; it never starts the harness.
-    pub fn thread_list_event(&self) -> Option<Value> {
+    pub(super) fn thread_list_frame(&self) -> Option<EventFrame> {
         let threads = self.thread_summaries(true).ok()?;
-        Some(to_wire(&WireEvent::Threads {
-            threads,
-            finished: false,
-        }))
+        Some(
+            WireEvent::Threads {
+                threads,
+                finished: false,
+            }
+            .into(),
+        )
     }
 
     fn handle_resume(&mut self, peer_id: u64, value: &Value, log: &mut Log) -> RequestOutcome {
@@ -372,7 +355,7 @@ impl Service {
                 let name = self
                     .resolve_thread_harness_name(record.harness_instance.as_deref(), record.harness_name.as_deref());
                 RequestOutcome {
-                    reply: Some(thread_record_json(&record, name)),
+                    reply: Some(resumed_reply(&record, name)),
                     subscribe: Some(thread_id.to_string()),
                     broadcasts: Vec::new(),
                 }
@@ -897,13 +880,14 @@ impl Service {
             }
         };
 
-        let msg_event = to_wire(&WireEvent::Message {
+        let msg_event = WireEvent::Message {
             thread: target.thread_id.clone(),
             turn,
             text: parsed.text.to_string(),
             context: None,
             origin: None,
-        });
+        }
+        .into();
         if target.mode_changed {
             broadcasts.push(thread_updated(
                 &target.thread_id,
@@ -994,10 +978,13 @@ impl Service {
         if let Err(err) = self.ensure_harness_with_config(thread_key, &target.instance_id, pre_resolved_cfg, log) {
             broadcasts.extend(self.fail_turn(&target.thread_id, turn, &err, log));
             return RequestOutcome {
-                reply: Some(to_wire(&WireReply::Sent {
-                    thread: target.thread_id.clone(),
-                    turn,
-                })),
+                reply: Some(
+                    WireReply::Sent {
+                        thread: target.thread_id.clone(),
+                        turn,
+                    }
+                    .into(),
+                ),
                 subscribe: Some(target.thread_id),
                 broadcasts,
             };
@@ -1011,10 +998,13 @@ impl Service {
         }
 
         RequestOutcome {
-            reply: Some(to_wire(&WireReply::Sent {
-                thread: target.thread_id.clone(),
-                turn,
-            })),
+            reply: Some(
+                WireReply::Sent {
+                    thread: target.thread_id.clone(),
+                    turn,
+                }
+                .into(),
+            ),
             subscribe: Some(target.thread_id),
             broadcasts,
         }

@@ -17,7 +17,7 @@
 //! thread's act never falls back to a password.
 
 use super::Service;
-use super::wire::{Effects, PeerReply, RequestOutcome, mcp_result_json, unix_now};
+use super::wire::{Effects, PeerReply, RequestOutcome, mcp_result, unix_now};
 use crate::actions::IN_TURN_ROOT_WAIT;
 use crate::log::{Event, Log};
 use crate::store::RootAskRecord;
@@ -477,7 +477,7 @@ impl Service {
         log: &mut Log,
     ) -> RequestOutcome {
         let mcp_error = |text: &str| RequestOutcome {
-            reply: Some(mcp_result_json(false, text.to_string(), None)),
+            reply: Some(mcp_result(false, text.to_string(), None)),
             subscribe: None,
             broadcasts: Vec::new(),
         };
@@ -581,7 +581,7 @@ impl Service {
                     let (ok, text) = outcome_text(&ask.record.title, &outcome);
                     effects.replies.push(PeerReply {
                         peer_id: in_turn.peer_id,
-                        message: mcp_result_json(ok, text, None),
+                        message: mcp_result(ok, text, None),
                         subscribe: None,
                     });
                 }
@@ -600,7 +600,7 @@ impl Service {
                 let text = if ask.running { PARKED_RUNNING_TEXT } else { PARKED_TEXT };
                 effects.replies.push(PeerReply {
                     peer_id: in_turn.peer_id,
-                    message: mcp_result_json(true, text.to_string(), None),
+                    message: mcp_result(true, text.to_string(), None),
                     subscribe: None,
                 });
             }
@@ -681,7 +681,7 @@ impl Service {
             if let Some(peer_id) = peer {
                 self.pending_peer_replies.push(PeerReply {
                     peer_id,
-                    message: mcp_result_json(
+                    message: mcp_result(
                         false,
                         if running {
                             format!("{why} The act as root had begun with the person's yes: a command is ended, and a software, power, or snapshot change finishes. Its result will not come: {}.", record.title)

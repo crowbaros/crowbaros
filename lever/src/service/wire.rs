@@ -48,24 +48,113 @@ pub(super) const NEW_SESSION_SOURCE: &str = r#"{"lever":"new-session"}"#;
 pub(super) const STEER_CHANGES_MESSAGE: &str = "A message sent while the thread works cannot change its mode, Model, or \
      effort. Send it without them, or when the turn ends.";
 
+/// A reply as Lever sends it: one the contract's [`wire::Reply`] names, or
+/// one of the replies that say more or less than it can.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+#[serde(untagged)]
+pub(super) enum ReplyFrame {
+    Reply(Box<wire::Reply>),
+    StoppedAll(wire::StoppedAll),
+    TerminalTextTaken(wire::TerminalTextTaken),
+    UnnamedThreadRefused(wire::UnnamedThreadRefused),
+}
+
+impl ReplyFrame {
+    /// The contract's reply, when this is one.
+    pub(super) fn as_reply(&self) -> Option<&wire::Reply> {
+        match self {
+            Self::Reply(reply) => Some(reply),
+            _ => None,
+        }
+    }
+
+    /// The code of a reply that refuses a request.
+    pub(super) fn refusal_code(&self) -> Option<&str> {
+        match self {
+            Self::UnnamedThreadRefused(refused) => Some(&refused.code),
+            _ => match self.as_reply()? {
+                wire::Reply::Error { code, .. } | wire::Reply::ThreadRefused { code, .. } => Some(code),
+                _ => None,
+            },
+        }
+    }
+
+    /// What a reply that refuses a request says to the person.
+    pub(super) fn refusal_message(&self) -> Option<&str> {
+        match self {
+            Self::UnnamedThreadRefused(refused) => Some(&refused.message),
+            _ => match self.as_reply()? {
+                wire::Reply::Error { message, .. } | wire::Reply::ThreadRefused { message, .. } => Some(message),
+                _ => None,
+            },
+        }
+    }
+
+    pub(super) fn is_error(&self) -> bool {
+        matches!(self.as_reply(), Some(wire::Reply::Error { .. }))
+    }
+
+    /// The turn a message became, when this reply says Lever took it as a
+    /// turn of its own.
+    pub(super) fn sent_turn(&self) -> Option<u64> {
+        match self.as_reply()? {
+            wire::Reply::Sent { turn, .. } => Some(*turn),
+            _ => None,
+        }
+    }
+}
+
+impl From<wire::Reply> for ReplyFrame {
+    fn from(reply: wire::Reply) -> Self {
+        Self::Reply(Box::new(reply))
+    }
+}
+
+impl From<wire::StoppedAll> for ReplyFrame {
+    fn from(reply: wire::StoppedAll) -> Self {
+        Self::StoppedAll(reply)
+    }
+}
+
+impl From<wire::TerminalTextTaken> for ReplyFrame {
+    fn from(reply: wire::TerminalTextTaken) -> Self {
+        Self::TerminalTextTaken(reply)
+    }
+}
+
+/// An event as Lever sends it: one the contract's [`wire::Event`] names, or
+/// the `message` of a turn a wait started.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+#[serde(untagged)]
+pub(super) enum EventFrame {
+    Event(wire::Event),
+    WaitMessage(wire::WaitMessage),
+}
+
+impl From<wire::Event> for EventFrame {
+    fn from(event: wire::Event) -> Self {
+        Self::Event(event)
+    }
+}
+
 /// One broadcast event targeted at peers subscribed to `thread_id`.
-pub struct Broadcast {
-    pub thread_id: String,
-    pub message: Value,
+pub(super) struct Broadcast {
+    pub(super) thread_id: String,
+    pub(super) message: EventFrame,
 }
 
 /// One deferred reply targeted at a specific peer connection.
-pub struct PeerReply {
-    pub peer_id: u64,
-    pub message: Value,
-    pub subscribe: Option<String>,
+pub(super) struct PeerReply {
+    pub(super) peer_id: u64,
+    pub(super) message: ReplyFrame,
+    pub(super) subscribe: Option<String>,
 }
 
 /// Outbound messages produced by harness activity or timers.
 #[derive(Default)]
-pub struct Effects {
-    pub broadcasts: Vec<Broadcast>,
-    pub replies: Vec<PeerReply>,
+pub(super) struct Effects {
+    pub(super) broadcasts: Vec<Broadcast>,
+    pub(super) replies: Vec<PeerReply>,
 }
 
 impl Effects {
@@ -76,16 +165,17 @@ impl Effects {
 }
 
 /// Result of handling one request from a peer.
-pub struct RequestOutcome {
+pub(super) struct RequestOutcome {
     /// Immediate reply, or `None` when the reply waits on the harness.
-    pub reply: Option<Value>,
+    pub(super) reply: Option<ReplyFrame>,
     /// Thread ID to subscribe the requesting peer to, if any.
-    pub subscribe: Option<String>,
+    pub(super) subscribe: Option<String>,
     /// Broadcasts to emit to subscribed peers after the reply is queued.
-    pub broadcasts: Vec<Broadcast>,
+    pub(super) broadcasts: Vec<Broadcast>,
 }
 
-/// Serializes any typed `crowbar-protocol` wire message to a JSON `Value`.
+/// Serializes a typed wire message to the JSON `Value` that goes on a socket
+/// or into the record.
 #[expect(clippy::expect_used, reason = "wire protocol messages are always JSON-serializable")]
 pub(super) fn to_wire<T: Serialize>(msg: &T) -> Value {
     serde_json::to_value(msg).expect("wire protocol message always serializes to JSON")
@@ -97,8 +187,8 @@ pub(super) fn store_failed(log: &mut Log, err: &str) {
     let _ = log.write(Event::Error, &format!("storage: {err}"));
 }
 
-pub(super) fn ok_json() -> Value {
-    to_wire(&wire::Reply::Ok)
+pub(super) fn ok_reply() -> ReplyFrame {
+    wire::Reply::Ok.into()
 }
 
 /// What a `thread-updated` event says changed about a thread: each field
@@ -119,7 +209,7 @@ pub(super) struct ThreadChange {
 pub(super) fn thread_updated(thread_id: &str, change: ThreadChange) -> Broadcast {
     Broadcast {
         thread_id: thread_id.to_string(),
-        message: to_wire(&wire::Event::ThreadUpdated {
+        message: wire::Event::ThreadUpdated {
             thread: thread_id.to_string(),
             title: change.title,
             cwd: change.cwd,
@@ -130,19 +220,21 @@ pub(super) fn thread_updated(thread_id: &str, change: ThreadChange) -> Broadcast
             effort: change.effort,
             unread: change.unread,
             titling: change.titling,
-        }),
+        }
+        .into(),
     }
 }
 
 /// The event that ends a turn with nothing more to say: `done`, `stopped`,
 /// or `interrupted`.
-pub(super) fn turn_ended_json(state: TurnEnd, thread_id: &str, turn: u64) -> Value {
+pub(super) fn turn_ended(state: TurnEnd, thread_id: &str, turn: u64) -> EventFrame {
     let thread = thread_id.to_string();
-    to_wire(&match state {
+    (match state {
         TurnEnd::Done => wire::Event::Done { thread, turn },
         TurnEnd::Stopped => wire::Event::Stopped { thread, turn },
         TurnEnd::Interrupted => wire::Event::Interrupted { thread, turn },
     })
+    .into()
 }
 
 #[derive(Clone, Copy)]
@@ -152,82 +244,89 @@ pub(super) enum TurnEnd {
     Interrupted,
 }
 
-pub(super) fn turn_failed_json(thread_id: &str, turn: u64, message: &str) -> Value {
-    to_wire(&wire::Event::Failed {
+pub(super) fn turn_failed(thread_id: &str, turn: u64, message: &str) -> EventFrame {
+    wire::Event::Failed {
         thread: thread_id.to_string(),
         turn,
         message: message.to_string(),
-    })
+    }
+    .into()
 }
 
-pub(super) fn text_event_json(thread_id: &str, turn: u64, text: String) -> Value {
-    to_wire(&wire::Event::Text {
+pub(super) fn text_event(thread_id: &str, turn: u64, text: String) -> EventFrame {
+    wire::Event::Text {
         thread: thread_id.to_string(),
         turn,
         text,
-    })
+    }
+    .into()
 }
 
-pub(super) fn subagent_text_event_json(
+pub(super) fn subagent_text_event(
     thread_id: &str,
     turn: u64,
     subagent_id: &str,
     role: &str,
     text: String,
-) -> Value {
-    to_wire(&wire::Event::SubagentText {
+) -> EventFrame {
+    wire::Event::SubagentText {
         thread: thread_id.to_string(),
         turn,
         subagent: subagent_id.to_string(),
         role: role.to_string(),
         text,
-    })
+    }
+    .into()
 }
 
-pub(super) fn mcp_result_json(ok: bool, text: String, image: Option<wire::McpImageBlock>) -> Value {
-    to_wire(&wire::Reply::McpResult { ok, text, image })
+pub(super) fn mcp_result(ok: bool, text: String, image: Option<wire::McpImageBlock>) -> ReplyFrame {
+    wire::Reply::McpResult { ok, text, image }.into()
 }
 
-pub(super) fn error_json(code: &str, message: &str) -> Value {
-    to_wire(&wire::Reply::Error {
+pub(super) fn error_reply(code: &str, message: &str) -> ReplyFrame {
+    wire::Reply::Error {
         code: code.to_string(),
         message: message.to_string(),
         request: None,
         thread: None,
-    })
+    }
+    .into()
 }
 
 /// Names the thread in the refusal of an `archive` or `delete`: a client
 /// that asked from a row in its list, with another thread open, does not
 /// take the refusal to be about the open one. Any other reply is left as
 /// it is.
-pub(super) fn refusal_about(mut reply: Value, thread: &str) -> Value {
-    if reply["reply"] == "error" {
-        reply["thread"] = Value::String(thread.to_string());
+pub(super) fn refusal_about(mut reply: ReplyFrame, thread: &str) -> ReplyFrame {
+    if let ReplyFrame::Reply(inner) = &mut reply
+        && let wire::Reply::Error { thread: about, .. } = inner.as_mut()
+    {
+        *about = Some(thread.to_string());
     }
     reply
 }
 
 pub(super) fn error_outcome(code: &str, message: &str) -> RequestOutcome {
     RequestOutcome {
-        reply: Some(error_json(code, message)),
+        reply: Some(error_reply(code, message)),
         subscribe: None,
         broadcasts: Vec::new(),
     }
 }
 
-pub(super) fn error_json_for_request(code: &str, message: &str, request: &str) -> Value {
-    to_wire(&wire::Reply::Error {
+pub(super) fn error_reply_for_request(code: &str, message: &str, request: &str) -> ReplyFrame {
+    wire::Reply::Error {
         code: code.to_string(),
         message: message.to_string(),
         request: Some(request.to_string()),
         thread: None,
-    })
+    }
+    .into()
 }
 
 pub(super) fn error_outcome_for_request(code: &str, message: &str, request: &str) -> RequestOutcome {
     RequestOutcome {
-        reply: Some(error_json_for_request(code, message, request)),
+        reply: Some(error_reply_for_request(code, message, request)),
         subscribe: None,
         broadcasts: Vec::new(),
     }
@@ -259,40 +358,42 @@ fn offer_from_catalog(
     }
 }
 
-pub(super) fn models_reply_json(
+pub(super) fn models_reply(
     instance: Option<&str>,
     catalog: &ModelCatalog,
     models: Vec<ModelInfo>,
     free_hosted_models: bool,
     steering: bool,
-) -> Value {
-    to_wire(&wire::Reply::Models(offer_from_catalog(
+) -> ReplyFrame {
+    wire::Reply::Models(offer_from_catalog(
         instance,
         catalog,
         models,
         free_hosted_models,
         steering,
-    )))
+    ))
+    .into()
 }
 
-pub(super) fn models_event_json(
+pub(super) fn models_event(
     instance: Option<&str>,
     catalog: &ModelCatalog,
     models: Vec<ModelInfo>,
     free_hosted_models: bool,
     steering: bool,
-) -> Value {
-    to_wire(&wire::Event::Models(offer_from_catalog(
+) -> EventFrame {
+    wire::Event::Models(offer_from_catalog(
         instance,
         catalog,
         models,
         free_hosted_models,
         steering,
-    )))
+    ))
+    .into()
 }
 
-pub(super) fn efforts_reply_json(instance: Option<&str>, model: &str, levels: &[EffortOption]) -> Value {
-    to_wire(&wire::Reply::Efforts {
+pub(super) fn efforts_reply(instance: Option<&str>, model: &str, levels: &[EffortOption]) -> ReplyFrame {
+    wire::Reply::Efforts {
         instance: instance.map(str::to_string),
         model: model.to_string(),
         efforts: levels
@@ -302,7 +403,8 @@ pub(super) fn efforts_reply_json(instance: Option<&str>, model: &str, levels: &[
                 name: level.name.clone(),
             })
             .collect(),
-    })
+    }
+    .into()
 }
 
 pub(super) fn commands_wire(commands: &[HarnessCommand]) -> Vec<CommandInfo> {
@@ -339,8 +441,8 @@ pub(super) fn thread_summary_wire(t: &ThreadSummary, harness_name: Option<String
     }
 }
 
-pub(super) fn thread_record_json(r: &ThreadRecord, harness_name: Option<String>) -> Value {
-    to_wire(&wire::Reply::Resumed(ResumedWire {
+pub(super) fn resumed_reply(r: &ThreadRecord, harness_name: Option<String>) -> ReplyFrame {
+    wire::Reply::Resumed(ResumedWire {
         thread: r.id.clone(),
         title: r.title.clone(),
         cwd: r.cwd.clone(),
@@ -353,7 +455,8 @@ pub(super) fn thread_record_json(r: &ThreadRecord, harness_name: Option<String>)
         model: r.model.clone(),
         effort: r.effort.clone(),
         turns: r.turns.iter().map(turn_wire).collect(),
-    }))
+    })
+    .into()
 }
 
 fn context_from_value(value: &Option<Value>) -> Option<DesktopContext> {
@@ -396,12 +499,13 @@ fn queued_wire(q: &QueuedRecord) -> QueuedWire {
 
 /// A `queued` event: a message that waits behind a turn, and each change to
 /// it.
-pub(super) fn queued_event_json(thread_id: &str, turn: u64, q: &QueuedRecord) -> Value {
-    to_wire(&wire::Event::Queued {
+pub(super) fn queued_event(thread_id: &str, turn: u64, q: &QueuedRecord) -> EventFrame {
+    wire::Event::Queued {
         thread: thread_id.to_string(),
         turn,
         queued: queued_wire(q),
-    })
+    }
+    .into()
 }
 
 fn steer_wire(s: &SteerRecord) -> SteerWire {
@@ -413,20 +517,22 @@ fn steer_wire(s: &SteerRecord) -> SteerWire {
     }
 }
 
-pub(super) fn share_request_event_json(thread_id: &str, turn: u64, request: &ShareRequestWire) -> Value {
-    to_wire(&wire::Event::ShareRequest {
+pub(super) fn share_request_event(thread_id: &str, turn: u64, request: &ShareRequestWire) -> EventFrame {
+    wire::Event::ShareRequest {
         thread: thread_id.to_string(),
         turn,
         request: request.clone(),
-    })
+    }
+    .into()
 }
 
-pub(super) fn turn_shares_event_json(thread_id: &str, turn: u64, shares: &[ShareAudit]) -> Value {
-    to_wire(&wire::Event::TurnShares {
+pub(super) fn turn_shares_event(thread_id: &str, turn: u64, shares: &[ShareAudit]) -> EventFrame {
+    wire::Event::TurnShares {
         thread: thread_id.to_string(),
         turn,
         shares: shares.to_vec(),
-    })
+    }
+    .into()
 }
 
 fn subagent_wire(s: &SubagentRecord) -> SubagentWire {
@@ -449,8 +555,8 @@ fn subagent_wire(s: &SubagentRecord) -> SubagentWire {
     }
 }
 
-pub(super) fn subagent_event_json(thread_id: &str, turn: u64, s: &SubagentRecord) -> Value {
-    to_wire(&wire::Event::Subagent {
+pub(super) fn subagent_event(thread_id: &str, turn: u64, s: &SubagentRecord) -> EventFrame {
+    wire::Event::Subagent {
         thread: thread_id.to_string(),
         turn,
         subagent: SubagentEventWire {
@@ -463,16 +569,18 @@ pub(super) fn subagent_event_json(thread_id: &str, turn: u64, s: &SubagentRecord
             messages: Vec::new(),
             acts: Vec::new(),
         },
-    })
+    }
+    .into()
 }
 
-pub(super) fn subagent_act_event_json(thread_id: &str, turn: u64, subagent_id: &str, a: &ActRecord) -> Value {
-    to_wire(&wire::Event::SubagentAct {
+pub(super) fn subagent_act_event(thread_id: &str, turn: u64, subagent_id: &str, a: &ActRecord) -> EventFrame {
+    wire::Event::SubagentAct {
         thread: thread_id.to_string(),
         turn,
         subagent: subagent_id.to_string(),
         act: act_wire(a),
-    })
+    }
+    .into()
 }
 
 fn act_wire(a: &ActRecord) -> ActWire {
@@ -486,12 +594,13 @@ fn act_wire(a: &ActRecord) -> ActWire {
     }
 }
 
-pub(super) fn act_event_json(thread_id: &str, turn: u64, a: &ActRecord) -> Value {
-    to_wire(&wire::Event::Act {
+pub(super) fn act_event(thread_id: &str, turn: u64, a: &ActRecord) -> EventFrame {
+    wire::Event::Act {
         thread: thread_id.to_string(),
         turn,
         act: act_wire(a),
-    })
+    }
+    .into()
 }
 
 fn request_wire(r: &RequestRecord) -> RequestWire {
@@ -517,12 +626,13 @@ fn request_wire(r: &RequestRecord) -> RequestWire {
     }
 }
 
-pub(super) fn request_event_json(thread_id: &str, turn: u64, r: &RequestRecord) -> Value {
-    to_wire(&wire::Event::Request {
+pub(super) fn request_event(thread_id: &str, turn: u64, r: &RequestRecord) -> EventFrame {
+    wire::Event::Request {
         thread: thread_id.to_string(),
         turn,
         request: request_wire(r),
-    })
+    }
+    .into()
 }
 
 fn note_wire(n: &NoteRecord) -> NoteWire {

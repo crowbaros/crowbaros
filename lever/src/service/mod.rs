@@ -21,6 +21,7 @@ mod root_asks;
 mod share_audit;
 mod shares;
 mod slots;
+mod socket;
 mod subagents;
 mod terminal;
 mod titles;
@@ -32,7 +33,8 @@ mod wire;
 pub use discovery::DEFAULT_DISCOVERY_DEBOUNCE;
 pub use instances::sanitize_instances_event_for_surface;
 pub use shares::sweep_stale_captures_dir;
-pub use wire::{Broadcast, Effects, PeerReply, RequestOutcome, THREAD_LIST_SUBSCRIPTION, unix_now};
+pub use socket::{Broadcast, Effects, PeerReply, RequestOutcome};
+pub use wire::{THREAD_LIST_SUBSCRIPTION, unix_now};
 
 use action_worker::{ActionInvocationRequest, PendingActions, refresh_actions_catalog};
 use captures::CaptureCoordinator;
@@ -179,10 +181,10 @@ pub struct Service {
     surface_peers: HashSet<u64>,
     /// Deferred replies to other peers queued by a synchronous request handler
     /// (for example `answer-share` unblocking a paused MCP tool peer).
-    pending_peer_replies: Vec<PeerReply>,
+    pending_peer_replies: Vec<wire::PeerReply>,
     /// Broadcasts queued outside `handle_request` (e.g. a paused tool peer
     /// disconnecting in `on_peer_gone`), flushed on `on_wake`.
-    pending_peer_broadcasts: Vec<Broadcast>,
+    pending_peer_broadcasts: Vec<wire::Broadcast>,
     /// Volatile `0600` PNG files created in `$XDG_RUNTIME_DIR` when a harness
     /// does not advertise `prompt_capabilities.image`, keyed by thread ID.
     capture_files: HashMap<String, Vec<CaptureEntry>>,
@@ -426,7 +428,7 @@ impl Service {
     /// Drains queued `crowbar_agent_context_v1` and `crowbar_thread_socket_v1`
     /// events on Lever's persistent Fulcrum Wayland connection and resolves
     /// any in-turn waits woken by desktop window events.
-    pub fn on_fulcrum_wayland_readable(&mut self) -> Effects {
+    fn fulcrum_wayland_readable(&mut self) -> wire::Effects {
         if let Some(mgr) = self.fulcrum_wayland.as_mut() {
             mgr.drain_events();
         }
@@ -445,7 +447,7 @@ impl Service {
         }
         self.refresh_idle_timers();
         effects.broadcasts.extend(self.turns.activity_changed());
-        effects.replies.extend(self.take_peer_replies());
+        effects.replies.extend(self.drain_peer_replies());
         effects
     }
 
@@ -555,7 +557,7 @@ impl Service {
 
     /// Drains any deferred peer replies queued by a request handler (such as
     /// `answer-share` or `stop` unblocking a paused MCP tool peer).
-    pub fn take_peer_replies(&mut self) -> Vec<PeerReply> {
+    fn drain_peer_replies(&mut self) -> Vec<wire::PeerReply> {
         std::mem::take(&mut self.pending_peer_replies)
     }
 
@@ -710,8 +712,8 @@ impl Service {
     /// surviving child still holds its stdout pipe open, #427), drains any
     /// remaining buffered stdout without running post-batch idle reaping or
     /// queue draining, and runs full exit teardown right away.
-    pub fn reap_exited_harnesses(&mut self, log: &mut Log) -> Effects {
-        let mut effects = Effects::default();
+    fn reap_harnesses(&mut self, log: &mut Log) -> wire::Effects {
+        let mut effects = wire::Effects::default();
         let exited_keys: Vec<HarnessKey> = self
             .harnesses
             .iter_mut()
@@ -735,12 +737,12 @@ impl Service {
     /// carries out a Stop a harness did not, stops harnesses whose environment
     /// changed once idle, and stops any harness that has been idle for its
     /// timeout.
-    pub fn on_wake(&mut self, log: &mut Log) -> Effects {
-        let mut effects = Effects {
+    fn wake(&mut self, log: &mut Log) -> wire::Effects {
+        let mut effects = wire::Effects {
             broadcasts: std::mem::take(&mut self.pending_peer_broadcasts),
             replies: std::mem::take(&mut self.pending_peer_replies),
         };
-        effects.extend(self.reap_exited_harnesses(log));
+        effects.extend(self.reap_harnesses(log));
         for _ in 0..8 {
             let pending_keys: Vec<HarnessKey> = self
                 .harnesses
@@ -753,7 +755,7 @@ impl Service {
             }
             for key in pending_keys {
                 if self.harnesses.contains_key(&key) {
-                    effects.extend(self.on_harness_readable_for(&key, log));
+                    effects.extend(self.harness_readable_for(&key, log));
                 }
             }
         }
@@ -824,9 +826,9 @@ impl Service {
             effects
                 .broadcasts
                 .extend(self.end_turn(&thread_id, turn, "stopped", None, log));
-            effects.broadcasts.push(Broadcast {
+            effects.broadcasts.push(wire::Broadcast {
                 thread_id: thread_id.clone(),
-                message: wire::turn_ended_json(wire::TurnEnd::Stopped, &thread_id, turn),
+                message: wire::turn_ended(wire::TurnEnd::Stopped, &thread_id, turn),
             });
         }
         let mut overdue: Vec<(String, u64)> = self
@@ -884,7 +886,7 @@ impl Service {
         // Run later-waits after ended turns and drain_queues so queued user messages take precedence.
         effects.broadcasts.extend(self.run_later_waits(log));
         effects.broadcasts.extend(self.turns.activity_changed());
-        effects.replies.extend(self.take_peer_replies());
+        effects.replies.extend(self.drain_peer_replies());
         effects
     }
 
@@ -938,12 +940,12 @@ impl Service {
         self.refresh_idle_timers();
     }
 
-    pub fn on_harness_writable_for(&mut self, key: &HarnessKey, log: &mut Log) -> Effects {
+    fn harness_writable_for(&mut self, key: &HarnessKey, log: &mut Log) -> wire::Effects {
         if let HarnessKey::Title(id) = key {
             let broadcasts = self.on_title_writable(*id, log);
-            return Effects {
+            return wire::Effects {
                 broadcasts,
-                replies: self.take_peer_replies(),
+                replies: self.drain_peer_replies(),
             };
         }
         let ok = self.harnesses.get_mut(key).is_none_or(|s| s.harness.on_writable());
@@ -951,20 +953,20 @@ impl Service {
             let mut effects = self.on_harness_exited_for(key, log);
             effects.broadcasts.extend(self.drain_queues(log));
             effects.broadcasts.extend(self.turns.activity_changed());
-            effects.replies.extend(self.take_peer_replies());
+            effects.replies.extend(self.drain_peer_replies());
             return effects;
         }
-        Effects::default()
+        wire::Effects::default()
     }
 
-    fn drain_harness_readable_only(&mut self, key: &HarnessKey, log: &mut Log) -> Effects {
+    fn drain_harness_readable_only(&mut self, key: &HarnessKey, log: &mut Log) -> wire::Effects {
         let (events, probes, batch_gen, instance_id) = match self.harnesses.get_mut(key) {
             Some(slot) => {
                 let events = slot.harness.on_readable();
                 let probes = slot.harness.take_new_probe_sessions();
                 (events, probes, slot.generation, slot.instance_id.clone())
             }
-            None => return Effects::default(),
+            None => return wire::Effects::default(),
         };
         // Persist probe sessions as ignored before handling events in case an event ends the harness.
         for probe in probes {
@@ -975,7 +977,7 @@ impl Service {
                 store_failed(log, &err);
             }
         }
-        let mut effects = Effects::default();
+        let mut effects = wire::Effects::default();
         self.in_harness_batch = true;
         for ev in events {
             match ev {
@@ -998,12 +1000,12 @@ impl Service {
         effects
     }
 
-    pub fn on_harness_readable_for(&mut self, key: &HarnessKey, log: &mut Log) -> Effects {
+    fn harness_readable_for(&mut self, key: &HarnessKey, log: &mut Log) -> wire::Effects {
         if let HarnessKey::Title(id) = key {
             let broadcasts = self.on_title_readable(*id, log);
-            return Effects {
+            return wire::Effects {
                 broadcasts,
-                replies: self.take_peer_replies(),
+                replies: self.drain_peer_replies(),
             };
         }
         // Mark file writes before draining harness events so a turn's own edits are not misattributed (#591).
@@ -1019,22 +1021,22 @@ impl Service {
         self.reap_stale_and_idle_harnesses(log);
         effects.broadcasts.extend(self.drain_queues(log));
         effects.broadcasts.extend(self.turns.activity_changed());
-        effects.replies.extend(self.take_peer_replies());
+        effects.replies.extend(self.drain_peer_replies());
         effects
     }
 
     /// Reads pending events from all running harnesses (convenience for
     /// in-process tests).
-    pub fn on_harness_readable(&mut self, log: &mut Log) -> Effects {
+    fn harness_readable(&mut self, log: &mut Log) -> wire::Effects {
         let keys: Vec<HarnessKey> = self.harnesses.keys().cloned().collect();
-        let mut effects = Effects::default();
+        let mut effects = wire::Effects::default();
         for key in keys {
-            effects.extend(self.on_harness_readable_for(&key, log));
+            effects.extend(self.harness_readable_for(&key, log));
         }
         for id in self.title_run_ids() {
             effects.broadcasts.extend(self.on_title_readable(id, log));
         }
-        effects.replies.extend(self.take_peer_replies());
+        effects.replies.extend(self.drain_peer_replies());
         effects
     }
 

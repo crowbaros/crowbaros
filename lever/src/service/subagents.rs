@@ -2,7 +2,7 @@
 
 use super::turns::WorkingSubagent;
 use super::wire::{
-    Broadcast, Effects, UNFOLLOWED_MESSAGE, store_failed, subagent_event_json, subagent_text_event_json, unix_now,
+    Broadcast, Effects, UNFOLLOWED_MESSAGE, store_failed, subagent_event, subagent_text_event, unix_now,
 };
 use super::{HarnessKey, Service};
 use crate::log::Log;
@@ -127,7 +127,7 @@ impl Service {
             if self.track_working_subagent(thread_id, recorded_turn, harness_subagent_id, &record, prev_stop) {
                 broadcasts.push(Broadcast {
                     thread_id: thread_id.to_string(),
-                    message: subagent_event_json(thread_id, recorded_turn, &record),
+                    message: subagent_event(thread_id, recorded_turn, &record),
                 });
             }
         }
@@ -245,7 +245,7 @@ impl Service {
                     };
                     broadcasts.push(Broadcast {
                         thread_id: thread_id.to_string(),
-                        message: subagent_event_json(thread_id, active.turn, &synthetic),
+                        message: subagent_event(thread_id, active.turn, &synthetic),
                     });
                     if !self.turns.working_turns.contains_key(thread_id)
                         && !self.turns.working_subagents.values().any(|s| s.thread_id == thread_id)
@@ -291,7 +291,7 @@ impl Service {
         if tracked_changed || !unchanged {
             broadcasts.push(Broadcast {
                 thread_id: thread_id.to_string(),
-                message: subagent_event_json(thread_id, recorded_turn, &record),
+                message: subagent_event(thread_id, recorded_turn, &record),
             });
         }
         Effects {
@@ -360,7 +360,7 @@ impl Service {
                         Ok(Some(lead)) => {
                             broadcasts.push(Broadcast {
                                 thread_id: thread_id.to_string(),
-                                message: subagent_text_event_json(
+                                message: subagent_text_event(
                                     thread_id,
                                     turn,
                                     subagent_id,

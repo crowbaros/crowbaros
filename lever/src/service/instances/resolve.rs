@@ -1,7 +1,7 @@
 //! Harness instance resolution, configuration/secret loading, and status snapshots.
 
 use super::super::Service;
-use super::super::wire::{ACTIVITY, Broadcast, RequestOutcome, error_outcome, store_failed, to_wire};
+use super::super::wire::{ACTIVITY, Broadcast, RequestOutcome, error_outcome, store_failed};
 use crate::harness::{HarnessConfig, ModelCatalog};
 use crate::keyring::{KEYRING_LOCKED_DETAIL, KeyringError};
 use crate::log::Log;
@@ -26,7 +26,7 @@ impl Service {
     pub(in super::super) fn instances_broadcast(&self) -> Broadcast {
         Broadcast {
             thread_id: ACTIVITY.to_string(),
-            message: to_wire(&crowbar_protocol::lever::Event::Instances(self.instances_snapshot())),
+            message: crowbar_protocol::lever::Event::Instances(self.instances_snapshot()).into(),
         }
     }
 

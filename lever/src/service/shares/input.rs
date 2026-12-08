@@ -2,8 +2,7 @@ use super::super::Service;
 use super::super::captures::{CaptureSite, PostInputOutcome, VisualCaptureRequest, ZoomRegion};
 use super::super::coords::map_capture_point;
 use super::super::wire::{
-    Broadcast, RequestOutcome, act_event_json, mcp_result_json, share_request_event_json, subagent_act_event_json,
-    unix_now,
+    Broadcast, RequestOutcome, act_event, mcp_result, share_request_event, subagent_act_event, unix_now,
 };
 use super::{InputOpCall, WaitingShare, share_kind_noun, share_locked_message, share_unavailable_message};
 use crate::fulcrum::{self, CapturePayload, ClipboardPayload, FulcrumError, InputDonePayload, SelectionPayload};
@@ -429,7 +428,7 @@ impl Service {
         ) {
             let Some(target) = target else {
                 return RequestOutcome {
-                    reply: Some(mcp_result_json(
+                    reply: Some(mcp_result(
                         false,
                         if kind == "display" {
                             "Missing display name.".to_string()
@@ -465,13 +464,13 @@ impl Service {
                 self.turns
                     .record_share_audit(thread_id, kind, audit, payload_hint, extra_payload);
                 RequestOutcome {
-                    reply: Some(mcp_result_json(true, text, image)),
+                    reply: Some(mcp_result(true, text, image)),
                     subscribe: None,
                     broadcasts: Vec::new(),
                 }
             }
             Err(FulcrumError::Locked) => RequestOutcome {
-                reply: Some(mcp_result_json(false, share_locked_message(kind).to_string(), None)),
+                reply: Some(mcp_result(false, share_locked_message(kind).to_string(), None)),
                 subscribe: None,
                 broadcasts: Vec::new(),
             },
@@ -483,18 +482,18 @@ impl Service {
                 | FulcrumError::Stopped(msg)
                 | FulcrumError::InvalidRequest(msg),
             ) => RequestOutcome {
-                reply: Some(mcp_result_json(false, msg, None)),
+                reply: Some(mcp_result(false, msg, None)),
                 subscribe: None,
                 broadcasts: Vec::new(),
             },
             // A tree that cannot be read says why in its own words.
             Err(FulcrumError::Unavailable(msg)) if tool == mcp::TOOL_READ_TREE => RequestOutcome {
-                reply: Some(mcp_result_json(false, msg, None)),
+                reply: Some(mcp_result(false, msg, None)),
                 subscribe: None,
                 broadcasts: Vec::new(),
             },
             Err(FulcrumError::Unavailable(msg)) => RequestOutcome {
-                reply: Some(mcp_result_json(false, share_unavailable_message(kind, &msg), None)),
+                reply: Some(mcp_result(false, share_unavailable_message(kind, &msg), None)),
                 subscribe: None,
                 broadcasts: Vec::new(),
             },
@@ -507,7 +506,7 @@ impl Service {
                         _ => "share the clipboard",
                     };
                     return RequestOutcome {
-                        reply: Some(mcp_result_json(
+                        reply: Some(mcp_result(
                             false,
                             format!(
                                 "The {what} is not shared with this thread and no Agent's surface is attached. Ask the person to open the Agent's surface and {ask_what}."
@@ -550,7 +549,7 @@ impl Service {
                     subscribe: None,
                     broadcasts: vec![Broadcast {
                         thread_id: thread_id.to_string(),
-                        message: share_request_event_json(thread_id, turn, &record),
+                        message: share_request_event(thread_id, turn, &record),
                     }],
                 }
             }
@@ -740,7 +739,7 @@ impl Service {
             return match self.store.upsert_subagent_act(&patch, unix_now()) {
                 Ok(record) => vec![Broadcast {
                     thread_id: thread_id.to_string(),
-                    message: subagent_act_event_json(thread_id, turn, sub_id, &record),
+                    message: subagent_act_event(thread_id, turn, sub_id, &record),
                 }],
                 Err(_) => Vec::new(),
             };
@@ -759,7 +758,7 @@ impl Service {
         match self.store.upsert_act(&patch, unix_now()) {
             Ok((actual_turn, record)) => vec![Broadcast {
                 thread_id: thread_id.to_string(),
-                message: act_event_json(thread_id, actual_turn, &record),
+                message: act_event(thread_id, actual_turn, &record),
             }],
             Err(_) => Vec::new(),
         }
@@ -791,7 +790,7 @@ impl Service {
             return match self.store.upsert_subagent_act(&patch, unix_now()) {
                 Ok(record) => vec![Broadcast {
                     thread_id: thread_id.to_string(),
-                    message: subagent_act_event_json(thread_id, turn, sub_id, &record),
+                    message: subagent_act_event(thread_id, turn, sub_id, &record),
                 }],
                 Err(_) => Vec::new(),
             };
@@ -810,7 +809,7 @@ impl Service {
         match self.store.upsert_act(&patch, unix_now()) {
             Ok((actual_turn, record)) => vec![Broadcast {
                 thread_id: thread_id.to_string(),
-                message: act_event_json(thread_id, actual_turn, &record),
+                message: act_event(thread_id, actual_turn, &record),
             }],
             Err(_) => Vec::new(),
         }
@@ -899,7 +898,7 @@ impl Service {
                 let text = describe_input_done(&op, done.drawn);
                 let broadcasts = self.record_input_act(thread_id, turn, subagent_id.as_deref(), &op, true, None);
                 RequestOutcome {
-                    reply: Some(mcp_result_json(true, text, None)),
+                    reply: Some(mcp_result(true, text, None)),
                     subscribe: None,
                     broadcasts,
                 }
@@ -910,7 +909,7 @@ impl Service {
                     let broadcasts =
                         self.record_input_act(thread_id, turn, subagent_id.as_deref(), &op, false, Some(&msg));
                     return RequestOutcome {
-                        reply: Some(mcp_result_json(false, msg, None)),
+                        reply: Some(mcp_result(false, msg, None)),
                         subscribe: None,
                         broadcasts,
                     };
@@ -947,7 +946,7 @@ impl Service {
                     subscribe: None,
                     broadcasts: vec![Broadcast {
                         thread_id: thread_id.to_string(),
-                        message: share_request_event_json(thread_id, turn, &record),
+                        message: share_request_event(thread_id, turn, &record),
                     }],
                 }
             }
@@ -955,7 +954,7 @@ impl Service {
                 let msg = format_input_refusal(&err, kind, true);
                 let broadcasts = self.record_input_act(thread_id, turn, subagent_id.as_deref(), &op, false, Some(&msg));
                 RequestOutcome {
-                    reply: Some(mcp_result_json(false, msg, None)),
+                    reply: Some(mcp_result(false, msg, None)),
                     subscribe: None,
                     broadcasts,
                 }

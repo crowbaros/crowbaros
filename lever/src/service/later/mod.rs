@@ -34,12 +34,12 @@ use super::Service;
 use super::machine_events::{format_machine_event_json, project_path};
 use super::waits::{EventMatcher, format_process_event_json, format_window_event_json};
 use super::wire::{
-    Broadcast, RequestOutcome, error_outcome, mcp_result_json, ok_json, store_failed, to_wire, unix_now,
+    Broadcast, EventFrame, ReplyFrame, RequestOutcome, error_outcome, mcp_result, ok_reply, store_failed, unix_now,
 };
 use crate::log::Log;
 use crate::store::WaitRecord;
 use crate::sys::{self, PidFd, ProcessExitStatus};
-use crowbar_protocol::lever::{Reply as WireReply, WaitWire};
+use crowbar_protocol::lever::{Event as WireEvent, Reply as WireReply, WaitMessage, WaitWire};
 use serde_json::{Value, json};
 use std::collections::{HashMap, HashSet};
 use std::time::{Duration, Instant};
@@ -579,12 +579,7 @@ impl Service {
             };
             let value = json!({ "op": "send", "thread": record.thread_id, "text": text });
             let outcome = self.send_message(0, true, &value, true, log);
-            let sent_turn = outcome
-                .reply
-                .as_ref()
-                .filter(|r| r["reply"] == "sent")
-                .and_then(|r| r["turn"].as_u64());
-            let Some(turn) = sent_turn else {
+            let Some(turn) = outcome.reply.as_ref().and_then(ReplyFrame::sent_turn) else {
                 let restored = if ends {
                     self.store.insert_wait(&record)
                 } else {
@@ -606,15 +601,30 @@ impl Service {
             if let Err(err) = self.store.mark_turn_from_wait(&record.thread_id, turn) {
                 store_failed(log, &err);
             }
-            for mut b in outcome.broadcasts {
-                if b.message["event"] == "message"
-                    && b.message["turn"] == turn
-                    && b.message["thread"] == record.thread_id
-                {
-                    b.message["origin"] = json!("wait");
-                    b.message["wait"] = json!(id);
-                }
-                broadcasts.push(b);
+            for b in outcome.broadcasts {
+                broadcasts.push(match b.message {
+                    EventFrame::Event(WireEvent::Message {
+                        thread,
+                        turn: of_turn,
+                        text,
+                        context,
+                        ..
+                    }) if of_turn == turn && thread == record.thread_id => Broadcast {
+                        thread_id: b.thread_id,
+                        message: EventFrame::WaitMessage(WaitMessage {
+                            thread,
+                            turn,
+                            text,
+                            context,
+                            origin: "wait".to_string(),
+                            wait: id.clone(),
+                        }),
+                    },
+                    message => Broadcast {
+                        thread_id: b.thread_id,
+                        message,
+                    },
+                });
             }
             if ends {
                 self.later.live.remove(&id);
@@ -638,7 +648,7 @@ impl Service {
     pub(super) fn handle_mcp_set_wait(&mut self, thread_id: &str, arguments: &Value, log: &mut Log) -> RequestOutcome {
         self.load_later_waits(log);
         let fail = |text: String| RequestOutcome {
-            reply: Some(mcp_result_json(false, text, None)),
+            reply: Some(mcp_result(false, text, None)),
             subscribe: None,
             broadcasts: Vec::new(),
         };
@@ -761,7 +771,7 @@ impl Service {
             "Your thread's next turn starts when it comes, and the wait ends."
         });
         RequestOutcome {
-            reply: Some(mcp_result_json(true, reply.to_string(), None)),
+            reply: Some(mcp_result(true, reply.to_string(), None)),
             subscribe: None,
             broadcasts: vec![wait_event(&record, "waiting", None)],
         }
@@ -773,9 +783,9 @@ impl Service {
         let reply = match self.store.waits(Some(thread_id)) {
             Ok(waits) => {
                 let list: Vec<WaitWire> = waits.iter().map(wait_wire).collect();
-                mcp_result_json(true, json!({ "waits": list }).to_string(), None)
+                mcp_result(true, json!({ "waits": list }).to_string(), None)
             }
-            Err(err) => mcp_result_json(false, format!("Lever could not read the waits: {err}"), None),
+            Err(err) => mcp_result(false, format!("Lever could not read the waits: {err}"), None),
         };
         RequestOutcome {
             reply: Some(reply),
@@ -789,7 +799,7 @@ impl Service {
         self.load_later_waits(log);
         let Some(id) = arguments.get("wait").and_then(Value::as_str) else {
             return RequestOutcome {
-                reply: Some(mcp_result_json(
+                reply: Some(mcp_result(
                     false,
                     "end_wait needs 'wait', the wait's ID.".to_string(),
                     None,
@@ -801,31 +811,23 @@ impl Service {
         match self.store.wait(id) {
             Ok(Some(record)) if record.thread_id == thread_id => match self.end_later_wait(record, "ended", log) {
                 Ok(broadcasts) => RequestOutcome {
-                    reply: Some(mcp_result_json(true, format!("The wait {id} has ended."), None)),
+                    reply: Some(mcp_result(true, format!("The wait {id} has ended."), None)),
                     subscribe: None,
                     broadcasts,
                 },
                 Err(err) => RequestOutcome {
-                    reply: Some(mcp_result_json(
-                        false,
-                        format!("Lever could not end the wait: {err}"),
-                        None,
-                    )),
+                    reply: Some(mcp_result(false, format!("Lever could not end the wait: {err}"), None)),
                     subscribe: None,
                     broadcasts: Vec::new(),
                 },
             },
             Ok(_) => RequestOutcome {
-                reply: Some(mcp_result_json(false, format!("This thread has no wait {id}."), None)),
+                reply: Some(mcp_result(false, format!("This thread has no wait {id}."), None)),
                 subscribe: None,
                 broadcasts: Vec::new(),
             },
             Err(err) => RequestOutcome {
-                reply: Some(mcp_result_json(
-                    false,
-                    format!("Lever could not read the wait: {err}"),
-                    None,
-                )),
+                reply: Some(mcp_result(false, format!("Lever could not read the wait: {err}"), None)),
                 subscribe: None,
                 broadcasts: Vec::new(),
             },
@@ -867,7 +869,7 @@ impl Service {
             Ok(waits) => {
                 let list: Vec<WaitWire> = waits.iter().map(wait_wire).collect();
                 RequestOutcome {
-                    reply: Some(to_wire(&WireReply::Waits { waits: list })),
+                    reply: Some(WireReply::Waits { waits: list }.into()),
                     subscribe: watch.then(|| WAITS_SUBSCRIPTION.to_string()),
                     broadcasts: Vec::new(),
                 }
@@ -885,7 +887,7 @@ impl Service {
         match self.store.wait(id) {
             Ok(Some(record)) => match self.end_later_wait(record, "ended", log) {
                 Ok(broadcasts) => RequestOutcome {
-                    reply: Some(ok_json()),
+                    reply: Some(ok_reply()),
                     subscribe: None,
                     broadcasts,
                 },

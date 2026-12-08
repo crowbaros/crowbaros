@@ -3,8 +3,8 @@
 use super::Service;
 use super::turns::Waiting;
 use super::wire::{
-    Broadcast, Effects, RequestOutcome, act_event_json, error_json, error_outcome, ok_json, request_event_json,
-    store_failed, subagent_act_event_json, unix_now,
+    Broadcast, Effects, RequestOutcome, act_event, error_outcome, error_reply, ok_reply, request_event, store_failed,
+    subagent_act_event, unix_now,
 };
 use crate::log::Log;
 use crate::store::{ActPatch, NewRequest, SubagentActPatch};
@@ -107,13 +107,13 @@ impl Service {
         if !answered {
             let broadcasts = self.end_request(request_id, "withdrawn", None, log);
             return RequestOutcome {
-                reply: Some(error_json("no-request", "That request no longer waits.")),
+                reply: Some(error_reply("no-request", "That request no longer waits.")),
                 subscribe: None,
                 broadcasts,
             };
         }
         RequestOutcome {
-            reply: Some(ok_json()),
+            reply: Some(ok_reply()),
             subscribe: None,
             broadcasts: self.end_request(request_id, "answered", Some(&stored_answer), log),
         }
@@ -148,7 +148,7 @@ impl Service {
         };
         vec![Broadcast {
             thread_id: thread_id.clone(),
-            message: request_event_json(&thread_id, turn, &record),
+            message: request_event(&thread_id, turn, &record),
         }]
     }
 
@@ -278,7 +278,7 @@ impl Service {
                     Ok(act) => {
                         effects.broadcasts.push(Broadcast {
                             thread_id: thread_id.to_string(),
-                            message: subagent_act_event_json(thread_id, sub_turn, &sub.id, &act),
+                            message: subagent_act_event(thread_id, sub_turn, &sub.id, &act),
                         });
                         Some(act.id)
                     }
@@ -311,7 +311,7 @@ impl Service {
                         self.turns.note_harness_act(thread_id, act_turn, &act.id, &act.state);
                         effects.broadcasts.push(Broadcast {
                             thread_id: thread_id.to_string(),
-                            message: act_event_json(thread_id, act_turn, &act),
+                            message: act_event(thread_id, act_turn, &act),
                         });
                         Some(act.id)
                     }
@@ -348,7 +348,7 @@ impl Service {
                 );
                 effects.broadcasts.push(Broadcast {
                     thread_id: thread_id.to_string(),
-                    message: request_event_json(thread_id, recorded_turn, &record),
+                    message: request_event(thread_id, recorded_turn, &record),
                 });
             }
             Err(err) => {

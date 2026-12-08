@@ -12,8 +12,8 @@
 use super::Service;
 use super::shares::{PendingInputOp, WaitingShare, format_input_refusal, normalize_window_id};
 use super::wire::{
-    Broadcast, PeerReply, RequestOutcome, error_outcome, error_outcome_for_request, mcp_result_json, ok_json,
-    share_request_event_json, to_wire, unix_now,
+    Broadcast, PeerReply, RequestOutcome, error_outcome, error_outcome_for_request, mcp_result, ok_reply,
+    share_request_event, unix_now,
 };
 use crate::fulcrum::{self, DesktopWindow, FulcrumError};
 use crate::mcp;
@@ -325,7 +325,7 @@ impl Service {
         );
         Broadcast {
             thread_id: thread_id.clone(),
-            message: share_request_event_json(&thread_id, turn, &record),
+            message: share_request_event(&thread_id, turn, &record),
         }
     }
 
@@ -344,7 +344,7 @@ impl Service {
             Ok(win) => win,
             Err(msg) => {
                 return RequestOutcome {
-                    reply: Some(mcp_result_json(false, msg, None)),
+                    reply: Some(mcp_result(false, msg, None)),
                     subscribe: None,
                     broadcasts: Vec::new(),
                 };
@@ -363,7 +363,7 @@ impl Service {
         if self.terminal_reads.active.is_some() {
             if self.terminal_reads.queued.len() >= MAX_QUEUED_TERMINAL_READS {
                 return RequestOutcome {
-                    reply: Some(mcp_result_json(
+                    reply: Some(mcp_result(
                         false,
                         "Too many terminal reads are already queued; wait a moment and try again.".to_string(),
                         None,
@@ -401,7 +401,7 @@ impl Service {
                 if self.surface_peers.is_empty() {
                     let msg = format_input_refusal(&FulcrumError::NotShared, "use_window", false);
                     return RequestOutcome {
-                        reply: Some(mcp_result_json(false, msg, None)),
+                        reply: Some(mcp_result(false, msg, None)),
                         subscribe: None,
                         broadcasts: Vec::new(),
                     };
@@ -416,7 +416,7 @@ impl Service {
             Err(err) => {
                 let msg = format_input_refusal(&err, "use_window", true);
                 RequestOutcome {
-                    reply: Some(mcp_result_json(false, msg, None)),
+                    reply: Some(mcp_result(false, msg, None)),
                     subscribe: None,
                     broadcasts: Vec::new(),
                 }
@@ -443,7 +443,7 @@ impl Service {
                 let turn = waiting.turn;
                 self.pending_peer_replies.push(PeerReply {
                     peer_id: waiting.peer_id,
-                    message: mcp_result_json(false, msg, None),
+                    message: mcp_result(false, msg, None),
                     subscribe: None,
                 });
                 let mut record = waiting.record;
@@ -451,11 +451,11 @@ impl Service {
                 record.answer = Some(answer.to_string());
                 self.turns.heard_from(thread_id);
                 return RequestOutcome {
-                    reply: Some(ok_json()),
+                    reply: Some(ok_reply()),
                     subscribe: None,
                     broadcasts: vec![Broadcast {
                         thread_id: thread_id.to_string(),
-                        message: share_request_event_json(thread_id, turn, &record),
+                        message: share_request_event(thread_id, turn, &record),
                     }],
                 };
             }
@@ -476,7 +476,7 @@ impl Service {
                     if self.terminal_reads.queued.len() >= MAX_QUEUED_TERMINAL_READS {
                         self.pending_peer_replies.push(PeerReply {
                             peer_id: waiting.peer_id,
-                            message: mcp_result_json(
+                            message: mcp_result(
                                 false,
                                 "Too many terminal reads are already queued; wait a moment and try again.".to_string(),
                                 None,
@@ -498,11 +498,11 @@ impl Service {
                     record.answer = Some(answer.to_string());
                     self.turns.heard_from(thread_id);
                     return RequestOutcome {
-                        reply: Some(ok_json()),
+                        reply: Some(ok_reply()),
                         subscribe: None,
                         broadcasts: vec![Broadcast {
                             thread_id: thread_id.to_string(),
-                            message: share_request_event_json(thread_id, turn, &record),
+                            message: share_request_event(thread_id, turn, &record),
                         }],
                     };
                 }
@@ -525,7 +525,7 @@ impl Service {
                     let msg = format_input_refusal(&err, "use_window", true);
                     self.pending_peer_replies.push(PeerReply {
                         peer_id: waiting.peer_id,
-                        message: mcp_result_json(false, msg, None),
+                        message: mcp_result(false, msg, None),
                         subscribe: None,
                     });
                     let mut record = waiting.record;
@@ -533,11 +533,11 @@ impl Service {
                     record.answer = Some(answer.to_string());
                     self.turns.heard_from(thread_id);
                     return RequestOutcome {
-                        reply: Some(ok_json()),
+                        reply: Some(ok_reply()),
                         subscribe: None,
                         broadcasts: vec![Broadcast {
                             thread_id: thread_id.to_string(),
-                            message: share_request_event_json(thread_id, turn, &record),
+                            message: share_request_event(thread_id, turn, &record),
                         }],
                     };
                 }
@@ -571,11 +571,11 @@ impl Service {
                 record.answer = Some(answer.to_string());
                 self.turns.heard_from(thread_id);
                 RequestOutcome {
-                    reply: Some(ok_json()),
+                    reply: Some(ok_reply()),
                     subscribe: None,
                     broadcasts: vec![Broadcast {
                         thread_id: thread_id.to_string(),
-                        message: share_request_event_json(thread_id, turn, &record),
+                        message: share_request_event(thread_id, turn, &record),
                     }],
                 }
             }
@@ -592,7 +592,7 @@ impl Service {
                 let msg = format_input_refusal(&err, "use_window", true);
                 self.pending_peer_replies.push(PeerReply {
                     peer_id: waiting.peer_id,
-                    message: mcp_result_json(false, msg, None),
+                    message: mcp_result(false, msg, None),
                     subscribe: None,
                 });
                 let mut record = waiting.record;
@@ -600,11 +600,11 @@ impl Service {
                 record.answer = Some(answer.to_string());
                 self.turns.heard_from(thread_id);
                 RequestOutcome {
-                    reply: Some(ok_json()),
+                    reply: Some(ok_reply()),
                     subscribe: None,
                     broadcasts: vec![Broadcast {
                         thread_id: thread_id.to_string(),
-                        message: share_request_event_json(thread_id, turn, &record),
+                        message: share_request_event(thread_id, turn, &record),
                     }],
                 }
             }
@@ -651,7 +651,7 @@ impl Service {
         if !matches_active {
             // Ignore unsolicited or mismatched-scope pipe output (e.g., manual chord press) without storing.
             return RequestOutcome {
-                reply: Some(to_wire(&TerminalTextTaken { accepted: false })),
+                reply: Some(TerminalTextTaken { accepted: false }.into()),
                 subscribe: None,
                 broadcasts: Vec::new(),
             };
@@ -659,7 +659,7 @@ impl Service {
 
         let Some(active) = self.terminal_reads.active.take() else {
             return RequestOutcome {
-                reply: Some(to_wire(&TerminalTextTaken { accepted: false })),
+                reply: Some(TerminalTextTaken { accepted: false }.into()),
                 subscribe: None,
                 broadcasts: Vec::new(),
             };
@@ -667,7 +667,7 @@ impl Service {
         if active.abandoned {
             let broadcasts = self.advance_terminal_read_queue();
             return RequestOutcome {
-                reply: Some(to_wire(&TerminalTextTaken { accepted: false })),
+                reply: Some(TerminalTextTaken { accepted: false }.into()),
                 subscribe: None,
                 broadcasts,
             };
@@ -698,12 +698,12 @@ impl Service {
         self.turns.heard_from(&active.req.thread_id);
         self.pending_peer_replies.push(PeerReply {
             peer_id: active.req.peer_id,
-            message: mcp_result_json(true, fenced, None),
+            message: mcp_result(true, fenced, None),
             subscribe: None,
         });
         let broadcasts = self.advance_terminal_read_queue();
         RequestOutcome {
-            reply: Some(to_wire(&TerminalTextTaken { accepted: true })),
+            reply: Some(TerminalTextTaken { accepted: true }.into()),
             subscribe: None,
             broadcasts,
         }
@@ -726,7 +726,7 @@ impl Service {
             self.turns.heard_from(&active.req.thread_id);
             self.pending_peer_replies.push(PeerReply {
                 peer_id: active.req.peer_id,
-                message: mcp_result_json(false, msg, None),
+                message: mcp_result(false, msg, None),
                 subscribe: None,
             });
             active.abandoned = true;
@@ -755,7 +755,7 @@ impl Service {
                     self.turns.heard_from(&req.thread_id);
                     self.pending_peer_replies.push(PeerReply {
                         peer_id: req.peer_id,
-                        message: mcp_result_json(false, reason.to_string(), None),
+                        message: mcp_result(false, reason.to_string(), None),
                         subscribe: None,
                     });
                 }
@@ -777,7 +777,7 @@ impl Service {
                 self.turns.heard_from(&active.req.thread_id);
                 self.pending_peer_replies.push(PeerReply {
                     peer_id: active.req.peer_id,
-                    message: mcp_result_json(false, reason.to_string(), None),
+                    message: mcp_result(false, reason.to_string(), None),
                     subscribe: None,
                 });
             }
@@ -796,7 +796,7 @@ impl Service {
                     self.turns.heard_from(&req.thread_id);
                     self.pending_peer_replies.push(PeerReply {
                         peer_id: req.peer_id,
-                        message: mcp_result_json(false, msg, None),
+                        message: mcp_result(false, msg, None),
                         subscribe: None,
                     });
                     continue;
@@ -820,7 +820,7 @@ impl Service {
                         self.turns.heard_from(&req.thread_id);
                         self.pending_peer_replies.push(PeerReply {
                             peer_id: req.peer_id,
-                            message: mcp_result_json(false, msg, None),
+                            message: mcp_result(false, msg, None),
                             subscribe: None,
                         });
                     } else {
@@ -832,7 +832,7 @@ impl Service {
                     self.turns.heard_from(&req.thread_id);
                     self.pending_peer_replies.push(PeerReply {
                         peer_id: req.peer_id,
-                        message: mcp_result_json(false, msg, None),
+                        message: mcp_result(false, msg, None),
                         subscribe: None,
                     });
                 }

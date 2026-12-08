@@ -4,9 +4,9 @@
 use super::turns::TurnDispatch;
 use super::wire::{
     ACTIVITY, Broadcast, Effects, NEW_SESSION_NOTE, NEW_SESSION_SOURCE, NO_MODEL_MESSAGE, PeerReply, ThreadChange,
-    TurnEnd, UNSAVED_MESSAGE, UNSAVED_SESSION_MESSAGE, act_event_json, commands_wire, default_cwd, efforts_reply_json,
-    error_json, models_reply_json, store_failed, subagent_act_event_json, subagent_text_event_json, text_event_json,
-    thread_updated, to_wire, turn_ended_json, turn_failed_json, unix_now,
+    TurnEnd, UNSAVED_MESSAGE, UNSAVED_SESSION_MESSAGE, act_event, commands_wire, default_cwd, efforts_reply,
+    error_reply, models_reply, store_failed, subagent_act_event, subagent_text_event, text_event, thread_updated,
+    turn_ended, turn_failed, unix_now,
 };
 use super::{HarnessKey, Service};
 use crate::harness::{EffortOption, HarnessCommand, HarnessEvent, ModelCatalog, TurnOutcome};
@@ -279,7 +279,7 @@ impl Service {
                 for (peer_id, _) in cat.pending_models.drain(..) {
                     effects.replies.push(PeerReply {
                         peer_id,
-                        message: error_json("working", msg),
+                        message: error_reply("working", msg),
                         subscribe: None,
                     });
                 }
@@ -291,7 +291,7 @@ impl Service {
                 } else if let Some(peer_id) = item.peer_id {
                     effects.replies.push(PeerReply {
                         peer_id,
-                        message: error_json("working", msg),
+                        message: error_reply("working", msg),
                         subscribe: None,
                     });
                 }
@@ -314,7 +314,7 @@ impl Service {
                     let models = self.customized_models_for(&instance_id, &catalog, include_hidden);
                     effects.replies.push(PeerReply {
                         peer_id,
-                        message: models_reply_json(Some(&instance_id), &catalog, models, free, steering),
+                        message: models_reply(Some(&instance_id), &catalog, models, free, steering),
                         subscribe: None,
                     });
                 }
@@ -350,7 +350,7 @@ impl Service {
                     for (peer_id, _) in cat.pending_models.drain(..) {
                         effects.replies.push(PeerReply {
                             peer_id,
-                            message: error_json("harness-error", &msg),
+                            message: error_reply("harness-error", &msg),
                             subscribe: None,
                         });
                     }
@@ -362,7 +362,7 @@ impl Service {
                     } else if let Some(peer_id) = item.peer_id {
                         effects.replies.push(PeerReply {
                             peer_id,
-                            message: error_json("harness-error", &msg),
+                            message: error_reply("harness-error", &msg),
                             subscribe: None,
                         });
                     }
@@ -577,7 +577,7 @@ impl Service {
                 if let Some(peer_id) = item.peer_id {
                     effects.replies.push(PeerReply {
                         peer_id,
-                        message: error_json("storage-error", &err),
+                        message: error_reply("storage-error", &err),
                         subscribe: None,
                     });
                 }
@@ -608,10 +608,11 @@ impl Service {
             if let Some(peer_id) = item.peer_id {
                 effects.replies.push(PeerReply {
                     peer_id,
-                    message: to_wire(&WireReply::ModelSet {
+                    message: WireReply::ModelSet {
                         thread: thread_id.to_string(),
                         model: model.to_string(),
-                    }),
+                    }
+                    .into(),
                     subscribe: None,
                 });
             }
@@ -647,7 +648,7 @@ impl Service {
             if let Some(peer_id) = item.peer_id {
                 effects.replies.push(PeerReply {
                     peer_id,
-                    message: error_json("invalid-model", message),
+                    message: error_reply("invalid-model", message),
                     subscribe: None,
                 });
             }
@@ -836,7 +837,7 @@ impl Service {
             for peer_id in waiting {
                 effects.replies.push(PeerReply {
                     peer_id,
-                    message: error_json("working", msg),
+                    message: error_reply("working", msg),
                     subscribe: None,
                 });
             }
@@ -844,11 +845,11 @@ impl Service {
         }
         let message = match result {
             Ok(levels) => {
-                let reply = efforts_reply_json(Some(&instance_id), &model, &levels);
+                let reply = efforts_reply(Some(&instance_id), &model, &levels);
                 self.catalog.instance_mut(&instance_id).efforts.insert(model, levels);
                 reply
             }
-            Err(message) => error_json("harness-error", &message),
+            Err(message) => error_reply("harness-error", &message),
         };
         for peer_id in waiting {
             effects.replies.push(PeerReply {
@@ -868,11 +869,12 @@ impl Service {
                 if self.catalog.thread_commands.get(&thread_id) != Some(&commands) {
                     effects.broadcasts.push(Broadcast {
                         thread_id: thread_id.clone(),
-                        message: to_wire(&WireEvent::Commands {
+                        message: WireEvent::Commands {
                             thread: Some(thread_id.clone()),
                             instance: instance_id.clone(),
                             commands: commands_wire(&commands),
-                        }),
+                        }
+                        .into(),
                     });
                     self.catalog.thread_commands.insert(thread_id, commands);
                 }
@@ -883,11 +885,12 @@ impl Service {
                     if cat.commands.as_ref() != Some(&commands) {
                         effects.broadcasts.push(Broadcast {
                             thread_id: ACTIVITY.to_string(),
-                            message: to_wire(&WireEvent::Commands {
+                            message: WireEvent::Commands {
                                 thread: None,
                                 instance: Some(inst_id.clone()),
                                 commands: commands_wire(&commands),
-                            }),
+                            }
+                            .into(),
                         });
                         cat.commands = Some(commands);
                     }
@@ -950,7 +953,7 @@ impl Service {
             Ok(Some(lead)) => {
                 broadcasts.push(Broadcast {
                     thread_id: thread_id.to_string(),
-                    message: subagent_text_event_json(thread_id, turn, &sub.id, role, format!("{lead}{safe_text}")),
+                    message: subagent_text_event(thread_id, turn, &sub.id, role, format!("{lead}{safe_text}")),
                 });
             }
             Ok(None) => {}
@@ -1021,7 +1024,7 @@ impl Service {
             Ok(act) => {
                 broadcasts.push(Broadcast {
                     thread_id: thread_id.to_string(),
-                    message: subagent_act_event_json(thread_id, turn, &sub.id, &act),
+                    message: subagent_act_event(thread_id, turn, &sub.id, &act),
                 });
             }
             Err(err) => self.could_not_save(thread_id, &err, log),
@@ -1060,7 +1063,7 @@ impl Service {
         };
         broadcasts.push(Broadcast {
             thread_id: thread_id.to_string(),
-            message: text_event_json(thread_id, turn, format!("{lead}{safe_text}")),
+            message: text_event(thread_id, turn, format!("{lead}{safe_text}")),
         });
         Effects {
             broadcasts,
@@ -1137,7 +1140,7 @@ impl Service {
             .note_harness_act(thread_id, recorded_turn, &act.id, &act.state);
         broadcasts.push(Broadcast {
             thread_id: thread_id.to_string(),
-            message: act_event_json(thread_id, recorded_turn, &act),
+            message: act_event(thread_id, recorded_turn, &act),
         });
         Effects {
             broadcasts,
@@ -1216,7 +1219,7 @@ impl Service {
                 broadcasts.extend(self.end_turn(thread_id, turn, "done", None, log));
                 broadcasts.push(Broadcast {
                     thread_id: thread_id.to_string(),
-                    message: turn_ended_json(TurnEnd::Done, thread_id, turn),
+                    message: turn_ended(TurnEnd::Done, thread_id, turn),
                 });
                 if turn == 1 {
                     broadcasts.extend(self.ask_for_first_title(
@@ -1233,7 +1236,7 @@ impl Service {
                 broadcasts.extend(self.end_turn(thread_id, turn, "stopped", None, log));
                 broadcasts.push(Broadcast {
                     thread_id: thread_id.to_string(),
-                    message: turn_ended_json(TurnEnd::Stopped, thread_id, turn),
+                    message: turn_ended(TurnEnd::Stopped, thread_id, turn),
                 });
             }
             TurnOutcome::Failed(msg) => {
@@ -1243,13 +1246,13 @@ impl Service {
                 broadcasts.extend(self.end_turn(thread_id, turn, "failed", Some(&msg), log));
                 broadcasts.push(Broadcast {
                     thread_id: thread_id.to_string(),
-                    message: turn_failed_json(thread_id, turn, &msg),
+                    message: turn_failed(thread_id, turn, &msg),
                 });
             }
         }
         Effects {
             broadcasts,
-            replies: self.take_peer_replies(),
+            replies: self.drain_peer_replies(),
         }
     }
 }

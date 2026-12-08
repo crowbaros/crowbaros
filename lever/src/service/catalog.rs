@@ -4,8 +4,8 @@
 use super::turns::TurnDispatch;
 use super::wire::{
     ACTIVITY, Broadcast, Effects, NO_MODEL_MESSAGE, PeerReply, RequestOutcome, ThreadChange, commands_wire,
-    default_cwd, efforts_reply_json, error_json, error_outcome, models_event_json, models_reply_json, store_failed,
-    thread_updated, to_wire, unix_now,
+    default_cwd, efforts_reply, error_outcome, error_reply, models_event, models_reply, store_failed, thread_updated,
+    unix_now,
 };
 use super::{HarnessKey, Service};
 use crate::harness::{self, EffortOption, EffortSelector, HarnessCommand, ModelCatalog};
@@ -175,14 +175,14 @@ impl CatalogState {
             for (peer_id, _) in cat.pending_models.drain(..) {
                 replies.push(PeerReply {
                     peer_id,
-                    message: error_json("harness-error", message),
+                    message: error_reply("harness-error", message),
                     subscribe: None,
                 });
             }
             for (peer_id, _) in cat.pending_efforts.drain(..) {
                 replies.push(PeerReply {
                     peer_id,
-                    message: error_json("harness-error", message),
+                    message: error_reply("harness-error", message),
                     subscribe: None,
                 });
             }
@@ -194,7 +194,7 @@ impl CatalogState {
             } else if let Some(peer_id) = item.peer_id {
                 replies.push(PeerReply {
                     peer_id,
-                    message: error_json("harness-error", message),
+                    message: error_reply("harness-error", message),
                     subscribe: None,
                 });
             }
@@ -209,7 +209,7 @@ impl CatalogState {
                 if let Some(peer_id) = item.peer_id {
                     replies.push(PeerReply {
                         peer_id,
-                        message: error_json("harness-error", message),
+                        message: error_reply("harness-error", message),
                         subscribe: None,
                     });
                 }
@@ -225,7 +225,7 @@ impl CatalogState {
                 if let Some(peer_id) = item.peer_id {
                     replies.push(PeerReply {
                         peer_id,
-                        message: error_json("harness-error", message),
+                        message: error_reply("harness-error", message),
                         subscribe: None,
                     });
                 }
@@ -373,7 +373,7 @@ impl Service {
             let steering = self.catalog.instance(instance_id).is_some_and(|c| c.steering);
             effects.broadcasts.push(Broadcast {
                 thread_id: ACTIVITY.to_string(),
-                message: models_event_json(Some(instance_id), &current, models, free, steering),
+                message: models_event(Some(instance_id), &current, models, free, steering),
             });
         }
     }
@@ -434,7 +434,7 @@ impl Service {
             let free = self.free_hosted_models_for(&instance_id);
             let steering = self.catalog.instance(&instance_id).is_some_and(|c| c.steering);
             return RequestOutcome {
-                reply: Some(models_reply_json(Some(&instance_id), &catalog, models, free, steering)),
+                reply: Some(models_reply(Some(&instance_id), &catalog, models, free, steering)),
                 subscribe: None,
                 broadcasts: Vec::new(),
             };
@@ -509,12 +509,13 @@ impl Service {
         let known = thread_id
             .and_then(|tid| self.catalog.thread_commands.get(tid))
             .or_else(|| self.catalog.instance(&instance_id).and_then(|c| c.commands.as_ref()));
-        let reply = to_wire(&WireReply::Commands {
+        let reply = WireReply::Commands {
             thread: thread_id.map(str::to_string),
             instance: Some(instance_id.clone()),
             commands: commands_wire(known.map(Vec::as_slice).unwrap_or(&[])),
             known: known.is_some(),
-        });
+        }
+        .into();
         let commands_probed = self.catalog.instance(&instance_id).is_some_and(|c| c.commands_probed);
         let probing = self.catalog.instance(&instance_id).is_some_and(|c| c.probe_wanted)
             || self
@@ -557,7 +558,7 @@ impl Service {
         }
         if let Some(levels) = self.catalog.instance(&instance_id).and_then(|c| c.efforts.get(model)) {
             return RequestOutcome {
-                reply: Some(efforts_reply_json(Some(&instance_id), model, levels)),
+                reply: Some(efforts_reply(Some(&instance_id), model, levels)),
                 subscribe: None,
                 broadcasts: Vec::new(),
             };
@@ -649,10 +650,13 @@ impl Service {
         self.catalog.pending_effort_threads.insert(thread_id.to_string());
         self.update_last_pick(instance_id.as_deref(), meta.model.as_deref(), Some(effort), log);
         RequestOutcome {
-            reply: Some(to_wire(&WireReply::EffortSet {
-                thread: thread_id.to_string(),
-                effort: effort.map(str::to_string),
-            })),
+            reply: Some(
+                WireReply::EffortSet {
+                    thread: thread_id.to_string(),
+                    effort: effort.map(str::to_string),
+                }
+                .into(),
+            ),
             subscribe: None,
             broadcasts: vec![thread_updated(
                 thread_id,
@@ -769,11 +773,14 @@ impl Service {
                     }
                     let models_chosen = self.models_chosen();
                     return RequestOutcome {
-                        reply: Some(to_wire(&WireReply::FreeModels {
-                            instance: None,
-                            enabled,
-                            models_chosen: Some(models_chosen),
-                        })),
+                        reply: Some(
+                            WireReply::FreeModels {
+                                instance: None,
+                                enabled,
+                                models_chosen: Some(models_chosen),
+                            }
+                            .into(),
+                        ),
                         subscribe: None,
                         broadcasts: Vec::new(),
                     };
@@ -819,21 +826,25 @@ impl Service {
             let models_chosen = self.models_chosen();
             broadcasts.push(Broadcast {
                 thread_id: ACTIVITY.to_string(),
-                message: to_wire(&WireEvent::FreeModels {
+                message: WireEvent::FreeModels {
                     instance: Some(target_id.clone()),
                     enabled,
                     models_chosen: Some(models_chosen),
-                }),
+                }
+                .into(),
             });
             broadcasts.push(self.instances_broadcast());
         }
         let models_chosen = self.models_chosen();
         RequestOutcome {
-            reply: Some(to_wire(&WireReply::FreeModels {
-                instance: Some(target_id),
-                enabled,
-                models_chosen: Some(models_chosen),
-            })),
+            reply: Some(
+                WireReply::FreeModels {
+                    instance: Some(target_id),
+                    enabled,
+                    models_chosen: Some(models_chosen),
+                }
+                .into(),
+            ),
             subscribe: None,
             broadcasts,
         }
@@ -982,10 +993,13 @@ impl Service {
         }
         self.update_last_pick(Some(instance_id), Some(model), Some(None), log);
         RequestOutcome {
-            reply: Some(to_wire(&WireReply::ModelSet {
-                thread: thread_id.to_string(),
-                model: model.to_string(),
-            })),
+            reply: Some(
+                WireReply::ModelSet {
+                    thread: thread_id.to_string(),
+                    model: model.to_string(),
+                }
+                .into(),
+            ),
             subscribe: None,
             broadcasts,
         }
@@ -1086,7 +1100,7 @@ impl Service {
         let unsaved = outcome
             .reply
             .as_ref()
-            .is_some_and(|reply| reply["code"] == "storage-error");
+            .is_some_and(|reply| reply.refusal_code() == Some("storage-error"));
         if unsaved
             && let Some(harness) = self.thread_harness_mut(thread_id)
             && let Some(session_id) = harness.session_for_thread(thread_id).map(str::to_string)
@@ -1124,10 +1138,13 @@ impl Service {
             return error_outcome("storage-error", &err);
         }
         RequestOutcome {
-            reply: Some(to_wire(&WireReply::ModeSet {
-                thread: thread_id.to_string(),
-                mode: mode.to_string(),
-            })),
+            reply: Some(
+                WireReply::ModeSet {
+                    thread: thread_id.to_string(),
+                    mode: mode.to_string(),
+                }
+                .into(),
+            ),
             subscribe: None,
             broadcasts: vec![thread_updated(
                 thread_id,
@@ -1164,7 +1181,7 @@ impl Service {
             return error_outcome("storage-error", &err);
         }
         RequestOutcome {
-            reply: Some(to_wire(&WireReply::DefaultMode { mode: mode.to_string() })),
+            reply: Some(WireReply::DefaultMode { mode: mode.to_string() }.into()),
             subscribe: None,
             broadcasts: vec![self.instances_broadcast()],
         }

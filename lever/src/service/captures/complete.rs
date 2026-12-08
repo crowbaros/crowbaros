@@ -5,8 +5,8 @@ use super::super::shares::{
     format_mcp_unchanged, share_kind_noun, share_locked_message, share_unavailable_message,
 };
 use super::super::wire::{
-    Broadcast, Effects, PeerReply, RequestOutcome, error_json, error_json_for_request, error_outcome, mcp_result_json,
-    ok_json, share_request_event_json, unix_now,
+    Broadcast, Effects, PeerReply, ReplyFrame, RequestOutcome, error_outcome, error_reply, error_reply_for_request,
+    mcp_result, ok_reply, share_request_event, unix_now,
 };
 use super::coordinator::{AnswerShareCtx, PendingCaptureKind};
 use super::{CaptureSite, PostInputOutcome, ShareCaptureTarget, ZoomRegion};
@@ -16,14 +16,13 @@ use crate::log::Log;
 use crate::sys;
 use crate::wayland::{CaptureOutcome, CaptureTarget};
 use crowbar_protocol::lever::{ShareAudit, ShareRequestWire};
-use serde_json::Value;
 use std::time::Instant;
 
 impl Service {
     /// Drains completed off-loop Wayland captures from [`CaptureWorker`] and
     /// finishes the waiting MCP tool calls, inline Share resolutions, or
     /// `send` requests.
-    pub fn on_capture_ready(&mut self, log: &mut Log) -> Effects {
+    pub(in super::super) fn capture_ready(&mut self, log: &mut Log) -> Effects {
         let completions = match self.captures.worker.as_ref() {
             Some(worker) => worker.drain(),
             None => return Effects::default(),
@@ -239,11 +238,7 @@ impl Service {
                             Some(thread_id.clone()),
                             log,
                         );
-                        if out
-                            .reply
-                            .as_ref()
-                            .is_some_and(|r| r.get("reply").and_then(Value::as_str) == Some("error"))
-                        {
+                        if out.reply.as_ref().is_some_and(ReplyFrame::is_error) {
                             self.drop_thread_capture_sessions(&thread_id);
                         }
                         if lifts_hold {
@@ -262,7 +257,7 @@ impl Service {
                 }
             }
         }
-        effects.replies.extend(self.take_peer_replies());
+        effects.replies.extend(self.drain_peer_replies());
         effects
             .broadcasts
             .extend(std::mem::take(&mut self.pending_peer_broadcasts));
@@ -300,23 +295,23 @@ impl Service {
                     effects.replies.push(PeerReply {
                         peer_id: ctx.shell_peer_id,
                         message: if had_waiting {
-                            ok_json()
+                            ok_reply()
                         } else {
-                            error_json_for_request("cancelled", reason, &ctx.request_id)
+                            error_reply_for_request("cancelled", reason, &ctx.request_id)
                         },
                         subscribe: None,
                     });
                     if had_waiting {
                         effects.replies.push(PeerReply {
                             peer_id,
-                            message: mcp_result_json(false, reason.to_string(), None),
+                            message: mcp_result(false, reason.to_string(), None),
                             subscribe: None,
                         });
                     }
                 } else {
                     effects.replies.push(PeerReply {
                         peer_id,
-                        message: mcp_result_json(false, reason.to_string(), None),
+                        message: mcp_result(false, reason.to_string(), None),
                         subscribe: None,
                     });
                 }
@@ -350,16 +345,16 @@ impl Service {
                     effects.replies.push(PeerReply {
                         peer_id: ctx.shell_peer_id,
                         message: if had_waiting {
-                            ok_json()
+                            ok_reply()
                         } else {
-                            error_json_for_request("cancelled", reason, &ctx.request_id)
+                            error_reply_for_request("cancelled", reason, &ctx.request_id)
                         },
                         subscribe: None,
                     });
                     if had_waiting {
                         effects.replies.push(PeerReply {
                             peer_id,
-                            message: mcp_result_json(false, reason.to_string(), None),
+                            message: mcp_result(false, reason.to_string(), None),
                             subscribe: None,
                         });
                     }
@@ -374,7 +369,7 @@ impl Service {
                     ));
                     effects.replies.push(PeerReply {
                         peer_id,
-                        message: mcp_result_json(false, reason.to_string(), None),
+                        message: mcp_result(false, reason.to_string(), None),
                         subscribe: None,
                     });
                 }
@@ -382,7 +377,7 @@ impl Service {
             PendingCaptureKind::SendAttach { peer_id, .. } => {
                 effects.replies.push(PeerReply {
                     peer_id,
-                    message: error_json("cancelled", reason),
+                    message: error_reply("cancelled", reason),
                     subscribe: None,
                 });
             }
@@ -422,7 +417,7 @@ impl Service {
                             .record_share_audit(thread_id, kind, audit, Some(text.as_str()), extra_payload);
                         effects.replies.push(PeerReply {
                             peer_id: waiting.peer_id,
-                            message: mcp_result_json(true, text, image),
+                            message: mcp_result(true, text, image),
                             subscribe: None,
                         });
                         let mut record = waiting.record;
@@ -431,11 +426,11 @@ impl Service {
                         self.turns.heard_from(thread_id);
                         effects.broadcasts.push(Broadcast {
                             thread_id: thread_id.to_string(),
-                            message: share_request_event_json(thread_id, turn, &record),
+                            message: share_request_event(thread_id, turn, &record),
                         });
                         effects.replies.push(PeerReply {
                             peer_id: ctx.shell_peer_id,
-                            message: ok_json(),
+                            message: ok_reply(),
                             subscribe: None,
                         });
                     }
@@ -446,7 +441,7 @@ impl Service {
                     }
                     effects.replies.push(PeerReply {
                         peer_id: ctx.shell_peer_id,
-                        message: error_json_for_request(
+                        message: error_reply_for_request(
                             "not-shared",
                             "Fulcrum has no active share for this thread; approve it in the Agent's surface first.",
                             &ctx.request_id,
@@ -460,11 +455,13 @@ impl Service {
                     let message = match self.answer_card_after_failed_act(&ctx.request_id, &ctx.answer, text) {
                         Some(answered) => {
                             effects.broadcasts.push(answered);
-                            ok_json()
+                            ok_reply()
                         }
-                        None => {
-                            error_json_for_request("no-request", "That share request no longer waits.", &ctx.request_id)
-                        }
+                        None => error_reply_for_request(
+                            "no-request",
+                            "That share request no longer waits.",
+                            &ctx.request_id,
+                        ),
                     };
                     effects.replies.push(PeerReply {
                         peer_id: ctx.shell_peer_id,
@@ -492,14 +489,14 @@ impl Service {
                     .record_share_audit(thread_id, kind, audit, Some(text.as_str()), extra_payload);
                 effects.replies.push(PeerReply {
                     peer_id,
-                    message: mcp_result_json(true, text, image),
+                    message: mcp_result(true, text, image),
                     subscribe: None,
                 });
             }
             Err(FulcrumError::Locked) => {
                 effects.replies.push(PeerReply {
                     peer_id,
-                    message: mcp_result_json(false, share_locked_message(kind).to_string(), None),
+                    message: mcp_result(false, share_locked_message(kind).to_string(), None),
                     subscribe: None,
                 });
             }
@@ -513,14 +510,14 @@ impl Service {
             ) => {
                 effects.replies.push(PeerReply {
                     peer_id,
-                    message: mcp_result_json(false, msg, None),
+                    message: mcp_result(false, msg, None),
                     subscribe: None,
                 });
             }
             Err(FulcrumError::Unavailable(msg)) => {
                 effects.replies.push(PeerReply {
                     peer_id,
-                    message: mcp_result_json(false, share_unavailable_message(kind, &msg), None),
+                    message: mcp_result(false, share_unavailable_message(kind, &msg), None),
                     subscribe: None,
                 });
             }
@@ -534,7 +531,7 @@ impl Service {
                     };
                     effects.replies.push(PeerReply {
                         peer_id,
-                        message: mcp_result_json(
+                        message: mcp_result(
                             false,
                             format!(
                                 "The {what} is not shared with this thread and no Agent's surface is attached. Ask the person to open the Agent's surface and {ask_what}."
@@ -574,7 +571,7 @@ impl Service {
                 );
                 effects.broadcasts.push(Broadcast {
                     thread_id: thread_id.to_string(),
-                    message: share_request_event_json(thread_id, turn, &record),
+                    message: share_request_event(thread_id, turn, &record),
                 });
             }
         }
@@ -613,7 +610,7 @@ impl Service {
                             .record_share_audit(thread_id, "window", audit, Some(text.as_str()), extra_payload);
                         effects.replies.push(PeerReply {
                             peer_id: waiting.peer_id,
-                            message: mcp_result_json(true, text, image),
+                            message: mcp_result(true, text, image),
                             subscribe: None,
                         });
                         let mut record = waiting.record;
@@ -622,11 +619,11 @@ impl Service {
                         self.turns.heard_from(thread_id);
                         effects.broadcasts.push(Broadcast {
                             thread_id: thread_id.to_string(),
-                            message: share_request_event_json(thread_id, turn, &record),
+                            message: share_request_event(thread_id, turn, &record),
                         });
                         effects.replies.push(PeerReply {
                             peer_id: ctx.shell_peer_id,
-                            message: ok_json(),
+                            message: ok_reply(),
                             subscribe: None,
                         });
                     }
@@ -637,7 +634,7 @@ impl Service {
                     }
                     effects.replies.push(PeerReply {
                         peer_id: ctx.shell_peer_id,
-                        message: error_json_for_request(
+                        message: error_reply_for_request(
                             "not-shared",
                             "Fulcrum has no active capture or use share for this thread; answer the share card in the Agent's surface first.",
                             &ctx.request_id,
@@ -650,7 +647,7 @@ impl Service {
                     if let Some(waiting) = self.turns.waiting_shares.remove(&ctx.request_id) {
                         effects.replies.push(PeerReply {
                             peer_id: waiting.peer_id,
-                            message: mcp_result_json(false, msg, None),
+                            message: mcp_result(false, msg, None),
                             subscribe: None,
                         });
                         let mut record = waiting.record;
@@ -659,12 +656,12 @@ impl Service {
                         self.turns.heard_from(thread_id);
                         effects.broadcasts.push(Broadcast {
                             thread_id: thread_id.to_string(),
-                            message: share_request_event_json(thread_id, turn, &record),
+                            message: share_request_event(thread_id, turn, &record),
                         });
                     }
                     effects.replies.push(PeerReply {
                         peer_id: ctx.shell_peer_id,
-                        message: ok_json(),
+                        message: ok_reply(),
                         subscribe: None,
                     });
                 }
@@ -681,7 +678,7 @@ impl Service {
                     .record_share_audit(thread_id, "window", audit, Some(text.as_str()), extra_payload);
                 effects.replies.push(PeerReply {
                     peer_id,
-                    message: mcp_result_json(true, text, image),
+                    message: mcp_result(true, text, image),
                     subscribe: None,
                 });
             }
@@ -690,7 +687,7 @@ impl Service {
                     let msg = format_input_refusal(&FulcrumError::NotShared, "window", false);
                     effects.replies.push(PeerReply {
                         peer_id,
-                        message: mcp_result_json(false, msg, None),
+                        message: mcp_result(false, msg, None),
                         subscribe: None,
                     });
                     return;
@@ -730,14 +727,14 @@ impl Service {
                 );
                 effects.broadcasts.push(Broadcast {
                     thread_id: thread_id.to_string(),
-                    message: share_request_event_json(thread_id, turn, &record),
+                    message: share_request_event(thread_id, turn, &record),
                 });
             }
             Err(err) => {
                 let msg = format_input_refusal(&err, "window", true);
                 effects.replies.push(PeerReply {
                     peer_id,
-                    message: mcp_result_json(false, msg, None),
+                    message: mcp_result(false, msg, None),
                     subscribe: None,
                 });
             }

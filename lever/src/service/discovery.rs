@@ -3,7 +3,7 @@
 //! discovered threads.
 
 use super::wire::{
-    Effects, PeerReply, ThreadChange, error_json, initial_title, store_failed, thread_updated, unix_now,
+    Effects, PeerReply, ReplyFrame, ThreadChange, error_reply, initial_title, store_failed, thread_updated, unix_now,
 };
 use super::{HarnessKey, Service};
 use crate::discovery::{self, DiscoveryRunner, DiscoverySchedule, KnownSessions, PassEnd, SessionDiscoverer};
@@ -13,7 +13,7 @@ use crate::log::{Event, Log};
 use crate::settings;
 use crate::sys;
 use crate::watcher::StoreWatcher;
-use crowbar_protocol::lever::HarnessInstanceConfig;
+use crowbar_protocol::lever::{HarnessInstanceConfig, Reply as WireReply};
 use serde_json::Value;
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::os::fd::RawFd;
@@ -218,7 +218,7 @@ impl DiscoveryCoordinator {
             if tid == thread_id {
                 replies.push(PeerReply {
                     peer_id,
-                    message: error_json("harness-error", message),
+                    message: error_reply("harness-error", message),
                     subscribe: None,
                 });
             } else {
@@ -231,7 +231,7 @@ impl DiscoveryCoordinator {
             if item.thread_id == thread_id {
                 replies.push(PeerReply {
                     peer_id: item.peer_id,
-                    message: error_json("harness-error", message),
+                    message: error_reply("harness-error", message),
                     subscribe: None,
                 });
             } else {
@@ -428,7 +428,7 @@ impl Service {
     }
 
     /// Collects completed background discovery for `instance_id`.
-    pub fn on_discovery_ready_for(&mut self, instance_id: &str, log: &mut Log) -> Effects {
+    pub(super) fn discovery_ready_for(&mut self, instance_id: &str, log: &mut Log) -> Effects {
         self.on_store_changed_for(instance_id);
         let Some((outcome, rescan)) = self
             .discovery
@@ -476,11 +476,11 @@ impl Service {
     }
 
     /// Collects completed background discovery across all instances (convenience for tests).
-    pub fn on_discovery_ready(&mut self, log: &mut Log) -> Effects {
+    pub(super) fn discovery_ready(&mut self, log: &mut Log) -> Effects {
         let ids: Vec<String> = self.discovery.by_instance.keys().cloned().collect();
         let mut effects = Effects::default();
         for id in ids {
-            effects.extend(self.on_discovery_ready_for(&id, log));
+            effects.extend(self.discovery_ready_for(&id, log));
         }
         effects
     }
@@ -871,13 +871,13 @@ impl Service {
             let code = outcome
                 .reply
                 .as_ref()
-                .and_then(|r| r["code"].as_str())
+                .and_then(ReplyFrame::refusal_code)
                 .unwrap_or("no-harness")
                 .to_string();
             let msg = outcome
                 .reply
                 .as_ref()
-                .and_then(|r| r["message"].as_str())
+                .and_then(ReplyFrame::refusal_message)
                 .unwrap_or("The thread's harness is not available.")
                 .to_string();
             return Err((code, msg));
@@ -1000,15 +1000,19 @@ impl Service {
         let resumed_outcome = self.resume_from_store(thread_id);
         let resumed_reply = resumed_outcome
             .reply
-            .unwrap_or_else(|| error_json("storage-error", "Could not read imported thread."));
-        let is_resumed = resumed_reply.get("reply").and_then(Value::as_str) == Some("resumed");
+            .unwrap_or_else(|| error_reply("storage-error", "Could not read imported thread."));
+        let resumed = match resumed_reply.as_reply() {
+            Some(WireReply::Resumed(resumed)) => Some(resumed),
+            _ => None,
+        };
+        let is_resumed = resumed.is_some();
 
-        if is_resumed {
+        if let Some(resumed) = resumed {
             effects.broadcasts.push(thread_updated(
                 thread_id,
                 ThreadChange {
-                    title: resumed_reply["title"].as_str().map(str::to_string),
-                    model: resumed_reply.get("model").and_then(Value::as_str).map(str::to_string),
+                    title: Some(resumed.title.clone()),
+                    model: resumed.model.clone(),
                     ..ThreadChange::default()
                 },
             ));
@@ -1042,7 +1046,7 @@ impl Service {
             if item.stopped {
                 effects.replies.push(PeerReply {
                     peer_id: item.peer_id,
-                    message: error_json(
+                    message: error_reply(
                         "working",
                         "The thread was stopped before this message was sent. Send it again.",
                     ),
@@ -1080,7 +1084,7 @@ impl Service {
             if tid == thread_id {
                 replies.push(PeerReply {
                     peer_id,
-                    message: error_json(code, message),
+                    message: error_reply(code, message),
                     subscribe: None,
                 });
             } else {
@@ -1093,7 +1097,7 @@ impl Service {
             if item.thread_id == thread_id {
                 replies.push(PeerReply {
                     peer_id: item.peer_id,
-                    message: error_json(code, message),
+                    message: error_reply(code, message),
                     subscribe: None,
                 });
             } else {

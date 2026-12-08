@@ -5,7 +5,7 @@
 mod ops;
 mod resolve;
 
-use super::wire::{ACTIVITY, Broadcast, Effects, PeerReply, error_json, store_failed, to_wire};
+use super::wire::{ACTIVITY, Broadcast, Effects, PeerReply, ReplyFrame, error_reply, store_failed, to_wire};
 use super::{HarnessKey, Service};
 use crate::keyring::{KEYRING_LOCKED_DETAIL, Keyring, KeyringSignal};
 use crate::log::{Event, Log};
@@ -240,7 +240,7 @@ impl Service {
     /// Handles a wake from the keyring watcher: re-probes any instance that
     /// declares `sensitive_env` so locked instances recover automatically at
     /// unlock.
-    pub fn on_keyring_changed(&mut self, log: &mut Log) -> Effects {
+    pub(super) fn keyring_changed(&mut self, log: &mut Log) -> Effects {
         if let Some(sig) = self.instances.keyring_signal.as_ref() {
             sig.drain();
         }
@@ -311,7 +311,7 @@ impl Service {
 
     /// Re-reads Lever's settings file when `inotify` reports a change and
     /// applies any changes without stopping active turns.
-    pub fn on_settings_changed(&mut self, log: &mut Log) -> Effects {
+    pub(super) fn settings_changed(&mut self, log: &mut Log) -> Effects {
         let prev = self.instances.settings.settings().clone();
         match self.instances.settings.on_watcher_readable() {
             ReloadOutcome::Unchanged => Effects::default(),
@@ -332,7 +332,7 @@ impl Service {
     /// Collects completed background probe results, updates instance states,
     /// answers any waiting `instances` / `check-instances` peers, and
     /// broadcasts the updated snapshot.
-    pub fn on_probe_ready(&mut self, log: &mut Log) -> Effects {
+    pub(super) fn probe_ready(&mut self, log: &mut Log) -> Effects {
         let Some(batch) = self.instances.probe_runner.as_mut().and_then(ProbeRunner::take_result) else {
             return Effects::default();
         };
@@ -440,8 +440,8 @@ impl Service {
         let mut replies = Vec::new();
         let mut remaining = Vec::new();
         let snapshot = self.instances_snapshot();
-        let person_reply = to_wire(&WireReply::Instances(snapshot.clone()));
-        let surface_reply = to_wire(&WireReply::Instances(sanitize_snapshot_for_surface(snapshot.clone())));
+        let person_reply: ReplyFrame = WireReply::Instances(snapshot.clone()).into();
+        let surface_reply: ReplyFrame = WireReply::Instances(sanitize_snapshot_for_surface(snapshot.clone())).into();
         for (peer_id, is_person, target_gen) in std::mem::take(&mut self.instances.pending_checks) {
             if self.instances.completed_gen >= target_gen {
                 replies.push(PeerReply {
@@ -462,7 +462,7 @@ impl Service {
             let _ = log.write(Event::Harness, "updated harness instance states");
             vec![Broadcast {
                 thread_id: ACTIVITY.to_string(),
-                message: to_wire(&crowbar_protocol::lever::Event::Instances(snapshot)),
+                message: crowbar_protocol::lever::Event::Instances(snapshot).into(),
             }]
         } else {
             Vec::new()
@@ -641,14 +641,14 @@ impl Service {
             for (peer_id, _) in cat.pending_models.drain(..) {
                 replies.push(PeerReply {
                     peer_id,
-                    message: error_json(code, message),
+                    message: error_reply(code, message),
                     subscribe: None,
                 });
             }
             for (peer_id, _) in cat.pending_efforts.drain(..) {
                 replies.push(PeerReply {
                     peer_id,
-                    message: error_json(code, message),
+                    message: error_reply(code, message),
                     subscribe: None,
                 });
             }
@@ -660,7 +660,7 @@ impl Service {
             } else if let Some(peer_id) = item.peer_id {
                 replies.push(PeerReply {
                     peer_id,
-                    message: error_json(code, message),
+                    message: error_reply(code, message),
                     subscribe: None,
                 });
             }

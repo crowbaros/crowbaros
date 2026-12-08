@@ -6,15 +6,16 @@
 //! when the answer is in. What that run says never reaches a thread's record.
 
 use super::wire::{
-    Broadcast, RequestOutcome, ThreadChange, error_outcome, ok_json, store_failed, thread_updated, to_wire, unix_now,
+    Broadcast, ReplyFrame, RequestOutcome, ThreadChange, error_outcome, ok_reply, store_failed, thread_updated,
+    unix_now,
 };
 use super::{HarnessKey, Service};
 use crate::harness::{Harness, HarnessConfig, HarnessEvent, HarnessLaunchOptions, TurnOutcome};
 use crate::log::{Event, Log};
 use crate::settings;
 use crate::store::{ThreadMeta, ThreadRecord, TitleBy};
-use crowbar_protocol::lever::{Event as WireEvent, HarnessKind, Reply as WireReply, TitleModel};
-use serde_json::{Value, json};
+use crowbar_protocol::lever::{Event as WireEvent, HarnessKind, Reply as WireReply, TitleModel, UnnamedThreadRefused};
+use serde_json::Value;
 use std::collections::{BTreeMap, VecDeque};
 use std::time::{Duration, Instant};
 
@@ -299,20 +300,26 @@ fn thread_of(value: &Value) -> Result<&str, RequestOutcome> {
 /// has another thread open, or a message on its way, does not take the
 /// refusal to be about those.
 pub(super) fn refused_for_thread(mut outcome: RequestOutcome, request: &Value) -> RequestOutcome {
-    if let Some(reply) = outcome.reply.as_mut()
-        && reply["reply"] == "error"
-    {
-        reply["reply"] = json!("thread-refused");
-        if let Some(thread) = request.get("thread").and_then(Value::as_str) {
-            reply["thread"] = json!(thread);
-        }
+    if let Some((code, message)) = outcome.reply.as_ref().and_then(|reply| match reply.as_reply()? {
+        WireReply::Error { code, message, .. } => Some((code.clone(), message.clone())),
+        _ => None,
+    }) {
+        outcome.reply = Some(match request.get("thread").and_then(Value::as_str) {
+            Some(thread) => WireReply::ThreadRefused {
+                thread: thread.to_string(),
+                code,
+                message,
+            }
+            .into(),
+            None => ReplyFrame::UnnamedThreadRefused(UnnamedThreadRefused { code, message }),
+        });
     }
     outcome
 }
 
 fn ok_with(broadcasts: Vec<Broadcast>) -> RequestOutcome {
     RequestOutcome {
-        reply: Some(ok_json()),
+        reply: Some(ok_reply()),
         subscribe: None,
         broadcasts,
     }
@@ -399,7 +406,13 @@ impl Service {
         let meta = match self.thread_meta_or_refuse(thread) {
             Ok(meta) => meta,
             // Ignore missing-thread errors on "seen" (!unread) so closing a deleted thread never surfaces an error.
-            Err(outcome) if !unread && outcome.reply.as_ref().is_some_and(|reply| reply["code"] == "no-thread") => {
+            Err(outcome)
+                if !unread
+                    && outcome
+                        .reply
+                        .as_ref()
+                        .is_some_and(|reply| reply.refusal_code() == Some("no-thread")) =>
+            {
                 return ok_with(Vec::new());
             }
             Err(outcome) => return outcome,
@@ -440,10 +453,13 @@ impl Service {
             Ok(Some(mut record)) => {
                 self.journal.overlay_thread_record(thread, &mut record);
                 RequestOutcome {
-                    reply: Some(to_wire(&WireReply::Transcript {
-                        thread: thread.to_string(),
-                        markdown: thread_markdown(&record),
-                    })),
+                    reply: Some(
+                        WireReply::Transcript {
+                            thread: thread.to_string(),
+                            markdown: thread_markdown(&record),
+                        }
+                        .into(),
+                    ),
                     subscribe: None,
                     broadcasts: Vec::new(),
                 }
@@ -483,7 +499,7 @@ impl Service {
         }
         let _ = log.write(Event::Harness, "updated which Model writes titles");
         RequestOutcome {
-            reply: Some(to_wire(&WireReply::TitleModel { titles })),
+            reply: Some(WireReply::TitleModel { titles }.into()),
             subscribe: None,
             broadcasts: vec![self.instances_broadcast()],
         }
@@ -550,7 +566,7 @@ impl Service {
                 let why = outcome
                     .reply
                     .as_ref()
-                    .and_then(|reply| reply["message"].as_str())
+                    .and_then(ReplyFrame::refusal_message)
                     .unwrap_or("unknown")
                     .to_string();
                 let _ = log.write(Event::Harness, &format!("no first title for {thread}: {why}"));
@@ -659,7 +675,7 @@ impl Service {
             outcome
                 .reply
                 .as_ref()
-                .and_then(|reply| reply["message"].as_str())
+                .and_then(ReplyFrame::refusal_message)
                 .unwrap_or("The harness cannot write a title.")
                 .to_string()
         };
@@ -904,10 +920,11 @@ impl Service {
         if ask.asked {
             broadcasts.push(Broadcast {
                 thread_id: super::wire::THREAD_LIST_SUBSCRIPTION.to_string(),
-                message: to_wire(&WireEvent::TitleFailed {
+                message: WireEvent::TitleFailed {
                     thread: ask.thread_id.clone(),
                     message: format!("No title was written: {why}"),
-                }),
+                }
+                .into(),
             });
         }
         broadcasts

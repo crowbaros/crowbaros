@@ -19,8 +19,8 @@ use super::Service;
 use super::captures::{AnswerShareCtx, CaptureSite, PostInputOutcome, VisualCaptureRequest, ZoomRegion};
 use super::share_audit::{ShareActState, ShareAuditMatch};
 use super::wire::{
-    Broadcast, PeerReply, RequestOutcome, error_outcome, error_outcome_for_request, mcp_result_json, ok_json,
-    share_request_event_json,
+    Broadcast, PeerReply, RequestOutcome, error_outcome, error_outcome_for_request, mcp_result, ok_reply,
+    share_request_event,
 };
 use crate::fulcrum::{self, FulcrumError};
 use crate::mcp;
@@ -204,7 +204,7 @@ impl Service {
             }
             self.pending_peer_replies.push(PeerReply {
                 peer_id: waiting.peer_id,
-                message: mcp_result_json(false, refusal, None),
+                message: mcp_result(false, refusal, None),
                 subscribe: None,
             });
             let mut record = waiting.record;
@@ -213,10 +213,10 @@ impl Service {
             self.turns.heard_from(thread_id);
             broadcasts.push(Broadcast {
                 thread_id: thread_id.to_string(),
-                message: share_request_event_json(thread_id, turn, &record),
+                message: share_request_event(thread_id, turn, &record),
             });
             return RequestOutcome {
-                reply: Some(ok_json()),
+                reply: Some(ok_reply()),
                 subscribe: None,
                 broadcasts,
             };
@@ -291,7 +291,7 @@ impl Service {
                         self.record_input_act(thread_id, turn, subagent_id.as_deref(), &op, true, None);
                     self.pending_peer_replies.push(PeerReply {
                         peer_id: waiting.peer_id,
-                        message: mcp_result_json(true, text, None),
+                        message: mcp_result(true, text, None),
                         subscribe: None,
                     });
                     let mut record = waiting.record;
@@ -300,10 +300,10 @@ impl Service {
                     self.turns.heard_from(thread_id);
                     broadcasts.push(Broadcast {
                         thread_id: thread_id.to_string(),
-                        message: share_request_event_json(thread_id, turn, &record),
+                        message: share_request_event(thread_id, turn, &record),
                     });
                     RequestOutcome {
-                        reply: Some(ok_json()),
+                        reply: Some(ok_reply()),
                         subscribe: None,
                         broadcasts,
                     }
@@ -326,7 +326,7 @@ impl Service {
                         self.record_input_act(thread_id, turn, subagent_id.as_deref(), &op, false, Some(&msg));
                     self.pending_peer_replies.push(PeerReply {
                         peer_id: waiting.peer_id,
-                        message: mcp_result_json(false, msg, None),
+                        message: mcp_result(false, msg, None),
                         subscribe: None,
                     });
                     let mut record = waiting.record;
@@ -335,10 +335,10 @@ impl Service {
                     self.turns.heard_from(thread_id);
                     broadcasts.push(Broadcast {
                         thread_id: thread_id.to_string(),
-                        message: share_request_event_json(thread_id, turn, &record),
+                        message: share_request_event(thread_id, turn, &record),
                     });
                     RequestOutcome {
-                        reply: Some(ok_json()),
+                        reply: Some(ok_reply()),
                         subscribe: None,
                         broadcasts,
                     }
@@ -398,7 +398,7 @@ impl Service {
                     .record_share_audit(thread_id, &kind, audit, payload_hint, extra_payload);
                 self.pending_peer_replies.push(PeerReply {
                     peer_id: waiting.peer_id,
-                    message: mcp_result_json(true, text, image),
+                    message: mcp_result(true, text, image),
                     subscribe: None,
                 });
                 let mut record = waiting.record;
@@ -406,11 +406,11 @@ impl Service {
                 record.answer = Some(answer.to_string());
                 self.turns.heard_from(thread_id);
                 RequestOutcome {
-                    reply: Some(ok_json()),
+                    reply: Some(ok_reply()),
                     subscribe: None,
                     broadcasts: vec![Broadcast {
                         thread_id: thread_id.to_string(),
-                        message: share_request_event_json(thread_id, turn, &record),
+                        message: share_request_event(thread_id, turn, &record),
                     }],
                 }
             }
@@ -423,7 +423,7 @@ impl Service {
             Err(err) => {
                 let text = act_failed_text(&kind, tool == mcp::TOOL_READ_TREE, err);
                 RequestOutcome {
-                    reply: Some(ok_json()),
+                    reply: Some(ok_reply()),
                     subscribe: None,
                     broadcasts: self
                         .answer_card_after_failed_act(request_id, answer, text)
@@ -447,7 +447,7 @@ impl Service {
         let waiting = self.turns.waiting_shares.remove(request_id)?;
         self.pending_peer_replies.push(PeerReply {
             peer_id: waiting.peer_id,
-            message: mcp_result_json(false, text, None),
+            message: mcp_result(false, text, None),
             subscribe: None,
         });
         Some(self.answered_card_event(waiting, answer))
@@ -462,7 +462,7 @@ impl Service {
         self.turns.heard_from(&waiting.thread_id);
         Broadcast {
             thread_id: waiting.thread_id.clone(),
-            message: share_request_event_json(&waiting.thread_id, waiting.turn, &record),
+            message: share_request_event(&waiting.thread_id, waiting.turn, &record),
         }
     }
 
@@ -498,14 +498,14 @@ impl Service {
                 }
                 self.pending_peer_replies.push(PeerReply {
                     peer_id: waiting.peer_id,
-                    message: mcp_result_json(false, reason.to_string(), None),
+                    message: mcp_result(false, reason.to_string(), None),
                     subscribe: None,
                 });
                 waiting.record.state = "withdrawn".to_string();
                 waiting.record.answer = None;
                 broadcasts.push(Broadcast {
                     thread_id: waiting.thread_id.clone(),
-                    message: share_request_event_json(&waiting.thread_id, waiting.turn, &waiting.record),
+                    message: share_request_event(&waiting.thread_id, waiting.turn, &waiting.record),
                 });
             }
         }
