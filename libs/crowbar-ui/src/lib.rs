@@ -1,7 +1,8 @@
 // SPDX-License-Identifier: MIT
 //! Shared CrowbarOS GPUI UI library: typography, live theme following,
 //! text editing (`TextBuffer` / `TextInput`), `DraftGuard`, `FocusPool`,
-//! optional `gpui-component` theme synchronization, and standard primitives matching `DESIGN.md`.
+//! optional `gpui-component` theme synchronization, standard primitives matching `DESIGN.md`,
+//! and the harnesses' marks.
 
 pub use crowbar_theme;
 
@@ -10,6 +11,7 @@ pub mod component_input;
 pub mod components;
 pub mod draft;
 pub mod focus;
+pub mod harness_marks;
 pub mod text_buffer;
 pub mod text_input;
 pub mod theme;

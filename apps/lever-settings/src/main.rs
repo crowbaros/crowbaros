@@ -124,46 +124,48 @@ fn main() {
     #[cfg(not(feature = "gallery"))]
     let (initial_state, backend, live_rx) = live_setup(page, socket);
 
-    gpui_platform::application().run(move |cx: &mut App| {
-        bootstrap_app(cx);
-        bind_text_input_keys(cx);
-        cx.bind_keys([
-            KeyBinding::new("tab", Next, Some("LeverSettings")),
-            KeyBinding::new("shift-tab", Previous, Some("LeverSettings")),
-            KeyBinding::new("escape", Escape, Some("LeverSettings")),
-            KeyBinding::new("ctrl-q", Quit, Some("LeverSettings")),
-        ]);
-        let bounds = Bounds::centered(None, size(px(980.), px(720.)), cx);
-        cx.open_window(
-            WindowOptions {
-                window_bounds: Some(WindowBounds::Windowed(bounds)),
-                window_min_size: Some(size(px(800.), px(640.))),
-                titlebar: Some(TitlebarOptions {
-                    title: Some("Lever Settings".into()),
+    gpui_platform::application()
+        .with_assets(crowbar_ui::harness_marks::HarnessMarkAssets)
+        .run(move |cx: &mut App| {
+            bootstrap_app(cx);
+            bind_text_input_keys(cx);
+            cx.bind_keys([
+                KeyBinding::new("tab", Next, Some("LeverSettings")),
+                KeyBinding::new("shift-tab", Previous, Some("LeverSettings")),
+                KeyBinding::new("escape", Escape, Some("LeverSettings")),
+                KeyBinding::new("ctrl-q", Quit, Some("LeverSettings")),
+            ]);
+            let bounds = Bounds::centered(None, size(px(980.), px(720.)), cx);
+            cx.open_window(
+                WindowOptions {
+                    window_bounds: Some(WindowBounds::Windowed(bounds)),
+                    window_min_size: Some(size(px(800.), px(640.))),
+                    titlebar: Some(TitlebarOptions {
+                        title: Some("Lever Settings".into()),
+                        ..Default::default()
+                    }),
+                    app_id: Some(APP_ID.into()),
                     ..Default::default()
-                }),
-                app_id: Some(APP_ID.into()),
-                ..Default::default()
-            },
-            |window, cx| {
-                let entity = cx.new(|cx| LeverSettingsView::new(initial_state, backend, live_rx, window, cx));
-                let weak = entity.downgrade();
-                window.on_window_should_close(cx, move |_window, cx| {
-                    weak.update(cx, |this, cx| {
-                        let ok = this.state.request_close();
-                        if !ok {
-                            cx.notify();
-                        }
-                        ok
-                    })
-                    .unwrap_or(true)
-                });
-                entity
-            },
-        )
-        .expect("Wayland window must open");
-        cx.activate(true);
-    });
+                },
+                |window, cx| {
+                    let entity = cx.new(|cx| LeverSettingsView::new(initial_state, backend, live_rx, window, cx));
+                    let weak = entity.downgrade();
+                    window.on_window_should_close(cx, move |_window, cx| {
+                        weak.update(cx, |this, cx| {
+                            let ok = this.state.request_close();
+                            if !ok {
+                                cx.notify();
+                            }
+                            ok
+                        })
+                        .unwrap_or(true)
+                    });
+                    entity
+                },
+            )
+            .expect("Wayland window must open");
+            cx.activate(true);
+        });
 }
 
 fn live_setup(

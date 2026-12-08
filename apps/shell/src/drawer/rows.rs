@@ -67,21 +67,19 @@ impl HarnessMark {
     /// The mark of the harness's kind among the shell's icons, for a kind
     /// that has one.
     pub(crate) fn asset(&self) -> Option<&'static str> {
-        match self.kind? {
-            HarnessKind::ClaudeCode => Some("harness-claude-code"),
-            HarnessKind::OpenCode => Some("harness-opencode"),
-            HarnessKind::Acp => None,
-        }
+        self.art().map(|art| art.path)
+    }
+
+    fn art(&self) -> Option<crowbar_ui::harness_marks::HarnessMarkArt> {
+        crowbar_ui::harness_marks::for_kind(self.kind?.as_str())
     }
 
     /// The colour a mark is drawn in: its own, which for OpenCode is ink
     /// that reads on the theme.
     pub(crate) fn colour(&self, dark: bool) -> u32 {
-        match self.kind {
-            Some(HarnessKind::ClaudeCode) => 0xd97757,
-            _ if dark => 0xf1ecec,
-            _ => 0x211e1e,
-        }
+        self.art()
+            .and_then(|art| art.fill(dark))
+            .unwrap_or(if dark { 0xf1ecec } else { 0x211e1e })
     }
 
     /// The accent to show beside a mark: only where a mark alone would not
@@ -515,7 +513,7 @@ mod tests {
                 dimmed: None,
             }
         );
-        assert_eq!(row.harness.asset(), Some("harness-claude-code"));
+        assert_eq!(row.harness.asset(), Some(crowbar_ui::harness_marks::CLAUDE_CODE.path));
         assert_eq!(
             row.name(),
             "Fix the drawer flicker, project crowbaros, Model Sonnet 5.5, on Claude Work, changed 1h ago"
@@ -648,11 +646,11 @@ mod tests {
     fn a_harness_is_drawn_as_its_kinds_mark_in_the_marks_own_colour() {
         let list = instances();
         let claude = instance_mark(&list[1], &list);
-        assert_eq!(claude.asset(), Some("harness-claude-code"));
+        assert_eq!(claude.asset(), Some(crowbar_ui::harness_marks::CLAUDE_CODE.path));
         assert_eq!(claude.colour(true), 0xd97757);
         assert_eq!(claude.colour(false), 0xd97757, "Claude's orange on any theme");
         let opencode = instance_mark(&list[0], &list);
-        assert_eq!(opencode.asset(), Some("harness-opencode"));
+        assert_eq!(opencode.asset(), Some(crowbar_ui::harness_marks::OPENCODE.path));
         assert_eq!(opencode.colour(true), 0xf1ecec, "light ink on a dark theme");
         assert_eq!(opencode.colour(false), 0x211e1e, "dark ink on a light one");
         // Each mark is among the shell's icons.

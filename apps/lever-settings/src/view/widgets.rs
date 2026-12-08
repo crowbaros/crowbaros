@@ -8,9 +8,11 @@ use crate::state::{default_accent_for, parse_hex_color};
 use crowbar_ipc::protocol::{HarnessInstanceStatus, HarnessKind, InstanceState};
 use crowbar_ui::{
     FONT_MONO, RADIUS_CARD, RADIUS_CONTROL, TEXT_BODY, TEXT_LABEL, TEXT_SUPPORTING, TEXT_TECHNICAL, UiPalette,
+    harness_marks,
 };
 use gpui::{
-    Div, FocusHandle, FontWeight, KeyDownEvent, Role, SharedString, Stateful, Toggled, Window, div, prelude::*, px, rgb,
+    Div, FocusHandle, FontWeight, KeyDownEvent, Role, SharedString, Stateful, Toggled, Window, div, img, prelude::*,
+    px, rgb, svg,
 };
 use std::rc::Rc;
 
@@ -87,23 +89,65 @@ pub fn contrast_fg(bg: u32) -> u32 {
     if lum > 0.45 { 0x080d12 } else { 0xf4f7f9 }
 }
 
-pub fn harness_icon(kind: HarnessKind, accent: &str, size_px: f32) -> Div {
-    let bg = accent_u32(accent, kind);
-    let fg = contrast_fg(bg);
+/// A harness's icon, `size_px` high: its kind's mark in the mark's own
+/// colour, as the shell draws it, or, for a kind with no mark, its letters
+/// on the accent. `twin` says another of the person's harnesses is of the
+/// same kind, so a mark carries the accent at its corner to tell the two
+/// apart; `ground` is what the icon is drawn on, which rings that accent.
+pub fn harness_icon(kind: HarnessKind, accent: &str, twin: bool, size_px: f32, ground: u32, palette: UiPalette) -> Div {
+    let Some(mark) = harness_marks::for_kind(kind.as_str()) else {
+        let bg = accent_u32(accent, kind);
+        let fg = contrast_fg(bg);
+        return div()
+            .flex_none()
+            .w(px(size_px))
+            .h(px(size_px))
+            .rounded(px(6.0))
+            .bg(rgb(bg))
+            .text_color(rgb(fg))
+            .font_family(FONT_MONO)
+            .text_size(px(if size_px >= 28.0 { 10.0 } else { 9.0 }))
+            .font_weight(FontWeight::BOLD)
+            .flex()
+            .items_center()
+            .justify_center()
+            .child(harness_monogram(kind));
+    };
+    let art = match mark.fill(palette.is_dark) {
+        Some(fill) => svg()
+            .path(mark.path)
+            .size(px(size_px))
+            .text_color(rgb(fill))
+            .into_any_element(),
+        None => img(mark.path).size(px(size_px)).into_any_element(),
+    };
+    let dot = (size_px * 0.4).max(6.0);
     div()
+        .relative()
         .flex_none()
-        .w(px(size_px))
-        .h(px(size_px))
-        .rounded(px(6.0))
-        .bg(rgb(bg))
-        .text_color(rgb(fg))
-        .font_family(FONT_MONO)
-        .text_size(px(if size_px >= 28.0 { 10.0 } else { 9.0 }))
-        .font_weight(FontWeight::BOLD)
-        .flex()
-        .items_center()
-        .justify_center()
-        .child(harness_monogram(kind))
+        .size(px(size_px))
+        .child(art)
+        .when(twin, |icon| {
+            icon.child(
+                div()
+                    .absolute()
+                    .right(px(-2.0))
+                    .bottom(px(-2.0))
+                    .size(px(dot))
+                    .rounded_full()
+                    .bg(rgb(accent_u32(accent, kind)))
+                    .border_1()
+                    .border_color(rgb(ground)),
+            )
+        })
+}
+
+/// Whether another of `instances` is of the same kind as `inst`, so its icon
+/// needs its accent beside the mark.
+pub fn has_twin(inst: &HarnessInstanceStatus, instances: &[HarnessInstanceStatus]) -> bool {
+    instances
+        .iter()
+        .any(|other| other.config.id != inst.config.id && other.config.kind == inst.config.kind)
 }
 
 pub fn state_tone(state: InstanceState, palette: UiPalette) -> u32 {
@@ -557,4 +601,35 @@ pub fn disconnected_notice(message: &str, palette: UiPalette) -> Div {
                         .child(message.to_string()),
                 ),
         )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn instance(id: &str, kind: &str) -> HarnessInstanceStatus {
+        serde_json::from_value(serde_json::json!({
+            "id": id, "kind": kind, "name": id, "program": id, "state": "ready", "enabled": true,
+        }))
+        .unwrap()
+    }
+
+    #[test]
+    fn a_harness_carries_its_accent_beside_its_mark_only_beside_another_of_its_kind() {
+        let mut list = vec![instance("opencode", "opencode"), instance("claude-code", "claude-code")];
+        assert!(!has_twin(&list[0], &list));
+        assert!(!has_twin(&list[1], &list));
+        list.push(instance("claude-work", "claude-code"));
+        assert!(has_twin(&list[1], &list));
+        assert!(has_twin(&list[2], &list));
+        assert!(!has_twin(&list[0], &list), "OpenCode is still the only one");
+    }
+
+    #[test]
+    fn the_kinds_with_a_mark_are_drawn_as_it_and_a_command_keeps_its_letters() {
+        assert!(harness_marks::for_kind(HarnessKind::ClaudeCode.as_str()).is_some());
+        assert!(harness_marks::for_kind(HarnessKind::OpenCode.as_str()).is_some());
+        assert!(harness_marks::for_kind(HarnessKind::Acp.as_str()).is_none());
+        assert_eq!(harness_monogram(HarnessKind::Acp), "ACP");
+    }
 }
