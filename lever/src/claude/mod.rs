@@ -146,7 +146,6 @@ pub(crate) struct ClaudeHarness {
 
     thread_to_session: HashMap<String, String>,
     session_to_thread: HashMap<String, String>,
-    retired_session_ids: HashSet<String>,
     session_models: HashMap<String, String>,
     session_modes: HashMap<String, String>,
     session_efforts: HashMap<String, EffortSelector>,
@@ -232,7 +231,6 @@ impl ClaudeHarness {
             probing_efforts: HashSet::new(),
             thread_to_session: HashMap::new(),
             session_to_thread: HashMap::new(),
-            retired_session_ids: HashSet::new(),
             session_models: HashMap::new(),
             session_modes: HashMap::new(),
             session_efforts: HashMap::new(),
@@ -730,7 +728,6 @@ impl Harness for ClaudeHarness {
     fn detach_session(&mut self, thread_id: &str, _retired_turn: Option<u64>) {
         if let Some(old_sid) = self.thread_to_session.remove(thread_id) {
             self.session_to_thread.remove(&old_sid);
-            self.retired_session_ids.insert(old_sid.clone());
             self.session_models.remove(&old_sid);
             self.session_modes.remove(&old_sid);
             self.session_efforts.remove(&old_sid);
