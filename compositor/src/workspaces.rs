@@ -13,7 +13,7 @@
 
 use crate::{
     State, log,
-    model::{ids::SurfaceId, workspaces::WORKSPACES, xdg::XdgRole},
+    model::{ids::SurfaceId, workspaces::WORKSPACES},
 };
 
 impl State {
@@ -72,49 +72,6 @@ impl State {
         self.workspace_changed();
     }
 
-    /// A window moved between an Agent's workspace and the person's: kept
-    /// inside the room where it landed, and fitted to its mode there.
-    pub(crate) fn fit_moved_window(&mut self, surface: SurfaceId) {
-        let Some(window) = self.window_stack().iter().find(|window| window.surface == surface) else {
-            return;
-        };
-        let (mode, workspace, location) = (window.mode, window.workspace, window.location);
-        let size = self.window_geometry(surface);
-        let bounds = if crate::agent_workspaces::is_agent_workspace(workspace) {
-            self.agent_placement_bounds(workspace)
-        } else {
-            self.output_of_window(surface)
-                .map(|output| self.placement_bounds(output))
-        };
-        let Some(bounds) = bounds else {
-            return;
-        };
-        let target = self.toplevel_mode_rect(surface, mode);
-        let Some(window) = self.window_mut(surface) else {
-            return;
-        };
-        match target {
-            Some(rect) => {
-                window.location = (rect.x, rect.y);
-                window.fitted = Some(rect);
-                if let Some(floating) = window.floating.as_mut() {
-                    let (x, y) = crate::windows::clamp_location(
-                        (floating.x, floating.y),
-                        (floating.width, floating.height),
-                        bounds,
-                    );
-                    (floating.x, floating.y) = (x, y);
-                }
-            }
-            None => {
-                window.location = crate::windows::clamp_location(location, (size.width, size.height), bounds);
-            }
-        }
-        if target.is_some() {
-            self.configure(surface);
-        }
-    }
-
     /// After what shows changed: the person's keyboard leaves a hidden window,
     /// every window's client is told its outputs, the person's pointer looks
     /// again at what is under it, and every output is drawn again.
@@ -147,109 +104,6 @@ impl State {
         }
         self.refresh_pointer_focus();
         self.queue_redraw_all();
-    }
-
-    /// Whether a surface is a window some display shows: its workspace
-    /// shows there, and it is on that display. A display that shows an
-    /// Agent's workspace in place of the person's does not show the
-    /// person's windows on it. With no display, a window on the workspace
-    /// showing counts as shown, as it always has.
-    pub(crate) fn window_is_shown(&self, surface: SurfaceId) -> bool {
-        let Some(workspace) = self.workspace_of(surface) else {
-            return false;
-        };
-        if self.outputs().is_empty() {
-            return self.workspace_is_showing(workspace);
-        }
-        self.workspace_is_showing(workspace) && !self.outputs_showing(surface).is_empty()
-    }
-
-    /// Where a mapped xdg surface draws its window geometry's corner in
-    /// workspace coordinates, regardless of whether its workspace is currently
-    /// showing on a display.
-    pub(crate) fn xdg_location_any_workspace(&self, surface: SurfaceId, depth: usize) -> Option<(i32, i32)> {
-        if depth > crate::surface::MAX_SUBSURFACE_DEPTH {
-            return None;
-        }
-        match self.xdg_surface(surface)?.role {
-            XdgRole::Toplevel { .. } => self
-                .window_stack()
-                .iter()
-                .find(|window| window.surface == surface)
-                .map(|window| window.location),
-            XdgRole::Popup { parent, at, .. } => {
-                let parent = parent?;
-                let corner = match self.layer_of(parent) {
-                    Some(layer) => (layer.rect.x, layer.rect.y),
-                    None => self.xdg_location_any_workspace(parent, depth + 1)?,
-                };
-                Some((corner.0 + at.x, corner.1 + at.y))
-            }
-            XdgRole::None => None,
-        }
-    }
-
-    /// Whether a window on a hidden workspace is currently being driven or
-    /// waited on by the Agent, so Fulcrum keeps its output membership and
-    /// progresses its frames off screen.
-    pub(crate) fn is_window_offscreen_active(&self, surface: SurfaceId) -> bool {
-        // Keep thread windows active off-screen or while locked so long jobs finish (ADR 0046).
-        if self.window_thread(surface).is_some() {
-            return self.locked() || self.outputs_showing(surface).is_empty();
-        }
-        if self.locked() || self.agent_input_stopped() || self.window_is_shown(surface) {
-            return false;
-        }
-        self.window_owner(surface).is_some() || self.agent_op_pending_on(surface)
-    }
-
-    /// The outputs a surface should consider itself entered on: the visible
-    /// outputs showing it, or for an actively Agent-driven hidden-workspace
-    /// window (and its popups), the outputs its workspace-coordinate tree
-    /// intersects so clients keep output membership and preferred scale
-    /// without waking physical displays.
-    pub(crate) fn outputs_for_surface(&self, surface: SurfaceId) -> Vec<u64> {
-        let visible = self.outputs_showing(surface);
-        if !visible.is_empty() {
-            return visible;
-        }
-        if !self.xdg_surface(surface).is_some_and(|xdg| xdg.mapped) {
-            return Vec::new();
-        }
-        let Some(toplevel) = self.toplevel_of(surface) else {
-            return Vec::new();
-        };
-        if !self.is_window_offscreen_active(toplevel) {
-            return Vec::new();
-        }
-        let Some(corner) = self.xdg_location_any_workspace(surface, 0) else {
-            return Vec::new();
-        };
-        let geometry = self.window_geometry(surface);
-        let rect = crate::geometry::Rect::new(corner.0, corner.1, geometry.width.max(1), geometry.height.max(1));
-        let bounds = self.tree_rect(surface, rect);
-        self.outputs()
-            .iter()
-            .filter(|output| crate::windows::intersects(&output.rect(), &bounds))
-            .map(|output| output.number)
-            .collect()
-    }
-
-    /// Updates `wl_surface.enter` / `leave` for a toplevel and all of its
-    /// mapped popups.
-    pub(crate) fn update_outputs_of_window_tree(&mut self, surface: SurfaceId) {
-        self.update_outputs_of(surface);
-        let popups: Vec<SurfaceId> = self
-            .popups
-            .iter()
-            .copied()
-            .filter(|popup| {
-                self.xdg_surface(*popup).is_some_and(|xdg| xdg.mapped) && self.toplevel_of(*popup) == Some(surface)
-            })
-            .collect();
-        for popup in popups {
-            self.update_outputs_of(popup);
-        }
     }
 
     /// Returns whether `surface`, any of its subsurfaces/popups, or an active

@@ -276,19 +276,4 @@ impl State {
         }
         Some(serial)
     }
-
-    /// Puts a window on top of the others, and its dialogs above it.
-    pub(crate) fn raise(&mut self, surface: SurfaceId) {
-        let Some(index) = self.window_stack().iter().position(|window| window.surface == surface) else {
-            return;
-        };
-        if index + 1 < self.window_stack().len() {
-            let window = self.windows.remove(index);
-            self.windows.push(window);
-            for output in self.outputs_showing(surface) {
-                self.queue_redraw(output);
-            }
-        }
-        self.lift_children(surface);
-    }
 }

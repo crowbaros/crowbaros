@@ -814,6 +814,14 @@ impl State {
         });
         elements
     }
+
+    /// Draws everything an output shows with the CPU renderer: the
+    /// background, the shell's lower layers, the windows bottom to top with
+    /// their popups, and the shell's upper layers.
+    pub fn render_output(&self, number: u64) -> Option<Image> {
+        let scene = self.scene(number)?;
+        Some(self.draw_scene(&scene))
+    }
 }
 
 /// Builds the premultiplied ARGB sprite for the compositor-drawn Agent's

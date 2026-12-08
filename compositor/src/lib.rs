@@ -51,6 +51,7 @@ mod layout;
 pub mod limits;
 pub mod lock;
 pub mod log;
+mod mapping;
 mod model;
 mod modes;
 mod output;
