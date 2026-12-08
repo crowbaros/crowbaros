@@ -101,6 +101,10 @@ pub fn apply(store: &ThemeStore, id: &str, background: Option<&str>) -> Result<A
     Ok(active)
 }
 
+#[expect(
+    clippy::disallowed_methods,
+    reason = "cycling applies the next background with this module's own apply"
+)]
 pub fn cycle(store: &ThemeStore) -> Result<ActiveTheme, String> {
     let active = store.load_active();
     let theme = store.get_theme(&active.theme_id).ok_or("Active theme is missing.")?;
@@ -121,6 +125,7 @@ mod tests {
     use super::*;
     use crate::{Appearance, builtin, extract};
     #[test]
+    #[expect(clippy::disallowed_methods, reason = "this module's own test of apply and cycle")]
     fn images_extract_apply_and_cycle_through_bounded_wallpaper() {
         let root = std::env::temp_dir().join(format!(
             "theme-images-{}-{}",

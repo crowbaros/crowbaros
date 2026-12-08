@@ -483,6 +483,10 @@ mod tests {
     }
 
     #[test]
+    #[expect(
+        clippy::disallowed_methods,
+        reason = "compares the launcher with what crowbar-theme does on its own"
+    )]
     fn a_theme_the_shell_asks_for_is_applied_as_crowbar_theme_applies_it() {
         let images = TempDir::new();
         let (asked, reference) = (Home::new(), Home::new());

@@ -280,6 +280,10 @@ mod tests {
     }
 
     #[test]
+    #[expect(
+        clippy::disallowed_methods,
+        reason = "compares Theme Studio with what crowbar-theme does on its own"
+    )]
     fn the_commands_apply_and_cycle_through_the_actions_as_crowbar_theme_does_itself() {
         for xdg_apart in [false, true] {
             each_step(xdg_apart, |step, asked, reference| {
@@ -308,6 +312,10 @@ mod tests {
     }
 
     #[test]
+    #[expect(
+        clippy::disallowed_methods,
+        reason = "compares Theme Studio with what crowbar-theme does on its own"
+    )]
     fn the_window_applies_through_the_actions_as_crowbar_theme_does_itself() {
         for xdg_apart in [false, true] {
             each_step(xdg_apart, |step, asked, reference| {
@@ -327,6 +335,10 @@ mod tests {
     }
 
     #[test]
+    #[expect(
+        clippy::disallowed_methods,
+        reason = "compares Theme Studio with what crowbar-theme does on its own"
+    )]
     fn the_window_deletes_the_theme_in_use_and_saves_a_new_one_as_it_did_with_crowbar_theme() {
         type Apply = fn(&ThemeStore, &str, Option<&str>) -> Result<ActiveTheme, String>;
         let (asked, reference) = (Home::new(false), Home::new(false));

@@ -20,6 +20,10 @@ use crowbar_theme::{ActiveTheme, images};
 /// this takes what it cannot say. It leaves Studio Mode and reduced motion as
 /// they are. It does not hold `appearance.lock`, so it neither waits for a
 /// settings save in progress nor keeps one out.
+#[expect(
+    clippy::disallowed_methods,
+    reason = "the one entry point, which every other crate must call instead"
+)]
 pub fn apply_theme(paths: &AppearancePaths, id: &str, background: Option<&str>) -> Result<ActiveTheme, String> {
     images::apply(&paths.theme_store(), id, background)
 }
@@ -29,6 +33,10 @@ pub fn apply_theme(paths: &AppearancePaths, id: &str, background: Option<&str>) 
 ///
 /// This is the one way a program cycles the background. It does for `paths`
 /// exactly what `crowbar_theme::images::cycle` does for their store.
+#[expect(
+    clippy::disallowed_methods,
+    reason = "the one entry point, which every other crate must call instead"
+)]
 pub fn cycle_background(paths: &AppearancePaths) -> Result<ActiveTheme, String> {
     images::cycle(&paths.theme_store())
 }
