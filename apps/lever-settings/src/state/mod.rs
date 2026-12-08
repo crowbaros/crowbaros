@@ -35,7 +35,10 @@ pub(crate) const ACCENT_SWATCHES: &[(&str, &str)] = &[
     ("Teal", "#56B6C2"),
 ];
 
-pub(crate) const STARTING_MODES: &[(&str, &str)] = &[("ask-first", "Ask first"), ("full-access", "Full access")];
+pub(crate) const STARTING_MODES: &[(&str, &str); crowbar_protocol::lever::STARTING_MODES.len()] = &[
+    (crowbar_protocol::lever::STARTING_MODES[0], "Ask first"),
+    (crowbar_protocol::lever::STARTING_MODES[1], "Full access"),
+];
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub(crate) enum PageId {

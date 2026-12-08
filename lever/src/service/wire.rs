@@ -22,8 +22,6 @@ pub const THREAD_LIST_SUBSCRIPTION: &str = "@thread-list";
 
 /// The key peers that sent `watch` are subscribed under. No thread has it.
 pub(super) const ACTIVITY: &str = "*activity";
-/// The modes a new thread can start in.
-pub(super) const STARTING_MODES: [&str; 2] = ["ask-first", "full-access"];
 
 /// Why a subagent the harness took up again after it restarted is shown as
 /// failed, though it may go on.

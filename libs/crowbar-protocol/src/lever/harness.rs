@@ -325,6 +325,10 @@ pub struct HarnessInstanceStatus {
     pub keyring_locked: bool,
 }
 
+/// The mode IDs a new thread can start in: the values [`NewThreadStart::mode`]
+/// may hold.
+pub const STARTING_MODES: [&str; 2] = ["ask-first", "full-access"];
+
 /// Configured starting harness instance, Model, effort, and mode for new threads.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct NewThreadStart {

@@ -3,14 +3,13 @@
 
 use super::turns::TurnDispatch;
 use super::wire::{
-    ACTIVITY, Broadcast, Effects, NO_MODEL_MESSAGE, PeerReply, RequestOutcome, STARTING_MODES, commands_json,
-    default_cwd, efforts_reply_json, error_json, error_outcome, models_event_json, models_reply_json, store_failed,
-    unix_now,
+    ACTIVITY, Broadcast, Effects, NO_MODEL_MESSAGE, PeerReply, RequestOutcome, commands_json, default_cwd,
+    efforts_reply_json, error_json, error_outcome, models_event_json, models_reply_json, store_failed, unix_now,
 };
 use super::{HarnessKey, Service};
 use crate::harness::{self, EffortOption, EffortSelector, HarnessCommand, ModelCatalog};
 use crate::log::Log;
-use crowbar_protocol::lever::{HarnessKind, InstanceState};
+use crowbar_protocol::lever::{HarnessKind, InstanceState, STARTING_MODES};
 use serde_json::{Value, json};
 use std::collections::{HashMap, HashSet};
 use std::time::{Duration, Instant};

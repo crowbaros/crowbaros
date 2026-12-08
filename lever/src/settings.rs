@@ -11,7 +11,8 @@ use crate::harness::{self, HarnessConfig, HarnessDialect};
 use crate::watcher::{StoreWatcher, WatchSpec};
 use crowbar_fs::{ReadError, crowbar_config_path, read_regular_bounded, write_private_atomic, xdg_config_dir};
 use crowbar_protocol::lever::{
-    HarnessInstanceConfig, HarnessKind, InstanceModelsConfig, NewThreadStart, SecretValue, TitleModel, expand_tilde,
+    HarnessInstanceConfig, HarnessKind, InstanceModelsConfig, NewThreadStart, STARTING_MODES, SecretValue, TitleModel,
+    expand_tilde,
 };
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, HashSet};
@@ -36,8 +37,6 @@ pub const DEFAULT_ACP_ACCENT: &str = "#6D8191";
 pub const SETTINGS_VERSION: u32 = 1;
 /// Hard ceiling on settings file size so a malformed file cannot exhaust memory.
 const MAX_SETTINGS_BYTES: usize = 1024 * 1024;
-/// Starting modes permitted for new threads.
-const STARTING_MODES: [&str; 2] = ["ask-first", "full-access"];
 
 /// Default location of Lever's settings file:
 /// `$XDG_CONFIG_HOME/crowbaros/lever.json` when `XDG_CONFIG_HOME` is an
