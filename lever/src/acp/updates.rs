@@ -1,5 +1,5 @@
-//! Incoming JSON-RPC message dispatch, permission requests, session updates,
-//! subagent routing, and ID redaction for [`AcpHarness`].
+//! Permission requests, session updates, subagent routing, and ID redaction
+//! for [`AcpHarness`].
 
 use super::dialect::ChildUpdateBody;
 use super::format::{
@@ -11,50 +11,19 @@ use crate::format::redact_ids;
 use crate::harness::HarnessEvent;
 use agent_client_protocol_schema::MaybeUndefined;
 use agent_client_protocol_schema::v1::{
-    AGENT_METHOD_NAMES, CLIENT_METHOD_NAMES, CancelNotification, CancelRequestNotification, Error as AcpError,
-    IdleStopReason, PROTOCOL_LEVEL_METHOD_NAMES, PermissionOptionKind, RequestId, RequestPermissionOutcome,
-    RequestPermissionRequest, RequestPermissionResponse, SessionId, SessionUpdate, StateUpdate, ToolCall,
-    ToolCallStatus, ToolCallUpdate,
+    AGENT_METHOD_NAMES, CLIENT_METHOD_NAMES, CancelNotification, CancelRequestNotification, IdleStopReason,
+    PermissionOptionKind, RequestId, RequestPermissionOutcome, RequestPermissionRequest, RequestPermissionResponse,
+    SessionId, SessionUpdate, StateUpdate, ToolCall, ToolCallStatus, ToolCallUpdate,
 };
 use serde_json::Value;
 
 impl AcpHarness {
-    pub(super) fn handle_message(&mut self, value: Value, events: &mut Vec<HarnessEvent>) {
-        let has_method = value.get("method").and_then(Value::as_str).is_some();
-        // A notification that carries `"id": null` is still a notification.
-        let has_id = value.get("id").is_some_and(|id| !id.is_null());
-
-        if has_method && has_id {
-            if let Ok(id) = serde_json::from_value::<RequestId>(value["id"].clone()) {
-                let method = value.get("method").and_then(Value::as_str).unwrap_or("");
-                if method == CLIENT_METHOD_NAMES.session_request_permission {
-                    self.handle_permission_request(id, value.get("params"), events);
-                } else {
-                    self.transport.send_error_response(id, AcpError::method_not_found());
-                }
-                let _ = self.transport.process.on_writable();
-            }
-            return;
-        }
-
-        if has_method {
-            let method = value.get("method").and_then(Value::as_str);
-            if method == Some(PROTOCOL_LEVEL_METHOD_NAMES.cancel_request) {
-                self.handle_cancel_request(value.get("params"), events);
-            } else if method.is_some() && method == self.dialect.child_update_notification_method() {
-                self.handle_child_update_notification(value.get("params"), events);
-            } else {
-                self.handle_notification(&value, events);
-            }
-            return;
-        }
-
-        if has_id {
-            self.handle_response(value, events);
-        }
-    }
-
-    fn handle_permission_request(&mut self, rpc_id: RequestId, params: Option<&Value>, events: &mut Vec<HarnessEvent>) {
+    pub(super) fn handle_permission_request(
+        &mut self,
+        rpc_id: RequestId,
+        params: Option<&Value>,
+        events: &mut Vec<HarnessEvent>,
+    ) {
         let request = params.and_then(|p| serde_json::from_value::<RequestPermissionRequest>(p.clone()).ok());
         let resolved = request.as_ref().and_then(|r| {
             let sid = r.session_id.0.as_ref();
@@ -162,7 +131,7 @@ impl AcpHarness {
         });
     }
 
-    fn handle_cancel_request(&mut self, params: Option<&Value>, events: &mut Vec<HarnessEvent>) {
+    pub(super) fn handle_cancel_request(&mut self, params: Option<&Value>, events: &mut Vec<HarnessEvent>) {
         let Some(cancel) = params.and_then(|p| serde_json::from_value::<CancelRequestNotification>(p.clone()).ok())
         else {
             return;
@@ -623,7 +592,7 @@ impl AcpHarness {
         }
     }
 
-    fn handle_notification(&mut self, value: &Value, events: &mut Vec<HarnessEvent>) {
+    pub(super) fn handle_notification(&mut self, value: &Value, events: &mut Vec<HarnessEvent>) {
         let Some(method) = value.get("method").and_then(Value::as_str) else {
             return;
         };

@@ -40,14 +40,15 @@ use crate::mcp::McpServerSpec;
 use crate::version::LEVER_VERSION;
 use agent_client_protocol_schema::ProtocolVersion;
 use agent_client_protocol_schema::v1::{
-    AGENT_METHOD_NAMES, CancelNotification, ClientCapabilities, CloseSessionRequest, DeleteSessionRequest,
-    Implementation, InitializeRequest, ListSessionsRequest, LoadSessionRequest, NewSessionRequest, PromptRequest,
-    RequestId, RequestPermissionOutcome, RequestPermissionResponse, SelectedPermissionOutcome, SessionConfigId,
+    AGENT_METHOD_NAMES, CLIENT_METHOD_NAMES, CancelNotification, ClientCapabilities, CloseSessionRequest,
+    DeleteSessionRequest, Error as AcpError, Implementation, InitializeRequest, ListSessionsRequest,
+    LoadSessionRequest, NewSessionRequest, PROTOCOL_LEVEL_METHOD_NAMES, PromptRequest, RequestId,
+    RequestPermissionOutcome, RequestPermissionResponse, SelectedPermissionOutcome, SessionConfigId,
     SessionConfigOption, SessionId, SetSessionConfigOptionRequest, SubagentCapabilities,
 };
 use format::{ModeSelector, extract_effort, extract_modes, model_option, prompt_blocks, to_acp_mcp_servers};
 use history::HistoryBuilder;
-use serde_json::json;
+use serde_json::{Value, json};
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::os::fd::RawFd;
 use std::path::PathBuf;
@@ -467,6 +468,43 @@ impl AcpHarness {
         self.session_to_thread
             .insert(session_id.to_string(), thread_id.to_string());
         true
+    }
+
+    /// Routes one message from the harness: a request to answer, a
+    /// notification, or the response to a request of Lever's own.
+    fn handle_message(&mut self, value: Value, events: &mut Vec<HarnessEvent>) {
+        let has_method = value.get("method").and_then(Value::as_str).is_some();
+        // A notification that carries `"id": null` is still a notification.
+        let has_id = value.get("id").is_some_and(|id| !id.is_null());
+
+        if has_method && has_id {
+            if let Ok(id) = serde_json::from_value::<RequestId>(value["id"].clone()) {
+                let method = value.get("method").and_then(Value::as_str).unwrap_or("");
+                if method == CLIENT_METHOD_NAMES.session_request_permission {
+                    self.handle_permission_request(id, value.get("params"), events);
+                } else {
+                    self.transport.send_error_response(id, AcpError::method_not_found());
+                }
+                let _ = self.transport.process.on_writable();
+            }
+            return;
+        }
+
+        if has_method {
+            let method = value.get("method").and_then(Value::as_str);
+            if method == Some(PROTOCOL_LEVEL_METHOD_NAMES.cancel_request) {
+                self.handle_cancel_request(value.get("params"), events);
+            } else if method.is_some() && method == self.dialect.child_update_notification_method() {
+                self.handle_child_update_notification(value.get("params"), events);
+            } else {
+                self.handle_notification(&value, events);
+            }
+            return;
+        }
+
+        if has_id {
+            self.handle_response(value, events);
+        }
     }
 }
 
