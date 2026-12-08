@@ -142,8 +142,9 @@ CrowbarOS organizes its Rust crates into two Cargo workspaces:
   modules that are sets of methods on its one `State`. A module outside that
   list may be on no cycle, and a module in it that leaves every cycle must
   leave the list, so the knot only shrinks. The
-  same test holds the apps to no `unsafe` code outside tests, except in the
-  files `APP_UNSAFE_FILES` names with the reason each must. And it holds
+  same test holds the apps and the libraries to no `unsafe` code outside
+  tests, except in the files `APP_UNSAFE_FILES` names with the reason each
+  must. And it holds
   each file the person's settings are kept in (`appearance.json`,
   `current-theme.json`, `wallpaper.rgba`, `input.json`, `power.json`,
   `drawer.json`, `lever.json`, `dock.json`, `files.json`) to one crate that

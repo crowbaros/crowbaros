@@ -194,13 +194,47 @@ const MODULE_KNOTS: &[ModuleKnot] = &[ModuleKnot {
     reason: "each is a set of methods on the one `State` in `state`, which holds a field from each of them",
 }];
 
-/// The files of the apps that still hold `unsafe` code outside tests, and
-/// why each must. An app's other files may hold none, and a file named here
-/// that holds none now must leave the list.
-const APP_UNSAFE_FILES: &[(&str, &str)] = &[(
-    "apps/viewer/src/pdf_document.rs",
-    "the limits on the program that reads a PDF are set in that child before it runs, which only `pre_exec` can do",
-)];
+/// The files of the apps and the libraries that hold `unsafe` code outside
+/// tests, and why each must. Their other files may hold none, and a file
+/// named here that holds none now must leave the list.
+const APP_UNSAFE_FILES: &[(&str, &str)] = &[
+    (
+        "apps/viewer/src/pdf_document.rs",
+        "the limits on the program that reads a PDF are set in that child before it runs, which only `pre_exec` can do",
+    ),
+    (
+        "libs/crowbar-actions/src/terminal.rs",
+        "the signal handlers that put the terminal back when the person stops a command are installed with `sigaction`",
+    ),
+    (
+        "libs/crowbar-fs/src/inotify.rs",
+        "the one inotify wrapper reads the kernel's event records from a byte buffer",
+    ),
+    (
+        "libs/crowbar-fs/src/read.rs",
+        "a file beneath a folder is opened and examined without following a link, by descriptor",
+    ),
+    (
+        "libs/crowbar-ipc/src/frames/stream.rs",
+        "a connection is made without blocking and waited for with `poll`",
+    ),
+    (
+        "libs/crowbar-ipc/src/peer.rs",
+        "who is at the other end of a socket is asked of the kernel",
+    ),
+    (
+        "libs/crowbar-ipc/src/secret.rs",
+        "the person's password is zeroed with writes the compiler may not leave out",
+    ),
+    (
+        "libs/crowbar-ipc/src/shell_control.rs",
+        "the control channel the shell is handed is adopted by its descriptor's number",
+    ),
+    (
+        "libs/crowbar-vendor-apps/src/sys.rs",
+        "a recipe's step is set up in its child before it runs, and stopped with the signals the person sends",
+    ),
+];
 
 /// The files and folders the person's settings and the system's themes are
 /// kept in, each with the one crate that names it. Every other crate takes
@@ -1196,7 +1230,7 @@ fn check_app_unsafe(repo_root: &Path, member_manifests: &[PathBuf], errors: &mut
         let Some(src) = manifest_path.parent().map(|dir| dir.join("src")) else {
             continue;
         };
-        if src.starts_with(repo_root.join("apps"))
+        if (src.starts_with(repo_root.join("apps")) || src.starts_with(repo_root.join("libs")))
             && src.is_dir()
             && let Err(err) = read_rust_sources(repo_root, &src, &mut files)
         {
@@ -1227,7 +1261,7 @@ fn app_unsafe_errors(files: &[(String, String)], allowed: &[(&str, &str)]) -> Ve
     for path in &holds_unsafe {
         if !allowed.iter().any(|(file, _)| file == path) {
             errors.push(format!(
-                "{path}: an app holds no `unsafe` code; use a safe call from `rustix` or a library of ours, or name the file in APP_UNSAFE_FILES with the reason"
+                "{path}: the apps and the libraries hold `unsafe` code only in the files APP_UNSAFE_FILES names; use a safe call from `rustix` or a library of ours, or name the file there with the reason"
             ));
         }
     }
@@ -2454,7 +2488,7 @@ mod tests {
         let errors = app_unsafe_errors(&files, &[]);
         assert_eq!(errors.len(), 1, "{errors:?}");
         assert!(
-            errors[0].starts_with("apps/viewer/src/pdf.rs: an app holds no `unsafe` code"),
+            errors[0].starts_with("apps/viewer/src/pdf.rs: the apps and the libraries hold `unsafe` code only"),
             "{errors:?}"
         );
 
