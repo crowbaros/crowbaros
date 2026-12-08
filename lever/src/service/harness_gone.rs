@@ -54,7 +54,7 @@ impl Service {
         broadcasts.extend(self.withdraw_waiting_shares(|w| w.thread_id == tid, why));
         self.cancel_terminal_reads(|r| r.thread_id == tid, why, true);
         broadcasts.extend(self.cancel_waits(|t, _, _| t == tid, why, true));
-        self.captures.cancel_for_thread(tid, why);
+        self.cancel_thread_captures(tid, why);
         replies.extend(self.drain_peer_replies());
 
         let untaken = self.queue_untaken_of(tid, log);

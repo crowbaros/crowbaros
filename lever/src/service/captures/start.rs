@@ -32,6 +32,12 @@ impl Service {
         }
     }
 
+    /// Cancels every capture a thread still has on its way: each is let
+    /// go when it comes, and what waits on it is told `why`.
+    pub(in super::super) fn cancel_thread_captures(&mut self, thread_id: &str, why: &str) {
+        self.captures.cancel_for_thread(thread_id, why);
+    }
+
     fn prepare_capture_sockets(
         &mut self,
         thread_id: &str,

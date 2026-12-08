@@ -62,7 +62,7 @@ impl Service {
                 self.withdraw_root_asks(thread, "This thread was archived.", log);
                 let cancelled_actions = self.pending_actions.cancel_thread(thread, "This thread was archived.");
                 self.reply_later_all(cancelled_actions);
-                self.captures.cancel_for_thread(thread, "This thread was archived.");
+                self.cancel_thread_captures(thread, "This thread was archived.");
                 self.cleanup_thread_shares(thread);
                 // End the harness and every process in the thread's cgroup/process group (ADR 0050).
                 let ended = self.end_thread_processes(thread, "on thread archive", log);
