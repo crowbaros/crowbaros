@@ -44,9 +44,7 @@ impl AgentController {
                 self.asks.put_away(&mut self.composer.drafts);
                 self.asks.sync_composer_placeholder(&self.state, effects);
                 self.state.list_view = true;
-                self.kept_unread = None;
-                self.confirm_delete = false;
-                self.delete_target = None;
+                self.in_hand.leave_thread();
                 self.shares.close_share_menu();
                 self.project.close();
                 effects.push(AgentEffect::ResetScroll);
@@ -57,9 +55,7 @@ impl AgentController {
                     return false;
                 }
                 self.asks.put_away(&mut self.composer.drafts);
-                self.kept_unread = None;
-                self.confirm_delete = false;
-                self.delete_target = None;
+                self.in_hand.leave_thread();
                 self.shares.close_share_menu();
                 self.project.close();
                 let thread = match action {
@@ -71,7 +67,7 @@ impl AgentController {
                 };
                 if self.state.select_thread(thread.clone()) {
                     // Clear `opened` until Lever delivers the selected thread so seen-marking waits for display.
-                    self.opened = None;
+                    self.in_hand.wait_until_opened();
                     if self.state.configured {
                         effects.push(AgentEffect::SendLeverCommand(AgentCommand::Select { thread }));
                     }
@@ -101,7 +97,7 @@ impl AgentController {
                 if !can_open {
                     return false;
                 }
-                self.confirm_delete = false;
+                self.in_hand.stop_asking_delete();
                 self.project.close();
                 self.project.making = true;
                 self.project.place = Some("~/Projects".into());
@@ -197,21 +193,19 @@ impl AgentController {
             }
             ThreadAction::AskDelete => {
                 self.project.close();
-                self.confirm_delete = true;
-                self.delete_target = None;
+                self.in_hand.ask_delete(None);
                 effects.push(AgentEffect::Focus(FocusTarget::Surface));
             }
             ThreadAction::AskDeleteThread(thread) => {
                 self.project.close();
                 self.shares.close_share_menu_keeping_its_target();
-                self.confirm_delete = true;
                 // Use `delete_target: None` when confirming the open thread to match `AskDelete`.
-                self.delete_target = (self.state.thread.as_deref() != Some(thread.as_str())).then_some(thread);
+                self.in_hand
+                    .ask_delete((self.state.thread.as_deref() != Some(thread.as_str())).then_some(thread));
                 effects.push(AgentEffect::Focus(FocusTarget::Surface));
             }
             ThreadAction::CancelDelete => {
-                self.confirm_delete = false;
-                self.delete_target = None;
+                self.in_hand.cancel_delete();
                 effects.push(AgentEffect::Focus(
                     if self.state.list_view || self.state.thread.is_none() {
                         FocusTarget::Surface
@@ -223,14 +217,14 @@ impl AgentController {
             ThreadAction::Archive | ThreadAction::Delete => {
                 let delete = matches!(action, ThreadAction::Delete);
                 let target = self
-                    .delete_target
-                    .take()
+                    .in_hand
+                    .take_delete_target()
                     .filter(|_| delete)
                     .or_else(|| self.state.thread.clone());
                 if let Some(thread) = target {
                     self.end_thread(thread, delete, effects);
                 }
-                self.confirm_delete = false;
+                self.in_hand.stop_asking_delete();
             }
             ThreadAction::ArchiveThread(thread) => self.end_thread(thread, false, effects),
             ThreadAction::Rename { thread, title } => {
@@ -257,7 +251,7 @@ impl AgentController {
             ThreadAction::MarkUnread(thread) => {
                 if self.state.configured {
                     if self.state.thread.as_deref() == Some(thread.as_str()) {
-                        self.kept_unread = Some(thread.clone());
+                        self.in_hand.keep_unread(thread.clone());
                     }
                     effects.push(AgentEffect::SendLeverCommand(AgentCommand::MarkUnread {
                         thread,
@@ -283,7 +277,7 @@ impl AgentController {
                 CopyWhat::Thread => {
                     if self.state.configured {
                         self.state.error = None;
-                        self.copying.insert(thread.clone());
+                        self.in_hand.copy_asked(thread.clone());
                         effects.push(AgentEffect::SendLeverCommand(AgentCommand::Transcript { thread }));
                     }
                 }

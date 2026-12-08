@@ -42,7 +42,7 @@ impl AgentController {
     }
 
     pub(super) fn answer_waiting(&mut self, place: usize, effects: &mut Vec<AgentEffect>) {
-        if self.confirm_delete || self.project_form_open() {
+        if self.in_hand.confirm_delete() || self.project_form_open() {
             return;
         }
         let Some(head) = active_ask_queue(&self.state).into_iter().next() else {

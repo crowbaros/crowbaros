@@ -19,6 +19,7 @@ mod questions;
 mod send;
 mod shares;
 mod slash_menu;
+mod threads_in_hand;
 mod types;
 
 use asks::{Asks, PendingQuestionState, QueuedAsk, active_ask_queue, active_structured_question};
@@ -32,6 +33,7 @@ use shares::Shares;
 use slash_menu::SlashMenu;
 #[cfg(test)]
 pub(crate) use slash_menu::list_for_key;
+use threads_in_hand::ThreadsInHand;
 pub(crate) use types::*;
 
 use std::collections::{BTreeMap, HashSet};
@@ -46,22 +48,6 @@ use crate::compositor::Snapshot;
 pub(crate) struct AgentController {
     state: AgentState,
     drawer_up: bool,
-    confirm_delete: bool,
-    /// The thread the delete question is about, when it was asked from a
-    /// row of the list and not of the thread in front.
-    delete_target: Option<String>,
-    /// The threads the person asked to copy, whose Markdown has yet to come.
-    copying: HashSet<String>,
-    /// The thread in front that the person marked unread: it stays so while
-    /// it stays in front.
-    kept_unread: Option<String>,
-    /// The thread in front that Lever has given the shell: one the person
-    /// picked is not looked at until it has opened, and never if it could
-    /// not be.
-    opened: Option<String>,
-    /// The thread Lever was last told the person looked at, until its list
-    /// says so too.
-    seen_sent: Option<String>,
     project: ProjectFormState,
     expanded_acts: HashSet<String>,
     whole_acts: HashSet<String>,
@@ -73,6 +59,7 @@ pub(crate) struct AgentController {
     desktop: Desktop,
     shares: Shares,
     fetches: CatalogFetches,
+    in_hand: ThreadsInHand,
     slash_menu: SlashMenu,
     /// The person stopped the Agent's hands and Fulcrum has not yet reported
     /// `stopped: true`, so an earlier `stopped: false` still in flight must
@@ -89,12 +76,6 @@ impl AgentController {
         Self {
             state,
             drawer_up: false,
-            confirm_delete: false,
-            delete_target: None,
-            copying: HashSet::new(),
-            kept_unread: None,
-            opened: None,
-            seen_sent: None,
             project: ProjectFormState::default(),
             expanded_acts: HashSet::new(),
             whole_acts: HashSet::new(),
@@ -106,6 +87,7 @@ impl AgentController {
             desktop: Desktop::new(),
             shares: Shares::new(),
             fetches: CatalogFetches::new(seen_catalog_epoch),
+            in_hand: ThreadsInHand::new(),
             slash_menu: SlashMenu::new(),
             stop_unconfirmed: false,
             was_choosing,
@@ -131,7 +113,7 @@ impl AgentController {
     }
 
     pub(crate) fn confirm_delete(&self) -> bool {
-        self.confirm_delete
+        self.in_hand.confirm_delete()
     }
 
     /// Whether a composer Share popover is currently open.
@@ -204,9 +186,9 @@ impl AgentController {
             menu,
             list_snapshot,
             highlight: self.slash_menu.highlight,
-            confirm_delete: self.confirm_delete,
-            delete_target: self.delete_target.clone(),
-            looked_at: self.looked_at().map(str::to_string),
+            confirm_delete: self.in_hand.confirm_delete(),
+            delete_target: self.in_hand.delete_target().cloned(),
+            looked_at: self.in_hand.looked_at(&self.state).map(str::to_string),
             project: self.project.clone(),
             project_form_open: self.project_form_open(),
             expanded_acts: self.expanded_acts.clone(),
@@ -241,7 +223,7 @@ impl AgentController {
         if self.asks.pending_question.is_some()
             || self.state.needs_first_run_card()
             || self.state.list_view
-            || self.confirm_delete
+            || self.in_hand.confirm_delete()
             || self.project_form_open()
         {
             return None;
@@ -252,8 +234,7 @@ impl AgentController {
     fn reset_ephemeral_drawer_ui(&mut self) {
         self.asks.drawer_reset(&mut self.composer.drafts);
         self.composer.current_draft.clear();
-        self.confirm_delete = false;
-        self.delete_target = None;
+        self.in_hand.cancel_delete();
         // Where home is does not change with the drawer going up and away.
         self.project = ProjectFormState {
             browse_home: self.project.browse_home.take(),
@@ -288,28 +269,7 @@ impl AgentController {
         let is_lifecycle = matches!(event, AgentEvent::Lifecycle { .. });
         let is_project_made = matches!(event, AgentEvent::ProjectMade { .. });
         let is_error = matches!(event, AgentEvent::Error { .. });
-        // Re-announce seen state across reconnects in case the prior command was lost.
-        if matches!(event, AgentEvent::Connected { .. } | AgentEvent::Disconnected) {
-            self.seen_sent = None;
-        }
-        // Clear `opened` offline so turns finishing while disconnected wait until Lever re-delivers the thread.
-        if matches!(event, AgentEvent::Disconnected) {
-            self.opened = None;
-        }
-        // Mark `opened` on thread delivery or `Sent` (new threads skip `Resumed`).
-        match &event {
-            AgentEvent::Resumed(thread) | AgentEvent::Recovered(thread) => self.opened = Some(thread.thread.clone()),
-            AgentEvent::Connected {
-                resumed: Some(thread), ..
-            } => self.opened = Some(thread.thread.clone()),
-            AgentEvent::Sent { thread, .. } => self.opened = Some(thread.clone()),
-            _ => {}
-        }
-        if let AgentEvent::Transcript { thread, markdown } = &event
-            && self.copying.remove(thread)
-        {
-            effects.push(AgentEffect::Copy(markdown.clone()));
-        }
+        self.in_hand.on_event(&event, &mut effects);
         let (error_code, error_request) = match &event {
             AgentEvent::Error { code, request, .. } => (Some(code.clone()), request.clone()),
             _ => (None, None),
@@ -446,7 +406,8 @@ impl AgentController {
         }
 
         self.sync_pending_question(&mut effects);
-        self.mark_thread_in_front_seen(&mut effects);
+        self.in_hand
+            .mark_thread_in_front_seen(&self.state, self.drawer_up, &mut effects);
 
         if self.drawer_up {
             self.reconcile_ui(&mut effects);
@@ -658,7 +619,7 @@ impl AgentController {
                     self.shares.close_share_menu();
                     effects.push(AgentEffect::SyncAgentView);
                     effects.push(AgentEffect::NotifyDrawer);
-                } else if self.confirm_delete {
+                } else if self.in_hand.confirm_delete() {
                     self.apply_action(ThreadAction::CancelDelete, &mut effects);
                 } else if self.project_form_open() {
                     self.apply_action(ThreadAction::CancelMakeProject, &mut effects);
@@ -849,7 +810,8 @@ impl AgentController {
                 }
             }
         }
-        self.mark_thread_in_front_seen(&mut effects);
+        self.in_hand
+            .mark_thread_in_front_seen(&self.state, self.drawer_up, &mut effects);
         effects
     }
 
@@ -872,47 +834,6 @@ impl AgentController {
     fn forget_ended_thread(&mut self, thread: &str, effects: &mut Vec<AgentEffect>) {
         self.composer.drafts.remove(thread);
         self.shares.forget_ended_thread(thread, effects);
-    }
-
-    /// Tells Lever the person has looked at the thread in front, once, when
-    /// the drawer shows it and it is unread. A thread the person marked
-    /// unread while it was in front stays so until they leave it.
-    fn mark_thread_in_front_seen(&mut self, effects: &mut Vec<AgentEffect>) {
-        let unread =
-            |id: &str, threads: &[super::types::ThreadSummary]| threads.iter().any(|t| t.thread == id && t.unread);
-        if let Some(sent) = self.seen_sent.as_deref()
-            && !unread(sent, &self.state.threads)
-        {
-            self.seen_sent = None;
-        }
-        if !self.drawer_up || !self.state.configured || !self.state.connected {
-            return;
-        }
-        let Some(thread) = self.looked_at().map(str::to_string) else {
-            return;
-        };
-        if !unread(&thread, &self.state.threads) || self.seen_sent.as_deref() == Some(thread.as_str()) {
-            return;
-        }
-        self.seen_sent = Some(thread.clone());
-        effects.push(AgentEffect::SendLeverCommand(AgentCommand::MarkUnread {
-            thread,
-            unread: false,
-        }));
-    }
-
-    /// The thread the person is looking at: the one in front, once Lever
-    /// has given it. A thread still being opened has not been shown, one
-    /// that could not be opened never is, and one the person marked unread
-    /// while it was in front stays unread until they leave it.
-    fn looked_at(&self) -> Option<&str> {
-        let thread = self.state.thread.as_deref()?;
-        // The question before a delete takes the thread's place on screen.
-        (!self.state.list_view
-            && !self.confirm_delete
-            && self.opened.as_deref() == Some(thread)
-            && self.kept_unread.as_deref() != Some(thread))
-        .then_some(thread)
     }
 
     fn set_composer_text(&mut self, text: impl Into<String>, effects: &mut Vec<AgentEffect>) {

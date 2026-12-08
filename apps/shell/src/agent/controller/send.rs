@@ -262,7 +262,10 @@ impl AgentController {
     }
 
     pub(super) fn enter(&mut self, effects: &mut Vec<AgentEffect>) {
-        if self.state.needs_first_run_card() || self.state.list_view || self.confirm_delete || self.project_form_open()
+        if self.state.needs_first_run_card()
+            || self.state.list_view
+            || self.in_hand.confirm_delete()
+            || self.project_form_open()
         {
             return;
         }
