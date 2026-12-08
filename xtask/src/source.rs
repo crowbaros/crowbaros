@@ -3,6 +3,7 @@
 //! them are test code.
 
 use std::{
+    collections::BTreeSet,
     fs,
     path::{Path, PathBuf},
 };
@@ -30,6 +31,173 @@ pub(crate) fn read_rust_sources(src_dir: &Path, dir: &Path, files: &mut Vec<(Pat
         }
     }
     Ok(())
+}
+
+/// One source file as the checks read it.
+pub(crate) struct SourceFile<'a, P> {
+    pub(crate) path: &'a P,
+    /// Its tokens outside the items under `#[cfg(test)]`.
+    pub(crate) code: Vec<Token>,
+    /// Whether the whole file is test code, as [`test_only_files`] decides.
+    pub(crate) test_only: bool,
+}
+
+/// Reads each file's tokens and decides which are test code: the one
+/// definition every check of the sources uses.
+pub(crate) fn read_code<P: AsRef<Path>>(files: &[(P, String)]) -> Vec<SourceFile<'_, P>> {
+    let tokens: Vec<Vec<Token>> = files.iter().map(|(_, source)| code_tokens(source)).collect();
+    let listed: Vec<(&Path, &[Token])> = files
+        .iter()
+        .zip(&tokens)
+        .map(|((path, _), tokens)| (path.as_ref(), tokens.as_slice()))
+        .collect();
+    files
+        .iter()
+        .zip(&tokens)
+        .zip(test_only_files(&listed))
+        .map(|(((path, _), tokens), test_only)| SourceFile {
+            path,
+            code: without_test_items(tokens),
+            test_only,
+        })
+        .collect()
+}
+
+/// For each file, whether it holds only test code: the `mod` that declares
+/// it is under `#[cfg(test)]`, or it is inside such a module. What a file is
+/// called decides nothing. The paths share one base, and each crate's
+/// sources are under a directory named `src` or at that base.
+pub(crate) fn test_only_files(files: &[(&Path, &[Token])]) -> Vec<bool> {
+    let mut named = BTreeSet::new();
+    let mut inside = Vec::new();
+    for &(path, tokens) in files {
+        let beside = path.parent().unwrap_or(Path::new(""));
+        let own = module_folder(path);
+        for module in declared_modules(tokens) {
+            if !module.test_only {
+                continue;
+            }
+            let within = module.inside.iter().fold(own.clone(), |folder, name| folder.join(name));
+            match module.file {
+                Some(file) if module.inside.is_empty() => {
+                    named.insert(beside.join(file));
+                }
+                Some(file) => {
+                    named.insert(within.join(file));
+                }
+                None => {
+                    named.insert(within.join(format!("{}.rs", module.name)));
+                    inside.push(within.join(module.name));
+                }
+            }
+        }
+    }
+    files
+        .iter()
+        .map(|&(path, _)| named.contains(path) || inside.iter().any(|folder| path.starts_with(folder)))
+        .collect()
+}
+
+/// The directory the modules a file declares are kept in.
+pub(crate) fn module_folder(path: &Path) -> PathBuf {
+    let stem = path.with_extension("");
+    let is_root_file = is_binary_root(path)
+        || stem
+            .file_name()
+            .is_some_and(|name| name == "mod" || name == "lib" || name == "main");
+    match stem.parent() {
+        Some(parent) if is_root_file => parent.to_path_buf(),
+        _ => stem,
+    }
+}
+
+/// Whether `path` is the root file of a binary Cargo finds by its place: a
+/// file directly inside the `bin` directory of a crate's sources.
+pub(crate) fn is_binary_root(path: &Path) -> bool {
+    path.parent().is_some_and(|folder| {
+        folder.file_name().is_some_and(|name| name == "bin")
+            && folder
+                .parent()
+                .is_none_or(|src| src.as_os_str().is_empty() || src.ends_with("src"))
+    })
+}
+
+struct DeclaredModule {
+    inside: Vec<String>,
+    name: String,
+    file: Option<String>,
+    test_only: bool,
+}
+
+/// Every module the tokens declare with a file of its own, with the modules
+/// written around it, the file a `#[path]` gives it, and whether it or a
+/// module around it is under `#[cfg(test)]`.
+fn declared_modules(tokens: &[Token]) -> Vec<DeclaredModule> {
+    let mut declared = Vec::new();
+    let mut open: Vec<(usize, String, bool)> = Vec::new();
+    let mut braces = 0_usize;
+    let mut under_test = false;
+    let mut file = None;
+    let mut i = 0;
+    while let Some(token) = tokens.get(i) {
+        if spells(&tokens[i..], &["#", "["]) {
+            let end = group_end(tokens, i + 1);
+            let attribute = tokens.get(i + 2..end.saturating_sub(1)).unwrap_or_default();
+            under_test |= attribute.len() == 4 && spells(attribute, &["cfg", "(", "test", ")"]);
+            if let [Token::Ident(key), Token::Punct('='), Token::Text(path)] = attribute
+                && key == "path"
+            {
+                file = Some(path.clone());
+            }
+            i = end;
+            continue;
+        }
+        if spells(&tokens[i..], &["pub", "("]) {
+            i = group_end(tokens, i + 1);
+            continue;
+        }
+        if spells(&tokens[i..], &["pub"]) {
+            i += 1;
+            continue;
+        }
+        if let [
+            Token::Ident(keyword),
+            Token::Ident(name),
+            Token::Punct(after @ (';' | '{')),
+            ..,
+        ] = &tokens[i..]
+            && keyword == "mod"
+        {
+            let test_only = under_test || open.iter().any(|(_, _, test_only)| *test_only);
+            if *after == ';' {
+                declared.push(DeclaredModule {
+                    inside: open.iter().map(|(_, name, _)| name.clone()).collect(),
+                    name: name.clone(),
+                    file: file.take(),
+                    test_only,
+                });
+            } else {
+                open.push((braces, name.clone(), test_only));
+                braces += 1;
+            }
+            i += 3;
+        } else {
+            match token {
+                Token::Punct('{') => braces += 1,
+                Token::Punct('}') => {
+                    braces = braces.saturating_sub(1);
+                    if open.last().is_some_and(|(depth, ..)| *depth == braces) {
+                        open.pop();
+                    }
+                }
+                _ => {}
+            }
+            i += 1;
+        }
+        under_test = false;
+        file = None;
+    }
+    declared
 }
 
 pub(crate) fn code_tokens(source: &str) -> Vec<Token> {
@@ -145,9 +313,8 @@ pub(crate) fn spells(tokens: &[Token], spelling: &[&str]) -> bool {
         })
 }
 
-pub(crate) fn without_test_items(tokens: &[Token]) -> (Vec<Token>, Vec<String>) {
+pub(crate) fn without_test_items(tokens: &[Token]) -> Vec<Token> {
     let mut kept = Vec::new();
-    let mut test_modules = Vec::new();
     let mut i = 0;
     while let Some(token) = tokens.get(i) {
         if !spells(&tokens[i..], &["#", "[", "cfg", "(", "test", ")", "]"]) {
@@ -155,15 +322,9 @@ pub(crate) fn without_test_items(tokens: &[Token]) -> (Vec<Token>, Vec<String>) 
             i += 1;
             continue;
         }
-        let end = item_end(tokens, i + 7);
-        if let [.., Token::Ident(keyword), Token::Ident(name), Token::Punct(';')] = &tokens[i..end]
-            && keyword == "mod"
-        {
-            test_modules.push(name.clone());
-        }
-        i = end;
+        i = item_end(tokens, i + 7);
     }
-    (kept, test_modules)
+    kept
 }
 
 fn item_end(tokens: &[Token], mut start: usize) -> usize {
@@ -232,4 +393,97 @@ pub(crate) fn group_end(tokens: &[Token], open: usize) -> usize {
         }
     }
     tokens.len()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn test_only(files: &[(&str, &str)]) -> Vec<&'static str> {
+        let tokens: Vec<Vec<Token>> = files.iter().map(|&(_, source)| code_tokens(source)).collect();
+        let listed: Vec<(&Path, &[Token])> = files
+            .iter()
+            .zip(&tokens)
+            .map(|(&(path, _), tokens)| (Path::new(path), tokens.as_slice()))
+            .collect();
+        let paths: Vec<&'static str> = files
+            .iter()
+            .map(|&(path, _)| -> &'static str { Box::leak(path.to_owned().into_boxed_str()) })
+            .collect();
+        paths
+            .into_iter()
+            .zip(test_only_files(&listed))
+            .filter_map(|(path, test_only)| test_only.then_some(path))
+            .collect()
+    }
+
+    #[test]
+    fn a_file_declared_under_cfg_test_is_test_code_whatever_it_is_called() {
+        let files = [
+            (
+                "lib.rs",
+                "mod agent;\n#[cfg(test)]\nmod tree_tests;\n#[cfg(test)]\npub(crate) mod contract;\nmod tests;\n",
+            ),
+            ("tree_tests.rs", ""),
+            ("contract.rs", "mod wire;\n"),
+            ("contract/wire.rs", ""),
+            ("tests.rs", ""),
+            ("tests/deep.rs", ""),
+            ("agent.rs", "mod tests;\n#[cfg(test)]\nmod controller_tests;\n"),
+            ("agent/tests.rs", ""),
+            ("agent/controller_tests/mod.rs", ""),
+            ("agent/controller_tests/fixtures.rs", ""),
+            ("controller_tests.rs", ""),
+        ];
+        assert_eq!(
+            test_only(&files),
+            [
+                "tree_tests.rs",
+                "contract.rs",
+                "contract/wire.rs",
+                "agent/controller_tests/mod.rs",
+                "agent/controller_tests/fixtures.rs",
+            ]
+        );
+    }
+
+    #[test]
+    fn a_module_written_inside_a_test_module_is_test_code_too() {
+        let files = [
+            (
+                "a/mod.rs",
+                "#[cfg(test)]\nmod tests {\n    mod helpers;\n}\nmod live {\n    #[cfg(test)]\n    mod checks;\n    mod code;\n}\nmod after;\n",
+            ),
+            ("a/tests/helpers.rs", ""),
+            ("a/live/checks.rs", ""),
+            ("a/live/code.rs", ""),
+            ("a/after.rs", ""),
+            ("a/helpers.rs", ""),
+        ];
+        assert_eq!(test_only(&files), ["a/tests/helpers.rs", "a/live/checks.rs"]);
+    }
+
+    #[test]
+    fn a_test_module_is_found_where_its_declaration_puts_it() {
+        let files = [
+            (
+                "crates/tool/src/bin/tool.rs",
+                "#[cfg(test)]\nmod checks;\n#[cfg(test)]\n#[path = \"tool/cases.rs\"]\nmod cases;\n",
+            ),
+            ("crates/tool/src/bin/checks.rs", ""),
+            ("crates/tool/src/bin/tool/checks.rs", ""),
+            ("crates/tool/src/bin/tool/cases.rs", ""),
+            ("crates/tool/src/part.rs", "#[cfg(test)]\nmod checks;\n"),
+            ("crates/tool/src/part/checks.rs", ""),
+            ("crates/tool/src/checks.rs", ""),
+        ];
+        assert_eq!(
+            test_only(&files),
+            [
+                "crates/tool/src/bin/checks.rs",
+                "crates/tool/src/bin/tool/cases.rs",
+                "crates/tool/src/part/checks.rs",
+            ]
+        );
+    }
 }

@@ -7,7 +7,7 @@ use std::{
     path::{Path, PathBuf},
 };
 
-use crate::source::{Token, code_tokens, read_rust_sources, without_test_items};
+use crate::source::{Token, read_code, read_rust_sources};
 
 /// The files of the apps and the libraries that hold `unsafe` code outside
 /// tests, and why each must. Their other files may hold none, and a file
@@ -99,11 +99,12 @@ pub(crate) fn check_settings_file_names(repo_root: &Path, member_manifests: &[Pa
 
 fn phrase_errors(files: &[(String, String)], owners: &[(&str, &str)]) -> Vec<String> {
     let mut errors = BTreeSet::new();
-    for (path, source) in files {
-        if path.ends_with("/tests.rs") || path.contains("/tests/") {
+    for file in read_code(files) {
+        if file.test_only {
             continue;
         }
-        for token in without_test_items(&code_tokens(source)).0 {
+        let path = file.path;
+        for token in file.code {
             let Token::Text(text) = token else {
                 continue;
             };
@@ -121,11 +122,12 @@ fn phrase_errors(files: &[(String, String)], owners: &[(&str, &str)]) -> Vec<Str
 
 fn settings_file_name_errors(files: &[(String, String)], owners: &[(&str, &str)]) -> Vec<String> {
     let mut errors = BTreeSet::new();
-    for (path, source) in files {
-        if path.ends_with("/tests.rs") || path.contains("/tests/") {
+    for file in read_code(files) {
+        if file.test_only {
             continue;
         }
-        for token in without_test_items(&code_tokens(source)).0 {
+        let path = file.path;
+        for token in file.code {
             let Token::Text(text) = token else {
                 continue;
             };
@@ -166,17 +168,16 @@ pub(crate) fn check_app_unsafe(repo_root: &Path, member_manifests: &[PathBuf], e
 }
 
 fn app_unsafe_errors(files: &[(String, String)], allowed: &[(&str, &str)]) -> Vec<String> {
-    let holds_unsafe: BTreeSet<&str> = files
-        .iter()
-        .filter(|(path, source)| {
-            let is_test_only = path.ends_with("/tests.rs") || path.contains("/tests/");
-            !is_test_only
-                && without_test_items(&code_tokens(source))
-                    .0
+    let holds_unsafe: BTreeSet<&str> = read_code(files)
+        .into_iter()
+        .filter(|file| {
+            !file.test_only
+                && file
+                    .code
                     .iter()
                     .any(|token| matches!(token, Token::Ident(word) if word == "unsafe"))
         })
-        .map(|(path, _)| path.as_str())
+        .map(|file| file.path.as_str())
         .collect();
     let mut errors = Vec::new();
     for path in &holds_unsafe {
@@ -217,6 +218,10 @@ mod tests {
                     "#[cfg(test)]\nmod tests { const FILE: &str = \"appearance.json\"; }\n",
                 )
                 .to_owned(),
+            ),
+            (
+                "apps/shell/src/main.rs".to_owned(),
+                "mod theme;\n#[cfg(test)]\nmod tests;\n".to_owned(),
             ),
             (
                 "apps/shell/src/tests.rs".to_owned(),
@@ -291,6 +296,10 @@ mod tests {
                 "fn uid() -> u32 { 0 }\n#[cfg(test)]\nmod tests { fn t() { unsafe { libc::getuid() }; } }\n".to_owned(),
             ),
             (
+                "apps/monitor/src/main.rs".to_owned(),
+                "mod system;\n#[cfg(test)]\nmod tests;\n".to_owned(),
+            ),
+            (
                 "apps/monitor/src/tests.rs".to_owned(),
                 "fn t() { unsafe { libc::getuid() }; }\n".to_owned(),
             ),
@@ -312,5 +321,38 @@ mod tests {
             errors[0].contains("`apps/viewer/src/page.rs`") && errors[0].contains("remove the entry"),
             "{errors:?}"
         );
+    }
+
+    #[test]
+    fn a_file_is_test_code_by_how_it_is_declared_and_not_by_its_name() {
+        let spelled = "const FILE: &str = \"appearance.json\";\nconst NO: &str = \"Refused at Fulcrum's ask\";\nfn t() { unsafe { libc::getuid() }; }\n";
+        let files = |declaration: &str| {
+            [
+                ("apps/shell/src/main.rs".to_owned(), declaration.to_owned()),
+                ("apps/shell/src/tree_tests.rs".to_owned(), spelled.to_owned()),
+                ("apps/shell/src/tests.rs".to_owned(), spelled.to_owned()),
+            ]
+        };
+        let names = [("appearance.json", "libs/crowbar-theme")];
+        let phrases = [("at Fulcrum's ask", "libs/crowbar-ipc")];
+
+        let declared_for_tests = files("#[cfg(test)]\nmod tree_tests;\n#[cfg(test)]\nmod tests;\n");
+        assert_eq!(app_unsafe_errors(&declared_for_tests, &[]), Vec::<String>::new());
+        assert_eq!(
+            settings_file_name_errors(&declared_for_tests, &names),
+            Vec::<String>::new()
+        );
+        assert_eq!(phrase_errors(&declared_for_tests, &phrases), Vec::<String>::new());
+
+        let declared_for_every_build = files("mod tree_tests;\nmod tests;\n");
+        for errors in [
+            app_unsafe_errors(&declared_for_every_build, &[]),
+            settings_file_name_errors(&declared_for_every_build, &names),
+            phrase_errors(&declared_for_every_build, &phrases),
+        ] {
+            assert_eq!(errors.len(), 2, "{errors:?}");
+            assert!(errors[0].starts_with("apps/shell/src/tests.rs: "), "{errors:?}");
+            assert!(errors[1].starts_with("apps/shell/src/tree_tests.rs: "), "{errors:?}");
+        }
     }
 }

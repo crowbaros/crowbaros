@@ -6,7 +6,7 @@ use std::{
     path::{Path, PathBuf},
 };
 
-use crate::source::{Token, code_tokens, group_end, read_rust_sources, spells, without_test_items};
+use crate::source::{Token, group_end, read_code, read_rust_sources, spells};
 
 /// Modules directly inside one module directory that are let depend on each
 /// other in cycles, and why. None is: in every crate of both workspaces, at
@@ -118,22 +118,16 @@ fn module_graphs(files: &[(PathBuf, String)]) -> BTreeMap<Vec<String>, ModuleGra
     };
 
     let mut modules: BTreeSet<Vec<String>> = BTreeSet::new();
-    let mut test_only = Vec::new();
     let mut parsed = Vec::new();
-    for (path, source) in files {
-        let (tokens, test_modules) = without_test_items(&code_tokens(source));
-        let module = module_path(path);
-        for name in test_modules {
-            test_only.push(module.join(format!("{name}.rs")));
-            test_only.push(module.join(name));
-        }
+    for file in read_code(files) {
+        let (path, tokens) = (file.path, file.code);
         let module = segments(path);
         if !module.is_empty() {
             modules.insert(module.clone());
         }
         let (inline, references) = absolute_references(&tokens, &module);
         modules.extend(inline);
-        parsed.push((path, module, tokens, references));
+        parsed.push((path, module, tokens, references, file.test_only));
     }
     let is_scope = |scope: &[String]| scope.is_empty() || modules.contains(scope);
     let is_child = |scope: &[String], name: &str| {
@@ -155,7 +149,7 @@ fn module_graphs(files: &[(PathBuf, String)]) -> BTreeMap<Vec<String>, ModuleGra
     }
 
     let mut reexports: BTreeMap<Vec<String>, BTreeMap<String, String>> = BTreeMap::new();
-    for (path, module, tokens, _) in &parsed {
+    for (path, module, tokens, ..) in &parsed {
         let own_file = is_module_file(path)
             || modules
                 .iter()
@@ -168,11 +162,8 @@ fn module_graphs(files: &[(PathBuf, String)]) -> BTreeMap<Vec<String>, ModuleGra
         }
     }
 
-    for (path, _, _, references) in &parsed {
-        let is_test_only = path.file_name().is_some_and(|name| name == "tests.rs")
-            || path.components().any(|part| part.as_os_str() == "tests")
-            || test_only.iter().any(|skipped| path.starts_with(skipped));
-        if is_test_only {
+    for (_, _, _, references, test_only) in &parsed {
+        if *test_only {
             continue;
         }
         for (module, reference) in references {
