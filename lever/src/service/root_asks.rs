@@ -23,7 +23,9 @@ use crate::log::{Event, Log};
 use crate::store::RootAskRecord;
 use crate::sys;
 use crowbar_ipc::frames::{FrameError, FramedStream};
-use crowbar_ipc::root_helper::{MAX_REPLY_FRAME, PROTOCOL_VERSION, RootAct, RootErrorCode, RootReply, RootRequest};
+use crowbar_ipc::root_helper::{
+    AskRefusal, MAX_REPLY_FRAME, PROTOCOL_VERSION, RootAct, RootReply, RootRequest, ask_refusal,
+};
 use serde_json::{Value, json};
 use std::collections::HashMap;
 use std::io::{Read, Write};
@@ -283,15 +285,13 @@ fn run_root_request(stream: UnixStream, request: &RootRequest, on_running: &mut 
                 };
             }
             Ok(RootReply::Error { code, message }) => {
-                if code == RootErrorCode::PermissionDenied && message.starts_with("Refused at Fulcrum's ask") {
-                    return RootOutcome::Refused;
-                }
-                if code == RootErrorCode::PermissionDenied && message.starts_with("Stopped at Fulcrum's ask") {
-                    return RootOutcome::Stopped;
-                }
-                return RootOutcome::Failed {
-                    message,
-                    output: tail(&output, MAX_OUTPUT_TAIL).to_string(),
+                return match ask_refusal(code, &message) {
+                    Some(AskRefusal::Refused) => RootOutcome::Refused,
+                    Some(AskRefusal::Stopped) => RootOutcome::Stopped,
+                    None => RootOutcome::Failed {
+                        message,
+                        output: tail(&output, MAX_OUTPUT_TAIL).to_string(),
+                    },
                 };
             }
             Ok(RootReply::Status { .. }) => {
