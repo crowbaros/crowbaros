@@ -12,7 +12,7 @@
 //! the frame's wait, as a page flip does on a TTY.
 
 use std::{
-    collections::{HashMap, HashSet},
+    collections::HashSet,
     io,
     os::{
         fd::{AsFd, OwnedFd},
@@ -23,7 +23,8 @@ use std::{
 };
 
 use fulcrum_wire::{
-    ArgReader, Connection, ConnectionError, DecodeError, Encode, NewId, ObjectId,
+    ArgReader, ConnectionError, DecodeError, Encode, NewId, ObjectId,
+    client::{SendError, Session},
     protocol::{
         wayland::{
             wl_buffer, wl_callback, wl_compositor, wl_display, wl_keyboard, wl_pointer, wl_registry, wl_seat, wl_shm,
@@ -60,11 +61,7 @@ struct HostBuffer {
 }
 
 pub struct Nested {
-    conn: Connection,
-    next_id: u32,
-    /// The interface of each object this end made, to read its events.
-    objects: HashMap<u32, &'static str>,
-    globals: Vec<(u32, String, u32)>,
+    session: Session,
     compositor: u32,
     shm: u32,
     wm_base: u32,
@@ -117,10 +114,7 @@ pub fn init_at(state: &mut State, socket: &Path) -> io::Result<()> {
     let stream = UnixStream::connect(socket)
         .map_err(|error| io::Error::other(format!("could not reach the host at {}: {error}", socket.display())))?;
     let mut nested = Nested {
-        conn: Connection::new(stream)?,
-        next_id: 2,
-        objects: HashMap::from([(1, wl_display::NAME)]),
-        globals: Vec::new(),
+        session: Session::new(stream)?,
         compositor: 0,
         shm: 0,
         wm_base: 0,
@@ -141,14 +135,14 @@ pub fn init_at(state: &mut State, socket: &Path) -> io::Result<()> {
         buttons: HashSet::new(),
         time: 0,
     };
-    let registry = nested.new_id(wl_registry::NAME);
-    nested.send(1, wl_display::Request::GetRegistry { registry })?;
+    nested.session.get_registry().map_err(unsent)?;
+    nested.flush()?;
     nested.roundtrip(state)?;
 
-    nested.compositor = nested.bind(registry.0, wl_compositor::NAME, 4)?;
-    nested.shm = nested.bind(registry.0, wl_shm::NAME, 1)?;
-    nested.wm_base = nested.bind(registry.0, xdg_wm_base::NAME, 1)?;
-    nested.seat = nested.bind(registry.0, wl_seat::NAME, 5)?;
+    nested.compositor = nested.bind(wl_compositor::NAME, 4)?;
+    nested.shm = nested.bind(wl_shm::NAME, 1)?;
+    nested.wm_base = nested.bind(xdg_wm_base::NAME, 1)?;
+    nested.seat = nested.bind(wl_seat::NAME, 5)?;
 
     let surface = nested.new_id(wl_surface::NAME);
     nested.send(nested.compositor, wl_compositor::Request::CreateSurface { id: surface })?;
@@ -192,64 +186,59 @@ pub fn init_at(state: &mut State, socket: &Path) -> io::Result<()> {
         nested.size.0,
         nested.size.1
     );
-    state.watch(nested.conn.stream().as_fd(), SOURCE_HOST)?;
+    state.watch(nested.session.stream().as_fd(), SOURCE_HOST)?;
     state.set_backend(nested);
     Ok(())
 }
 
+/// Why a request was not queued, as the error it was before the session
+/// wrapped it.
+fn unsent(error: SendError) -> io::Error {
+    match error {
+        SendError::TooLong(error) => io::Error::other(error),
+        SendError::Connection(error) => io::Error::other(error),
+    }
+}
+
 impl Nested {
     fn new_id(&mut self, interface: &'static str) -> NewId {
-        let id = self.next_id;
-        self.next_id += 1;
-        self.objects.insert(id, interface);
-        NewId(id)
+        self.session.new_id(interface)
     }
 
     fn send(&mut self, object: u32, request: impl Encode) -> io::Result<()> {
-        let (bytes, fds) = request.to_message(object).map_err(io::Error::other)?;
-        self.conn.queue(bytes, fds).map_err(io::Error::other)?;
+        self.session.queue(object, request).map_err(unsent)?;
         self.flush()
     }
 
     fn flush(&mut self) -> io::Result<()> {
-        match self.conn.flush() {
+        match self.session.flush() {
             Ok(_) => Ok(()),
             Err(ConnectionError::Io(error)) => Err(error),
             Err(error) => Err(io::Error::other(error)),
         }
     }
 
-    fn bind(&mut self, registry: u32, interface: &'static str, version: u32) -> io::Result<u32> {
+    fn bind(&mut self, interface: &'static str, version: u32) -> io::Result<u32> {
         let (name, offered) = self
-            .globals
-            .iter()
-            .find(|(_, name, _)| name == interface)
-            .map(|(name, _, version)| (*name, *version))
+            .session
+            .global(interface)
+            .map(|global| (global.name, global.version))
             .ok_or_else(|| io::Error::other(format!("the host offers no {interface}")))?;
-        let id = self.next_id;
-        self.next_id += 1;
-        self.objects.insert(id, interface);
-        self.send(
-            registry,
-            wl_registry::Request::Bind {
-                name,
-                id: fulcrum_wire::DynamicNewId {
-                    interface: interface.into(),
-                    version: version.min(offered),
-                    id,
-                },
-            },
-        )?;
+        let id = self
+            .session
+            .bind(name, interface, version.min(offered))
+            .map_err(unsent)?;
+        self.flush()?;
         Ok(id)
     }
 
     /// Waits until the host has handled every request sent so far.
     fn roundtrip(&mut self, state: &mut State) -> io::Result<()> {
-        let callback = self.new_id(wl_callback::NAME);
-        self.send(1, wl_display::Request::Sync { callback })?;
-        self.syncs.insert(callback.0);
+        let callback = self.session.sync().map_err(unsent)?;
+        self.flush()?;
+        self.syncs.insert(callback);
         let deadline = Instant::now() + PATIENCE;
-        while self.syncs.contains(&callback.0) {
+        while self.syncs.contains(&callback) {
             self.wait(deadline)?;
             self.read(state)?;
         }
@@ -261,35 +250,24 @@ impl Nested {
         if left.is_zero() {
             return Err(io::Error::other("the host did not answer"));
         }
-        let mut fds = [rustix::event::PollFd::new(
-            self.conn.stream(),
-            rustix::event::PollFlags::IN,
-        )];
-        let timeout = rustix::event::Timespec {
-            tv_sec: left.as_secs() as _,
-            tv_nsec: i64::from(left.subsec_nanos()) as _,
-        };
-        match rustix::event::poll(&mut fds, Some(&timeout)) {
-            Ok(_) | Err(rustix::io::Errno::INTR) => Ok(()),
-            Err(errno) => Err(errno.into()),
-        }
+        self.session.wait_readable(left)
     }
 
     fn read(&mut self, state: &mut State) -> io::Result<()> {
         loop {
-            let read = match self.conn.fill() {
+            let read = match self.session.connection().fill() {
                 Ok(read) => read,
                 Err(ConnectionError::Closed) => return Err(io::Error::other("the host closed the connection")),
                 Err(ConnectionError::Io(error)) => return Err(error),
                 Err(error) => return Err(io::Error::other(error)),
             };
-            while let Some(incoming) = self.conn.next_message().map_err(io::Error::other)? {
+            while let Some(incoming) = self.session.connection().next_message().map_err(io::Error::other)? {
                 let object = incoming.header.object;
-                let Some(interface) = self.objects.get(&object).copied() else {
+                let Some(interface) = self.session.interface(object) else {
                     // Ignore events for objects this end already destroyed.
                     continue;
                 };
-                let mut fds = std::mem::take(self.conn.fds());
+                let mut fds = std::mem::take(self.session.fds());
                 let result = self.event(
                     state,
                     object,
@@ -297,7 +275,7 @@ impl Nested {
                     incoming.header.opcode,
                     &mut ArgReader::new(&incoming.body, &mut fds),
                 );
-                *self.conn.fds() = fds;
+                *self.session.fds() = fds;
                 result?;
             }
             if read == 0 {
@@ -316,29 +294,19 @@ impl Nested {
     ) -> io::Result<()> {
         let bad = |error: DecodeError| io::Error::other(format!("the host sent a bad {interface} event: {error}"));
         match interface {
-            wl_display::NAME => match wl_display::Event::decode(opcode, args).map_err(bad)? {
-                wl_display::Event::Error {
-                    object_id,
-                    code,
-                    message,
-                } => {
+            wl_display::NAME => {
+                let event = wl_display::Event::decode(opcode, args).map_err(bad)?;
+                if let Some(error) = self.session.display_event(event) {
                     return Err(io::Error::other(format!(
-                        "the host sent protocol error {code} on object {}: {message}",
-                        object_id.0
+                        "the host sent protocol error {} on object {}: {}",
+                        error.code, error.object, error.message
                     )));
                 }
-                wl_display::Event::DeleteId { id } => {
-                    self.objects.remove(&id);
-                }
-            },
-            wl_registry::NAME => match wl_registry::Event::decode(opcode, args).map_err(bad)? {
-                wl_registry::Event::Global {
-                    name,
-                    interface,
-                    version,
-                } => self.globals.push((name, interface, version)),
-                wl_registry::Event::GlobalRemove { name } => self.globals.retain(|global| global.0 != name),
-            },
+            }
+            wl_registry::NAME => {
+                let event = wl_registry::Event::decode(opcode, args).map_err(bad)?;
+                self.session.registry_event(event);
+            }
             wl_callback::NAME => {
                 let wl_callback::Event::Done { .. } = wl_callback::Event::decode(opcode, args).map_err(bad)?;
                 self.syncs.remove(&object);

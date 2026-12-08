@@ -5,14 +5,15 @@
 use std::{
     collections::{BTreeMap, HashMap},
     io::Write,
-    os::{fd::OwnedFd, unix::net::UnixStream},
+    os::fd::OwnedFd,
     path::Path,
     time::{Duration, Instant},
 };
 
 use fulcrum_sys::gbm;
 use fulcrum_wire::{
-    ArgReader, ArgWriter, Connection, DynamicNewId, Encode, Incoming, NewId, ObjectId,
+    ArgReader, Encode, Incoming, NewId, ObjectId,
+    client::{self, Connect, DISPLAY_ID, Session},
     protocol::{
         ext_foreign_toplevel_list_v1::{ext_foreign_toplevel_handle_v1, ext_foreign_toplevel_list_v1},
         ext_image_capture_source_v1::{
@@ -25,12 +26,9 @@ use fulcrum_wire::{
         wayland::{wl_buffer, wl_callback, wl_display, wl_output, wl_registry, wl_shm, wl_shm_pool, wl_surface},
     },
 };
-use rustix::{
-    event::{PollFd, PollFlags, Timespec, poll},
-    fs::{MemfdFlags, ftruncate, memfd_create},
-};
+use rustix::fs::{MemfdFlags, ftruncate, memfd_create};
 
-use crate::{Client, Error, display_path};
+use crate::{Client, Error, display_path, refused, unsent};
 
 const XR24: u32 = u32::from_le_bytes(*b"XR24");
 const AR24: u32 = u32::from_le_bytes(*b"AR24");
@@ -92,84 +90,67 @@ pub fn run_animate(title: &str) -> Result<(), Error> {
 }
 
 struct Wire {
-    conn: Connection,
-    next_id: u32,
+    session: Session,
 }
 
 impl Wire {
     fn connect(path: &Path) -> Result<Self, Error> {
-        let stream = UnixStream::connect(path)?;
-        let conn = Connection::new(stream)?;
-        Ok(Self { conn, next_id: 2 })
+        let stream = client::connect(path, Connect::Blocking)?;
+        Ok(Self {
+            session: Session::new(stream)?,
+        })
     }
 
     fn alloc_id(&mut self) -> u32 {
-        let id = self.next_id;
-        self.next_id += 1;
-        id
+        self.session.alloc_id()
     }
 
     fn send<E: Encode>(&mut self, object: u32, request: E) -> Result<(), Error> {
-        let mut writer = ArgWriter::default();
-        let opcode = request.opcode();
-        request.encode(&mut writer);
-        let (bytes, fds) = writer.finish(object, opcode)?;
-        self.conn.queue(bytes, fds)?;
-        self.flush()?;
-        Ok(())
+        self.session.queue(object, request).map_err(unsent)?;
+        self.flush()
     }
 
     fn flush(&mut self) -> Result<(), Error> {
         let deadline = Instant::now() + Duration::from_secs(10);
-        while !self.conn.flush()? {
+        while !self.session.flush()? {
             if Instant::now() >= deadline {
                 return Err("timed out flushing Wayland socket".into());
             }
-            let mut pfd = [PollFd::new(self.conn.stream(), PollFlags::OUT)];
-            let ts = Timespec {
-                tv_sec: 0,
-                tv_nsec: 10_000_000,
-            };
-            let _ = poll(&mut pfd, Some(&ts));
+            let _ = self.session.wait_writable(Duration::from_millis(10));
         }
         Ok(())
     }
 
     fn next_message(&mut self, deadline: Instant) -> Result<Option<Incoming>, Error> {
         loop {
-            if let Some(msg) = self.conn.next_message()? {
+            if let Some(msg) = self.session.connection().next_message()? {
                 return Ok(Some(msg));
             }
             let now = Instant::now();
             if now >= deadline {
                 return Ok(None);
             }
-            if self.conn.fill()? > 0 {
+            if self.session.connection().fill()? > 0 {
                 continue;
             }
             let remaining = deadline.saturating_duration_since(now).min(Duration::from_millis(25));
-            let ts = Timespec {
-                tv_sec: remaining.as_secs() as i64,
-                tv_nsec: remaining.subsec_nanos() as i64,
-            };
-            let mut pfd = [PollFd::new(self.conn.stream(), PollFlags::IN)];
-            let _ = poll(&mut pfd, Some(&ts));
+            let _ = self.session.wait_readable(remaining);
         }
     }
 
-    fn bind(&mut self, registry: u32, name: u32, interface: &str, version: u32) -> Result<u32, Error> {
-        let id = self.alloc_id();
-        self.send(
-            registry,
-            wl_registry::Request::Bind {
-                name,
-                id: DynamicNewId {
-                    interface: interface.to_string(),
-                    version,
-                    id,
-                },
-            },
-        )?;
+    /// Reads a `wl_display` event: an error is the watch's error, and a
+    /// deleted id is let go of.
+    fn display_event(&mut self, msg: &Incoming) -> Result<(), Error> {
+        let event = wl_display::Event::decode(msg.header.opcode, &mut ArgReader::new(&msg.body, self.session.fds()))?;
+        match self.session.display_event(event) {
+            Some(error) => Err(refused(&error)),
+            None => Ok(()),
+        }
+    }
+
+    fn bind(&mut self, name: u32, interface: &'static str, version: u32) -> Result<u32, Error> {
+        let id = self.session.bind(name, interface, version).map_err(unsent)?;
+        self.flush()?;
         Ok(id)
     }
 }
@@ -381,32 +362,22 @@ pub fn run_stream_watch(
     quiet_ms: u64,
 ) -> Result<(), Error> {
     let mut wire = Wire::connect(&display_path()?)?;
-    let registry = wire.alloc_id();
-    wire.send(
-        1,
-        wl_display::Request::GetRegistry {
-            registry: NewId(registry),
-        },
-    )?;
-    let sync = wire.alloc_id();
-    wire.send(1, wl_display::Request::Sync { callback: NewId(sync) })?;
+    let registry = wire.session.get_registry().map_err(unsent)?;
+    wire.flush()?;
+    let sync = wire.session.sync().map_err(unsent)?;
+    wire.flush()?;
 
     let mut globals: HashMap<String, (u32, u32)> = HashMap::new();
     let mut output_globals: Vec<(u32, u32)> = Vec::new();
     let deadline = Instant::now() + Duration::from_secs(10);
     loop {
         let msg = wire.next_message(deadline)?.ok_or("timed out discovering globals")?;
-        let mut r = ArgReader::new(&msg.body, wire.conn.fds());
-        if msg.header.object == 1 {
-            if let wl_display::Event::Error {
-                object_id,
-                code,
-                message,
-            } = wl_display::Event::decode(msg.header.opcode, &mut r)?
-            {
-                return Err(format!("wl_display.error({code}) on {object_id:?}: {message}").into());
-            }
-        } else if msg.header.object == registry {
+        if msg.header.object == DISPLAY_ID {
+            wire.display_event(&msg)?;
+            continue;
+        }
+        let mut r = ArgReader::new(&msg.body, wire.session.fds());
+        if msg.header.object == registry {
             if let wl_registry::Event::Global {
                 name,
                 interface,
@@ -431,34 +402,33 @@ pub fn run_stream_watch(
             .ok_or_else(|| format!("global {name} not offered").into())
     };
     let (shm_name, _) = get_global(wl_shm::NAME)?;
-    let shm_id = wire.bind(registry, shm_name, wl_shm::NAME, 1)?;
+    let shm_id = wire.bind(shm_name, wl_shm::NAME, 1)?;
     let dmabuf_id = globals
         .get(zwp_linux_dmabuf_v1::NAME)
         .copied()
-        .map(|(n, v)| wire.bind(registry, n, zwp_linux_dmabuf_v1::NAME, v.min(4)))
+        .map(|(n, v)| wire.bind(n, zwp_linux_dmabuf_v1::NAME, v.min(4)))
         .transpose()?;
     let (cap_mgr_name, _) = get_global(ext_image_copy_capture_manager_v1::NAME)?;
-    let cap_mgr_id = wire.bind(registry, cap_mgr_name, ext_image_copy_capture_manager_v1::NAME, 1)?;
+    let cap_mgr_id = wire.bind(cap_mgr_name, ext_image_copy_capture_manager_v1::NAME, 1)?;
 
     let source_id = if target.starts_with("0x") {
         let (list_name, _) = get_global(ext_foreign_toplevel_list_v1::NAME)?;
-        let list_id = wire.bind(registry, list_name, ext_foreign_toplevel_list_v1::NAME, 1)?;
+        let list_id = wire.bind(list_name, ext_foreign_toplevel_list_v1::NAME, 1)?;
         let (src_mgr_name, _) = get_global(ext_foreign_toplevel_image_capture_source_manager_v1::NAME)?;
         let src_mgr_id = wire.bind(
-            registry,
             src_mgr_name,
             ext_foreign_toplevel_image_capture_source_manager_v1::NAME,
             1,
         )?;
         let sync2 = wire.alloc_id();
-        wire.send(1, wl_display::Request::Sync { callback: NewId(sync2) })?;
+        wire.send(DISPLAY_ID, wl_display::Request::Sync { callback: NewId(sync2) })?;
         let mut handle_ids: BTreeMap<u32, String> = BTreeMap::new();
         let deadline = Instant::now() + Duration::from_secs(10);
         loop {
             let msg = wire
                 .next_message(deadline)?
                 .ok_or("timed out reading foreign toplevels")?;
-            let mut r = ArgReader::new(&msg.body, wire.conn.fds());
+            let mut r = ArgReader::new(&msg.body, wire.session.fds());
             if msg.header.object == list_id {
                 if let ext_foreign_toplevel_list_v1::Event::Toplevel { toplevel } =
                     ext_foreign_toplevel_list_v1::Event::decode(msg.header.opcode, &mut r)?
@@ -491,23 +461,18 @@ pub fn run_stream_watch(
         sid
     } else {
         let (src_mgr_name, _) = get_global(ext_output_image_capture_source_manager_v1::NAME)?;
-        let src_mgr_id = wire.bind(
-            registry,
-            src_mgr_name,
-            ext_output_image_capture_source_manager_v1::NAME,
-            1,
-        )?;
+        let src_mgr_id = wire.bind(src_mgr_name, ext_output_image_capture_source_manager_v1::NAME, 1)?;
         let mut bound_outputs: BTreeMap<u32, String> = BTreeMap::new();
         for (name, ver) in output_globals {
-            let obj = wire.bind(registry, name, wl_output::NAME, ver.min(4))?;
+            let obj = wire.bind(name, wl_output::NAME, ver.min(4))?;
             bound_outputs.insert(obj, String::new());
         }
         let sync2 = wire.alloc_id();
-        wire.send(1, wl_display::Request::Sync { callback: NewId(sync2) })?;
+        wire.send(DISPLAY_ID, wl_display::Request::Sync { callback: NewId(sync2) })?;
         let deadline = Instant::now() + Duration::from_secs(10);
         loop {
             let msg = wire.next_message(deadline)?.ok_or("timed out reading outputs")?;
-            let mut r = ArgReader::new(&msg.body, wire.conn.fds());
+            let mut r = ArgReader::new(&msg.body, wire.session.fds());
             if let Some(entry) = bound_outputs.get_mut(&msg.header.object) {
                 if let wl_output::Event::Name { name } = wl_output::Event::decode(msg.header.opcode, &mut r)? {
                     *entry = name;
@@ -552,17 +517,12 @@ pub fn run_stream_watch(
         let msg = wire
             .next_message(deadline)?
             .ok_or("timed out waiting for session constraints")?;
-        let mut r = ArgReader::new(&msg.body, wire.conn.fds());
-        if msg.header.object == 1 {
-            if let wl_display::Event::Error {
-                object_id,
-                code,
-                message,
-            } = wl_display::Event::decode(msg.header.opcode, &mut r)?
-            {
-                return Err(format!("wl_display.error({code}) on {object_id:?}: {message}").into());
-            }
-        } else if msg.header.object == session_id {
+        if msg.header.object == DISPLAY_ID {
+            wire.display_event(&msg)?;
+            continue;
+        }
+        let mut r = ArgReader::new(&msg.body, wire.session.fds());
+        if msg.header.object == session_id {
             match ext_image_copy_capture_session_v1::Event::decode(msg.header.opcode, &mut r)? {
                 ext_image_copy_capture_session_v1::Event::BufferSize { width: w, height: h } => {
                     width = w;
@@ -637,17 +597,12 @@ pub fn run_stream_watch(
     let deadline = Instant::now() + Duration::from_secs(5);
     loop {
         let msg = wire.next_message(deadline)?.ok_or("timed out waiting for frame 1")?;
-        let mut r = ArgReader::new(&msg.body, wire.conn.fds());
-        if msg.header.object == 1 {
-            if let wl_display::Event::Error {
-                object_id,
-                code,
-                message,
-            } = wl_display::Event::decode(msg.header.opcode, &mut r)?
-            {
-                return Err(format!("wl_display.error({code}) on {object_id:?}: {message}").into());
-            }
-        } else if msg.header.object == f1 {
+        if msg.header.object == DISPLAY_ID {
+            wire.display_event(&msg)?;
+            continue;
+        }
+        let mut r = ArgReader::new(&msg.body, wire.session.fds());
+        if msg.header.object == f1 {
             match ext_image_copy_capture_frame_v1::Event::decode(msg.header.opcode, &mut r)? {
                 ext_image_copy_capture_frame_v1::Event::Damage { .. } => f1_damage += 1,
                 ext_image_copy_capture_frame_v1::Event::Ready => break,
@@ -673,7 +628,7 @@ pub fn run_stream_watch(
         let mut frame_damage: Vec<(i32, i32, i32, i32)> = Vec::new();
         while Instant::now() < hold_end {
             if let Some(msg) = wire.next_message(hold_end)? {
-                let mut r = ArgReader::new(&msg.body, wire.conn.fds());
+                let mut r = ArgReader::new(&msg.body, wire.session.fds());
                 if msg.header.object == active {
                     match ext_image_copy_capture_frame_v1::Event::decode(msg.header.opcode, &mut r)? {
                         ext_image_copy_capture_frame_v1::Event::Damage { x, y, width, height } => {
@@ -722,17 +677,12 @@ pub fn run_stream_watch(
         let mut unexpected = 0u64;
         while Instant::now() < quiet_end {
             if let Some(msg) = wire.next_message(quiet_end)? {
-                let mut r = ArgReader::new(&msg.body, wire.conn.fds());
-                if msg.header.object == 1 {
-                    if let wl_display::Event::Error {
-                        object_id,
-                        code,
-                        message,
-                    } = wl_display::Event::decode(msg.header.opcode, &mut r)?
-                    {
-                        return Err(format!("wl_display.error({code}) on {object_id:?}: {message}").into());
-                    }
-                } else if msg.header.object == parked {
+                if msg.header.object == DISPLAY_ID {
+                    wire.display_event(&msg)?;
+                    continue;
+                }
+                let mut r = ArgReader::new(&msg.body, wire.session.fds());
+                if msg.header.object == parked {
                     match ext_image_copy_capture_frame_v1::Event::decode(msg.header.opcode, &mut r)? {
                         ext_image_copy_capture_frame_v1::Event::Ready => {
                             unexpected += 1;
@@ -778,7 +728,7 @@ pub fn run_stream_watch(
             let Some(msg) = wire.next_message(end)? else {
                 break;
             };
-            let mut r = ArgReader::new(&msg.body, wire.conn.fds());
+            let mut r = ArgReader::new(&msg.body, wire.session.fds());
             if msg.header.object == fid {
                 match ext_image_copy_capture_frame_v1::Event::decode(msg.header.opcode, &mut r)? {
                     ext_image_copy_capture_frame_v1::Event::Damage { x, y, width, height } => {
