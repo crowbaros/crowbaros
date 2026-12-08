@@ -88,12 +88,19 @@ const DENY_WRAPPED_CRATES: &[&str] = &[
     "gpui-pre",
     "crowbar-ui",
     "crowbar-actions",
+    "crowbar-vendor-apps",
     "fulcrum-wire",
     "ureq",
     "backhand",
     "liblzma",
     "ruzstd",
 ];
+
+/// The vendor-app installer and the HTTP and archive crates it alone may
+/// bring: a workspace crate that resolves any of the latter must have got
+/// it through the installer.
+const INSTALLER: &str = "crowbar-vendor-apps";
+const INSTALLER_ONLY_CRATES: &[&str] = &["ureq", "backhand", "liblzma", "ruzstd"];
 
 /// Every crate Cargo resolves into `crowbar-helpers` outside tests when the
 /// whole workspace is built, as Base builds it: all the code the process
@@ -342,7 +349,10 @@ pub fn check_repo(repo_root: &Path) -> Result<(), Vec<String>> {
     }
 
     match load_resolved_graph(&repo_root.join("Cargo.toml")) {
-        Ok(resolved) => errors.extend(root_helper_closure_errors(&resolved)),
+        Ok(resolved) => {
+            errors.extend(root_helper_closure_errors(&resolved));
+            errors.extend(installer_reach_errors(&resolved, &root_members));
+        }
         Err(err) => errors.push(err),
     }
 
@@ -454,10 +464,10 @@ fn load_resolved_graph(manifest_path: &Path) -> Result<ResolvedGraph, String> {
     Ok(graph)
 }
 
-/// Compares what Cargo resolves into `crowbar-helpers` with [`ROOT_HELPER_CLOSURE`].
-fn root_helper_closure_errors(resolved: &ResolvedGraph) -> Vec<String> {
+/// Every crate Cargo resolves into `root` outside tests, `root` included.
+fn resolved_closure<'a>(resolved: &'a ResolvedGraph, root: &'a str) -> BTreeSet<&'a str> {
     let mut closure = BTreeSet::new();
-    let mut queue = vec!["crowbar-helpers"];
+    let mut queue = vec![root];
     while let Some(name) = queue.pop() {
         if !closure.insert(name) {
             continue;
@@ -466,6 +476,33 @@ fn root_helper_closure_errors(resolved: &ResolvedGraph) -> Vec<String> {
             queue.extend(linked.iter().map(String::as_str));
         }
     }
+    closure
+}
+
+/// Finds each root workspace crate that resolves one of
+/// [`INSTALLER_ONLY_CRATES`] without resolving [`INSTALLER`], through any
+/// chain of dependencies.
+fn installer_reach_errors(resolved: &ResolvedGraph, root_members: &BTreeSet<String>) -> Vec<String> {
+    let mut errors = Vec::new();
+    for member in root_members {
+        let closure = resolved_closure(resolved, member);
+        if member == INSTALLER || closure.contains(INSTALLER) {
+            continue;
+        }
+        for &heavy in INSTALLER_ONLY_CRATES {
+            if closure.contains(heavy) {
+                errors.push(format!(
+                    "`{member}` links `{heavy}`, which only a program that depends on `{INSTALLER}` may"
+                ));
+            }
+        }
+    }
+    errors
+}
+
+/// Compares what Cargo resolves into `crowbar-helpers` with [`ROOT_HELPER_CLOSURE`].
+fn root_helper_closure_errors(resolved: &ResolvedGraph) -> Vec<String> {
+    let closure = resolved_closure(resolved, "crowbar-helpers");
     let expected: BTreeSet<&str> = ROOT_HELPER_CLOSURE.iter().copied().collect();
     let mut errors = Vec::new();
     for name in closure.difference(&expected) {
@@ -1071,6 +1108,50 @@ mod tests {
         let errors = root_helper_closure_errors(&shrunk);
         assert!(
             errors.iter().any(|msg| msg.contains("`indexmap` is no longer linked")),
+            "{errors:?}"
+        );
+    }
+
+    #[test]
+    fn the_installers_crates_reach_a_program_only_through_the_installer() {
+        let members: BTreeSet<String> = [
+            "crowbar-actions",
+            "crowbar-vendor-apps",
+            "crowbaros-software",
+            "crowbar-launcher",
+        ]
+        .iter()
+        .map(|&name| name.to_owned())
+        .collect();
+        let clean = resolved(&[
+            ("crowbar-vendor-apps", &["crowbar-actions", "ureq", "backhand"]),
+            ("backhand", &["liblzma"]),
+            ("crowbaros-software", &["crowbar-actions", "crowbar-vendor-apps"]),
+            ("crowbar-launcher", &["crowbar-actions"]),
+            ("crowbar-actions", &["serde"]),
+        ]);
+        assert_eq!(installer_reach_errors(&clean, &members), Vec::<String>::new());
+
+        let mut leaked = clean;
+        leaked
+            .entry("crowbar-actions".to_owned())
+            .or_default()
+            .insert("ruzstd".to_owned());
+        let errors = installer_reach_errors(&leaked, &members);
+        assert!(
+            errors
+                .iter()
+                .any(|msg| msg.contains("`crowbar-launcher` links `ruzstd`")),
+            "{errors:?}"
+        );
+        assert!(
+            errors
+                .iter()
+                .any(|msg| msg.contains("`crowbar-actions` links `ruzstd`")),
+            "{errors:?}"
+        );
+        assert!(
+            !errors.iter().any(|msg| msg.contains("`crowbaros-software`")),
             "{errors:?}"
         );
     }

@@ -114,8 +114,12 @@ CrowbarOS organizes its Rust crates into two Cargo workspaces:
   the two disagree. Only apps and the `crowbar` command may depend on
   `crowbar-vendor-apps`: the test refuses that dependency from
   `crowbar-actions`, Base, and Lever, so the launcher, the root helper, and
-  Lever cannot link the installer, and an app links it only by naming it in
-  its own manifest, as Packages and Lever Settings do. It also holds
+  Lever cannot link the installer, and `deny.toml` names the three programs
+  that do: the `crowbar` command, Packages, and Lever Settings
+  ([ADR 0069](adr/0069-the-vendor-app-installer-is-a-crate-of-its-own-above-the-actions-library.md)).
+  Over Cargo's resolved graph, the test also fails when any other workspace
+  crate reaches one of the installer's four crates by any chain of
+  dependencies. It also holds
   `crowbar-helpers`, which contains the root helper,
   and the two libraries it links (`crowbar-person`, `crowbar-ipc`) to a fixed
   list of dependencies, so the root helper links `crowbar-ipc`'s transport

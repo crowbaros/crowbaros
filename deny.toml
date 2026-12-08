@@ -96,6 +96,11 @@ deny = [
         "crowbar-cli",
         "crowbar-lever",
     ], reason = "fulcrum-wire crosses into root only via crowbar-actions and crowbar-lever, and the crowbar command's tests stand in for Fulcrum with it" },
+    { crate = "crowbar-vendor-apps", wrappers = [
+        "crowbar-cli",
+        "crowbaros-lever-settings",
+        "crowbaros-software",
+    ], reason = "the installer is linked only by the programs that install: the crowbar command, Packages, and Lever Settings" },
     { crate = "ureq", wrappers = ["crowbar-vendor-apps"], reason = "only the vendor-app installer, crowbar-vendor-apps, fetches over HTTP" },
     { crate = "backhand", wrappers = ["crowbar-vendor-apps"], reason = "only the vendor-app installer, crowbar-vendor-apps, reads SquashFS" },
     { crate = "liblzma", wrappers = ["backhand", "crowbar-vendor-apps"], reason = "only the vendor-app installer, crowbar-vendor-apps, unpacks xz" },
