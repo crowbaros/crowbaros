@@ -33,7 +33,8 @@ sends for one known state:
 
 ## The tests that read them
 
-A message has four ends, and each end has a test that reads these files. A
+A message has four ends, two of them in the actions library, and each end
+has a test that reads these files. A
 test compares parsed JSON, so the spacing here means nothing.
 
 | End | Test | What it holds |
@@ -41,7 +42,7 @@ test compares parsed JSON, so the spacing here means nothing.
 | Fulcrum | `control::requests::tests`, in [`src/control/requests.rs`](../../../src/control/requests.rs) | Each request is read as its op and fields and does what it names, and each reply is what Fulcrum writes for the state above |
 | The shell | `display_bridge_passes_fulcrums_settings_bridge_contract_both_ways_unchanged`, in [`apps/shell/src/control_server.rs`](../../../../apps/shell/src/control_server.rs) | The shell takes each request, sends Fulcrum the same op and fields, and hands back the reply as it came |
 | The actions library | `socket_bridge_speaks_fulcrums_settings_bridge_contract`, in [`libs/crowbar-actions/src/fulcrum.rs`](../../../../libs/crowbar-actions/src/fulcrum.rs) | The client sends the `input_config`, `configure_input`, `power_config`, and `configure_power` requests, and reads their replies |
-| Studio Settings | `socket_control_speaks_fulcrums_settings_bridge_contract`, in [`apps/studio-settings/src/fulcrum.rs`](../../../../apps/studio-settings/src/fulcrum.rs) | The client sends the `outputs` and `configure_output` requests, and reads the `outputs` reply |
+| The actions library's display client, which Studio Settings calls | `display_client_speaks_fulcrums_settings_bridge_contract`, in [`libs/crowbar-actions/src/displays.rs`](../../../../libs/crowbar-actions/src/displays.rs) | The client sends the `outputs` and `configure_output` requests, and reads the `outputs` reply |
 
 An op or a field renamed at one end fails that end's test. Renamed here to
 match, it fails the test at every other end that speaks the message.

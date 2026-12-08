@@ -67,11 +67,7 @@ CONTRACTS = b"compositor/tests/fixtures/"
 CONTRACT_READERS = {
     b"compositor/tests/fixtures/frames/": ("crowbar-ipc",),
     b"compositor/tests/fixtures/root-helper-ask/": ("crowbar-helpers", "crowbar-ipc"),
-    b"compositor/tests/fixtures/settings-bridge/": (
-        "crowbar-actions",
-        "crowbaros-shell",
-        "crowbaros-studio-settings",
-    ),
+    b"compositor/tests/fixtures/settings-bridge/": ("crowbar-actions", "crowbaros-shell"),
     b"compositor/tests/fixtures/shell-control/": ("crowbaros-shell",),
     b"compositor/tests/fixtures/thread-cgroup/": ("crowbar-ipc",),
     b"compositor/tests/fixtures/unlock-authority/": ("crowbar-helpers",),

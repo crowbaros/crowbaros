@@ -296,7 +296,7 @@ class Changes(unittest.TestCase):
                 self.assertEqual(needs['interface_packages'].split(), sorted(readers[contract] & gpui_pkgs))
 
         self.assertEqual(readers[f'{mod.CONTRACTS.decode()}settings-bridge/'],
-                         {'crowbar-actions', 'crowbaros-shell', 'crowbaros-studio-settings'})
+                         {'crowbar-actions', 'crowbaros-shell'})
         elsewhere = self.commit({f'{mod.CONTRACTS.decode()}other/message.json': '{}\n'})
         needs = self.needs(base=head, head=elsewhere)
         self.assertEqual(needs['compositor'], 'true')
