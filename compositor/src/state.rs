@@ -181,8 +181,8 @@ impl State {
             pools: HashMap::new(),
             buffers: HashMap::new(),
             next_resource: 0,
-            descriptor_limit: crate::limits::descriptor_limit(),
-            pixel_budget: crate::limits::CLIENT_PIXEL_BYTES,
+            descriptor_limit: crate::model::limits::descriptor_limit(),
+            pixel_budget: crate::model::limits::CLIENT_PIXEL_BYTES,
             failed_accepts: 0,
             xdg: HashMap::new(),
             positioners: HashMap::new(),
@@ -208,9 +208,9 @@ impl State {
             agent_workspaces: crate::model::agent_workspaces::AgentWorkspaces::default(),
             controls: crate::model::control::Controls::default(),
             theme_colors: [
-                crate::scene::FRAME_FOCUSED,
-                crate::scene::FRAME_UNFOCUSED,
-                crate::windows::BACKGROUND,
+                crate::model::scene::FRAME_FOCUSED,
+                crate::model::scene::FRAME_UNFOCUSED,
+                crate::model::windows::BACKGROUND,
             ],
             explicit_sync: crate::model::explicit_sync::ExplicitSync::default(),
             layout: crate::layout::Layout::default(),
@@ -569,7 +569,7 @@ impl State {
     /// client goes now, and what its requests took with it, not when the
     /// turn ends: until it does, the shell's reserve is short by what it
     /// holds.
-    fn refuse_descriptors(&mut self, id: ClientId, over: crate::limits::OverBudget) {
+    fn refuse_descriptors(&mut self, id: ClientId, over: crate::model::limits::OverBudget) {
         if let Some(client) = self.clients.get_mut(&id) {
             client.conn.fds().clear();
             client.post_error(ProtocolError {

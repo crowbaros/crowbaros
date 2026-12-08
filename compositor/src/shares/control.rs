@@ -289,7 +289,10 @@ impl State {
     /// Renders a capture scene into CPU pixels (for shared-memory capture
     /// buffers), using the GPU backend when available and falling back to the
     /// CPU renderer for non-GPU scenes.
-    pub(crate) fn render_capture(&mut self, scene: &crate::scene::Scene) -> Result<crate::image::Image, &'static str> {
+    pub(crate) fn render_capture(
+        &mut self,
+        scene: &crate::model::scene::Scene,
+    ) -> Result<crate::image::Image, &'static str> {
         if let Some(mut backend) = self.backend.take() {
             let gpu = backend.capture_scene_gpu(self, scene);
             self.backend = Some(backend);
@@ -324,7 +327,7 @@ impl State {
     pub(crate) fn render_capture_to_dmabuf_target(
         &mut self,
         target: &fulcrum_sys::gles::Target,
-        scene: &crate::scene::Scene,
+        scene: &crate::model::scene::Scene,
         draw_damage: &[crate::geometry::Rect],
     ) -> Result<(), &'static str> {
         let mut drew = false;

@@ -22,3 +22,7 @@ pub(crate) struct Window {
     /// or none for the person's window (`agent_workspaces.rs`).
     pub thread: Option<String>,
 }
+
+/// The colour behind everything, until the shell's wallpaper covers it:
+/// CrowbarOS Nullkeel Void (`#080D12`).
+pub const BACKGROUND: u32 = 0xff08_0d12;

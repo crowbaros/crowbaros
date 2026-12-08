@@ -19,7 +19,7 @@ use std::collections::VecDeque;
 use crate::{
     State,
     geometry::Rect,
-    scene::{Element, Scene},
+    model::scene::{Element, Scene},
 };
 
 /// How many frames' damage is kept.

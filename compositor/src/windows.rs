@@ -20,6 +20,7 @@
 
 use fulcrum_wire::protocol::wayland::wl_surface;
 
+pub use crate::model::windows::BACKGROUND;
 use crate::{
     State,
     geometry::Rect,
@@ -36,10 +37,6 @@ pub const NEW_WINDOW_OFFSET: (i32, i32) = (48, 48);
 /// beside it. Where it does not fit there, Fulcrum asks the shell to put the
 /// drawer away, so the window is never under it (ADR 0066).
 pub const LEVER_SETTINGS_APP_ID: &str = "com.crowbaros.LeverSettings";
-
-/// The colour behind everything, until the shell's wallpaper covers it:
-/// CrowbarOS Nullkeel Void (`#080D12`).
-pub const BACKGROUND: u32 = 0xff08_0d12;
 
 impl State {
     /// The window geometry of an xdg surface, in its own coordinates: what
@@ -130,7 +127,7 @@ impl State {
     /// floating window's frame on every side.
     pub(crate) fn placement_bounds(&self, output: u64) -> Rect {
         let area = self.usable_area(output);
-        let frame = crate::scene::FRAME_WIDTH;
+        let frame = crate::model::scene::FRAME_WIDTH;
         Rect::new(
             area.x + frame,
             area.y + frame,
@@ -147,7 +144,7 @@ impl State {
                 .map_or((0, 0), |rect| (rect.width, rect.height));
         }
         if let Some(area) = self.agent_area_of_toplevel(surface) {
-            let frame = crate::scene::FRAME_WIDTH;
+            let frame = crate::model::scene::FRAME_WIDTH;
             return ((area.width - 2 * frame).max(1), (area.height - 2 * frame).max(1));
         }
         let Some(output) = self.output_for_toplevel(surface) else {
@@ -311,7 +308,7 @@ impl State {
         let right_x = (drawer.x + drawer.width).clamp(area.x, area.x + area.width);
         let right = Rect::new(right_x, area.y, area.x + area.width - right_x, area.height);
         let room = if left.width >= right.width { left } else { right };
-        let frame = crate::scene::FRAME_WIDTH;
+        let frame = crate::model::scene::FRAME_WIDTH;
         if width + 2 * frame > room.width {
             return None;
         }

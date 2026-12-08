@@ -451,7 +451,7 @@ impl Backend for Tty {
         Ok(())
     }
 
-    fn capture_scene_gpu(&mut self, state: &State, scene: &crate::scene::Scene) -> Option<crate::image::Image> {
+    fn capture_scene_gpu(&mut self, state: &State, scene: &crate::model::scene::Scene) -> Option<crate::image::Image> {
         let gpu = self.gpu.as_mut()?;
         gpu.renderer.draw_to_image(state, scene).ok()
     }
@@ -459,7 +459,7 @@ impl Backend for Tty {
     fn render_scene_to_target(
         &mut self,
         state: &State,
-        scene: &crate::scene::Scene,
+        scene: &crate::model::scene::Scene,
         target: &Target,
         damage: &[crate::geometry::Rect],
     ) -> bool {

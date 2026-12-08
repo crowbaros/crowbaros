@@ -11,8 +11,7 @@
 use crate::{
     State,
     geometry::Rect,
-    model::{ids::SurfaceId, modes::Mode},
-    scene::FRAME_WIDTH,
+    model::{ids::SurfaceId, modes::Mode, scene::FRAME_WIDTH},
 };
 
 impl State {

@@ -15,8 +15,10 @@ use fulcrum_wire::protocol::idle_inhibit_unstable_v1::{zwp_idle_inhibit_manager_
 use crate::{
     State,
     client::{ObjectKind, ProtocolError},
-    model::ids::{ClientId, InhibitorId, SurfaceId},
-    scene::Element,
+    model::{
+        ids::{ClientId, InhibitorId, SurfaceId},
+        scene::Element,
+    },
 };
 
 /// The `zwp_idle_inhibit_manager_v1` version Fulcrum offers.

@@ -373,7 +373,7 @@ impl State {
     /// The room an Agent's workspace leaves a floating window's frame.
     pub(crate) fn agent_placement_bounds(&self, id: u32) -> Option<Rect> {
         let area = self.agent_workspace_rect(id)?;
-        let frame = crate::scene::FRAME_WIDTH;
+        let frame = crate::model::scene::FRAME_WIDTH;
         Some(Rect::new(
             area.x + frame,
             area.y + frame,

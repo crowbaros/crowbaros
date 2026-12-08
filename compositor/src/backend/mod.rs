@@ -50,7 +50,11 @@ pub trait Backend {
     /// when available, so dma-buf surfaces capture cleanly. Returns `None` if
     /// no GPU renderer is active or rendering fails.
     #[doc(hidden)]
-    fn capture_scene_gpu(&mut self, _state: &State, _scene: &crate::scene::Scene) -> Option<crate::image::Image> {
+    fn capture_scene_gpu(
+        &mut self,
+        _state: &State,
+        _scene: &crate::model::scene::Scene,
+    ) -> Option<crate::image::Image> {
         None
     }
 
@@ -61,7 +65,7 @@ pub trait Backend {
     fn render_scene_to_target(
         &mut self,
         _state: &State,
-        _scene: &crate::scene::Scene,
+        _scene: &crate::model::scene::Scene,
         _target: &fulcrum_sys::gles::Target,
         _damage: &[crate::geometry::Rect],
     ) -> bool {

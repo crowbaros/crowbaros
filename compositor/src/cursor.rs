@@ -16,8 +16,10 @@ use crate::{
     State,
     backend::{POINTER_COLOUR, POINTER_SIZE},
     geometry::Rect,
-    model::ids::SurfaceId,
-    scene::{Element, Scene},
+    model::{
+        ids::SurfaceId,
+        scene::{Element, Scene},
+    },
     windows::intersects,
 };
 

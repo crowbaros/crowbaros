@@ -8,17 +8,20 @@
 
 use fulcrum_wire::protocol::wlr_layer_shell_unstable_v1::zwlr_layer_shell_v1;
 
+pub use crate::model::scene::{FRAME_FOCUSED, FRAME_UNFOCUSED, FRAME_WIDTH};
 use crate::{
     State,
     geometry::Rect,
     image::Image,
-    model::{ids::SurfaceId, modes::Mode, windows::Window},
+    model::{
+        ids::SurfaceId,
+        modes::Mode,
+        scene::{Element, Scene},
+        windows::Window,
+    },
     surface::MAX_SUBSURFACE_DEPTH,
 };
 
-/// The width of the frame the compositor draws around every window, in
-/// pixels (ADR 0020).
-pub const FRAME_WIDTH: i32 = 2;
 /// The width of the brief accent outline drawn around a captured window or
 /// display on every take (ADR 0044), in logical pixels.
 pub(crate) const CAPTURE_OUTLINE_WIDTH: i32 = 4;
@@ -43,39 +46,6 @@ pub(crate) const AGENT_POINTER_HOTSPOT: (i32, i32) = (1, 1);
 const AGENT_POINTER_OUTLINE: u32 = 0xff08_0d12;
 /// High-contrast inner rim colour for the Agent's pointer sprite.
 const AGENT_POINTER_RIM: u32 = 0xfff5_fafc;
-/// The frame of the window that holds the keyboard: CrowbarOS Nullkeel Ice (`#49D7E8`).
-pub const FRAME_FOCUSED: u32 = 0xff49_d7e8;
-/// The frame of every other window: CrowbarOS Nullkeel Dark Line (`#364957`).
-pub const FRAME_UNFOCUSED: u32 = 0xff36_4957;
-
-/// One thing an output shows.
-#[doc(hidden)]
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Element {
-    /// A surface, drawn into `rect` at the size it is shown, in the output's
-    /// pixels.
-    Surface { surface: SurfaceId, rect: Rect },
-    /// A rectangle of one opaque colour: part of a frame.
-    Solid { rect: Rect, colour: u32 },
-    /// The cursor theme's image of a shape, drawn into `rect` (see
-    /// `xcursor.rs`).
-    Cursor { shape: u32, rect: Rect },
-    /// The compositor-drawn Agent's pointer sprite, tinted with `accent`
-    /// (ADR 0046).
-    AgentPointer { rect: Rect, accent: u32 },
-    /// A semi-transparent premultiplied backdrop scrim (for trusted asks).
-    Scrim { rect: Rect, colour: u32 },
-    /// Fulcrum's self-rendered, unthemed ask card (ADR 0054).
-    Ask { rect: Rect, serial: u64 },
-}
-
-#[doc(hidden)]
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct Scene {
-    pub size: (i32, i32),
-    pub background: u32,
-    pub elements: Vec<Element>,
-}
 
 impl State {
     /// What an output shows now.
@@ -908,7 +878,7 @@ fn push_surround(inner: Rect, bounds: Rect, fill: u32, line: u32, elements: &mut
 #[cfg(test)]
 mod tests {
     use super::{FRAME_FOCUSED, FRAME_UNFOCUSED};
-    use crate::{backend::POINTER_COLOUR, lock::LOCKED_BACKGROUND, windows::BACKGROUND};
+    use crate::{backend::POINTER_COLOUR, lock::LOCKED_BACKGROUND, model::windows::BACKGROUND};
 
     #[test]
     fn nullkeel_palette_colours() {
