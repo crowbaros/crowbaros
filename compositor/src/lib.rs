@@ -77,6 +77,7 @@ mod viewporter;
 mod virtual_input;
 mod window_actions;
 mod windows;
+mod wire_focus;
 mod wlr_toplevels;
 mod workspaces;
 mod xcursor;

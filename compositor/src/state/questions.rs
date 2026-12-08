@@ -482,4 +482,22 @@ impl State {
     pub fn workspace(&self) -> u32 {
         self.workspace
     }
+
+    /// The objects of one kind a client holds.
+    pub(crate) fn objects_of(&self, client_id: ClientId, keyboard: bool) -> Vec<u32> {
+        self.clients.get(&client_id).map_or(Vec::new(), |client| {
+            client
+                .objects
+                .iter()
+                .filter(|(_, object)| {
+                    if keyboard {
+                        matches!(object.kind, ObjectKind::Keyboard)
+                    } else {
+                        matches!(object.kind, ObjectKind::Pointer)
+                    }
+                })
+                .map(|(id, _)| *id)
+                .collect()
+        })
+    }
 }

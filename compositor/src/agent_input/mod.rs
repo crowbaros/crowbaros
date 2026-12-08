@@ -7,13 +7,10 @@
 //! `foot` always receives `enter` before any key, and no Agent key ever triggers
 //! a compositor binding, the summon gesture, or the confirm chord.
 
-use std::{
-    sync::Arc,
-    time::{Duration, Instant},
-};
+use std::time::{Duration, Instant};
 
-use fulcrum_sys::xkb::{KeyStroke, Keyboard};
-use fulcrum_wire::{Fixed, ObjectId, protocol::wayland::wl_pointer};
+use fulcrum_sys::xkb::KeyStroke;
+use fulcrum_wire::{Fixed, ObjectId};
 
 use crate::{
     geometry::Rect,

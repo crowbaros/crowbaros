@@ -15,18 +15,12 @@
 
 use std::borrow::Cow;
 
-use fulcrum_wire::{
-    ObjectId,
-    protocol::wayland::{wl_display, wl_keyboard, wl_pointer, wl_seat},
-};
+use fulcrum_wire::protocol::wayland::{wl_display, wl_keyboard, wl_pointer, wl_seat};
 
 use crate::{
     State,
     client::{ObjectKind, ProtocolError},
-    model::{
-        ids::{ClientId, SurfaceId},
-        surface::Role,
-    },
+    model::{ids::ClientId, surface::Role},
 };
 
 /// The `wl_seat` version Fulcrum offers.
@@ -250,51 +244,6 @@ impl State {
             let (focus, _) = self.seat.pointer_focus?;
             self.surface(focus).map(|surface| surface.client)
         })
-    }
-
-    /// The objects of one kind a client holds.
-    pub(crate) fn objects_of(&self, client_id: ClientId, keyboard: bool) -> Vec<u32> {
-        self.clients.get(&client_id).map_or(Vec::new(), |client| {
-            client
-                .objects
-                .iter()
-                .filter(|(_, object)| {
-                    if keyboard {
-                        matches!(object.kind, ObjectKind::Keyboard)
-                    } else {
-                        matches!(object.kind, ObjectKind::Pointer)
-                    }
-                })
-                .map(|(id, _)| *id)
-                .collect()
-        })
-    }
-
-    pub(crate) fn send_keyboard_enter(&mut self, client_id: ClientId, keyboard: u32, surface: SurfaceId, serial: u32) {
-        let Some(object) = self.surface(surface).map(|surface| surface.object) else {
-            return;
-        };
-        let (keys, modifiers) = (self.seat.keys_array(), self.seat.modifiers());
-        if let Some(client) = self.clients.get_mut(&client_id) {
-            client.send(
-                keyboard,
-                wl_keyboard::Event::Enter {
-                    serial,
-                    surface: ObjectId(object),
-                    keys,
-                },
-            );
-            client.send(
-                keyboard,
-                wl_keyboard::Event::Modifiers {
-                    serial,
-                    mods_depressed: modifiers.depressed,
-                    mods_latched: modifiers.latched,
-                    mods_locked: modifiers.locked,
-                    group: modifiers.group,
-                },
-            );
-        }
     }
 }
 
