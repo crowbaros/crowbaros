@@ -71,6 +71,7 @@ use crate::store::Store;
 use crate::wayland::FulcrumWaylandManager;
 use crowbar_protocol::lever::{
     ClientRequest, ErrorCode, HarnessInstanceConfig, HarnessKind, InstanceModelsConfig, Reply as WireReply,
+    SHARE_KIND_DISPLAY, SHARE_KIND_USE_DISPLAY, SHARE_KIND_USE_WINDOW, SHARE_KIND_WINDOW,
 };
 use serde_json::Value;
 use std::collections::{BTreeMap, HashMap, HashSet};
@@ -505,8 +506,8 @@ impl Service {
     fn resolve_share_request_label(&mut self, thread_id: &str, kind: &str, target: Option<&str>) -> Option<String> {
         let target = target?;
         match kind {
-            "display" | "use_display" => Some(target.to_string()),
-            "window" | "use_window" => {
+            SHARE_KIND_DISPLAY | SHARE_KIND_USE_DISPLAY => Some(target.to_string()),
+            SHARE_KIND_WINDOW | SHARE_KIND_USE_WINDOW => {
                 let norm_target = fulcrum::normalize_window_id(target);
                 let cached = self
                     .turns
@@ -649,7 +650,7 @@ impl Service {
         error_text: Option<&str>,
     ) -> Vec<wire::Broadcast> {
         let win_label = self
-            .resolve_share_request_label(thread_id, "use_window", Some(op.window_id()))
+            .resolve_share_request_label(thread_id, SHARE_KIND_USE_WINDOW, Some(op.window_id()))
             .unwrap_or_else(|| op.window_id().to_string());
         let (title, detail) = shares::format_input_act_record(op, &win_label, error_text);
         let call_id = format!("input-{}", crate::sys::random_hex(6));

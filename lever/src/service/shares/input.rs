@@ -10,7 +10,10 @@ use crate::fulcrum::{self, CapturePayload, ClipboardPayload, FulcrumError, Input
 use crate::mcp;
 use crate::sys;
 use crate::wayland::UnchangedCapture;
-use crowbar_protocol::lever::{ActState, McpImageBlock, ShareAudit, ShareRequestState, ShareRequestWire};
+use crowbar_protocol::lever::{
+    ActState, McpImageBlock, SHARE_KIND_CLIPBOARD, SHARE_KIND_DISPLAY, SHARE_KIND_SELECTION, SHARE_KIND_USE_WINDOW,
+    SHARE_KIND_WINDOW, ShareAudit, ShareRequestState, ShareRequestWire, share_kind_is_capture,
+};
 use std::time::{Duration, Instant};
 
 /// A parsed input or zoom tool call stored while waiting on an inline Share card.
@@ -90,8 +93,8 @@ impl PendingInputOp {
 
     pub(in super::super) fn share_kind(&self) -> &'static str {
         match self {
-            Self::Zoom { .. } => "window",
-            _ => "use_window",
+            Self::Zoom { .. } => SHARE_KIND_WINDOW,
+            _ => SHARE_KIND_USE_WINDOW,
         }
     }
 
@@ -114,7 +117,7 @@ fn format_mcp_clipboard(payload: ClipboardPayload, now: i64) -> (String, Option<
             "The clipboard is currently empty.".to_string(),
             None,
             ShareAudit {
-                kind: "clipboard".to_string(),
+                kind: SHARE_KIND_CLIPBOARD.to_string(),
                 target: None,
                 title: None,
                 app_id: None,
@@ -142,7 +145,7 @@ fn format_mcp_clipboard(payload: ClipboardPayload, now: i64) -> (String, Option<
                 body,
                 None,
                 ShareAudit {
-                    kind: "clipboard".to_string(),
+                    kind: SHARE_KIND_CLIPBOARD.to_string(),
                     target: None,
                     title: None,
                     app_id: None,
@@ -167,7 +170,7 @@ fn format_mcp_clipboard(payload: ClipboardPayload, now: i64) -> (String, Option<
                 mime_type: mime.clone(),
             }),
             ShareAudit {
-                kind: "clipboard".to_string(),
+                kind: SHARE_KIND_CLIPBOARD.to_string(),
                 target: None,
                 title: None,
                 app_id: None,
@@ -188,7 +191,7 @@ fn format_mcp_selection(payload: SelectionPayload, now: i64) -> (String, ShareAu
         SelectionPayload::Empty => (
             "The primary selection is currently empty.".to_string(),
             ShareAudit {
-                kind: "selection".to_string(),
+                kind: SHARE_KIND_SELECTION.to_string(),
                 target: None,
                 title: None,
                 app_id: None,
@@ -215,7 +218,7 @@ fn format_mcp_selection(payload: SelectionPayload, now: i64) -> (String, ShareAu
             (
                 body,
                 ShareAudit {
-                    kind: "selection".to_string(),
+                    kind: SHARE_KIND_SELECTION.to_string(),
                     target: None,
                     title: None,
                     app_id: None,
@@ -417,10 +420,10 @@ impl Service {
         fresh: bool,
     ) -> RequestOutcome {
         let kind = match tool {
-            mcp::TOOL_READ_SELECTION => "selection",
-            mcp::TOOL_CAPTURE_WINDOW | mcp::TOOL_CAPTURE | mcp::TOOL_READ_TREE => "window",
-            mcp::TOOL_CAPTURE_DISPLAY => "display",
-            _ => "clipboard",
+            mcp::TOOL_READ_SELECTION => SHARE_KIND_SELECTION,
+            mcp::TOOL_CAPTURE_WINDOW | mcp::TOOL_CAPTURE | mcp::TOOL_READ_TREE => SHARE_KIND_WINDOW,
+            mcp::TOOL_CAPTURE_DISPLAY => SHARE_KIND_DISPLAY,
+            _ => SHARE_KIND_CLIPBOARD,
         };
         if matches!(
             tool,
@@ -430,7 +433,7 @@ impl Service {
                 return RequestOutcome {
                     reply: Some(mcp_result(
                         false,
-                        if kind == "display" {
+                        if kind == SHARE_KIND_DISPLAY {
                             "Missing display name.".to_string()
                         } else {
                             "Missing window ID.".to_string()
@@ -458,7 +461,7 @@ impl Service {
         }
         match self.read_share_from_fulcrum(thread_id, tool, target.as_deref(), None) {
             Ok((text, image, audit)) => {
-                let payload_hint = (audit.mime != "empty" && (image.is_none() || matches!(kind, "window" | "display")))
+                let payload_hint = (audit.mime != "empty" && (image.is_none() || share_kind_is_capture(kind)))
                     .then_some(text.as_str());
                 let extra_payload = image.as_ref().map(|img| img.data.as_str());
                 self.share_cards()
@@ -501,8 +504,8 @@ impl Service {
                 if self.surface_peers.is_empty() {
                     let what = share_kind_noun(kind);
                     let ask_what = match kind {
-                        "window" => "share that window",
-                        "display" => "share that display",
+                        SHARE_KIND_WINDOW => "share that window",
+                        SHARE_KIND_DISPLAY => "share that display",
                         _ => "share the clipboard",
                     };
                     return RequestOutcome {
@@ -970,7 +973,7 @@ pub(in super::super) fn format_input_refusal(err: &FulcrumError, kind: &str, sur
         FulcrumError::NotShared => {
             if surface_attached {
                 "That window is not shared for use with this thread. Ask the person to share the use of that window in the Agent's surface before trying again.".to_string()
-            } else if kind == "window" {
+            } else if kind == SHARE_KIND_WINDOW {
                 "That window is not shared with this thread and no Agent's surface is attached. Ask the person to open the Agent's surface and share that window.".to_string()
             } else {
                 "That window is not shared for use with this thread and no Agent's surface is attached. Ask the person to open the Agent's surface and share the use of that window.".to_string()

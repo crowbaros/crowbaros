@@ -13,7 +13,7 @@ use super::super::wire::{
 use super::coordinator::{PendingCapture, PendingCaptureKind};
 use crate::fulcrum::{self, DesktopContext, FulcrumError};
 use crate::wayland::{CaptureOutcome, CaptureSpec, CaptureTarget, DamageMode, LogicalCrop};
-use crowbar_protocol::lever::{ErrorCode, SendShare};
+use crowbar_protocol::lever::{ErrorCode, SHARE_KIND_DISPLAY, SHARE_KIND_USE_DISPLAY, SHARE_KIND_WINDOW, SendShare};
 use std::path::PathBuf;
 
 impl Service {
@@ -178,7 +178,7 @@ impl Service {
                 Err(err) => return self.immediate_mcp_share_error(kind, &target, err, answer_share),
             };
         let snapshot = self.fetch_capture_snapshot();
-        let capture_target = if kind == "display" {
+        let capture_target = if kind == SHARE_KIND_DISPLAY {
             CaptureTarget::Display { name: target.clone() }
         } else {
             CaptureTarget::Window { id: target.clone() }
@@ -414,7 +414,7 @@ impl Service {
     }
 
     fn immediate_zoom_error(&mut self, err: FulcrumError, answer_share: Option<AnswerShareCtx>) -> RequestOutcome {
-        let msg = format_input_refusal(&err, "window", true);
+        let msg = format_input_refusal(&err, SHARE_KIND_WINDOW, true);
         if let Some(ctx) = answer_share {
             if let Some(waiting) = self.share_cards().take(&ctx.request_id) {
                 self.reply_later(PeerReply {
@@ -517,20 +517,29 @@ impl Service {
                 let (cap_text, image, audit) = format_mcp_capture(cap, unix_now());
                 let full_text = format!("{summary} {cap_text}");
                 let extra_payload = image.as_ref().map(|img| img.data.as_str());
-                self.share_cards()
-                    .shown(thread_id, "window", audit, Some(full_text.as_str()), extra_payload);
+                self.share_cards().shown(
+                    thread_id,
+                    SHARE_KIND_WINDOW,
+                    audit,
+                    Some(full_text.as_str()),
+                    extra_payload,
+                );
                 (true, full_text, image)
             }
             Ok(CaptureOutcome::Unchanged(unchanged)) => {
                 let (cap_text, image, audit) = format_mcp_unchanged(unchanged, unix_now());
                 let full_text = format!("{summary} {cap_text}");
                 self.share_cards()
-                    .shown(thread_id, "window", audit, Some(full_text.as_str()), None);
+                    .shown(thread_id, SHARE_KIND_WINDOW, audit, Some(full_text.as_str()), None);
                 (true, full_text, image)
             }
-            Err(FulcrumError::Locked) => (false, format_input_refusal(&FulcrumError::Locked, "window", true), None),
+            Err(FulcrumError::Locked) => (
+                false,
+                format_input_refusal(&FulcrumError::Locked, SHARE_KIND_WINDOW, true),
+                None,
+            ),
             Err(err) => {
-                let note = format_input_refusal(&err, "window", true);
+                let note = format_input_refusal(&err, SHARE_KIND_WINDOW, true);
                 (true, format!("{summary} (Capture skipped: {note})"), None)
             }
         };
@@ -644,7 +653,7 @@ impl Service {
             };
             let target = share.target.as_deref().unwrap_or("").to_string();
             let capture_target = match share.kind.as_str() {
-                "display" | "use_display" => CaptureTarget::Display { name: target },
+                SHARE_KIND_DISPLAY | SHARE_KIND_USE_DISPLAY => CaptureTarget::Display { name: target },
                 _ => CaptureTarget::Window { id: target },
             };
             specs.push(CaptureSpec {

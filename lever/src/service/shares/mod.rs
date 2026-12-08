@@ -20,7 +20,10 @@ use super::wire::{
 };
 use crate::fulcrum::{self, FulcrumError};
 use crate::mcp;
-use crowbar_protocol::lever::{ActState, ErrorCode, ShareRequestState, ShareRequestWire};
+use crowbar_protocol::lever::{
+    ActState, ErrorCode, SHARE_KIND_DISPLAY, SHARE_KIND_SELECTION, SHARE_KIND_USE_DISPLAY, SHARE_KIND_USE_WINDOW,
+    SHARE_KIND_WINDOW, ShareRequestState, ShareRequestWire, share_kind_is_capture, share_kind_is_use,
+};
 use std::time::{Duration, Instant};
 
 pub(super) struct ShareActTarget<'a> {
@@ -205,7 +208,7 @@ impl Service {
                 .into();
             };
             let what = share_kind_noun(&kind);
-            let refusal = if kind == "use_window" || kind == "use_display" {
+            let refusal = if share_kind_is_use(&kind) {
                 format!(
                     "The person chose not to share the use of that {what}. Ask before trying again or explain what needs to be done."
                 )
@@ -408,9 +411,8 @@ impl Service {
                     )
                     .into();
                 };
-                let payload_hint = (audit.mime != "empty"
-                    && (image.is_none() || matches!(kind.as_str(), "window" | "display")))
-                .then_some(text.as_str());
+                let payload_hint = (audit.mime != "empty" && (image.is_none() || share_kind_is_capture(&kind)))
+                    .then_some(text.as_str());
                 let extra_payload = image.as_ref().map(|img| img.data.as_str());
                 self.share_cards()
                     .shown(thread_id, &kind, audit, payload_hint, extra_payload);
@@ -567,26 +569,26 @@ pub(super) fn act_failed_text(kind: &str, tree: bool, err: FulcrumError) -> Stri
 
 pub(super) fn share_kind_noun(kind: &str) -> &'static str {
     match kind {
-        "selection" => "primary selection",
-        "window" | "use_window" => "window",
-        "display" | "use_display" => "display",
+        SHARE_KIND_SELECTION => "primary selection",
+        SHARE_KIND_WINDOW | SHARE_KIND_USE_WINDOW => "window",
+        SHARE_KIND_DISPLAY | SHARE_KIND_USE_DISPLAY => "display",
         _ => "clipboard",
     }
 }
 
 pub(super) fn share_locked_message(kind: &str) -> &'static str {
     match kind {
-        "window" | "display" => "The desktop is locked; captures cannot be taken while locked.",
-        "use_window" | "use_display" => "The desktop is locked; windows cannot be used while locked.",
+        SHARE_KIND_WINDOW | SHARE_KIND_DISPLAY => "The desktop is locked; captures cannot be taken while locked.",
+        SHARE_KIND_USE_WINDOW | SHARE_KIND_USE_DISPLAY => "The desktop is locked; windows cannot be used while locked.",
         _ => "The desktop is locked; clipboard and primary selection cannot be read while locked.",
     }
 }
 
 pub(super) fn share_unavailable_message(kind: &str, msg: &str) -> String {
     match kind {
-        "window" => format!("Window capture is not available right now: {msg}"),
-        "display" => format!("Display capture is not available right now: {msg}"),
-        "use_window" | "use_display" => format!("Window input is not available right now: {msg}"),
+        SHARE_KIND_WINDOW => format!("Window capture is not available right now: {msg}"),
+        SHARE_KIND_DISPLAY => format!("Display capture is not available right now: {msg}"),
+        SHARE_KIND_USE_WINDOW | SHARE_KIND_USE_DISPLAY => format!("Window input is not available right now: {msg}"),
         _ => format!("Clipboard is not available right now: {msg}"),
     }
 }

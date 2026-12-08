@@ -19,7 +19,10 @@ use crate::fulcrum::{self, DesktopWindow, FulcrumError};
 use crate::mcp;
 use crate::sys;
 use crate::terminal_pipe::{SCOPE_SCROLLBACK, SCOPE_VISIBLE};
-use crowbar_protocol::lever::{ErrorCode, ShareAudit, ShareRequestState, ShareRequestWire, TerminalTextTaken};
+use crowbar_protocol::lever::{
+    ErrorCode, SHARE_KIND_USE_WINDOW, SHARE_KIND_WINDOW, ShareAudit, ShareRequestState, ShareRequestWire,
+    TerminalTextTaken,
+};
 use serde_json::Value;
 use std::collections::VecDeque;
 use std::time::{Duration, Instant};
@@ -259,11 +262,11 @@ impl Service {
 
     fn pause_read_terminal_for_share(&mut self, req: TerminalReadRequest) -> Broadcast {
         let target = Some(req.window_id.clone());
-        let label = self.resolve_share_request_label(&req.thread_id, "use_window", target.as_deref());
+        let label = self.resolve_share_request_label(&req.thread_id, SHARE_KIND_USE_WINDOW, target.as_deref());
         let share_id = format!("sh-{}", sys::random_hex(6));
         let record = ShareRequestWire {
             id: share_id.clone(),
-            kind: "use_window".to_string(),
+            kind: SHARE_KIND_USE_WINDOW.to_string(),
             target: target.clone(),
             label,
             state: ShareRequestState::Waiting,
@@ -281,7 +284,7 @@ impl Service {
             thread_id: thread_id.clone(),
             turn,
             subagent_id: req.subagent_id,
-            kind: "use_window".to_string(),
+            kind: SHARE_KIND_USE_WINDOW.to_string(),
             target,
             tool: mcp::TOOL_READ_TERMINAL.to_string(),
             input_op: Some(op),
@@ -365,7 +368,7 @@ impl Service {
             }
             Err(FulcrumError::NotShared) => {
                 if self.surface_peers.is_empty() {
-                    let msg = format_input_refusal(&FulcrumError::NotShared, "use_window", false);
+                    let msg = format_input_refusal(&FulcrumError::NotShared, SHARE_KIND_USE_WINDOW, false);
                     return RequestOutcome {
                         reply: Some(mcp_result(false, msg, None)),
                         subscribe: None,
@@ -380,7 +383,7 @@ impl Service {
                 }
             }
             Err(err) => {
-                let msg = format_input_refusal(&err, "use_window", true);
+                let msg = format_input_refusal(&err, SHARE_KIND_USE_WINDOW, true);
                 RequestOutcome {
                     reply: Some(mcp_result(false, msg, None)),
                     subscribe: None,
@@ -476,7 +479,7 @@ impl Service {
                             request_id,
                         );
                     };
-                    let msg = format_input_refusal(&err, "use_window", true);
+                    let msg = format_input_refusal(&err, SHARE_KIND_USE_WINDOW, true);
                     self.reply_later(PeerReply {
                         peer_id: waiting.peer_id,
                         message: mcp_result(false, msg, None),
@@ -536,7 +539,7 @@ impl Service {
                         request_id,
                     );
                 };
-                let msg = format_input_refusal(&err, "use_window", true);
+                let msg = format_input_refusal(&err, SHARE_KIND_USE_WINDOW, true);
                 self.reply_later(PeerReply {
                     peer_id: waiting.peer_id,
                     message: mcp_result(false, msg, None),
@@ -601,7 +604,7 @@ impl Service {
             format!("text/plain;scope={scope}")
         };
         let audit = ShareAudit {
-            kind: "window".to_string(),
+            kind: SHARE_KIND_WINDOW.to_string(),
             target: Some(active.req.window_id.clone()),
             title: (!active.title.is_empty()).then_some(active.title),
             app_id: (!active.app_id.is_empty()).then_some(active.app_id),
@@ -723,7 +726,7 @@ impl Service {
                 }
                 Err(FulcrumError::NotShared) => {
                     if self.surface_peers.is_empty() {
-                        let msg = format_input_refusal(&FulcrumError::NotShared, "use_window", false);
+                        let msg = format_input_refusal(&FulcrumError::NotShared, SHARE_KIND_USE_WINDOW, false);
                         self.share_cards()
                             .tool_answered(&req.thread_id, req.peer_id, mcp_result(false, msg, None));
                     } else {
@@ -731,7 +734,7 @@ impl Service {
                     }
                 }
                 Err(err) => {
-                    let msg = format_input_refusal(&err, "use_window", true);
+                    let msg = format_input_refusal(&err, SHARE_KIND_USE_WINDOW, true);
                     self.share_cards()
                         .tool_answered(&req.thread_id, req.peer_id, mcp_result(false, msg, None));
                 }

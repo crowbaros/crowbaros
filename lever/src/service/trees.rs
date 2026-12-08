@@ -19,7 +19,7 @@ use crate::{
     },
     wayland::TreeBridgeEvent,
 };
-use crowbar_protocol::lever::ShareAudit;
+use crowbar_protocol::lever::{SHARE_KIND_WINDOW, ShareAudit};
 
 /// How long the tree tool waits for a tree: longer than Fulcrum waits for
 /// the bridge to give one.
@@ -159,7 +159,7 @@ impl Service {
         let title = window.map(|w| w.title.clone()).unwrap_or_default();
         let (text, shown, truncated) = format_tree(&tree, &window_id, &app_id, &title, coords);
         let audit = ShareAudit {
-            kind: "window".to_string(),
+            kind: SHARE_KIND_WINDOW.to_string(),
             target: Some(window_id.clone()),
             title: (!title.is_empty()).then_some(title),
             app_id: (!app_id.is_empty()).then_some(app_id),

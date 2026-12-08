@@ -6,6 +6,7 @@ use super::capture_session::{
 };
 use super::encode::{MAX_CAPTURE_EDGE, encode_capture_frame};
 use crate::fulcrum::{CapturePayload, DesktopContext, FulcrumError, normalize_window_id};
+use crowbar_protocol::lever::{SHARE_KIND_DISPLAY, SHARE_KIND_WINDOW};
 use rustix::{
     io::{read, write},
     pipe::{PipeFlags, pipe_with},
@@ -389,14 +390,14 @@ fn run_capture_spec(spec: &CaptureSpec, cache: &mut CaptureSessionCache) -> Resu
                         .filter(|s| !s.is_empty())
                         .or_else(|| snap_win.map(|w| w.title.clone()).filter(|s| !s.is_empty()));
                     UnchangedCapture {
-                        kind: "window".to_string(),
+                        kind: SHARE_KIND_WINDOW.to_string(),
                         target: norm,
                         app_id,
                         title,
                     }
                 }
                 CaptureTarget::Display { name } => UnchangedCapture {
-                    kind: "display".to_string(),
+                    kind: SHARE_KIND_DISPLAY.to_string(),
                     target: name.clone(),
                     app_id: None,
                     title: None,
@@ -453,7 +454,7 @@ fn run_capture_spec(spec: &CaptureSpec, cache: &mut CaptureSessionCache) -> Resu
                 .filter(|s| !s.is_empty())
                 .or_else(|| snap_win.map(|w| w.title.clone()).filter(|s| !s.is_empty()));
             Ok(CaptureOutcome::Captured(CapturePayload {
-                kind: "window".to_string(),
+                kind: SHARE_KIND_WINDOW.to_string(),
                 target: norm,
                 app_id,
                 title,
@@ -477,7 +478,7 @@ fn run_capture_spec(spec: &CaptureSpec, cache: &mut CaptureSessionCache) -> Resu
                 .filter(|&v| v > 0)
                 .unwrap_or(120);
             Ok(CaptureOutcome::Captured(CapturePayload {
-                kind: "display".to_string(),
+                kind: SHARE_KIND_DISPLAY.to_string(),
                 target: name.clone(),
                 app_id: None,
                 title: None,

@@ -6,7 +6,9 @@ use super::coords::CaptureCoords;
 use super::share_audit_state::{PendingShareAudit, ShareActState, ShareAuditMatch};
 use super::shares::{AttachedSharePayload, ShareActFields, ShareActTarget, WaitingShare, normalize_window_id};
 use crate::fulcrum::{self, CapturePayload};
-use crowbar_protocol::lever::{ActState, ShareAudit};
+use crowbar_protocol::lever::{
+    ActState, SHARE_KIND_CLIPBOARD, SHARE_KIND_DISPLAY, SHARE_KIND_SELECTION, SHARE_KIND_WINDOW, ShareAudit,
+};
 use serde_json::Value;
 use sha2::{Digest, Sha256};
 use std::collections::{HashMap, HashSet, VecDeque, hash_map};
@@ -14,11 +16,11 @@ use std::time::Duration;
 
 fn static_share_kind(kind: &str) -> &'static str {
     match kind {
-        "selection" => "selection",
-        "window" => "window",
-        "display" => "display",
+        SHARE_KIND_SELECTION => SHARE_KIND_SELECTION,
+        SHARE_KIND_WINDOW => SHARE_KIND_WINDOW,
+        SHARE_KIND_DISPLAY => SHARE_KIND_DISPLAY,
         "terminal" => "terminal",
-        _ => "clipboard",
+        _ => SHARE_KIND_CLIPBOARD,
     }
 }
 
@@ -596,7 +598,7 @@ impl ShareLedger {
                 ShareAuditMatch::Ambiguous => {
                     ambiguous_audit = true;
                     fingerprint_only_redaction = true;
-                    Some("window")
+                    Some(SHARE_KIND_WINDOW)
                 }
                 ShareAuditMatch::None => {
                     if let Some(kind) = self.matches_turn_share_fingerprint(thread_id, d) {
@@ -609,7 +611,7 @@ impl ShareLedger {
                             Some(kind)
                         } else {
                             fingerprint_only_redaction = true;
-                            Some("window")
+                            Some(SHARE_KIND_WINDOW)
                         }
                     } else {
                         None

@@ -15,7 +15,10 @@ use crate::fulcrum::FulcrumError;
 use crate::harness::PromptImage;
 use crate::sys;
 use crate::wayland::{CaptureOutcome, CaptureTarget};
-use crowbar_protocol::lever::{ErrorCode, ShareAudit, ShareRequestState, ShareRequestWire};
+use crowbar_protocol::lever::{
+    ErrorCode, SHARE_KIND_DISPLAY, SHARE_KIND_USE_DISPLAY, SHARE_KIND_WINDOW, ShareAudit, ShareRequestState,
+    ShareRequestWire, share_kind_is_of_display, share_kind_is_use,
+};
 use std::time::Instant;
 
 impl Service {
@@ -51,7 +54,7 @@ impl Service {
                     target,
                     answer_share,
                 } => {
-                    let capture_target = if kind == "display" {
+                    let capture_target = if kind == SHARE_KIND_DISPLAY {
                         CaptureTarget::Display { name: target.clone() }
                     } else {
                         CaptureTarget::Window { id: target.clone() }
@@ -165,7 +168,7 @@ impl Service {
                     for (share, item) in visual_shares.iter().zip(comp.results) {
                         let target = share.target.as_deref().unwrap_or("");
                         let capture_target = match share.kind.as_str() {
-                            "display" | "use_display" => CaptureTarget::Display {
+                            SHARE_KIND_DISPLAY | SHARE_KIND_USE_DISPLAY => CaptureTarget::Display {
                                 name: target.to_string(),
                             },
                             _ => CaptureTarget::Window { id: target.to_string() },
@@ -175,17 +178,17 @@ impl Service {
                             .map_err(|e| self.reclassify_if_not_shared(&thread_id, &capture_target, e))
                         {
                             Ok(CaptureOutcome::Captured(cap)) => {
-                                let is_display = matches!(share.kind.as_str(), "display" | "use_display");
+                                let is_display = share_kind_is_of_display(&share.kind);
                                 if !is_display {
                                     self.share_cards().captured(&thread_id, &cap.target, &cap);
                                 }
                                 pre_attached.images.push(AttachedShareImage {
                                     kind: if is_display {
-                                        "display".to_string()
+                                        SHARE_KIND_DISPLAY.to_string()
                                     } else {
-                                        "window".to_string()
+                                        SHARE_KIND_WINDOW.to_string()
                                     },
-                                    use_share: matches!(share.kind.as_str(), "use_window" | "use_display"),
+                                    use_share: share_kind_is_use(&share.kind),
                                     target: Some(cap.target.clone()),
                                     app_id: if is_display { None } else { cap.app_id.clone() },
                                     title: if is_display { None } else { cap.title.clone() },
@@ -392,7 +395,7 @@ impl Service {
                 Ok(outcome) => {
                     let (text, image, audit) = match outcome {
                         CaptureOutcome::Captured(cap) => {
-                            if kind == "window" {
+                            if kind == SHARE_KIND_WINDOW {
                                 self.share_cards().captured(thread_id, &cap.target, &cap);
                             }
                             format_mcp_capture(cap, now)
@@ -461,7 +464,7 @@ impl Service {
             Ok(outcome) => {
                 let (text, image, audit) = match outcome {
                     CaptureOutcome::Captured(cap) => {
-                        if kind == "window" {
+                        if kind == SHARE_KIND_WINDOW {
                             self.share_cards().captured(thread_id, &cap.target, &cap);
                         }
                         format_mcp_capture(cap, now)
@@ -509,8 +512,8 @@ impl Service {
                 if self.surface_peers.is_empty() {
                     let what = share_kind_noun(kind);
                     let ask_what = match kind {
-                        "window" => "share that window",
-                        "display" => "share that display",
+                        SHARE_KIND_WINDOW => "share that window",
+                        SHARE_KIND_DISPLAY => "share that display",
                         _ => "share the clipboard",
                     };
                     effects.replies.push(PeerReply {
@@ -587,8 +590,13 @@ impl Service {
                     let text = format!("Zoomed region ({x}, {y}, {width}x{height}): {base_text}");
                     if let Some(waiting) = self.share_cards().take(&ctx.request_id) {
                         let extra_payload = image.as_ref().map(|img| img.data.as_str());
-                        self.share_cards()
-                            .shown(thread_id, "window", audit, Some(text.as_str()), extra_payload);
+                        self.share_cards().shown(
+                            thread_id,
+                            SHARE_KIND_WINDOW,
+                            audit,
+                            Some(text.as_str()),
+                            extra_payload,
+                        );
                         effects.replies.push(PeerReply {
                             peer_id: waiting.peer_id,
                             message: mcp_result(true, text, image),
@@ -617,7 +625,7 @@ impl Service {
                     });
                 }
                 Err(err) => {
-                    let msg = format_input_refusal(&err, "window", true);
+                    let msg = format_input_refusal(&err, SHARE_KIND_WINDOW, true);
                     if let Some(waiting) = self.share_cards().take(&ctx.request_id) {
                         effects.replies.push(PeerReply {
                             peer_id: waiting.peer_id,
@@ -644,7 +652,7 @@ impl Service {
                 let text = format!("Zoomed region ({x}, {y}, {width}x{height}): {base_text}");
                 let extra_payload = image.as_ref().map(|img| img.data.as_str());
                 self.share_cards()
-                    .shown(thread_id, "window", audit, Some(text.as_str()), extra_payload);
+                    .shown(thread_id, SHARE_KIND_WINDOW, audit, Some(text.as_str()), extra_payload);
                 effects.replies.push(PeerReply {
                     peer_id,
                     message: mcp_result(true, text, image),
@@ -653,7 +661,7 @@ impl Service {
             }
             Err(FulcrumError::NotShared) => {
                 if self.surface_peers.is_empty() {
-                    let msg = format_input_refusal(&FulcrumError::NotShared, "window", false);
+                    let msg = format_input_refusal(&FulcrumError::NotShared, SHARE_KIND_WINDOW, false);
                     effects.replies.push(PeerReply {
                         peer_id,
                         message: mcp_result(false, msg, None),
@@ -661,11 +669,11 @@ impl Service {
                     });
                     return;
                 }
-                let label = self.resolve_share_request_label(thread_id, "window", Some(id.as_str()));
+                let label = self.resolve_share_request_label(thread_id, SHARE_KIND_WINDOW, Some(id.as_str()));
                 let req_id = format!("sh-{}", sys::random_hex(6));
                 let record = ShareRequestWire {
                     id: req_id.clone(),
-                    kind: "window".to_string(),
+                    kind: SHARE_KIND_WINDOW.to_string(),
                     target: Some(id.clone()),
                     label,
                     state: ShareRequestState::Waiting,
@@ -677,7 +685,7 @@ impl Service {
                     thread_id: thread_id.to_string(),
                     turn,
                     subagent_id: None,
-                    kind: "window".to_string(),
+                    kind: SHARE_KIND_WINDOW.to_string(),
                     target: Some(id.clone()),
                     tool: crate::mcp::TOOL_ZOOM.to_string(),
                     input_op: Some(PendingInputOp::Zoom {
@@ -697,7 +705,7 @@ impl Service {
                 });
             }
             Err(err) => {
-                let msg = format_input_refusal(&err, "window", true);
+                let msg = format_input_refusal(&err, SHARE_KIND_WINDOW, true);
                 effects.replies.push(PeerReply {
                     peer_id,
                     message: mcp_result(false, msg, None),
@@ -709,7 +717,7 @@ impl Service {
 }
 
 fn send_attach_capture_error(share_kind: &str, err: FulcrumError) -> RequestOutcome {
-    let is_display = matches!(share_kind, "display" | "use_display");
+    let is_display = share_kind_is_of_display(share_kind);
     match err {
         FulcrumError::Locked => error_outcome(
             ErrorCode::Locked,

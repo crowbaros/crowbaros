@@ -5,7 +5,10 @@ use crate::harness::PromptImage;
 use crate::log::Log;
 use crate::runtime_dir;
 use crate::sys;
-use crowbar_protocol::lever::{ErrorCode, SendShare, ShareAudit};
+use crowbar_protocol::lever::{
+    ErrorCode, SHARE_KIND_CLIPBOARD, SHARE_KIND_DISPLAY, SHARE_KIND_SELECTION, SHARE_KIND_USE_DISPLAY,
+    SHARE_KIND_USE_WINDOW, SHARE_KIND_WINDOW, SendShare, ShareAudit, share_kind_is_capture, share_kind_is_use,
+};
 use std::ffi::OsStr;
 use std::os::fd::AsFd;
 use std::path::{Path, PathBuf};
@@ -110,7 +113,7 @@ impl Service {
         if shares.is_empty() {
             return Ok(PreparedAttachedShares::Ready(out));
         }
-        let has_clipboard = shares.iter().any(|s| s.kind == "clipboard");
+        let has_clipboard = shares.iter().any(|s| s.kind == SHARE_KIND_CLIPBOARD);
         let mut visual_shares = Vec::new();
         if has_clipboard && self.fulcrum_wayland.is_none() {
             return Err(error_outcome(
@@ -122,7 +125,7 @@ impl Service {
         let mut blocks = Vec::new();
         for share in shares {
             let fulcrum_key = share.share_thread.as_deref().unwrap_or(thread_id).to_string();
-            let is_use = matches!(share.kind.as_str(), "use_window" | "use_display");
+            let is_use = share_kind_is_use(&share.kind);
             if (share.scope == "allowance" || is_use)
                 && out.pending_alias.is_none()
                 && let Some(alias) = share.share_thread.as_deref()
@@ -134,7 +137,7 @@ impl Service {
                 .then_some(share.token.as_deref())
                 .flatten();
             match share.kind.as_str() {
-                "clipboard" => {
+                SHARE_KIND_CLIPBOARD => {
                     let read = match self
                         .with_thread_wayland_socket(thread_id, &fulcrum_key, |path| {
                             crate::agent_ops::read_clipboard_on_socket(
@@ -178,7 +181,7 @@ impl Service {
                     match read.clipboard {
                         ClipboardPayload::Empty => {
                             out.audits.push(ShareAudit {
-                                kind: "clipboard".to_string(),
+                                kind: SHARE_KIND_CLIPBOARD.to_string(),
                                 target: None,
                                 title: None,
                                 app_id: None,
@@ -199,7 +202,7 @@ impl Service {
                         } => {
                             blocks.push(fulcrum::format_shared_clipboard_text(&text, truncated));
                             out.audits.push(ShareAudit {
-                                kind: "clipboard".to_string(),
+                                kind: SHARE_KIND_CLIPBOARD.to_string(),
                                 target: None,
                                 title: None,
                                 app_id: None,
@@ -218,7 +221,7 @@ impl Service {
                             bytes,
                         } => {
                             out.images.push(AttachedShareImage {
-                                kind: "clipboard".to_string(),
+                                kind: SHARE_KIND_CLIPBOARD.to_string(),
                                 use_share: false,
                                 target: None,
                                 app_id: None,
@@ -232,7 +235,7 @@ impl Service {
                                 },
                             });
                             out.audits.push(ShareAudit {
-                                kind: "clipboard".to_string(),
+                                kind: SHARE_KIND_CLIPBOARD.to_string(),
                                 target: None,
                                 title: None,
                                 app_id: None,
@@ -256,7 +259,7 @@ impl Service {
                     {
                         blocks.push(fulcrum::format_shared_selection_text(&text, truncated));
                         out.audits.push(ShareAudit {
-                            kind: "selection".to_string(),
+                            kind: SHARE_KIND_SELECTION.to_string(),
                             target: None,
                             title: None,
                             app_id: None,
@@ -270,7 +273,7 @@ impl Service {
                         });
                     }
                 }
-                "window" | "use_window" | "display" | "use_display" => {
+                SHARE_KIND_WINDOW | SHARE_KIND_USE_WINDOW | SHARE_KIND_DISPLAY | SHARE_KIND_USE_DISPLAY => {
                     visual_shares.push(share.clone());
                 }
                 _ => {}
@@ -325,10 +328,10 @@ impl Service {
             let mut prompt_images = Vec::with_capacity(images.len());
             let mut captions = Vec::new();
             for img in images {
-                if img.kind != "clipboard" {
+                if img.kind != SHARE_KIND_CLIPBOARD {
                     let meta_kind = match (img.kind.as_str(), img.use_share) {
-                        ("window", true) => "use_window",
-                        ("display", true) => "use_display",
+                        (SHARE_KIND_WINDOW, true) => SHARE_KIND_USE_WINDOW,
+                        (SHARE_KIND_DISPLAY, true) => SHARE_KIND_USE_DISPLAY,
                         (k, _) => k,
                     };
                     captions.push(fulcrum::format_shared_capture_caption(fulcrum::CaptureMeta {
@@ -350,8 +353,8 @@ impl Service {
         for img in images {
             if let Some(path) = self.write_volatile_capture(thread_id, &img.image.mime_type, &img.image.data_base64) {
                 let meta_kind = match (img.kind.as_str(), img.use_share) {
-                    ("window", true) => "use_window",
-                    ("display", true) => "use_display",
+                    (SHARE_KIND_WINDOW, true) => SHARE_KIND_USE_WINDOW,
+                    (SHARE_KIND_DISPLAY, true) => SHARE_KIND_USE_DISPLAY,
                     (k, _) => k,
                 };
                 fallback_blocks.push(fulcrum::format_shared_capture_image_path(
@@ -369,12 +372,12 @@ impl Service {
                 ));
             } else {
                 audits.retain(|a| !(a.kind == img.kind && a.target == img.target && a.mime.starts_with("image/")));
-                if matches!(img.kind.as_str(), "window" | "display") {
+                if share_kind_is_capture(&img.kind) {
                     self.drop_thread_capture_sessions(thread_id);
                 }
                 let what = match img.kind.as_str() {
-                    "window" => "window capture",
-                    "display" => "display capture",
+                    SHARE_KIND_WINDOW => "window capture",
+                    SHARE_KIND_DISPLAY => "display capture",
                     _ => "clipboard image",
                 };
                 fallback_blocks.push(format!(

@@ -10,7 +10,9 @@ use super::wire::{
 };
 use crate::log::Log;
 use crate::store::QueuedRecord;
-use crowbar_protocol::lever::{ErrorCode, Event as WireEvent, QueuedState, Reply as WireReply, SteerWire};
+use crowbar_protocol::lever::{
+    ErrorCode, Event as WireEvent, QueuedState, Reply as WireReply, SteerWire, share_kind_is_use,
+};
 
 pub(super) struct QueuedMessage<'a> {
     pub(super) peer_id: Option<u64>,
@@ -219,10 +221,7 @@ impl Service {
             if let Err(outcome) = self.validate_send_shares(shares, false) {
                 return outcome;
             }
-            if shares
-                .iter()
-                .any(|s| matches!(s.kind.as_str(), "use_window" | "use_display") && s.scope == "once")
-            {
+            if shares.iter().any(|s| share_kind_is_use(&s.kind) && s.scope == "once") {
                 return error_outcome(
                     ErrorCode::Working,
                     "Wait for the current turn to finish before sharing use for the next turn, or allow use for this thread.",

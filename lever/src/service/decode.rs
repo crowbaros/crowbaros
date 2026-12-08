@@ -7,7 +7,9 @@
 use super::wire::{RequestOutcome, error_outcome, error_outcome_for_request, to_wire};
 use crate::settings;
 use crowbar_protocol::lever::{
-    ClientRequest, ErrorCode, HarnessInstanceConfig, LastPick, NewThreadStart, SecretValue, SendShare, TitleModel,
+    ClientRequest, ErrorCode, HarnessInstanceConfig, LastPick, NewThreadStart, SHARE_KIND_CLIPBOARD,
+    SHARE_KIND_DISPLAY, SHARE_KIND_USE_DISPLAY, SHARE_KIND_USE_WINDOW, SHARE_KIND_WINDOW, SecretValue, SendShare,
+    TitleModel,
 };
 use serde_json::Value;
 use std::collections::BTreeMap;
@@ -645,14 +647,18 @@ fn send_shares(value: &Value) -> Decoded<Vec<SendShare>> {
     for share in &shares {
         if !matches!(
             share.kind.as_str(),
-            "clipboard" | "window" | "display" | "use_window" | "use_display"
+            SHARE_KIND_CLIPBOARD
+                | SHARE_KIND_WINDOW
+                | SHARE_KIND_DISPLAY
+                | SHARE_KIND_USE_WINDOW
+                | SHARE_KIND_USE_DISPLAY
         ) {
             return refused(&format!("Unsupported share kind {}.", share.kind));
         }
         if !matches!(share.scope.as_str(), "once" | "allowance") {
             return refused(&format!("Unsupported share scope {}.", share.scope));
         }
-        if share.kind == "clipboard" {
+        if share.kind == SHARE_KIND_CLIPBOARD {
             if share.target.is_some() {
                 return refused("Clipboard shares take no target.");
             }
