@@ -236,8 +236,8 @@ impl Service {
             Err(err) => return error_outcome(err.code(), err.message()),
         };
 
-        self.save_endings();
-        if self.journal.has_unsaved_for_thread(thread_id) {
+        self.record().save_endings();
+        if self.recorded().end_unsaved(thread_id) {
             return error_outcome(
                 ErrorCode::StorageError,
                 "Lever is still saving how this thread's last turn ended.",

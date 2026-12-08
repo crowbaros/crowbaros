@@ -89,7 +89,7 @@ impl Service {
                 broadcasts,
             };
         }
-        self.save_endings();
+        self.record().save_endings();
         if self.thread_busy(thread)
             || self.turns.has_working_subagent(thread)
             || self.turns.has_waiting_request(thread)
@@ -99,7 +99,7 @@ impl Service {
             || self.pending_actions.has_work_for_thread(thread)
             || self.turns.has_pending_steer(thread)
             || meta.working_turn.is_some()
-            || self.journal.has_unsaved_for_thread(thread)
+            || self.recorded().end_unsaved(thread)
             || self.catalog.has_pending_set_model(thread)
         {
             return error_outcome(

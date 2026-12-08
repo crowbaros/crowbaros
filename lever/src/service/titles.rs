@@ -427,21 +427,18 @@ impl Service {
                 "Open this thread once, so Lever reads it from its harness, before copying it.",
             );
         }
-        match self.store.get_thread(thread) {
-            Ok(Some(mut record)) => {
-                self.journal.overlay_thread_record(thread, &mut record);
-                RequestOutcome {
-                    reply: Some(
-                        WireReply::Transcript {
-                            thread: thread.to_string(),
-                            markdown: thread_markdown(&record),
-                        }
-                        .into(),
-                    ),
-                    subscribe: None,
-                    broadcasts: Vec::new(),
-                }
-            }
+        match self.recorded().thread(thread) {
+            Ok(Some(record)) => RequestOutcome {
+                reply: Some(
+                    WireReply::Transcript {
+                        thread: thread.to_string(),
+                        markdown: thread_markdown(&record),
+                    }
+                    .into(),
+                ),
+                subscribe: None,
+                broadcasts: Vec::new(),
+            },
             Ok(None) => error_outcome(ErrorCode::NoThread, "This thread no longer exists."),
             Err(e) => error_outcome(ErrorCode::StorageError, &e),
         }

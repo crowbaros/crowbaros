@@ -3,7 +3,7 @@
 use super::Service;
 use super::turns::Waiting;
 use super::wire::{
-    Broadcast, Effects, RequestOutcome, act_event, error_outcome, error_reply, ok_reply, request_event, store_failed,
+    Broadcast, Effects, RequestOutcome, act_event, error_outcome, error_reply, ok_reply, request_event,
     subagent_act_event, unix_now,
 };
 use crate::log::Log;
@@ -87,7 +87,9 @@ impl Service {
             (ok, stored)
         };
         if !answered {
-            let broadcasts = self.end_request(request_id, RequestState::Withdrawn, None, log);
+            let broadcasts = self
+                .record()
+                .request_ended(request_id, RequestState::Withdrawn, None, log);
             return RequestOutcome {
                 reply: Some(error_reply(ErrorCode::NoRequest, "That request no longer waits.")),
                 subscribe: None,
@@ -97,41 +99,10 @@ impl Service {
         RequestOutcome {
             reply: Some(ok_reply()),
             subscribe: None,
-            broadcasts: self.end_request(request_id, RequestState::Answered, Some(&stored_answer), log),
+            broadcasts: self
+                .record()
+                .request_ended(request_id, RequestState::Answered, Some(&stored_answer), log),
         }
-    }
-
-    /// Ends a request Lever holds, in the record, and tells who watches its
-    /// thread. An end the database does not take is kept, said to whoever
-    /// asks, and tried again on each wake.
-    pub(super) fn end_request(
-        &mut self,
-        request_id: &str,
-        state: RequestState,
-        answer: Option<&str>,
-        log: &mut Log,
-    ) -> Vec<Broadcast> {
-        let Some(waiting) = self.turns.take_waiting_request(request_id) else {
-            return Vec::new();
-        };
-        self.turns.heard_from(&waiting.thread_id);
-        let (thread_id, turn, record) = match self.store.end_request(request_id, &state, answer, unix_now()) {
-            Ok(Some(ended)) => ended,
-            Ok(None) => return Vec::new(),
-            Err(err) => {
-                store_failed(log, &err);
-                self.journal
-                    .push_request_end(request_id, &waiting.thread_id, state.clone(), answer);
-                let mut record = waiting.record;
-                record.state = state;
-                record.answer = answer.map(str::to_string);
-                (waiting.thread_id, waiting.turn, record)
-            }
-        };
-        vec![Broadcast {
-            thread_id: thread_id.clone(),
-            message: request_event(&thread_id, turn, &record),
-        }]
     }
 
     /// Withdraws the requests that wait and match, answering each
@@ -151,7 +122,7 @@ impl Service {
             {
                 harness.answer_permission(handle, None);
             }
-            broadcasts.extend(self.end_request(&id, RequestState::Withdrawn, None, log));
+            broadcasts.extend(self.record().request_ended(&id, RequestState::Withdrawn, None, log));
         }
         broadcasts
     }
@@ -259,7 +230,7 @@ impl Service {
                         Some(act.id)
                     }
                     Err(err) => {
-                        self.could_not_save(thread_id, &err, log);
+                        self.record().could_not_save(thread_id, &err, log);
                         None
                     }
                 }
@@ -292,7 +263,7 @@ impl Service {
                         Some(act.id)
                     }
                     Err(err) => {
-                        self.could_not_save(thread_id, &err, log);
+                        self.record().could_not_save(thread_id, &err, log);
                         None
                     }
                 }
@@ -328,7 +299,7 @@ impl Service {
                 });
             }
             Err(err) => {
-                self.could_not_save(thread_id, &err, log);
+                self.record().could_not_save(thread_id, &err, log);
                 if let Some(harness) = self.thread_harness_mut(thread_id) {
                     harness.answer_permission(handle, None);
                 }

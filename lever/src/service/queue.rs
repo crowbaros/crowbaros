@@ -622,7 +622,7 @@ impl Service {
             shares_json.as_deref(),
             unix_now(),
         ) {
-            self.could_not_save(&thread_id, &err, log);
+            self.record().could_not_save(&thread_id, &err, log);
         }
         let event = WireEvent::Steered {
             thread: thread_id.clone(),

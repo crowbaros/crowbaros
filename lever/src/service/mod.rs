@@ -17,6 +17,7 @@ mod machine_events;
 mod mcp_tools;
 mod ops;
 mod queue;
+mod record;
 mod requests;
 mod root_asks;
 mod share_audit_state;
@@ -42,6 +43,7 @@ use catalog::CatalogState;
 use discovery::DiscoveryCoordinator;
 use journal::WriteBehindJournal;
 use mcp_tools::McpTools;
+use record::{Recorded, Recorder};
 use shares::CaptureEntry;
 use turns::{TurnDispatch, TurnTracker};
 use wire::store_failed;
@@ -419,6 +421,16 @@ impl Service {
         }
     }
 
+    /// A thread's record as it is to be read.
+    fn recorded(&self) -> Recorded<'_> {
+        Recorded::new(&self.store, &self.journal, &self.turns)
+    }
+
+    /// What writes a thread's record.
+    fn record(&mut self) -> Recorder<'_> {
+        Recorder::new(&self.store, &mut self.journal, &mut self.turns)
+    }
+
     /// Configures per-thread control group management (called by `crowbar-lever`
     /// at startup).
     pub fn set_cgroups(&mut self, cgroups: CgroupManager) {
@@ -641,7 +653,7 @@ impl Service {
             .keys()
             .filter_map(|key| self.slot_idle_remaining(key))
             .min();
-        let retry = self.journal.retry_wait();
+        let retry = self.recorded().retry_wait();
         let stop = self
             .turns
             .working_turns()
@@ -764,7 +776,7 @@ impl Service {
         for inst_id in self.discovery.take_due_instances(Instant::now()) {
             self.trigger_discovery_for(&inst_id, log);
         }
-        self.save_endings();
+        self.record().save_endings();
         self.sweep_expired_captures();
         let expired_shares = self.expire_waiting_shares();
         let expired_terminal = self.expire_terminal_reads();
@@ -1044,14 +1056,14 @@ impl Service {
         }
         self.stop_title_runs();
         // Flush pending endings before marking remaining working/waiting state closed so shutdown leaves SQLite consistent.
-        self.save_endings();
+        self.record().save_endings();
         if let Err(err) = self.store.interrupt_all_working(unix_now()) {
             store_failed(log, &err);
         }
         if let Err(err) = self.store.withdraw_all_waiting() {
             store_failed(log, &err);
         }
-        self.save_endings();
+        self.record().save_endings();
         self.store.close()
     }
 }

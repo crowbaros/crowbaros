@@ -1,0 +1,185 @@
+//! The one place Lever's service writes a thread's record: the store, the
+//! ends the store has yet to take, and the turns at work, written together
+//! so that each thing recorded is written the same way wherever it happens.
+
+use super::journal::WriteBehindJournal;
+use super::turns::TurnTracker;
+use super::wire::{Broadcast, request_event, store_failed, unix_now};
+use crate::log::Log;
+use crate::store::{Store, SubagentPatch, SubagentRecord, ThreadRecord, ThreadSummary};
+use crowbar_protocol::lever::{RequestState, SubagentState, TurnState};
+use std::time::Duration;
+
+/// A thread's record as it is to be read: what the store holds, with the
+/// ends the store has yet to take.
+pub(super) struct Recorded<'a> {
+    store: &'a Store,
+    journal: &'a WriteBehindJournal,
+    turns: &'a TurnTracker,
+}
+
+/// What it takes to write a thread's record.
+pub(super) struct Recorder<'a> {
+    store: &'a Store,
+    journal: &'a mut WriteBehindJournal,
+    turns: &'a mut TurnTracker,
+}
+
+impl<'a> Recorded<'a> {
+    pub(super) fn new(store: &'a Store, journal: &'a WriteBehindJournal, turns: &'a TurnTracker) -> Self {
+        Self { store, journal, turns }
+    }
+
+    /// How long until Lever tries again to save an end the store did not
+    /// take, when it holds one.
+    pub(super) fn retry_wait(&self) -> Option<Duration> {
+        self.journal.retry_wait()
+    }
+
+    /// Whether the store has yet to take how a turn of the thread ended.
+    pub(super) fn turn_end_unsaved(&self, thread_id: &str) -> bool {
+        self.journal.has_unsaved_turn_ending(thread_id)
+    }
+
+    /// Whether the store has yet to take how a turn or a subagent of the
+    /// thread ended.
+    pub(super) fn end_unsaved(&self, thread_id: &str) -> bool {
+        self.journal.has_unsaved_for_thread(thread_id)
+    }
+
+    /// Every thread as the list shows it, each with the ends the store has
+    /// yet to take and with what works and waits now.
+    pub(super) fn threads(&self) -> Result<Vec<ThreadSummary>, String> {
+        let mut threads = self.store.list_threads()?;
+        for thread in &mut threads {
+            let has_working_turn = self.turns.has_working_turn(&thread.id);
+            let has_working_subagent = self.turns.has_working_subagent(&thread.id);
+            let has_waiting_request = self.turns.has_waiting_request(&thread.id);
+            self.journal
+                .overlay_thread_summary(thread, has_working_turn, has_working_subagent, has_waiting_request);
+        }
+        Ok(threads)
+    }
+
+    /// A thread's whole record, with the ends the store has yet to take.
+    pub(super) fn thread(&self, thread_id: &str) -> Result<Option<ThreadRecord>, String> {
+        let mut record = self.store.get_thread(thread_id)?;
+        if let Some(record) = record.as_mut() {
+            self.journal.overlay_thread_record(thread_id, record);
+        }
+        Ok(record)
+    }
+}
+
+impl<'a> Recorder<'a> {
+    pub(super) fn new(store: &'a Store, journal: &'a mut WriteBehindJournal, turns: &'a mut TurnTracker) -> Self {
+        Self { store, journal, turns }
+    }
+
+    /// The store did not take something of a thread. The log says so, and
+    /// the turn the thread is working on ends as failed, not as done.
+    pub(super) fn could_not_save(&mut self, thread_id: &str, err: &str, log: &mut Log) {
+        store_failed(log, err);
+        if let Some(active) = self.turns.working_turn_mut(thread_id) {
+            active.unsaved = true;
+        }
+    }
+
+    /// Tries again to save each end the store did not take.
+    pub(super) fn save_endings(&mut self) {
+        self.journal.flush(self.store);
+    }
+
+    /// Records how a turn ended. An end the store does not take is kept and
+    /// tried again on each wake.
+    pub(super) fn turn_ended(
+        &mut self,
+        thread_id: &str,
+        turn: u64,
+        state: TurnState,
+        error: Option<&str>,
+        log: &mut Log,
+    ) {
+        if let Err(err) = self.store.finish_turn(thread_id, turn, &state, error, unix_now()) {
+            store_failed(log, &err);
+            self.journal.push_turn_ending(thread_id, turn, state, error);
+        }
+    }
+
+    /// Records how a subagent ended. An end the store does not take is kept
+    /// and tried again on each wake.
+    pub(super) fn subagent_ended(
+        &mut self,
+        thread_id: &str,
+        subagent_id: &str,
+        state: SubagentState,
+        error: Option<&str>,
+        log: &mut Log,
+    ) {
+        if let Err(err) = self
+            .store
+            .finish_subagent(thread_id, subagent_id, &state, error, unix_now())
+        {
+            store_failed(log, &err);
+            self.journal
+                .push_subagent_ending(thread_id, subagent_id, state, error.map(str::to_string));
+        }
+    }
+
+    /// Keeps how a subagent ended for the next wake to save, when the store
+    /// has already refused the subagent's row.
+    pub(super) fn keep_subagent_end(
+        &mut self,
+        thread_id: &str,
+        subagent_id: &str,
+        state: SubagentState,
+        error: Option<String>,
+    ) {
+        self.journal.push_subagent_ending(thread_id, subagent_id, state, error);
+    }
+
+    /// Writes a subagent's row and reads it back with the end the store has
+    /// yet to take, if it has one. Says whether it had one.
+    pub(super) fn subagent(
+        &mut self,
+        patch: &SubagentPatch<'_>,
+        now: i64,
+    ) -> Result<(u64, SubagentRecord, bool), String> {
+        let (turn, mut record) = self.store.upsert_subagent(patch, now)?;
+        let ended_unsaved = self.journal.overlay_subagent(&mut record);
+        Ok((turn, record, ended_unsaved))
+    }
+
+    /// Ends a request Lever holds, in the record, and tells who watches its
+    /// thread. An end the store does not take is kept, said to whoever asks,
+    /// and tried again on each wake.
+    pub(super) fn request_ended(
+        &mut self,
+        request_id: &str,
+        state: RequestState,
+        answer: Option<&str>,
+        log: &mut Log,
+    ) -> Vec<Broadcast> {
+        let Some(waiting) = self.turns.take_waiting_request(request_id) else {
+            return Vec::new();
+        };
+        self.turns.heard_from(&waiting.thread_id);
+        let (thread_id, turn, record) = match self.store.end_request(request_id, &state, answer, unix_now()) {
+            Ok(Some(ended)) => ended,
+            Ok(None) => return Vec::new(),
+            Err(err) => {
+                store_failed(log, &err);
+                self.journal
+                    .push_request_end(request_id, &waiting.thread_id, state.clone(), answer);
+                let mut record = waiting.record;
+                record.state = state;
+                record.answer = answer.map(str::to_string);
+                (waiting.thread_id, waiting.turn, record)
+            }
+        };
+        vec![Broadcast {
+            thread_id: thread_id.clone(),
+            message: request_event(&thread_id, turn, &record),
+        }]
+    }
+}

@@ -109,15 +109,15 @@ impl Service {
             state: None,
             error: None,
         };
-        let (recorded_turn, mut record) = match self.store.upsert_subagent(&patch, unix_now()) {
+        let saved = self.record().subagent(&patch, unix_now());
+        let (recorded_turn, record, _) = match saved {
             Ok(saved) => saved,
             Err(err) => {
-                self.could_not_save(thread_id, &err, log);
+                self.record().could_not_save(thread_id, &err, log);
                 self.stop_untracked_subagent(thread_id, harness_subagent_id, turn);
                 return None;
             }
         };
-        self.journal.overlay_subagent(&mut record);
         if record.state == SubagentState::Working {
             let prev_stop = self
                 .turns
@@ -191,10 +191,11 @@ impl Service {
             error,
         };
         let mut broadcasts = Vec::new();
-        let (recorded_turn, mut record) = match self.store.upsert_subagent(&patch, now) {
+        let saved = self.record().subagent(&patch, now);
+        let (recorded_turn, record, ended_unsaved) = match saved {
             Ok(saved) => saved,
             Err(err) => {
-                self.could_not_save(thread_id, &err, log);
+                self.record().could_not_save(thread_id, &err, log);
                 if existing_id.is_none()
                     && !matches!(
                         effective_state,
@@ -219,7 +220,7 @@ impl Service {
                     && let Some(active) = self.turns.take_working_subagent(&sub_id)
                 {
                     let err_owned = error.map(str::to_string);
-                    self.journal.push_subagent_ending(
+                    self.record().keep_subagent_end(
                         &active.thread_id,
                         &active.subagent_id,
                         terminal.clone(),
@@ -261,7 +262,7 @@ impl Service {
             }
         };
         // Overlay unsaved endings so `before` compares against logical state rather than stale DB rows.
-        let before = if self.journal.overlay_subagent(&mut record) {
+        let before = if ended_unsaved {
             before.map(|(title, _, _)| (title, record.state.clone(), record.error.clone()))
         } else {
             before
@@ -384,14 +385,7 @@ impl Service {
         log: &mut Log,
     ) -> Vec<Broadcast> {
         let broadcasts = self.flush_subagent_redactors(thread_id, turn, subagent_id, None, log);
-        if let Err(err) = self
-            .store
-            .finish_subagent(thread_id, subagent_id, &state, error, unix_now())
-        {
-            store_failed(log, &err);
-            self.journal
-                .push_subagent_ending(thread_id, subagent_id, state, error.map(str::to_string));
-        }
+        self.record().subagent_ended(thread_id, subagent_id, state, error, log);
         broadcasts
     }
 

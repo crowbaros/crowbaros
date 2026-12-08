@@ -715,7 +715,7 @@ impl Service {
                     active.mode = mode.clone();
                 }
                 if let Err(err) = self.store.set_thread_mode(thread_id, &mode, unix_now()) {
-                    self.could_not_save(thread_id, &err, log);
+                    self.record().could_not_save(thread_id, &err, log);
                 }
                 effects.broadcasts.push(thread_updated(
                     thread_id,
@@ -891,7 +891,7 @@ impl Service {
             .map(|(id, _)| id.clone());
         let mut effects = Effects::default();
         if let Some(id) = id {
-            effects.broadcasts = self.end_request(&id, RequestState::Withdrawn, None, log);
+            effects.broadcasts = self.record().request_ended(&id, RequestState::Withdrawn, None, log);
         }
         effects
     }
@@ -934,7 +934,7 @@ impl Service {
                 });
             }
             Ok(None) => {}
-            Err(err) => self.could_not_save(thread_id, &err, log),
+            Err(err) => self.record().could_not_save(thread_id, &err, log),
         }
         Effects {
             broadcasts,
@@ -1004,7 +1004,7 @@ impl Service {
                     message: subagent_act_event(thread_id, turn, &sub.id, &act),
                 });
             }
-            Err(err) => self.could_not_save(thread_id, &err, log),
+            Err(err) => self.record().could_not_save(thread_id, &err, log),
         }
         Effects {
             broadcasts,
@@ -1032,7 +1032,7 @@ impl Service {
         let lead = match self.store.append_answer(thread_id, turn, &safe_text, unix_now()) {
             Ok(lead) => lead,
             Err(err) => {
-                self.could_not_save(thread_id, &err, log);
+                self.record().could_not_save(thread_id, &err, log);
                 ""
             }
         };
@@ -1104,7 +1104,7 @@ impl Service {
         let (recorded_turn, act) = match self.store.upsert_act(&patch, unix_now()) {
             Ok(saved) => saved,
             Err(err) => {
-                self.could_not_save(thread_id, &err, log);
+                self.record().could_not_save(thread_id, &err, log);
                 return Effects {
                     broadcasts,
                     replies: Vec::new(),
@@ -1132,7 +1132,7 @@ impl Service {
             Ok(true) => {}
             Ok(false) => return Effects::default(),
             Err(err) => {
-                self.could_not_save(thread_id, &err, log);
+                self.record().could_not_save(thread_id, &err, log);
                 return Effects::default();
             }
         }

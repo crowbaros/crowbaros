@@ -1589,7 +1589,7 @@ impl Service {
                 .store
                 .set_turn_context(thread_id, turn, &to_wire(&record).to_string())
             {
-                self.could_not_save(thread_id, &err, log);
+                self.record().could_not_save(thread_id, &err, log);
             }
             broadcasts.push(Broadcast {
                 thread_id: thread_id.to_string(),
@@ -1605,7 +1605,7 @@ impl Service {
             if let Ok(encoded) = serde_json::to_string(&share_audits)
                 && let Err(err) = self.store.set_turn_shares(thread_id, turn, &encoded)
             {
-                self.could_not_save(thread_id, &err, log);
+                self.record().could_not_save(thread_id, &err, log);
             }
             broadcasts.push(Broadcast {
                 thread_id: thread_id.to_string(),
@@ -1700,10 +1700,7 @@ impl Service {
         if matches!(state, TurnState::Done | TurnState::Failed) && self.has_queued(thread_id) {
             self.turns.want_drain(thread_id.to_string());
         }
-        if let Err(err) = self.store.finish_turn(thread_id, turn, &state, error, unix_now()) {
-            store_failed(log, &err);
-            self.journal.push_turn_ending(thread_id, turn, state, error);
-        }
+        self.record().turn_ended(thread_id, turn, state, error, log);
         broadcasts
     }
 
@@ -1727,19 +1724,6 @@ impl Service {
         broadcasts
     }
 
-    pub(super) fn save_endings(&mut self) {
-        self.journal.flush(&self.store);
-    }
-
-    /// The database did not take something of a thread. The log says so, and
-    /// the turn the thread is working on ends as failed, not as done.
-    pub(super) fn could_not_save(&mut self, thread_id: &str, err: &str, log: &mut Log) {
-        store_failed(log, err);
-        if let Some(active) = self.turns.working_turn_mut(thread_id) {
-            active.unsaved = true;
-        }
-    }
-
     /// Keeps a note on a thread's newest turn and tells who is watching.
     pub(super) fn record_note(
         &mut self,
@@ -1758,7 +1742,7 @@ impl Service {
         {
             Ok(note) => note,
             Err(err) => {
-                self.could_not_save(thread_id, &err, log);
+                self.record().could_not_save(thread_id, &err, log);
                 return Vec::new();
             }
         };
@@ -1852,9 +1836,9 @@ impl Service {
             .thread_harness(thread_id)
             .and_then(|h| h.session_for_thread(thread_id))
             .map(str::to_string);
-        let settled = !self.turns.deleting(thread_id) && !self.journal.has_unsaved_turn_ending(thread_id);
+        let settled = !self.turns.deleting(thread_id) && !self.recorded().turn_end_unsaved(thread_id);
         // Kill the harness under a held Stop when an unsaved ending prevents opening a turn to stop it with.
-        if opens && self.turns.stop_held(thread_id) && self.journal.has_unsaved_turn_ending(thread_id) {
+        if opens && self.turns.stop_held(thread_id) && self.recorded().turn_end_unsaved(thread_id) {
             self.request_kill_for_thread(
                 thread_id,
                 "it went on under a Stop while Lever could not record a turn for it",

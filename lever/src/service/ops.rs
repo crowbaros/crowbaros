@@ -408,14 +408,7 @@ impl Service {
     /// The thread list as a `list` reply and a `threads` event carry it,
     /// with the archived threads or without them.
     fn thread_summaries(&self, with_archived: bool) -> Result<Vec<ThreadSummary>, String> {
-        let mut threads = self.store.list_threads()?;
-        for thread in &mut threads {
-            let has_working_turn = self.turns.has_working_turn(&thread.id);
-            let has_working_subagent = self.turns.has_working_subagent(&thread.id);
-            let has_waiting_request = self.turns.has_waiting_request(&thread.id);
-            self.journal
-                .overlay_thread_summary(thread, has_working_turn, has_working_subagent, has_waiting_request);
-        }
+        let threads = self.recorded().threads()?;
         Ok(threads
             .iter()
             .filter(|t| with_archived || !t.archived)
@@ -473,9 +466,8 @@ impl Service {
     }
 
     pub(super) fn resume_from_store(&self, thread_id: &str) -> RequestOutcome {
-        match self.store.get_thread(thread_id) {
+        match self.recorded().thread(thread_id) {
             Ok(Some(mut record)) => {
-                self.journal.overlay_thread_record(thread_id, &mut record);
                 record.working = record.turns.last().is_some_and(|turn| turn.state == TurnState::Working)
                     || record
                         .turns
@@ -790,9 +782,9 @@ impl Service {
         let parsed = ParsedSend::of(request);
 
         // Refuse new turns while the previous turn's ending is still unsaved in SQLite.
-        self.save_endings();
+        self.record().save_endings();
         if let Some(tid) = parsed.requested_thread
-            && self.journal.has_unsaved_for_thread(tid)
+            && self.recorded().end_unsaved(tid)
         {
             return error_outcome(
                 ErrorCode::StorageError,
@@ -911,7 +903,7 @@ impl Service {
         let mut broadcasts = Vec::new();
         if let (Some(tid), Some(turn)) = (parsed.requested_thread, target.woken) {
             broadcasts.extend(self.end_harness_turn(tid, turn, log));
-            if self.journal.has_unsaved_turn_ending(tid) {
+            if self.recorded().turn_end_unsaved(tid) {
                 let mut outcome = error_outcome(
                     ErrorCode::StorageError,
                     "Lever is still saving how this thread's last turn ended.",

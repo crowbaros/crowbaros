@@ -591,7 +591,7 @@ impl Service {
     }
 
     pub(super) fn handle_set_effort(&mut self, thread_id: &str, effort: Option<&str>, log: &mut Log) -> RequestOutcome {
-        self.save_endings();
+        self.record().save_endings();
         let meta = match self.store.thread_meta(thread_id) {
             Ok(Some(meta)) => {
                 if meta.working_turn.is_some() || self.thread_busy(thread_id) {
@@ -656,7 +656,7 @@ impl Service {
             _ => return Vec::new(),
         }
         if let Err(err) = self.store.set_thread_effort(thread_id, effort, unix_now()) {
-            self.could_not_save(thread_id, &err, log);
+            self.record().could_not_save(thread_id, &err, log);
             return Vec::new();
         }
         vec![thread_updated(
@@ -994,7 +994,7 @@ impl Service {
         mode: &str,
         log: &mut Log,
     ) -> RequestOutcome {
-        self.save_endings();
+        self.record().save_endings();
         let meta = match self.store.thread_meta(thread_id) {
             Ok(Some(meta)) => {
                 if meta.working_turn.is_some() || self.thread_busy(thread_id) {
