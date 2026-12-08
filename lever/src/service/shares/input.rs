@@ -708,37 +708,6 @@ impl Service {
         }
     }
 
-    /// Records one Agent input act (including exact typed text for `type`) in
-    /// Lever's SQLite thread record and broadcasts it to subscribed peers.
-    pub(in super::super) fn record_input_act(
-        &mut self,
-        thread_id: &str,
-        turn: u64,
-        subagent_id: Option<&str>,
-        op: &PendingInputOp,
-        ok: bool,
-        error_text: Option<&str>,
-    ) -> Vec<Broadcast> {
-        let win_label = self
-            .resolve_share_request_label(thread_id, "use_window", Some(op.window_id()))
-            .unwrap_or_else(|| op.window_id().to_string());
-        let (title, detail) = format_input_act_record(op, &win_label, error_text);
-        let call_id = format!("input-{}", sys::random_hex(6));
-        let state = if ok { ActState::Done } else { ActState::Failed };
-        self.record().own_act(
-            thread_id,
-            turn,
-            subagent_id,
-            OwnAct {
-                call_id: &call_id,
-                kind: "input",
-                title: &title,
-                state: &state,
-                detail: detail.as_deref(),
-            },
-        )
-    }
-
     /// Records a failed input tool call whose arguments were rejected before
     /// constructing a `PendingInputOp`, so it does not vanish from the work list.
     pub(in super::super) fn record_failed_input_parse_act(
@@ -961,7 +930,11 @@ pub(in super::super) fn describe_input_done(op: &PendingInputOp, drawn: bool) ->
     }
 }
 
-fn format_input_act_record(op: &PendingInputOp, win_label: &str, error_text: Option<&str>) -> (String, Option<String>) {
+pub(in super::super) fn format_input_act_record(
+    op: &PendingInputOp,
+    win_label: &str,
+    error_text: Option<&str>,
+) -> (String, Option<String>) {
     let title = match op {
         PendingInputOp::Click {
             x, y, button, count, ..

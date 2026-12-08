@@ -8,7 +8,8 @@ mod input;
 pub use attach::sweep_stale_captures_dir;
 pub(super) use attach::{AttachedShareImage, AttachedSharePayload, CAPTURE_TTL, CaptureEntry, PreparedAttachedShares};
 pub(super) use input::{
-    PendingInputOp, describe_input_done, format_input_refusal, format_mcp_capture, format_mcp_unchanged,
+    PendingInputOp, describe_input_done, format_input_act_record, format_input_refusal, format_mcp_capture,
+    format_mcp_unchanged,
 };
 
 pub(super) use crate::fulcrum::normalize_window_id;
@@ -429,38 +430,6 @@ impl Service {
                         .collect(),
                 }
             }
-        }
-    }
-
-    /// Takes the person's answer to a card that still waited when the act it
-    /// let through then failed: the card ends answered with what they chose,
-    /// so the shell keeps the share they gave, and the paused tool call hears
-    /// why the act failed. None when the card no longer waits.
-    pub(super) fn answer_card_after_failed_act(
-        &mut self,
-        request_id: &str,
-        answer: &str,
-        text: String,
-    ) -> Option<Broadcast> {
-        let waiting = self.turns.take_waiting_share(request_id)?;
-        self.pending_peer_replies.push(PeerReply {
-            peer_id: waiting.peer_id,
-            message: mcp_result(false, text, None),
-            subscribe: None,
-        });
-        Some(self.answered_card_event(waiting, answer))
-    }
-
-    /// The event for a card the person answered while it waited, whatever
-    /// became of the act it let through: it shows what they chose.
-    pub(super) fn answered_card_event(&mut self, waiting: WaitingShare, answer: &str) -> Broadcast {
-        let mut record = waiting.record;
-        record.state = ShareRequestState::Answered;
-        record.answer = Some(answer.to_string());
-        self.turns.heard_from(&waiting.thread_id);
-        Broadcast {
-            thread_id: waiting.thread_id.clone(),
-            message: share_request_event(&waiting.thread_id, waiting.turn, &record),
         }
     }
 

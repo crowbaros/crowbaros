@@ -7,14 +7,16 @@ use super::share_audit_state::{PendingShareAudit, ShareActState};
 use super::shares::{AttachedShareImage, AttachedSharePayload, WaitingShare};
 use super::wire::{
     ACTIVITY, Broadcast, Effects, NOT_SENT_MESSAGE, PeerReply, RequestOutcome, TurnEnd, UNSAVED_MESSAGE, error_outcome,
-    error_reply, ok_reply, refusal_about, store_failed, to_wire, turn_ended, turn_failed, turn_shares_event, unix_now,
+    error_reply, ok_reply, refusal_about, share_request_event, store_failed, to_wire, turn_ended, turn_failed,
+    turn_shares_event, unix_now,
 };
 use super::{HarnessKey, Service};
 use crate::fulcrum::{self, DesktopContext};
 use crate::log::Log;
 use crate::store::{QueuedRecord, RequestRecord, StreamingPngRedactor, ThreadMeta};
 use crowbar_protocol::lever::{
-    ActState, ErrorCode, Event as WireEvent, RequestState, ShareAudit, StoppedAll, TurnOrigin, TurnState,
+    ActState, ErrorCode, Event as WireEvent, RequestState, ShareAudit, ShareRequestState, StoppedAll, TurnOrigin,
+    TurnState,
 };
 use std::collections::{HashMap, HashSet, VecDeque, hash_map, hash_set};
 use std::time::{Duration, Instant};
@@ -465,6 +467,19 @@ impl TurnTracker {
     /// Every Share request that waits, with Lever's ID for it.
     pub(super) fn waiting_shares_by_id(&self) -> hash_map::Iter<'_, String, WaitingShare> {
         self.waiting_shares.iter()
+    }
+
+    /// The event for a card the person answered while it waited, whatever
+    /// became of the act it let through: it shows what they chose.
+    pub(super) fn answered_card_event(&mut self, waiting: WaitingShare, answer: &str) -> Broadcast {
+        let mut record = waiting.record;
+        record.state = ShareRequestState::Answered;
+        record.answer = Some(answer.to_string());
+        self.heard_from(&waiting.thread_id);
+        Broadcast {
+            thread_id: waiting.thread_id.clone(),
+            message: share_request_event(&waiting.thread_id, waiting.turn, &record),
+        }
     }
 
     pub(super) fn any_share_waits(&self) -> bool {

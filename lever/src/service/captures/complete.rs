@@ -287,7 +287,7 @@ impl Service {
                 if let Some(ctx) = answer_share {
                     let had_waiting = if let Some(waiting) = self.turns.take_waiting_share(&ctx.request_id) {
                         // Cancelling the act does not undo the person's share answer already received.
-                        let answered = self.answered_card_event(waiting, &ctx.answer);
+                        let answered = self.turns.answered_card_event(waiting, &ctx.answer);
                         effects.broadcasts.push(answered);
                         true
                     } else {
@@ -337,7 +337,7 @@ impl Service {
                             Some(reason),
                         ));
                         // Cancelling the act does not undo the person's share answer already received.
-                        let answered = self.answered_card_event(waiting, &ctx.answer);
+                        let answered = self.turns.answered_card_event(waiting, &ctx.answer);
                         effects.broadcasts.push(answered);
                         true
                     } else {

@@ -1,8 +1,9 @@
 //! Later-wait specs, schedule grid math, RFC 3339 timestamps, and event state.
 
 use super::super::waits::EventMatcher;
-use super::super::wire::Broadcast;
-use crate::store::WaitRecord;
+use super::super::wire::{Broadcast, store_failed, unix_now};
+use crate::log::Log;
+use crate::store::{Store, WaitRecord};
 use crate::sys::{self, PidFd};
 use crowbar_protocol::lever::{Event as WireEvent, WaitWire};
 use serde_json::{Value, json};
@@ -105,6 +106,41 @@ impl LaterWaits {
             .filter(|live| !live.came)
             .filter_map(|live| live.pidfd.as_ref().map(PidFd::raw_fd))
             .collect()
+    }
+
+    /// A Stop holds the waits of the thread it stops, or of every thread
+    /// (ADR 0058).
+    pub(in super::super) fn hold_for_stop(
+        &mut self,
+        store: &Store,
+        thread_id: Option<&str>,
+        log: &mut Log,
+    ) -> Vec<Broadcast> {
+        match thread_id {
+            Some(tid) => {
+                self.stopped.insert(tid.to_string());
+            }
+            None => {
+                let threads: Vec<String> = self.live.values().map(|l| l.thread_id.clone()).collect();
+                self.stopped.extend(threads);
+            }
+        }
+        if let Err(err) = store.set_waits_stopped(thread_id, true) {
+            store_failed(log, &err);
+        }
+        match store.hold_waits(thread_id, HELD_FOR_STOP, unix_now()) {
+            Ok(held) => held
+                .iter()
+                .map(|record| {
+                    self.pending.remove(&record.id);
+                    wait_event(record, "held", None)
+                })
+                .collect(),
+            Err(err) => {
+                store_failed(log, &err);
+                Vec::new()
+            }
+        }
     }
 
     /// The threads with a wait on a file that outlasts its turn.

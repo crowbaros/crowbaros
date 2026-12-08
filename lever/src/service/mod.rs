@@ -626,6 +626,67 @@ impl Service {
         })
     }
 
+    /// Takes the person's answer to a card that still waited when the act it
+    /// let through then failed: the card ends answered with what they chose,
+    /// so the shell keeps the share they gave, and the paused tool call hears
+    /// why the act failed. None when the card no longer waits.
+    fn answer_card_after_failed_act(
+        &mut self,
+        request_id: &str,
+        answer: &str,
+        text: String,
+    ) -> Option<wire::Broadcast> {
+        let waiting = self.turns.take_waiting_share(request_id)?;
+        self.pending_peer_replies.push(wire::PeerReply {
+            peer_id: waiting.peer_id,
+            message: wire::mcp_result(false, text, None),
+            subscribe: None,
+        });
+        Some(self.turns.answered_card_event(waiting, answer))
+    }
+
+    /// Records one Agent input act (including exact typed text for `type`) in
+    /// Lever's SQLite thread record and broadcasts it to subscribed peers.
+    fn record_input_act(
+        &mut self,
+        thread_id: &str,
+        turn: u64,
+        subagent_id: Option<&str>,
+        op: &shares::PendingInputOp,
+        ok: bool,
+        error_text: Option<&str>,
+    ) -> Vec<wire::Broadcast> {
+        let win_label = self
+            .resolve_share_request_label(thread_id, "use_window", Some(op.window_id()))
+            .unwrap_or_else(|| op.window_id().to_string());
+        let (title, detail) = shares::format_input_act_record(op, &win_label, error_text);
+        let call_id = format!("input-{}", crate::sys::random_hex(6));
+        let state = if ok {
+            crowbar_protocol::lever::ActState::Done
+        } else {
+            crowbar_protocol::lever::ActState::Failed
+        };
+        self.record().own_act(
+            thread_id,
+            turn,
+            subagent_id,
+            own_act::OwnAct {
+                call_id: &call_id,
+                kind: "input",
+                title: &title,
+                state: &state,
+                detail: detail.as_deref(),
+            },
+        )
+    }
+
+    /// A Stop holds the waits of the thread it stops, or of every thread
+    /// (ADR 0058).
+    fn hold_waits_for_stop(&mut self, thread_id: Option<&str>, log: &mut Log) -> Vec<wire::Broadcast> {
+        self.load_later_waits(log);
+        self.later.hold_for_stop(&self.store, thread_id, log)
+    }
+
     /// A thread's record as it is to be read.
     fn recorded(&self) -> Recorded<'_> {
         Recorded::new(&self.store, &self.journal, &self.turns)

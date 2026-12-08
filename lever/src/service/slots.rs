@@ -384,7 +384,7 @@ impl Service {
 
     fn cleanup_slot_ephemeral(&mut self, key: &HarnessKey, instance_id: Option<&str>) {
         self.mcp.remove_harness(key);
-        self.lose_live_list_for(key);
+        self.discovery.lose_live_list_for(key);
         match key {
             HarnessKey::Thread(tid) => {
                 self.turns.clear_thread_harness_ephemeral(tid);

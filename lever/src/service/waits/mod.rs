@@ -868,7 +868,7 @@ impl Service {
                             Some(reason),
                         ));
                         // Cancelling the wait does not undo the person's share answer already received.
-                        let answered = self.answered_card_event(waiting, &ctx.answer);
+                        let answered = self.turns.answered_card_event(waiting, &ctx.answer);
                         broadcasts.push(answered);
                         true
                     } else {

@@ -259,6 +259,36 @@ impl DiscoveryCoordinator {
 }
 
 impl DiscoveryCoordinator {
+    /// A harness that was asked for its sessions is gone: the pass that
+    /// waited on it ends failed, and the scan is asked for again.
+    pub(super) fn lose_live_list_for(&mut self, key: &HarnessKey) {
+        let Some(id) = self.live_list_owner_instance(key) else {
+            return;
+        };
+        let Some(d) = self.by_instance.get_mut(&id) else {
+            return;
+        };
+        d.live_list_asked = None;
+        let lost = d.live_list_owner.take().is_some();
+        let rescan = std::mem::take(&mut d.live_list_rescan_wanted);
+        if lost || rescan {
+            self.pass_finished(&id, true, PassEnd::Failed);
+        }
+    }
+
+    /// Ends a discovery pass of an instance, and asks for another when
+    /// `rescan`.
+    pub(super) fn pass_finished(&mut self, instance_id: &str, rescan: bool, end: PassEnd) {
+        let Some(d) = self.by_instance.get_mut(instance_id) else {
+            return;
+        };
+        let now = Instant::now();
+        d.schedule.pass_finished(now, end);
+        if rescan {
+            d.schedule.request(now + d.debounce);
+        }
+    }
+
     /// A thread's history is no longer being read from its harness.
     pub(super) fn history_load_ended(&mut self, thread_id: &str) {
         self.dispatched_history.remove(thread_id);
@@ -411,33 +441,7 @@ impl Service {
                 d.live_list_asked = None;
                 d.live_list_rescan_wanted = false;
             }
-            self.discovery_pass_finished(&id, true, PassEnd::Failed);
-        }
-    }
-
-    pub(super) fn lose_live_list_for(&mut self, key: &HarnessKey) {
-        let Some(id) = self.discovery.live_list_owner_instance(key) else {
-            return;
-        };
-        let Some(d) = self.discovery.by_instance.get_mut(&id) else {
-            return;
-        };
-        d.live_list_asked = None;
-        let lost = d.live_list_owner.take().is_some();
-        let rescan = std::mem::take(&mut d.live_list_rescan_wanted);
-        if lost || rescan {
-            self.discovery_pass_finished(&id, true, PassEnd::Failed);
-        }
-    }
-
-    fn discovery_pass_finished(&mut self, instance_id: &str, rescan: bool, end: PassEnd) {
-        let Some(d) = self.discovery.by_instance.get_mut(instance_id) else {
-            return;
-        };
-        let now = Instant::now();
-        d.schedule.pass_finished(now, end);
-        if rescan {
-            d.schedule.request(now + d.debounce);
+            self.discovery.pass_finished(&id, true, PassEnd::Failed);
         }
     }
 
@@ -477,7 +481,7 @@ impl Service {
         }
         let settled = !applied.read_failed && (applied.settled || (!found.quiet.is_empty() && !quiet_failed));
         let more = found.more && !write_failed && !applied.read_failed;
-        self.discovery_pass_finished(
+        self.discovery.pass_finished(
             instance_id,
             rescan || more,
             PassEnd::Listed {
@@ -632,7 +636,7 @@ impl Service {
             .is_some_and(DiscoveryRunner::needs_classification);
         if needs_classify {
             let Some(known) = self.known_sessions_for_discovery(&instance_id, log) else {
-                self.discovery_pass_finished(&instance_id, rescan, PassEnd::Failed);
+                self.discovery.pass_finished(&instance_id, rescan, PassEnd::Failed);
                 return Effects::default();
             };
             let has_unseen = sessions.iter().any(|s| known.unseen(s));
@@ -658,7 +662,7 @@ impl Service {
         if !applied.read_failed {
             self.discovery_writes_done(&instance_id, applied.write_failed);
         }
-        self.discovery_pass_finished(
+        self.discovery.pass_finished(
             &instance_id,
             rescan,
             PassEnd::Listed {
@@ -697,7 +701,7 @@ impl Service {
     }
 
     fn listing_failed(&mut self, instance_id: &str, rescan: bool, log: &mut Log) {
-        self.discovery_pass_finished(instance_id, rescan, PassEnd::Failed);
+        self.discovery.pass_finished(instance_id, rescan, PassEnd::Failed);
         let _ = log.write(Event::Error, "could not list external harness sessions");
         if let Some(d) = self.discovery.by_instance.get_mut(instance_id)
             && (d.export_retry_pending || d.write_retry_pending)

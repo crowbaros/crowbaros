@@ -26,9 +26,9 @@ mod schedule;
 use super::decode::SendRequest;
 pub(super) use schedule::LaterWaits;
 use schedule::{
-    CLOCK_LOOK, FILES_RETRY, HELD_FOR_STOP, HELD_FOR_TOO_OFTEN, HELD_PASSED, Live, MAX_WAITS, MAX_WAITS_PER_THREAD, On,
-    START_RETRY, WAITS_SUBSCRIPTION, WATCHER_RETRY, comes_too_often, file_what, format_utc, next_after, parse_on,
-    parse_set_wait, state_of, wait_event, wait_wire,
+    CLOCK_LOOK, FILES_RETRY, HELD_FOR_TOO_OFTEN, HELD_PASSED, Live, MAX_WAITS, MAX_WAITS_PER_THREAD, On, START_RETRY,
+    WAITS_SUBSCRIPTION, WATCHER_RETRY, comes_too_often, file_what, format_utc, next_after, parse_on, parse_set_wait,
+    state_of, wait_event, wait_wire,
 };
 
 use super::Service;
@@ -855,37 +855,6 @@ impl Service {
             },
             Ok(None) => error_outcome(ErrorCode::NoWait, &format!("There is no wait {id}.")),
             Err(err) => error_outcome(ErrorCode::StorageError, &err),
-        }
-    }
-
-    /// A Stop holds the waits of the thread it stops, or of every thread
-    /// (ADR 0058).
-    pub(super) fn hold_waits_for_stop(&mut self, thread_id: Option<&str>, log: &mut Log) -> Vec<Broadcast> {
-        self.load_later_waits(log);
-        match thread_id {
-            Some(tid) => {
-                self.later.stopped.insert(tid.to_string());
-            }
-            None => {
-                let threads: Vec<String> = self.later.live.values().map(|l| l.thread_id.clone()).collect();
-                self.later.stopped.extend(threads);
-            }
-        }
-        if let Err(err) = self.store.set_waits_stopped(thread_id, true) {
-            store_failed(log, &err);
-        }
-        match self.store.hold_waits(thread_id, HELD_FOR_STOP, unix_now()) {
-            Ok(held) => held
-                .iter()
-                .map(|record| {
-                    self.later.pending.remove(&record.id);
-                    wait_event(record, "held", None)
-                })
-                .collect(),
-            Err(err) => {
-                store_failed(log, &err);
-                Vec::new()
-            }
         }
     }
 
