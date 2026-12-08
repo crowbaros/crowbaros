@@ -7,7 +7,7 @@
 
 use gpui::{layer_shell::Anchor, layer_shell::*, prelude::*, *};
 
-use super::{Card, Hide};
+use crate::notifications::{Card, Hide, Place};
 use crate::ui::{BAR_HEIGHT, Model, layer, with_margin};
 use crowbar_protocol::notifications::{CloseReason, MAX_APP_NAME, ToShell, clean_text};
 
@@ -64,13 +64,6 @@ pub(crate) fn card_height(card: &Card) -> f32 {
         height += ROW_GAP + body as f32 * BODY_LINE;
     }
     height
-}
-
-/// Where the layer is: its height and its distance from the right edge.
-#[derive(Clone, Copy, Debug, PartialEq)]
-pub(crate) struct Place {
-    pub(crate) height: f32,
-    pub(crate) right: f32,
 }
 
 /// How wide the drawer is and how wide its display, while the drawer is up.
@@ -134,7 +127,7 @@ impl Render for CardsView {
                     .gap(px(ROW_GAP))
                     .on_click(move |_, _, cx| {
                         let model = model.clone();
-                        cx.defer(move |cx| super::dismiss(&model, id, cx));
+                        cx.defer(move |cx| dismiss(&model, id, cx));
                     })
                     .child(
                         div()

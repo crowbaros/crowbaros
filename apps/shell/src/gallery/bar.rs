@@ -161,6 +161,7 @@ pub(crate) fn run_bar(args: Vec<String>) -> anyhow::Result<()> {
                 launcher_client: LauncherClient::from_env(),
                 unlock_client: UnlockClient::from_env(),
                 notify_link: None,
+                agent_surface_moved: crate::notification_cards::follow_agent,
             })
         });
         let scene = options.scene.clone();

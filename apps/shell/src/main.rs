@@ -25,6 +25,7 @@ mod launcher;
 mod launcher_client;
 mod lock;
 mod markdown;
+mod notification_cards;
 mod notifications;
 mod picker_history;
 mod quick_settings;
@@ -248,8 +249,8 @@ fn handle_events(model: &Entity<Model>, incoming: Vec<Event>, cx: &mut App) -> b
                     refresh = true;
                 }
             }
-            Event::Notification(number, message) => notifications::receive(model, number, message, cx),
-            Event::NotificationsEnded => notifications::connection_ended(model, cx),
+            Event::Notification(number, message) => notification_cards::receive(model, number, message, cx),
+            Event::NotificationsEnded => notification_cards::connection_ended(model, cx),
             Event::Unlock(result) => {
                 if let Some(w) = model.read(cx).lock {
                     let _ = w.update(cx, |v, _, cx| v.answered(result, cx));
@@ -316,7 +317,7 @@ fn handle_events(model: &Entity<Model>, incoming: Vec<Event>, cx: &mut App) -> b
             }
         }
     }
-    notifications::follow_agent(model, cx);
+    notification_cards::follow_agent(model, cx);
     refresh
 }
 
@@ -364,7 +365,7 @@ fn tick(model: &Entity<Model>, cx: &mut App) -> bool {
         let _ = w.update(cx, |_, _, cx| cx.notify());
     }
     drawer::spawn_sync_external_drawer_place(model, cx);
-    notifications::follow_agent(model, cx);
+    notification_cards::follow_agent(model, cx);
     refresh
 }
 
@@ -495,6 +496,7 @@ fn run() -> anyhow::Result<()> {
                 launcher_client,
                 unlock_client,
                 notify_link,
+                agent_surface_moved: notification_cards::follow_agent,
             })
         });
 

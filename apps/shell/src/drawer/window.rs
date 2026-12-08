@@ -4,7 +4,7 @@ use gpui::{layer_shell::Anchor, layer_shell::*, *};
 use crate::{
     agent::{self, AgentEffect, AgentIntent, fullscreen_mark_overlay_output},
     compositor, drawer_place,
-    ui::{AGENT_LAYER, MARK_LAYER, Model, close_active_popover, layer, with_margin},
+    ui::{AGENT_LAYER, MARK_LAYER, Model, agent_surface_moved, close_active_popover, layer, with_margin},
 };
 
 /// Opens, moves, or removes the floating fullscreen mark overlay to match
@@ -280,7 +280,7 @@ pub(crate) fn spawn_sync_external_drawer_place(model: &Entity<Model>, cx: &mut A
                             surface.left = (surface.display_width - width).max(0.);
                             cx.notify();
                         });
-                        crate::notifications::follow_agent(&model, cx);
+                        agent_surface_moved(&model, cx);
                         cx.refresh_windows();
                     }
                 }

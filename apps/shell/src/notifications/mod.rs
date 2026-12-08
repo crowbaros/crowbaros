@@ -14,15 +14,21 @@
 //! desktop is locked, what arrives then is dropped, and nothing is kept.
 
 mod link;
-mod view;
 
 pub(crate) use link::{Event, Link, start_from_env};
-pub(crate) use view::{CardsView, Place, close_all, connection_ended, dismiss, follow_agent, receive};
 
 use crowbar_protocol::notifications::{
     CloseReason, MAX_APP_NAME, MAX_BODY, MAX_SUMMARY, Urgency, clamp_timeout, clean_text,
 };
 use std::time::Duration;
+
+/// Where the cards' layer is: its height and its distance from the right
+/// edge.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) struct Place {
+    pub(crate) height: f32,
+    pub(crate) right: f32,
+}
 
 /// The most cards shown at once.
 pub(crate) const MAX_CARDS: usize = 3;

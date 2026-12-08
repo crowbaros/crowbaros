@@ -5,7 +5,7 @@
 use gpui::{layer_shell::Anchor, layer_shell::*, prelude::*, *};
 
 use crate::{
-    compositor, notifications, quick_settings,
+    compositor, notification_cards, quick_settings,
     ui::{LOCK_LAYER, Model, Unlock, asset, close_active_popover, icon, layer},
 };
 
@@ -489,7 +489,7 @@ pub(crate) fn set_lock_screen(model: &Entity<Model>, locked: bool, cx: &mut App)
     crate::screenshot::close_notice(model, cx);
     close_active_popover(model, cx);
     quick_settings::close_osd(model, cx);
-    notifications::close_all(model, cx);
+    notification_cards::close_all(model, cx);
     log::info!("SHELL lock open=true");
     let screen = model.clone();
     let result = cx.open_window(

@@ -350,6 +350,13 @@ pub(crate) fn clear_active_popover_if(
     });
 }
 
+/// Tells what follows the Agent's surface that it moved or changed its
+/// width.
+pub(crate) fn agent_surface_moved(model: &Entity<Model>, cx: &mut App) {
+    let moved = model.read(cx).agent_surface_moved;
+    moved(model, cx);
+}
+
 pub(crate) struct Model {
     pub(crate) snapshot: compositor::Snapshot,
     pub(crate) displays: Vec<String>,
@@ -365,7 +372,7 @@ pub(crate) struct Model {
     pub(crate) osd_seq: u64,
     /// An app's notifications, as cards, and the layer that draws them.
     pub(crate) notifications: notifications::Cards,
-    pub(crate) notify_window: Option<(WindowHandle<notifications::CardsView>, notifications::Place)>,
+    pub(crate) notify_window: Option<(WindowHandle<crate::notification_cards::CardsView>, notifications::Place)>,
     /// The link to the person's notification service, if the shell has one.
     pub(crate) notify_link: Option<notifications::Link>,
     pub(crate) timer: quick_timer::QuickTimer,
@@ -374,6 +381,8 @@ pub(crate) struct Model {
     pub(crate) agent_window: Option<WindowHandle<drawer::AgentSurface>>,
     /// Where the Agent's surface shows, and how wide.
     pub(crate) drawer_place: drawer_place::DrawerPlace,
+    /// What follows the Agent's surface when it moves or changes its width.
+    pub(crate) agent_surface_moved: fn(&Entity<Model>, &mut App),
     /// Where the place is kept between one summon and the next.
     pub(crate) drawer_place_keeper: drawer_place::Keeper,
     /// True while a background poll of `drawer.json` is already running.
@@ -418,6 +427,7 @@ pub(crate) struct ModelInit {
     pub(crate) launcher_client: launcher_client::LauncherClient,
     pub(crate) unlock_client: unlock::UnlockClient,
     pub(crate) notify_link: Option<notifications::Link>,
+    pub(crate) agent_surface_moved: fn(&Entity<Model>, &mut App),
 }
 
 impl Model {
@@ -444,6 +454,7 @@ impl Model {
             lock: None,
             agent_window: None,
             drawer_place: drawer_place::DrawerPlace::default(),
+            agent_surface_moved: init.agent_surface_moved,
             drawer_place_keeper: drawer_place::Keeper::Nowhere,
             drawer_place_polling: Arc::new(std::sync::atomic::AtomicBool::new(false)),
             mark_overlay: None,

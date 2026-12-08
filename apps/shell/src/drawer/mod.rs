@@ -29,7 +29,7 @@ use crate::{
     agent::{self, AgentEffect, AgentIntent, FocusTarget, ThreadAction},
     composer::Composer,
     compositor, drawer_place,
-    ui::Model,
+    ui::{Model, agent_surface_moved},
 };
 
 pub(crate) const AGENT_HEADER_HEIGHT: f32 = 52.;
@@ -832,7 +832,7 @@ impl AgentSurface {
         );
         m.drawer_place_keeper.keep(m.drawer_place);
         let model = self.model.clone();
-        cx.defer(move |cx| crate::notifications::follow_agent(&model, cx));
+        cx.defer(move |cx| agent_surface_moved(&model, cx));
     }
 
     /// Moves the surface between the drawer and a window of its own. What it
