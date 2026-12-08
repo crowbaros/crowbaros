@@ -10,6 +10,15 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 static SEQ: AtomicU64 = AtomicU64::new(0);
 
+pub(super) fn run_json_in(
+    thing: &str,
+    act: &str,
+    args: Value,
+    ctx: &DispatchContext<'_>,
+) -> Result<(ActionId, Value), ActionError> {
+    run_json_streaming_in(thing, act, args, ctx, |_, _| {})
+}
+
 pub(super) struct NoVendorApps;
 
 impl NoVendorApps {

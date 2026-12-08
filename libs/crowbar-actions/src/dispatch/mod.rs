@@ -38,7 +38,7 @@ use crowbar_ipc::root_helper::OutputStream;
 use serde_json::Value;
 use std::path::Path;
 
-/// Runtime environment injected into [`run_json_in`].
+/// Runtime environment injected into [`run_json_streaming_in`].
 pub struct DispatchContext<'a> {
     pub appearance_paths: Option<&'a AppearancePaths>,
     pub input_paths: Option<&'a InputPaths>,
@@ -64,7 +64,7 @@ pub(crate) fn run_json(
     let fulcrum = SocketFulcrumBridge::disabled();
     let windows = SocketWindows::disabled();
     let socket = root_helper::default_socket_path();
-    run_json_in(
+    tests::run_json_in(
         thing,
         act,
         args,
@@ -78,17 +78,6 @@ pub(crate) fn run_json(
             root_helper_socket: &socket,
         },
     )
-}
-
-/// Execute a named OS action from a JSON arguments object inside an explicit
-/// [`DispatchContext`].
-pub fn run_json_in(
-    thing: &str,
-    act: &str,
-    args: Value,
-    ctx: &DispatchContext<'_>,
-) -> Result<(ActionId, Value), ActionError> {
-    run_json_streaming_in(thing, act, args, ctx, |_, _| {})
 }
 
 /// Execute a named OS action from a JSON arguments object inside an explicit
