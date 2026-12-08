@@ -175,8 +175,7 @@ pub(crate) struct Journal<'a, 'o> {
 #[cfg(feature = "test-stop-points")]
 fn stop_point(point: &str) {
     if std::env::var_os("CROWBAR_INSTALL_TEST_STOP_AT").is_some_and(|at| at == point) {
-        // SAFETY: _exit(2) ends the process at once, as a kill does.
-        unsafe { libc::_exit(137) }
+        crate::sys::exit_at_once(137);
     }
 }
 

@@ -27,6 +27,7 @@ that is stopped partway.
 | `checksum/` | Finds the checksum the release publishes and compares it |
 | `format/` | Makes the app's folder from the download: a tarball, one bare program, a Debian package's files, or an AppImage kept whole |
 | `step.rs`, `exec.rs` | Runs a recipe's install step as a process group of its own, and stops what it leaves running |
+| `sys.rs` | The crate's only `unsafe` code: the hook that ties a step's life to the command's, and the handlers of the signals that stop the command while a step runs |
 | `journal/`, `store.rs` | The record of each install in the person's home, the lock, and putting right an install that was stopped partway |
 | `launcher.rs`, `desktop_entry.rs` | The app's launcher entry and icons |
 | `beneath.rs` | File operations that never follow a link out of the folder they are given |

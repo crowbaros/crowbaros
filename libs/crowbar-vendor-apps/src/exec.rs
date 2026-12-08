@@ -8,6 +8,8 @@
 use std::process::{Child, Command};
 use std::time::Duration;
 
+use rustix::process::{Pid, Signal};
+
 /// How many times a busy program is tried, and the longest wait between.
 const TRIES: u32 = 20;
 const LONGEST_WAIT: Duration = Duration::from_millis(100);
@@ -25,6 +27,24 @@ pub(crate) fn spawn(command: &mut Command) -> std::io::Result<Child> {
         }
     }
     command.spawn()
+}
+
+fn process(id: i32) -> Option<Pid> {
+    (id > 0).then(|| Pid::from_raw(id)).flatten()
+}
+
+/// Kills every process in the group `group` leads.
+pub(crate) fn kill_group(group: i32) {
+    if let Some(group) = process(group) {
+        let _ = rustix::process::kill_process_group(group, Signal::KILL);
+    }
+}
+
+/// Kills the process `pid`.
+pub(crate) fn kill(pid: i32) {
+    if let Some(pid) = process(pid) {
+        let _ = rustix::process::kill_process(pid, Signal::KILL);
+    }
 }
 
 #[cfg(test)]

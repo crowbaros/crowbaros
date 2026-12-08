@@ -77,8 +77,7 @@ fn reported_within(program: &Path, args: &[String], timeout: Duration) -> Result
     let output = match receive.recv_timeout(timeout) {
         Ok(output) => output.map_err(|e| e.to_string())?,
         Err(_) => {
-            // SAFETY: kill(2) on the child's process group, whose PGID Linux reserves while any member runs.
-            unsafe { libc::kill(-(pid as libc::pid_t), libc::SIGKILL) };
+            crate::exec::kill_group(pid as i32);
             // Detach waiter on timeout so a grandchild holding pipes open cannot hang this call.
             drop(waiter);
             return Err(format!(

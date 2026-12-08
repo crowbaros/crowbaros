@@ -9,6 +9,8 @@
 //! the functions here for an app that installs in its own process. The
 //! `crowbar-install` command is a thin face on [`install`].
 
+#![deny(unsafe_code)]
+
 mod beneath;
 mod checksum;
 mod desktop_entry;
@@ -24,6 +26,11 @@ mod origin;
 mod output;
 mod step;
 mod store;
+#[expect(
+    unsafe_code,
+    reason = "a pre_exec hook is unsafe by signature, and sigaction, signal, raise, and _exit have no safe call"
+)]
+mod sys;
 mod version;
 mod void;
 

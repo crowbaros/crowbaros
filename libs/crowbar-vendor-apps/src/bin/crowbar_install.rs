@@ -2,6 +2,8 @@
 //! `crowbar-install`: thin CLI face on `crowbar_vendor_apps` (ADR 0040,
 //! ADR 0049).
 
+#![deny(unsafe_code)]
+
 use crowbar_actions::root_helper;
 use crowbar_actions::terminal;
 use crowbar_vendor_apps::{install, is_systems_root};

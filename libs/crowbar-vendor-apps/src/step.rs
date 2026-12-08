@@ -11,7 +11,6 @@
 use std::os::unix::process::CommandExt;
 use std::path::Path;
 use std::process::{Command, ExitStatus, Stdio};
-use std::sync::atomic::{AtomicI32, Ordering};
 use std::time::{Duration, Instant};
 
 use crate::output::Output;
@@ -158,12 +157,10 @@ pub(crate) fn stop_left(group: Option<Group>, id: &str, wait: Duration) -> Resul
         }
         found = true;
         if let Some(group) = in_group {
-            // SAFETY: kill(2) on a process group that is the step's.
-            unsafe { libc::kill(-group.id, libc::SIGKILL) };
+            crate::exec::kill_group(group.id);
         }
         for pid in pids {
-            // SAFETY: kill(2) on a process that carries this install's marker.
-            unsafe { libc::kill(pid, libc::SIGKILL) };
+            crate::exec::kill(pid);
         }
         std::thread::sleep(Duration::from_millis(20));
     }
@@ -204,17 +201,7 @@ pub(crate) fn run(
     }
     command.env(MARKER, id);
     // Tie step lifetime to crowbar-install via PDEATHSIG; grandchildren are cleaned up from the journal.
-    let parent = std::process::id() as libc::pid_t;
-    // SAFETY: prctl(2), getppid(2), and _exit(2) are async-signal-safe between fork and exec.
-    unsafe {
-        command.pre_exec(move || {
-            libc::prctl(libc::PR_SET_PDEATHSIG, libc::SIGKILL);
-            if libc::getppid() != parent {
-                libc::_exit(1);
-            }
-            Ok(())
-        });
-    }
+    crate::sys::end_with_this_process(&mut command);
     let failed = match wait_in_own_group(command, TIMEOUT, STOP_WAIT, out, started) {
         Ok(status) if status.success() => None,
         Ok(status) => Some(format!("{name} {version}'s install step failed ({status})")),
@@ -223,35 +210,6 @@ pub(crate) fn run(
     match failed {
         None => Ok(()),
         Some(why) => Err(format!("{why}, so {name} is not installed")),
-    }
-}
-
-/// The process group the step runs in, while it runs, for the handler of
-/// a signal that stops crowbar-install. 0 when no step runs.
-static STEP_GROUP: AtomicI32 = AtomicI32::new(0);
-
-/// Stops the step, and all it started, with crowbar-install. The next run
-/// undoes what it made, from the install's journal.
-extern "C" fn stop_step(signal: libc::c_int) {
-    let group = STEP_GROUP.load(Ordering::SeqCst);
-    // SAFETY: kill(2), signal(2), and raise(3) are async-signal-safe in a signal handler.
-    unsafe {
-        if group > 0 {
-            libc::kill(-group, libc::SIGKILL);
-        }
-        libc::signal(signal, libc::SIG_DFL);
-        libc::raise(signal);
-    }
-}
-
-const STOPPING: [libc::c_int; 3] = [libc::SIGINT, libc::SIGTERM, libc::SIGHUP];
-
-/// Whether this process ignores `signal`.
-fn ignored(signal: libc::c_int) -> bool {
-    // SAFETY: zeroed sigaction is valid; null newact only queries the current action.
-    unsafe {
-        let mut current: libc::sigaction = std::mem::zeroed();
-        libc::sigaction(signal, std::ptr::null(), &mut current) == 0 && current.sa_sigaction == libc::SIG_IGN
     }
 }
 
@@ -283,27 +241,8 @@ fn wait_in_own_group(
     let _signal_lock = crowbar_actions::terminal::SIGNAL_HANDLER_LOCK
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
-    // Preserve ignored signals (e.g. nohup SIGHUP); use sigaction so in-process callers keep flags/masks.
-    let mut new_action: libc::sigaction = unsafe { std::mem::zeroed() };
-    new_action.sa_sigaction = stop_step as extern "C" fn(libc::c_int) as libc::sighandler_t;
-    let mut replaced: Vec<(libc::c_int, libc::sigaction)> = Vec::new();
-    for signal in STOPPING {
-        if ignored(signal) {
-            continue;
-        }
-        let mut old_action: libc::sigaction = unsafe { std::mem::zeroed() };
-        // SAFETY: `stop_step` does only async-signal-safe atomic/kill operations.
-        if unsafe { libc::sigaction(signal, &new_action, &mut old_action) } == 0 {
-            replaced.push((signal, old_action));
-        }
-    }
-    let put_back_handlers = || {
-        for &(signal, ref was) in &replaced {
-            // SAFETY: restores the exact sigaction saved before the step ran.
-            unsafe { libc::sigaction(signal, was, std::ptr::null_mut()) };
-        }
-        STEP_GROUP.store(0, Ordering::SeqCst);
-    };
+    let signals = crate::sys::StopSignals::take();
+    let put_back_handlers = || signals.put_back();
     // The program was written a moment ago, from the download.
     let mut child = match crate::exec::spawn(command.process_group(0)) {
         Ok(child) => child,
@@ -354,12 +293,11 @@ fn wait_in_own_group(
         }
     };
     let group = child.id() as i32;
-    STEP_GROUP.store(group, Ordering::SeqCst);
+    signals.stop_group(group);
     // Fall back to started = 0 if the leader already exited before /proc/<pid>/stat was read.
     let known = Group::of(child.id()).unwrap_or(Group { id: group, started: 0 });
     if let Err(e) = started(known) {
-        // SAFETY: kill(2) on the group the child leads.
-        unsafe { libc::kill(-group, libc::SIGKILL) };
+        crate::exec::kill_group(group);
         // Bound reap wait in case a process is stuck uninterruptibly; the journal handles leftovers.
         reap_within(&mut child, reap_wait);
         drain_output();
@@ -373,8 +311,7 @@ fn wait_in_own_group(
             Ok(Some(status)) => break Ok(status),
             Err(e) => break Err(e.to_string()),
             Ok(None) if Instant::now() >= deadline => {
-                // SAFETY: kill(2) on the child's process group, whose PGID Linux reserves while any member runs.
-                unsafe { libc::kill(-group, libc::SIGKILL) };
+                crate::exec::kill_group(group);
                 // Bound reap wait in case a process is stuck in kernel state.
                 if !reap_within(&mut child, reap_wait) {
                     break Err(format!(
