@@ -28,56 +28,11 @@ use crate::{
     model::{
         capture::{CaptureFrame, CaptureSession, CaptureSource, CaptureSourceKind, CursorSession, ForeignToplevelList},
         damage::DamageTracker,
-        ids::{ClientId, SurfaceId},
-        shares::ShareTarget,
+        ids::ClientId,
     },
 };
 
 impl State {
-    /// Whether `thread` may currently see/capture `surface` (desktop unlocked,
-    /// non-Agent mapped window, authorized by share/allowance/use/YOLO).
-    pub(crate) fn thread_can_see_window(&self, thread: &str, surface: SurfaceId) -> bool {
-        // Threads can always see their own windows regardless of shares or lock state (`agent_workspaces.rs`).
-        if self.thread_owns_window(thread, surface) {
-            return true;
-        }
-        if self.locked() {
-            return false;
-        }
-        let exists = self
-            .window_stack()
-            .iter()
-            .any(|w| w.surface == surface && !self.is_agent_window(w.surface));
-        if !exists {
-            return false;
-        }
-        let disp_ws = self.window_display_and_workspace_for_use(surface);
-        self.shares.is_capture_authorized_wayland(
-            thread,
-            &ShareTarget::Window(surface),
-            disp_ws.as_ref().map(|(d, ws)| (d.as_str(), *ws)),
-            self.workspace(),
-        )
-    }
-
-    /// Whether `thread` may currently capture output `output_number`.
-    pub(crate) fn thread_can_see_output(&self, thread: &str, output_number: u64) -> Option<String> {
-        if self.locked() {
-            return None;
-        }
-        let output = self.outputs().iter().find(|o| o.number == output_number)?;
-        let target = ShareTarget::Display(output.name.clone());
-        // Display shares pinned to a human workspace apply only while that workspace is shown, not during an agent visit.
-        if self
-            .shares
-            .is_capture_authorized_wayland(thread, &target, None, self.workspace_on_output(output_number))
-        {
-            Some(output.name.clone())
-        } else {
-            None
-        }
-    }
-
     /// Validates per-client limits before binding `ext_foreign_toplevel_list_v1`.
     pub(crate) fn prepare_foreign_toplevel_list(
         &mut self,

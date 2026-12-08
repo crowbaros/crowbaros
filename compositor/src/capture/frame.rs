@@ -1,9 +1,6 @@
 use std::time::{Duration, Instant};
 
-use fulcrum_wire::protocol::{
-    ext_image_copy_capture_v1::{ext_image_copy_capture_frame_v1, ext_image_copy_capture_session_v1},
-    wayland::wl_output,
-};
+use fulcrum_wire::protocol::{ext_image_copy_capture_v1::ext_image_copy_capture_frame_v1, wayland::wl_output};
 
 use super::{CaptureSessionId, DEFAULT_CAPTURE_PACE, STREAM_IDLE_TIMEOUT, STREAM_PARK_GRACE, monotonic_timestamp};
 use crate::{
@@ -11,7 +8,6 @@ use crate::{
     damage::simplify,
     event_loop::{TimerId, TimerKey},
     geometry::Rect,
-    image::format,
     json::quote,
     log,
     model::{
@@ -557,67 +553,6 @@ impl State {
         self.reconcile_capture_topology();
     }
 
-    pub(super) fn send_session_constraints(&mut self, client_id: ClientId, object: u32, width: u32, height: u32) {
-        let dmabuf = self
-            .capture_dmabuf_constraints()
-            .map(|(device, formats)| (device.to_ne_bytes().to_vec(), formats.to_vec()));
-        if let Some(client) = self.client_mut(client_id) {
-            client.send(
-                object,
-                ext_image_copy_capture_session_v1::Event::BufferSize { width, height },
-            );
-            client.send(
-                object,
-                ext_image_copy_capture_session_v1::Event::ShmFormat {
-                    format: format::ARGB8888,
-                },
-            );
-            client.send(
-                object,
-                ext_image_copy_capture_session_v1::Event::ShmFormat {
-                    format: format::XRGB8888,
-                },
-            );
-            if let Some((device, formats)) = dmabuf {
-                client.send(
-                    object,
-                    ext_image_copy_capture_session_v1::Event::DmabufDevice { device },
-                );
-                for (fourcc, modifiers) in formats {
-                    let encoded: Vec<u8> = modifiers.into_iter().flat_map(u64::to_ne_bytes).collect();
-                    client.send(
-                        object,
-                        ext_image_copy_capture_session_v1::Event::DmabufFormat {
-                            format: fourcc,
-                            modifiers: encoded,
-                        },
-                    );
-                }
-            }
-            client.send(object, ext_image_copy_capture_session_v1::Event::Done);
-        }
-    }
-
-    fn capture_source_outline_target(&self, source: CaptureSourceKind) -> Option<CaptureOutlineTarget> {
-        match source {
-            CaptureSourceKind::Window(surface) => Some(CaptureOutlineTarget::Window(surface)),
-            CaptureSourceKind::Output(number) => self
-                .outputs()
-                .iter()
-                .find(|o| o.number == number)
-                .map(|o| CaptureOutlineTarget::Display(o.name.clone())),
-            CaptureSourceKind::Closed => None,
-        }
-    }
-
-    pub(super) fn capture_source_outline_visible(&self, source: CaptureSourceKind) -> bool {
-        match source {
-            CaptureSourceKind::Output(_) => !self.locked(),
-            CaptureSourceKind::Window(surface) => !self.locked() && self.window_is_shown(surface),
-            CaptureSourceKind::Closed => false,
-        }
-    }
-
     /// Returns whether `session` currently counts as an active capture stream
     /// (holding a standing outline and reporting to the shell's Looking mark).
     ///
@@ -719,5 +654,34 @@ impl State {
             self.captures.shm_draws(),
             self.captures.gpu_readbacks(),
         )
+    }
+
+    /// Reconciles every active `ext_foreign_toplevel_list_v1`, orphaned
+    /// `ext_foreign_toplevel_handle_v1`, and `ext_image_copy_capture_session_v1`
+    /// with current windows, outputs, shares, and lock state, and advances any
+    /// parked paced capture frames whose sources changed.
+    ///
+    /// Topology reconciliation is skipped on ticks where the capture
+    /// fingerprint has not changed. Parked-frame checks run only for sessions
+    /// that currently have a parked frame and no active refresh-pace timer.
+    pub(crate) fn reconcile_capture_state(&mut self) {
+        self.reconcile_capture_topology();
+
+        // Skip parked sessions waiting on `capture_pace_timer`; it wakes them when their refresh interval elapses.
+        let pending_sessions: Vec<(CaptureSessionId, ClientId, u32, BufferId)> = self
+            .captures
+            .sessions
+            .iter()
+            .filter_map(|(&sid, s)| {
+                if s.stopped || s.pace_timer.is_some() {
+                    return None;
+                }
+                let (frame_object, buffer_id) = s.pending_frame?;
+                Some((sid, s.client, frame_object, buffer_id))
+            })
+            .collect();
+        for (session_id, client_id, frame_object, buffer_id) in pending_sessions {
+            self.execute_capture_frame(client_id, frame_object, session_id, buffer_id, true);
+        }
     }
 }
