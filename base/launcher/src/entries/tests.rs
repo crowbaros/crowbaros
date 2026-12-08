@@ -1065,3 +1065,308 @@ fn cli_and_shell_resolve_the_same_entries_including_symlinks_hardlinks_masking_a
         person_apps.join("editor.desktop")
     );
 }
+
+const APPLICATION: &str = "[Desktop Entry]\nType=Application\nName=A\nExec=a\n";
+
+struct ListingRules {
+    home: Fixture,
+    path: String,
+}
+
+impl ListingRules {
+    fn new() -> Self {
+        let home = Fixture::new();
+        let tool = home.write("home/bin/tool", "#!/bin/sh\n");
+        std::fs::set_permissions(&tool, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let path = format!("{}:/usr/bin", home.home().join("bin").display());
+        Self { home, path }
+    }
+
+    fn launcher_lists(&self, text: &str) -> bool {
+        desktop_keys(text).listed(&self.path, &self.home.places())
+    }
+
+    fn actions_library_lists(&self, text: &str) -> bool {
+        let places = self.home.places();
+        actions_apps::parse_desktop_entry_with(
+            "a.desktop".into(),
+            PathBuf::from("/usr/share/applications/a.desktop"),
+            text,
+            "en_US",
+            |program| executable(program, &self.path, &places),
+        )
+        .is_some()
+    }
+
+    fn both_list(&self, text: &str) -> (bool, bool) {
+        (self.launcher_lists(text), self.actions_library_lists(text))
+    }
+}
+
+const ADDED_KEYS_BOTH_RULES_AGREE_ON: &[(&str, &str, bool)] = &[
+    ("Type: an application", "", true),
+    ("NoDisplay: true", "NoDisplay=true\n", false),
+    ("NoDisplay: false", "NoDisplay=false\n", true),
+    ("NoDisplay: another case", "NoDisplay=True\n", true),
+    ("NoDisplay: with more after it", "NoDisplay=true # kept out\n", true),
+    ("Hidden: true", "Hidden=true\n", false),
+    ("Hidden: false", "Hidden=false\n", true),
+    ("Hidden: another case", "Hidden=TRUE\n", true),
+    ("OnlyShowIn: CrowbarOS alone", "OnlyShowIn=CrowbarOS;\n", true),
+    (
+        "OnlyShowIn: CrowbarOS among others",
+        "OnlyShowIn=GNOME;CrowbarOS;\n",
+        true,
+    ),
+    ("OnlyShowIn: empty", "OnlyShowIn=\n", true),
+    ("NotShowIn: another desktop", "NotShowIn=GNOME;\n", true),
+    ("NotShowIn: empty", "NotShowIn=\n", true),
+    ("TryExec: a program on the PATH", "TryExec=tool\n", true),
+    (
+        "TryExec: a program that is missing",
+        "TryExec=no-such-crowbar-tool\n",
+        false,
+    ),
+    ("TryExec: a relative path", "TryExec=bin/tool\n", false),
+    ("TryExec: empty", "TryExec=\n", true),
+    (
+        "Groups: another group's keys",
+        "[Desktop Action new]\nHidden=true\nType=Link\nName=\nExec=\n",
+        true,
+    ),
+    ("Comments: a key in a comment", "#Hidden=true\n# NoDisplay=true\n", true),
+    ("Comments: an indented comment", "  # Hidden=true\n", true),
+    ("Whitespace: around a key that hides", "  Hidden =  true  \n", false),
+    (
+        "Repeated keys: a later Type that is no application",
+        "Type=Link\n",
+        false,
+    ),
+    ("Repeated keys: a later empty Type", "Type=\n", false),
+    ("Repeated keys: a later Hidden", "Hidden=true\nHidden=false\n", true),
+    (
+        "Repeated keys: a later NoDisplay",
+        "NoDisplay=false\nNoDisplay=true\n",
+        false,
+    ),
+    ("Repeated keys: a later empty Name", "Name=\n", false),
+    ("Repeated keys: a later empty Exec", "Exec=\n", false),
+    (
+        "Repeated keys: a later empty TryExec",
+        "TryExec=no-such-crowbar-tool\nTryExec=\n",
+        true,
+    ),
+    (
+        "Repeated keys: a later TryExec",
+        "TryExec=tool\nTryExec=no-such-crowbar-tool\n",
+        false,
+    ),
+    ("Localized keys: a name in another language", "Name[fr]=Un\n", true),
+    ("Localized keys: an empty name in another language", "Name[fr]=\n", true),
+    (
+        "Localized keys: a name in the reader's language too",
+        "Name[en_US]=B\nName[en]=C\n",
+        true,
+    ),
+    (
+        "Localized keys: a Hidden with a language",
+        "Hidden[en_US]=true\nNoDisplay[en]=true\n",
+        true,
+    ),
+];
+
+const ENTRIES_BOTH_RULES_AGREE_ON: &[(&str, &str, bool)] = &[
+    ("Type: none", "[Desktop Entry]\nName=A\nExec=a\n", false),
+    ("Type: a link", "[Desktop Entry]\nType=Link\nName=A\nExec=a\n", false),
+    (
+        "Type: another case",
+        "[Desktop Entry]\nType=application\nName=A\nExec=a\n",
+        false,
+    ),
+    ("Name: none", "[Desktop Entry]\nType=Application\nExec=a\n", false),
+    (
+        "Name: empty",
+        "[Desktop Entry]\nType=Application\nName=\nExec=a\n",
+        false,
+    ),
+    (
+        "Name: an escape alone",
+        "[Desktop Entry]\nType=Application\nName=\\s\nExec=a\n",
+        true,
+    ),
+    ("Exec: none", "[Desktop Entry]\nType=Application\nName=A\n", false),
+    (
+        "Exec: empty",
+        "[Desktop Entry]\nType=Application\nName=A\nExec=\n",
+        false,
+    ),
+    (
+        "Exec: none, started over D-Bus",
+        "[Desktop Entry]\nType=Application\nName=A\nDBusActivatable=true\n",
+        true,
+    ),
+    (
+        "Exec: none, not started over D-Bus",
+        "[Desktop Entry]\nType=Application\nName=A\nDBusActivatable=false\n",
+        false,
+    ),
+    (
+        "Exec: none, D-Bus in another case",
+        "[Desktop Entry]\nType=Application\nName=A\nDBusActivatable=True\n",
+        false,
+    ),
+    (
+        "Groups: keys before the main group",
+        "Type=Application\nName=A\nExec=a\n[Desktop Entry]\n",
+        false,
+    ),
+    (
+        "Groups: keys in another group alone",
+        "[Desktop Entry]\n[Other]\nType=Application\nName=A\nExec=a\n",
+        false,
+    ),
+    (
+        "Groups: no main group",
+        "[Other]\nType=Application\nName=A\nExec=a\n",
+        false,
+    ),
+    (
+        "Groups: the main group opened again",
+        "[Desktop Entry]\nType=Application\n[Other]\nName=B\n[Desktop Entry]\nName=A\nExec=a\n",
+        true,
+    ),
+    (
+        "Groups: spaces inside the header",
+        "[ Desktop Entry ]\nType=Application\nName=A\nExec=a\n",
+        false,
+    ),
+    (
+        "Groups: a header never closed",
+        "[Desktop Entry\nType=Application\nName=A\nExec=a\n",
+        false,
+    ),
+    (
+        "Groups: text after the header",
+        "[Desktop Entry] main\nType=Application\nName=A\nExec=a\n",
+        false,
+    ),
+    (
+        "Groups: an unclosed bracket ends the main group",
+        "[Desktop Entry]\nType=Application\nName=A\n[oops\nExec=a\n",
+        false,
+    ),
+    (
+        "Comments: the only Exec in a comment",
+        "[Desktop Entry]\nType=Application\nName=A\n#Exec=a\n",
+        false,
+    ),
+    (
+        "Whitespace: around the header, keys, and values",
+        "  [Desktop Entry]  \n Type = Application \n\tName\t=\tA\t\n  Exec  =  a  \n",
+        true,
+    ),
+    (
+        "Whitespace: blank lines",
+        "\n\n[Desktop Entry]\n\nType=Application\n\nName=A\n\nExec=a\n\n",
+        true,
+    ),
+    (
+        "Whitespace: CRLF line ends",
+        "[Desktop Entry]\r\nType=Application\r\nName=A\r\nExec=a\r\nHidden=true\r\n",
+        false,
+    ),
+    (
+        "Repeated keys: the last Type counts",
+        "[Desktop Entry]\nType=Link\nType=Application\nName=A\nExec=a\n",
+        true,
+    ),
+    (
+        "Repeated keys: a later Name",
+        "[Desktop Entry]\nType=Application\nName=\nName=A\nExec=a\n",
+        true,
+    ),
+    (
+        "Localized keys: a name in another language alone",
+        "[Desktop Entry]\nType=Application\nName[fr]=Un\nExec=a\n",
+        false,
+    ),
+    (
+        "Localized keys: keys that take no language",
+        "[Desktop Entry]\nType[en_US]=Application\nName=A\nExec[en_US]=a\n",
+        false,
+    ),
+];
+
+const ENTRIES_THE_RULES_DIFFER_ON: &[(&str, &str, bool, bool)] = &[
+    (
+        "OnlyShowIn: another desktop alone",
+        "[Desktop Entry]\nType=Application\nName=A\nExec=a\nOnlyShowIn=GNOME;\n",
+        true,
+        false,
+    ),
+    (
+        "NotShowIn: CrowbarOS",
+        "[Desktop Entry]\nType=Application\nName=A\nExec=a\nNotShowIn=CrowbarOS;\n",
+        true,
+        false,
+    ),
+    (
+        "An empty name in the reader's locale",
+        "[Desktop Entry]\nType=Application\nName=A\nName[en_US]=\nExec=a\n",
+        true,
+        false,
+    ),
+    (
+        "An empty name in the reader's language",
+        "[Desktop Entry]\nType=Application\nName=A\nName[en]=\nExec=a\n",
+        true,
+        false,
+    ),
+    (
+        "A name in the reader's locale alone",
+        "[Desktop Entry]\nType=Application\nName[en_US]=A\nExec=a\n",
+        false,
+        true,
+    ),
+    (
+        "A name in the reader's language alone",
+        "[Desktop Entry]\nType=Application\nName[en]=A\nExec=a\n",
+        false,
+        true,
+    ),
+    (
+        "A name in the reader's language beside an empty one",
+        "[Desktop Entry]\nType=Application\nName=\nName[en]=A\nExec=a\n",
+        false,
+        true,
+    ),
+];
+
+#[test]
+fn the_launcher_and_the_actions_library_list_the_same_entries_wherever_their_rules_agree() {
+    let rules = ListingRules::new();
+    for (class, added, listed) in ADDED_KEYS_BOTH_RULES_AGREE_ON {
+        let text = format!("{APPLICATION}{added}");
+        assert_eq!(rules.both_list(&text), (*listed, *listed), "{class}: {text:?}");
+    }
+    for (class, text, listed) in ENTRIES_BOTH_RULES_AGREE_ON {
+        assert_eq!(rules.both_list(text), (*listed, *listed), "{class}: {text:?}");
+    }
+    let by_full_path = format!(
+        "{APPLICATION}TryExec={}\n",
+        rules.home.home().join("bin/tool").display()
+    );
+    assert_eq!(rules.both_list(&by_full_path), (true, true), "{by_full_path:?}");
+}
+
+#[test]
+fn the_launcher_and_the_actions_library_differ_on_show_in_keys_and_localized_names_alone() {
+    let rules = ListingRules::new();
+    for (class, text, launcher, actions_library) in ENTRIES_THE_RULES_DIFFER_ON {
+        assert_eq!(
+            rules.both_list(text),
+            (*launcher, *actions_library),
+            "{class}: {text:?}"
+        );
+    }
+}
