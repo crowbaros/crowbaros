@@ -37,7 +37,7 @@ where it lists and saves.
 ## Build and run on Void
 
 ```sh
-python3 apps/shell/packaging/prepare-gpui.py
+python3 third_party/gpui/packaging/prepare-gpui.py
 cargo test --locked --manifest-path apps/theme-studio/Cargo.toml
 base/void_base.py build --lab-account
 lab/void/desktop_check.py

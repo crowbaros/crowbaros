@@ -57,11 +57,11 @@ toml = { version = "1", default-features = false, features = ["parse", "serde"] 
 zbus = { version = "5", default-features = false, features = ["blocking-api"] }
 zvariant = "5"
 
-# Generated from gpui-pre 0.3.15 with local patches via apps/shell/packaging/prepare-gpui.py.
+# Generated from gpui-pre 0.3.15 with local patches via third_party/gpui/packaging/prepare-gpui.py.
 [patch.crates-io]
-gpui-pre = { path = "apps/shell/gpui-source/gpui" }
-gpui-pre-linux = { path = "apps/shell/gpui-source/gpui_linux" }
-gpui-pre-wgpu = { path = "apps/shell/gpui-source/gpui_wgpu" }
+gpui-pre = { path = "third_party/gpui/gpui-source/gpui" }
+gpui-pre-linux = { path = "third_party/gpui/gpui-source/gpui_linux" }
+gpui-pre-wgpu = { path = "third_party/gpui/gpui-source/gpui_wgpu" }
 
 [profile.dev]
 # Line tables keep backtraces while cutting debug info size and link time (overridden in CI).

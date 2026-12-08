@@ -1,5 +1,3 @@
-/gpui-source/
-/.upstream-cache/
 /.cargo/
 /vendor/
 /target/

@@ -63,12 +63,12 @@ demand.
 ## Build and run on Void
 
 Files uses the shell's copy of GPUI, `gpui-pre` 0.3.15 with our patches
-(`apps/shell/gpui-source`, [patches](../shell/patches/README.md)), and the
+(`third_party/gpui/gpui-source`, [patches](../../third_party/gpui/patches/README.md)), and the
 bundled `Manrope` and `IBM Plex Mono` fonts in `libs/crowbar-ui/fonts/`. From this
 directory:
 
 ```sh
-python3 ../shell/packaging/prepare-gpui.py
+python3 ../../third_party/gpui/packaging/prepare-gpui.py
 cargo build --release --locked
 cargo test --release --locked
 ../../target/release/crowbaros-files --version

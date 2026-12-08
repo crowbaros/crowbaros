@@ -66,7 +66,7 @@ jobs:
 
       - name: Lab scripts compile and pass their tests
         run: |
-          python3 -m py_compile base/*.py base/host/*.py lab/void/*.py lab/void/scenarios/*.py .github/workflows/*.py apps/shell/packaging/*.py
+          python3 -m py_compile base/*.py base/host/*.py lab/void/*.py lab/void/scenarios/*.py .github/workflows/*.py third_party/gpui/packaging/*.py
           sh -n base/host/build.sh
           sh -n base/host/image.sh
           sh -n base/host/rootfs.sh
@@ -98,7 +98,7 @@ jobs:
           python3 -m unittest discover -s base -p "test_*.py"
           python3 -m unittest discover -s lab/void -p "test_*.py"
           python3 -m unittest discover -s .github/workflows -p "test_*.py"
-          python3 -m unittest discover -s apps/shell/packaging -p "test_*.py"
+          python3 -m unittest discover -s third_party/gpui/packaging -p "test_*.py"
 
   guardrails:
     name: Guardrails
@@ -132,7 +132,7 @@ jobs:
             ci-rust-
 
       - name: Prepare GPUI
-        run: python3 apps/shell/packaging/prepare-gpui.py
+        run: python3 third_party/gpui/packaging/prepare-gpui.py
 
       - name: Install guardrail tools
         run: |
@@ -200,16 +200,16 @@ jobs:
             ci-rust-${{ hashFiles('Cargo.lock') }}-
             ci-rust-
 
-      # Root Cargo.toml patches gpui-pre to apps/shell/gpui-source, which Cargo requires on disk for any workspace build.
+      # Root Cargo.toml patches gpui-pre to third_party/gpui/gpui-source, which Cargo requires on disk for any workspace build.
       - name: Prepare GPUI
-        run: python3 apps/shell/packaging/prepare-gpui.py
+        run: python3 third_party/gpui/packaging/prepare-gpui.py
 
       - name: Align file times with cached build
         run: |
           old=@946684800
           if [ ! -d target ]; then
             git ls-files -z | xargs -0 -r touch -h -c -d "$old" --
-            find apps/shell/gpui-source -exec touch -h -d "$old" {} +
+            find third_party/gpui/gpui-source -exec touch -h -d "$old" {} +
             exit 0
           fi
           built=$(cat target/.ci-built-sha 2>/dev/null || true)
@@ -221,7 +221,7 @@ jobs:
           changed=$(mktemp)
           git diff -z --name-only --no-renames "$built" HEAD > "$changed"
           git ls-files -z | xargs -0 -r touch -h -c -d "$old" --
-          find apps/shell/gpui-source -exec touch -h -d "$old" {} +
+          find third_party/gpui/gpui-source -exec touch -h -d "$old" {} +
           xargs -0 -r touch -h -c -- < "$changed"
           echo "Files changed since $built: $(tr -cd '\0' < "$changed" | wc -c)"
 
@@ -320,20 +320,20 @@ jobs:
             ~/.cargo/git
             ~/.cache/crowbaros/gpui
             target
-          key: ci-interface-${{ hashFiles('Cargo.lock', 'apps/shell/patches/*', 'apps/shell/packaging/prepare-gpui.py') }}-${{ steps.rustc.outputs.key }}
+          key: ci-interface-${{ hashFiles('Cargo.lock', 'third_party/gpui/patches/*', 'third_party/gpui/packaging/prepare-gpui.py') }}-${{ steps.rustc.outputs.key }}
           restore-keys: |
-            ci-interface-${{ hashFiles('Cargo.lock', 'apps/shell/patches/*', 'apps/shell/packaging/prepare-gpui.py') }}-
+            ci-interface-${{ hashFiles('Cargo.lock', 'third_party/gpui/patches/*', 'third_party/gpui/packaging/prepare-gpui.py') }}-
             ci-interface-
 
       - name: Prepare GPUI
-        run: python3 apps/shell/packaging/prepare-gpui.py
+        run: python3 third_party/gpui/packaging/prepare-gpui.py
 
       - name: Align file times with cached build
         run: |
           old=@946684800
           if [ ! -d target ]; then
             git ls-files -z | xargs -0 -r touch -h -c -d "$old" --
-            find apps/shell/gpui-source -exec touch -h -d "$old" {} +
+            find third_party/gpui/gpui-source -exec touch -h -d "$old" {} +
             exit 0
           fi
           built=$(cat target/.ci-built-sha 2>/dev/null || true)
@@ -345,8 +345,8 @@ jobs:
           changed=$(mktemp)
           git diff -z --name-only --no-renames "$built" HEAD > "$changed"
           git ls-files -z | xargs -0 -r touch -h -c -d "$old" --
-          if ! grep -qzE '^apps/shell/(packaging|patches)/' "$changed"; then
-            find apps/shell/gpui-source -exec touch -h -d "$old" {} +
+          if ! grep -qzE '^third_party/gpui/(packaging|patches)/' "$changed"; then
+            find third_party/gpui/gpui-source -exec touch -h -d "$old" {} +
           fi
           xargs -0 -r touch -h -c -- < "$changed"
           echo "Files changed since $built: $(tr -cd '\0' < "$changed" | wc -c)"
@@ -509,11 +509,11 @@ jobs:
           export LC_ALL=C
           changed=$(mktemp)
           git diff -z --name-only --no-renames "$built" HEAD > "$changed"
-          python3 apps/shell/packaging/prepare-gpui.py
+          python3 third_party/gpui/packaging/prepare-gpui.py
           old=@946684800
           git ls-files -z | xargs -0 -r touch -h -c -d "$old" --
-          if ! grep -qzE '^apps/shell/(packaging|patches)/' "$changed"; then
-            find apps/shell/gpui-source -exec touch -h -d "$old" {} +
+          if ! grep -qzE '^third_party/gpui/(packaging|patches)/' "$changed"; then
+            find third_party/gpui/gpui-source -exec touch -h -d "$old" {} +
           fi
           xargs -0 -r touch -h -c -- < "$changed"
           echo "Files changed since $built: $(tr -cd '\0' < "$changed" | wc -c)"

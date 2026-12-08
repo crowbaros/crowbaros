@@ -11,7 +11,7 @@ Use a Void development environment with the dependencies in the
 [build/run guide](../../docs/development/local-vms.md). From this directory:
 
 ```sh
-python3 packaging/prepare-gpui.py
+python3 ../../third_party/gpui/packaging/prepare-gpui.py
 cargo build --release --locked
 cargo test --release --locked
 ```
@@ -49,8 +49,9 @@ same desktop as `agent-workspaces` with the Quick Theme Switcher open over the
 built-in themes, the one `--theme` names active.
 
 The shell builds on our copy of GPUI, `gpui-pre` 0.3.15 with our patches,
-which `packaging/prepare-gpui.py` makes in `gpui-source/` and every app of ours
-shares ([patches](patches/README.md)). Its layer surfaces keep a stretched
+which `third_party/gpui/packaging/prepare-gpui.py` makes in
+`third_party/gpui/gpui-source/` and every app of ours shares
+([patches](../../third_party/gpui/patches/README.md)). Its layer surfaces keep a stretched
 axis stretched, and a still window commits nothing. GPUI caps a window that
 does not have the keyboard, as the bar and dock do not, at about 30 frames a
 second; the shell's layers and the Agent's surface turn that cap off, so they

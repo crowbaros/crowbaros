@@ -33,14 +33,14 @@ GLOBAL_FILES = {
     b".github/workflows/ci.yml",
     b".github/workflows/classify.py",
 }
-GPUI_PATCH_PREFIXES = (b"apps/shell/patches/", b"apps/shell/packaging/")
+GPUI_PATCH_PREFIXES = (b"third_party/gpui/patches/", b"third_party/gpui/packaging/")
 LAB_SCRIPT_PREFIXES = (
     b"base/checks/",
     b"base/desktop/",
     b"base/host/",
     b"base/system/",
     b"lab/void/",
-    b"apps/shell/packaging/",
+    b"third_party/gpui/packaging/",
     b".github/workflows/",
 )
 LAB_SCRIPT_EXACT = {b"base/config.json"}

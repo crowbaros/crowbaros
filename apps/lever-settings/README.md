@@ -9,11 +9,11 @@ threads, and the Agent's surface ([ADR 0062](../../docs/adr/0062-the-person-sets
 Use the dependencies and compositor command in the
 [Void development guide](../../docs/development/local-vms.md). Lever Settings
 builds with the shell's copy of GPUI, `gpui-pre` 0.3.15 with our patches
-([patches](../shell/patches/README.md)), and needs Rust 1.100. From this
+([patches](../../third_party/gpui/patches/README.md)), and needs Rust 1.100. From this
 directory:
 
 ```sh
-python3 ../shell/packaging/prepare-gpui.py
+python3 ../../third_party/gpui/packaging/prepare-gpui.py
 cargo build --release --locked
 cargo test --release --locked --all-features
 ../../target/release/crowbaros-lever-settings --version

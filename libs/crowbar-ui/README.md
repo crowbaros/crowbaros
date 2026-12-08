@@ -16,7 +16,7 @@ Shared GPUI UI library for native CrowbarOS apps following `DESIGN.md`. It build
 ## Test
 
 ```sh
-python3 ../../apps/shell/packaging/prepare-gpui.py
+python3 ../../third_party/gpui/packaging/prepare-gpui.py
 cargo test --locked
 cargo test --locked --all-features
 ```

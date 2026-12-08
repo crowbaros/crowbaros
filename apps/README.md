@@ -19,9 +19,9 @@ assets, and pinned dependencies carry forward to Void.
 
 Use the [Void build/run guide](../docs/development/local-vms.md). All shipped
 apps share the root Cargo workspace (`Cargo.toml` and `Cargo.lock`) and build
-on one copy of GPUI, `gpui-pre` 0.3.15 with the shell's
-[GPUI patches](shell/patches/README.md), which
-`shell/packaging/prepare-gpui.py` makes. All need Rust 1.100. The apps that
+on one copy of GPUI, `gpui-pre` 0.3.15 with our
+[GPUI patches](../third_party/gpui/patches/README.md), which
+`third_party/gpui/packaging/prepare-gpui.py` makes. All need Rust 1.100. The apps that
 use the component library, `gpui-component` 0.12, draw its text fields with
 `crowbar_ui::component_input`, so each looks as it did on 0.5.1. The RPM recipes and systemd/Hyprland startup hooks are in the
 [workflow archive](../docs/archive/fedora-workflow/README.md).

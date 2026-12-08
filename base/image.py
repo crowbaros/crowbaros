@@ -155,7 +155,7 @@ def compile_desktop(force):
     rootfs.install(BUILD_ROOT, rootfs.CFG["build_packages"], "Void build root", force,
                    missing=lambda: None if (BUILD_ROOT / "usr/bin/gcc").exists() else "no gcc")
     toolchain = rust_toolchain()
-    rootfs.run(sys.executable, rootfs.ROOT / "apps/shell/packaging/prepare-gpui.py")
+    rootfs.run(sys.executable, rootfs.ROOT / "third_party/gpui/packaging/prepare-gpui.py")
     for manifest in (rootfs.ROOT / "compositor/Cargo.toml", rootfs.ROOT / "Cargo.toml"):
         rootfs.run("cargo", "fetch", "--locked", "--target", "x86_64-unknown-linux-gnu",
                    "--manifest-path", manifest)

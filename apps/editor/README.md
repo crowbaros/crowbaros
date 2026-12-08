@@ -30,7 +30,7 @@ target. The buffer and syntax colors follow the active CrowbarOS theme.
 From this directory, with the GPUI build dependencies used by Base installed:
 
 ```sh
-python3 ../shell/packaging/prepare-gpui.py
+python3 ../../third_party/gpui/packaging/prepare-gpui.py
 cargo build --release --locked
 cargo test --locked
 ../../target/release/crowbaros-editor README.md Cargo.toml

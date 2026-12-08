@@ -64,13 +64,13 @@ From a repository checkout inside that Void environment (RTK is optional and
 not a build dependency):
 
 ```sh
-python3 apps/shell/packaging/prepare-gpui.py
+python3 third_party/gpui/packaging/prepare-gpui.py
 cargo build --release --locked -p crowbaros-shell -p crowbaros-files -p crowbaros-studio-settings
 cargo test --locked -p crowbaros-shell -p crowbaros-files -p crowbaros-studio-settings
 ```
 
 The preparer verifies the pinned GPUI archive and applies the existing layer-shell
-backport. It is portable build tooling and stays in `apps/shell/packaging/`.
+backport. It is portable build tooling and stays in `third_party/gpui/packaging/`.
 Cargo downloads require access to the pinned dependency sources on a cold build.
 Tests are headless; they do not establish correct GUI behavior or session recovery.
 

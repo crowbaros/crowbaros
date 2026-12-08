@@ -3,7 +3,7 @@
 ## Our copy of GPUI
 
 Every GPUI app of ours and the shell build on one copy of GPUI, made in
-`apps/shell/gpui-source` by `packaging/prepare-gpui.py`. It is `gpui-pre`
+`third_party/gpui/gpui-source` by `packaging/prepare-gpui.py`. It is `gpui-pre`
 0.3.15 from crates.io, the snapshot of Zed's GPUI at zed@a36d485 (November 29,
 2026) that the component library our apps use, `gpui-component` 0.12.0, is
 built on. It has AccessKit, so GPUI can give a window's tree

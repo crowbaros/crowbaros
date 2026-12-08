@@ -596,7 +596,7 @@ Void template above.
 - Smithay has a module for each of those except KDE blur, which is optional.
   Section 1 and https://github.com/Smithay/smithay/tree/master/src/wayland
 - Upstream GPUI now has `layer_shell.rs`, so our backport
-  ([`apps/shell/patches/README.md`](../../apps/shell/patches/README.md)) may
+  ([`third_party/gpui/patches/README.md`](../../third_party/gpui/patches/README.md)) may
   not be needed on a newer GPUI.
   https://github.com/zed-industries/zed/tree/main/crates/gpui_linux/src/linux/wayland
 - The shell uses layer surfaces on the Background, Top, and Overlay layers,

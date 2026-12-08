@@ -385,7 +385,7 @@ class Changes(unittest.TestCase):
         self.assertEqual(needs['interface_packages'].split(), ['crowbaros-calc', 'crowbaros-shell'])
 
     def test_gpui_patches_run_every_interface_crate(self):
-        head = self.commit({'apps/shell/patches/new.patch': 'patch\n'})
+        head = self.commit({'third_party/gpui/patches/new.patch': 'patch\n'})
         needs = self.needs(base=self.first, head=head)
         self.assertEqual(needs['boot'], 'true')
         self.assertEqual(needs['rust_packages'], '')
@@ -589,8 +589,8 @@ class Changes(unittest.TestCase):
 
 
 OLD = 946684800
-PREPARE = 'from pathlib import Path\nPath("apps/shell/gpui-source").mkdir(exist_ok=True)\n' \
-          'Path("apps/shell/gpui-source/lib.rs").write_text("GPUI\\n")\n'
+PREPARE = 'from pathlib import Path\nPath("third_party/gpui/gpui-source").mkdir(exist_ok=True)\n' \
+          'Path("third_party/gpui/gpui-source/lib.rs").write_text("GPUI\\n")\n'
 
 
 class CachedBuildTimes(unittest.TestCase):
@@ -607,8 +607,8 @@ class CachedBuildTimes(unittest.TestCase):
         self.built = self.commit({'compositor/src/main.rs': 'fn main() {}\n',
                                   'compositor/src/wire.rs': 'pub struct Wire;\n',
                                   'base/helpers/src/old.rs': 'pub fn old() {}\n',
-                                  'apps/shell/packaging/prepare-gpui.py': PREPARE,
-                                  'apps/shell/patches/still.patch': 'a patch\n'})
+                                  'third_party/gpui/packaging/prepare-gpui.py': PREPARE,
+                                  'third_party/gpui/patches/still.patch': 'a patch\n'})
 
     def git(self, cwd, *args):
         return subprocess.run(['git', *args], cwd=cwd, env=self.env, check=True,
@@ -642,15 +642,15 @@ class CachedBuildTimes(unittest.TestCase):
         out = self.run_step(f'base-build-0123abcd-{self.built}')
         self.assertIn('Files changed since', out)
         self.assertEqual(self.mtime('compositor/src/wire.rs'), OLD)
-        self.assertEqual(self.mtime('apps/shell/gpui-source/lib.rs'), OLD)
+        self.assertEqual(self.mtime('third_party/gpui/gpui-source/lib.rs'), OLD)
         self.assertGreater(self.mtime('compositor/src/main.rs'), OLD)
         self.assertFalse((self.repo / 'base/helpers/src/old.rs').exists())
 
     def test_a_changed_patch_leaves_gpui_looking_new(self):
-        self.commit({'apps/shell/patches/still.patch': 'another patch\n'})
+        self.commit({'third_party/gpui/patches/still.patch': 'another patch\n'})
         self.run_step(f'base-build-0123abcd-{self.built}')
-        self.assertGreater(self.mtime('apps/shell/gpui-source/lib.rs'), OLD)
-        self.assertGreater(self.mtime('apps/shell/patches/still.patch'), OLD)
+        self.assertGreater(self.mtime('third_party/gpui/gpui-source/lib.rs'), OLD)
+        self.assertGreater(self.mtime('third_party/gpui/patches/still.patch'), OLD)
         self.assertEqual(self.mtime('compositor/src/main.rs'), OLD)
 
     def test_no_cached_build_leaves_every_file_new(self):

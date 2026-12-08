@@ -1,5 +1,5 @@
-//! Our copy of GPUI keeps each patch `patches/README.md` lists. Each test
-//! reads the prepared source, `gpui-source/`, for what one patch does, so a
+//! Our copy of GPUI keeps each patch `third_party/gpui/patches/README.md` lists. Each test
+//! reads the prepared source, `third_party/gpui/gpui-source/`, for what one patch does, so a
 //! move of the copy that drops a patch fails here and not on the desktop.
 
 use std::{
@@ -16,7 +16,7 @@ fn read(path: &Path) -> String {
 }
 
 fn source(path: &str) -> String {
-    read(&shell().join("gpui-source").join(path))
+    read(&shell().join("../../third_party/gpui/gpui-source").join(path))
 }
 
 /// The text between `start` and the next `end` after it.

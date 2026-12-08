@@ -60,7 +60,7 @@ before anything changes in home, streaming live output into the window.
 From this directory with Base's GPUI build dependencies installed:
 
 ```sh
-python3 ../shell/packaging/prepare-gpui.py
+python3 ../../third_party/gpui/packaging/prepare-gpui.py
 cargo build --release --locked
 cargo test --locked
 ../../target/release/crowbaros-software --version
