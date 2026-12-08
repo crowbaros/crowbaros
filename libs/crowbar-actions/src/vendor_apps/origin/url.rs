@@ -28,7 +28,7 @@ pub fn release(recipe: &Recipe, url: &str) -> Result<Release, String> {
         .collect();
     match &recipe.checksum {
         Checksum::Sums { file } | Checksum::Manifest { file, .. } => names.push(with_version(file, &version)),
-        Checksum::GithubDigest {} | Checksum::Apt {} => {}
+        Checksum::GithubDigest {} | Checksum::Apt {} | Checksum::Manifests {} => {}
     }
     Ok(Release {
         origin: url.to_string(),
@@ -48,7 +48,7 @@ pub fn release(recipe: &Recipe, url: &str) -> Result<Release, String> {
 /// A version the site names: digits, dots, and what may follow them, such
 /// as `2.1.30` or `2.1.30-beta.1`. Anything else, such as a page of HTML
 /// from a site that is down, is refused.
-fn check_version(text: &str) -> Result<String, String> {
+pub(super) fn check_version(text: &str) -> Result<String, String> {
     let version = text.trim();
     let mut parts = version.splitn(3, '.');
     let numbers = parts.next().is_some_and(all_digits)

@@ -1,0 +1,30 @@
+# The Antigravity CLI, `agy`, Google's coding agent for the terminal. This
+# recipe downloads it from Google when the person asks.
+#
+# Google publishes a release manifest for each machine, a JSON object that
+# names the latest version, the address of its tarball, and the tarball's
+# SHA-512. The tarball holds one program, `antigravity`, which is linked as
+# `agy`. Google's own installer then runs `agy install`, which only adds
+# ~/.local/bin to PATH in the shell's profiles; Base puts it on PATH
+# already, so this recipe names no install step. `agy` updates itself in
+# place. Its settings and sign-in are its own, under the home, and removing
+# it leaves them.
+description = "Antigravity CLI, Google's coding agent for the terminal"
+format = "tarball"
+updates_itself = true
+version = ["agy", "--version"]
+
+[origin]
+manifests = "https://antigravity-cli-auto-updater-974169037036.us-central1.run.app/manifests"
+
+[assets]
+x86_64 = "linux_amd64.json"
+aarch64 = "linux_arm64.json"
+x86_64-musl = "linux_amd64_musl.json"
+aarch64-musl = "linux_arm64_musl.json"
+
+[checksum]
+source = "manifests"
+
+[links]
+agy = "antigravity"

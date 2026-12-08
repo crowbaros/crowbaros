@@ -14,10 +14,11 @@ use std::sync::{Arc, Mutex};
 
 use flate2::Compression;
 use flate2::write::GzEncoder;
-use sha2::{Digest, Sha256};
+use sha2::{Digest, Sha256, Sha512};
 
 const CODEX: &str = include_str!("../../recipes/codex.toml");
 const CLAUDE_CODE: &str = include_str!("../../recipes/claude-code.toml");
+const ANTIGRAVITY_CLI: &str = include_str!("../../recipes/antigravity-cli.toml");
 const ARCH: &str = std::env::consts::ARCH;
 
 /// The program, in Codex's package, that `codex` is linked to.
@@ -1679,4 +1680,124 @@ fn update_reports_existing_app_up_to_date_even_if_the_current_release_dropped_it
     );
     let out = person.ok(&["--update"]);
     assert!(out.contains("codex is up to date: codex-cli 0.1.0"), "{out}");
+}
+
+/// The manifests Google names each machine's release by.
+const AGY_MANIFESTS: [&str; 4] = [
+    "linux_amd64.json",
+    "linux_arm64.json",
+    "linux_amd64_musl.json",
+    "linux_arm64_musl.json",
+];
+
+impl StandIn {
+    fn manifests(&self) -> String {
+        format!("{}/manifests", self.api())
+    }
+
+    /// Publishes, as the latest, an Antigravity CLI that reports this
+    /// version, with a release manifest for every machine. With `said`, each
+    /// manifest gives that SHA-512 in place of the file's own; with `url`,
+    /// that address in place of the file's.
+    fn publish_agy(&self, version: &str, said: Option<&str>, url: Option<&str>) -> Vec<u8> {
+        let tarball = tarball("antigravity", format!("#!/bin/sh\necho {version}\n").as_bytes());
+        let sha512 = hex(&Sha512::digest(&tarball));
+        let file = format!("/storage/cli/{version}-4542227695927296/cli_linux.tar.gz");
+        let manifest = serde_json::json!({
+            "version": version,
+            "url": url.map_or_else(|| format!("{}{file}", self.api()), String::from),
+            "sha512": said.unwrap_or(&sha512),
+        });
+        let mut routes = self.routes.lock().unwrap();
+        for name in AGY_MANIFESTS {
+            routes.insert(format!("/manifests/{name}"), serde_json::to_vec(&manifest).unwrap());
+        }
+        routes.insert(file, tarball.clone());
+        tarball
+    }
+}
+
+impl Person {
+    /// The shipped Antigravity CLI recipe, pointed at the stand-in.
+    fn ship_agy_recipe(&self) {
+        let recipe = ANTIGRAVITY_CLI.replace(
+            "https://antigravity-cli-auto-updater-974169037036.us-central1.run.app/manifests",
+            &self.stand_in.manifests(),
+        );
+        std::fs::write(self.shipped().join("antigravity-cli.toml"), recipe).unwrap();
+    }
+
+    fn agy(&self) -> PathBuf {
+        self.home().join(".local/bin/agy")
+    }
+}
+
+#[test]
+fn the_antigravity_cli_is_found_by_its_release_manifest_checked_by_its_sha512_and_linked() {
+    let person = Person::new();
+    person.ship_agy_recipe();
+    let tarball = person.stand_in.publish_agy("1.5.25", None, None);
+    let sha256 = hex(&Sha256::digest(&tarball));
+    let sha512 = hex(&Sha512::digest(&tarball));
+    let out = person.ok(&["antigravity-cli"]);
+    assert!(
+        out.contains(&format!("  Origin:  {}, release 1.5.25", person.stand_in.manifests())),
+        "{out}"
+    );
+    assert!(out.contains("  File:    cli_linux.tar.gz"), "{out}");
+    assert!(
+        out.contains(&format!(
+            "  SHA-512: {sha512} (the SHA-512 the manifest gives the file)"
+        )),
+        "{out}"
+    );
+    assert!(out.contains("The download matches its SHA-512."), "{out}");
+    assert!(out.contains("Linked ~/.local/bin/agy."), "{out}");
+    let says = Command::new(person.agy()).arg("--version").output().unwrap();
+    assert_eq!(String::from_utf8_lossy(&says.stdout).trim(), "1.5.25");
+
+    // The record keeps both hashes, so the file can be told by either.
+    let record: serde_json::Value = serde_json::from_slice(
+        &std::fs::read(
+            person
+                .home()
+                .join(".local/share/crowbaros/apps/antigravity-cli/.crowbar-install.json"),
+        )
+        .unwrap(),
+    )
+    .unwrap();
+    assert_eq!(record["sha256"], sha256);
+    assert_eq!(record["sha512"], sha512);
+    assert_eq!(record["asset"], "cli_linux.tar.gz");
+
+    assert!(person.ok(&["--list"]).contains("antigravity-cli  1.5.25"));
+    let out = person.ok(&["--update"]);
+    assert!(out.contains("antigravity-cli updates itself"), "{out}");
+    person.ok(&["--remove", "antigravity-cli"]);
+    assert_eq!(person.files_in_local(), Vec::<String>::new());
+}
+
+#[test]
+fn a_download_that_does_not_match_its_manifest_s_sha512_is_refused_and_nothing_of_it_is_left() {
+    let person = Person::new();
+    person.ship_agy_recipe();
+    person.stand_in.publish_agy("1.5.25", Some(&"ab".repeat(64)), None);
+    let out = person.fails(&["antigravity-cli"]);
+    assert!(out.contains("does not match its SHA-512, so it is refused"), "{out}");
+    assert!(out.contains(&format!("Expected: {}", "ab".repeat(64))), "{out}");
+    assert_eq!(person.files_in_local(), Vec::<String>::new());
+    assert!(std::fs::symlink_metadata(person.agy()).is_err());
+}
+
+#[test]
+fn a_manifest_that_names_a_file_not_over_https_is_refused_before_anything_is_downloaded() {
+    let person = Person::new();
+    person.ship_agy_recipe();
+    person
+        .stand_in
+        .publish_agy("1.5.25", None, Some("http://storage.example.org/cli_linux.tar.gz"));
+    let out = person.fails(&["antigravity-cli"]);
+    assert!(out.contains("is not an https address"), "{out}");
+    assert!(!out.contains("Downloading"), "{out}");
+    assert_eq!(person.files_in_local(), Vec::<String>::new());
 }

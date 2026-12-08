@@ -35,7 +35,8 @@ crowbar-install --remove codex
 
 - **Install.** It reads the recipe of that name, finds the release the
   recipe's origin names, and shows the origin, the release, the file it
-  takes for this machine, and the SHA-256 that file must have, before it
+  takes for this machine, and the checksum that file must have, a SHA-256,
+  or a SHA-512 where that is what the origin publishes, before it
   downloads anything. It downloads into a staging folder, checks the file,
   and only then unpacks it and puts it in place. A file that does not match
   is refused and deleted, and nothing of it is left. So is a download larger
@@ -102,7 +103,7 @@ the place of a shipped one of the same name, and the command says so. A
 key the command does not know, or one a recipe must have and lacks, is
 refused, and the message names it.
 
-CrowbarOS ships four. [`recipes/codex.toml`](recipes/codex.toml) takes the
+CrowbarOS ships five. [`recipes/codex.toml`](recipes/codex.toml) takes the
 package Codex's own installer takes, from its release on GitHub, not the
 bare program beside it: the program looks for what it needs, such as its
 `rg` and its sandbox, around itself, and without them only `--version` and
@@ -180,6 +181,9 @@ release on GitHub and puts it in the launcher; see
 [`recipes/google-chrome.toml`](recipes/google-chrome.toml) takes a Debian
 package from Google's apt repository; see
 [A Debian package](#a-debian-package).
+[`recipes/antigravity-cli.toml`](recipes/antigravity-cli.toml) takes the
+Antigravity CLI, `agy`, from the tarball Google's release manifest names;
+see [Release manifests](#release-manifests).
 
 Every key:
 
@@ -189,15 +193,16 @@ Every key:
 | `format` | yes | `tarball`: a tar archive compressed with gzip, unpacked into the app's folder. `appimage`: an AppImage, kept whole at a fixed path and mounted with FUSE. `binary`: one program, plain or compressed with zstd, kept in the app's folder under the file's name without `.zst`: `claude.zst` becomes `claude`. A file whose name ends in `.zst` is decompressed by the command itself. `deb`: a Debian package from an apt repository, whose files, and none of its scripts, are unpacked into the app's folder. |
 | `updates_itself` | yes | `true` when the app keeps itself up to date, so `--update` leaves it. |
 | `version` | but for an AppImage | The command that prints the app's version, as a list. Its first word is one of the programs in `links`, or a program the install step makes in `~/.local/bin`. An AppImage's recipe names none: its version is read from its launcher entry. |
-| `origin.github` | one of these three | The GitHub repository the releases come from, `owner/name`. |
+| `origin.github` | one of these four | The GitHub repository the releases come from, `owner/name`. |
 | `origin.url` | | A vendor's own site, for an app not released on GitHub. The release's files are paths under it. |
 | `origin.latest` | with `origin.url` | The file on the site, a path under `origin.url`, that holds the latest version and nothing else. What it holds must be a version, `2.1.30` or `2.1.30-beta.1`; anything else, such as a page from a site that is down, is refused. |
 | `origin.apt` | | A vendor's apt repository, for a Debian package, and only for one. |
+| `origin.manifests` | | A vendor's folder of release manifests, one JSON file for each machine, which `assets` names. See [Release manifests](#release-manifests). |
 | `origin.suite`, `origin.component`, `origin.package` | with `origin.apt` | The repository's suite, such as `stable`, its component, such as `main`, and the package to take from it. |
-| `origin.tag` | no | One release, by its tag, in place of the latest. On a vendor's site, its version. In an apt repository, the package's version without its epoch or Debian revision. |
+| `origin.tag` | no | One release, by its tag, in place of the latest. On a vendor's site, its version. In an apt repository, the package's version without its epoch or Debian revision. Not for release manifests, which name only the latest. |
 | `origin.api` | no | Where GitHub's API answers. Only the tests name another. |
-| `assets.<machine>` | at least one | The file to take from the release, for `x86_64` or `aarch64`, or for either with musl's libc, `x86_64-musl` or `aarch64-musl`. A machine with musl takes the `-musl` file where the recipe names one, and its architecture's otherwise. On a vendor's site it is a path under `origin.url`. In an apt repository it is the machine's Debian architecture, such as `amd64`, and the index names the file. |
-| `checksum.source` | yes | `github-digest`: GitHub's own SHA-256 of the file, which its API gives with each release file. `sums`: a file of checksums in the same release, `<sha256>  <file>` a line, named by `checksum.file`. `manifest`: the field `checksum.field` of the JSON manifest `checksum.file` in the same release. `apt`: the SHA-256 the apt repository's index gives the package, for a package from `origin.apt`, and only for one. |
+| `assets.<machine>` | at least one | The file to take from the release, for `x86_64` or `aarch64`, or for either with musl's libc, `x86_64-musl` or `aarch64-musl`. A machine with musl takes the `-musl` file where the recipe names one, and its architecture's otherwise. On a vendor's site it is a path under `origin.url`. In an apt repository it is the machine's Debian architecture, such as `amd64`, and the index names the file. For release manifests it is the machine's manifest, a path under `origin.manifests`, and the manifest names the file. |
+| `checksum.source` | yes | `github-digest`: GitHub's own SHA-256 of the file, which its API gives with each release file. `sums`: a file of checksums in the same release, `<sha256>  <file>` a line, named by `checksum.file`. `manifest`: the field `checksum.field` of the JSON manifest `checksum.file` in the same release. `apt`: the SHA-256 the apt repository's index gives the package, for a package from `origin.apt`, and only for one. `manifests`: the SHA-512, or the SHA-256, the machine's release manifest gives the file, for a file from `origin.manifests`, and only for one. |
 | `checksum.field` | for `manifest` | Where the SHA-256 is in the manifest, as keys joined by `.`: one for every machine, or a table with one for each machine `assets` names. |
 | `links.<program>` | without `[install]`, but for an AppImage | A program to link into `~/.local/bin`, and the file in the app's folder it points at. `{arch}` stands for the architecture. An AppImage's recipe links none: it starts from its launcher entry. |
 | `[install]` | no, and never for a `.deb` | The vendor's own install step, run after the download is checked: `run`, the program in the app's folder and its arguments, and `creates`, what the step makes, as paths from the home, so removing the app undoes it. Each path is under `.local` or `.cache`, and none is a folder other apps share, such as `.local/bin` or `.cache` itself. An AppImage's recipe names none. |
@@ -270,8 +275,9 @@ what the step makes.
 
 This version installs a tarball, a bare binary, or an AppImage, from a
 release on GitHub or on a vendor's own site, checked against GitHub's
-digest, a file of checksums, or a field of a JSON manifest, and hands over
-to a vendor's install step. It installs a Debian package from a vendor's
+digest, a file of checksums, or a field of a JSON manifest, or from a
+vendor's release manifests, checked against the SHA-512 or SHA-256 the
+manifest gives, and hands over to a vendor's install step. It installs a Debian package from a vendor's
 apt repository, checked against the repository's index. A recipe that asks for a launcher entry for a
 tarball or a bare binary is refused as not supported yet. A signature it
 names is not checked, and the install says so. A shipped recipe exists only
@@ -347,6 +353,67 @@ entry = "t3code.desktop"
 - **Starting it** needs FUSE: the AppImage's runtime mounts its squashfs with
   the setuid `fusermount` that Base's `fuse` package installs, as the person,
   with no password. No root is asked at any step.
+
+## Release manifests
+
+Some vendors publish no release page of files. Each machine instead has a
+small JSON file, a release manifest, that names the latest release:
+
+```json
+{
+  "version": "1.5.25",
+  "url": "https://storage.googleapis.com/antigravity-public/antigravity-cli/1.5.25-4542227695927296/linux-x64/cli_linux_x64.tar.gz",
+  "sha512": "b14aeb6b…"
+}
+```
+
+`origin.manifests` names the folder that holds them, and `assets` names
+each machine's manifest in it. The file's address comes from the manifest,
+not from the recipe, because it holds a build number the version does not
+give. [`recipes/antigravity-cli.toml`](recipes/antigravity-cli.toml):
+
+```toml
+description = "Antigravity CLI, Google's coding agent for the terminal"
+format = "tarball"
+updates_itself = true
+version = ["agy", "--version"]
+
+[origin]
+manifests = "https://antigravity-cli-auto-updater-974169037036.us-central1.run.app/manifests"
+
+[assets]
+x86_64 = "linux_amd64.json"
+aarch64 = "linux_arm64.json"
+x86_64-musl = "linux_amd64_musl.json"
+aarch64-musl = "linux_arm64_musl.json"
+
+[checksum]
+source = "manifests"
+
+[links]
+agy = "antigravity"
+```
+
+- **The manifest.** It is fetched only from beneath `origin.manifests`:
+  a redirect that leaves the folder is refused. It must be a JSON object
+  with `version`, `url`, and `sha512` or `sha256`, each a string; any other
+  keys are not read. The version must be one as `origin.latest` holds it,
+  such as `1.5.25`.
+- **The file.** `url` must be an `https` address with no query or
+  fragment, whose last part is a plain file name: that name is the file's,
+  as the install shows it and its record keeps it. It may be on another
+  host than the manifest, as Google's is.
+- **The checksum.** It comes from the same manifest, so
+  `checksum.source = "manifests"`, and a file from release manifests is
+  checked against nothing else. Where a manifest gives a `sha512`, the
+  download is checked against that; where it gives only a `sha256`, against
+  that. The install shows which.
+- **Only the latest.** A manifest names one release, so a recipe with
+  `origin.manifests` names no `origin.tag`.
+
+The command does not run the Antigravity CLI's own `agy install`. All it
+does is add `~/.local/bin` to `PATH` in the shell's profiles, and Base puts
+it on `PATH` already. `agy` updates itself in place, in the app's folder.
 
 ## A Debian package
 
@@ -428,7 +495,8 @@ pgp = "dists/stable/InRelease"
 ## What it keeps
 
 `~/.local/share/crowbaros/apps/<name>/.crowbar-install.json` records the
-install: the recipe it came from, the origin, the file and its SHA-256, the
+install: the recipe it came from, the origin, the file and its SHA-256 and
+SHA-512, the
 links, what the vendor's install step made, and the version command, so the
 app can be listed and removed with no recipe at hand. For an AppImage it
 also records the AppImage's file and its launcher entry's name; for a
@@ -533,7 +601,7 @@ A person or Lever can create or update a recipe in
   allowed only for local test fixtures), format rule, path rule, and `[root]`
   bound before writing atomically with no symlink following.
 - With `check_release: true`, queries the upstream origin, resolves this
-  machine's asset, and checks the SHA-256 source before writing the file, so
+  machine's asset, and checks the checksum source before writing the file, so
   Lever can verify a new recipe works before running `vendor-apps install`.
 
 ## Build and test

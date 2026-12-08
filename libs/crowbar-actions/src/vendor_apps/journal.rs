@@ -561,6 +561,7 @@ pub mod tests {
             origin: "o".into(),
             asset: format!("codex-{version}"),
             sha256: "0".repeat(64),
+            sha512: None,
             links: BTreeMap::from([("codex".to_string(), format!("codex-{version}"))]),
             version: vec!["codex".into()],
             creates: Vec::new(),

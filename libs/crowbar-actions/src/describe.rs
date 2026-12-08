@@ -759,7 +759,7 @@ pub fn descriptor_for(id: ActionId) -> ActionDescriptor {
             thing: id.thing().to_string(),
             act: id.act().to_string(),
             summary: "Search Void packages by name or description.".to_string(),
-            description: "Search Void Linux repositories for packages matching a name or description, returning each match's version, summary, and installed version if installed. Runs as the person with no root and no ask. For programs Void does not carry (such as claude-code, codex, google-chrome, or t3-code), check vendor-apps list or create a recipe with vendor-apps save.".to_string(),
+            description: "Search Void Linux repositories for packages matching a name or description, returning each match's version, summary, and installed version if installed. Runs as the person with no root and no ask. For programs Void does not carry (such as antigravity-cli, claude-code, codex, google-chrome, or t3-code), check vendor-apps list or create a recipe with vendor-apps save.".to_string(),
             mutates: false,
             needs_root: false,
             input_schema: json!({
@@ -1165,7 +1165,7 @@ pub fn descriptor_for(id: ActionId) -> ActionDescriptor {
             thing: id.thing().to_string(),
             act: id.act().to_string(),
             summary: "List known vendor-app recipes and which are installed.".to_string(),
-            description: "List every vendor-app recipe CrowbarOS ships (/usr/share/crowbaros/recipes) or the person created (~/.config/crowbaros/recipes) — such as claude-code, codex, google-chrome, and t3-code — along with whether each is installed and its reported version. Runs as the person with no root and no ask. Check this before installing a vendor app; if no recipe exists yet, create one with vendor-apps save.".to_string(),
+            description: "List every vendor-app recipe CrowbarOS ships (/usr/share/crowbaros/recipes) or the person created (~/.config/crowbaros/recipes) — such as antigravity-cli, claude-code, codex, google-chrome, and t3-code — along with whether each is installed and its reported version. Runs as the person with no root and no ask. Check this before installing a vendor app; if no recipe exists yet, create one with vendor-apps save.".to_string(),
             mutates: false,
             needs_root: false,
             input_schema: empty_input_schema(),
@@ -1206,7 +1206,7 @@ pub fn descriptor_for(id: ActionId) -> ActionDescriptor {
             thing: id.thing().to_string(),
             act: id.act().to_string(),
             summary: "Create or update a person's vendor-app recipe.".to_string(),
-            description: "Validate and save a vendor-app recipe in ~/.config/crowbaros/recipes/<name>.toml so vendor-apps install, update, remove, and Packages can manage the app. Pass either a structured 'recipe' object (matching the schema below) or raw 'toml' text, never both. Set check_release=true to verify the upstream release, asset for this machine, and SHA-256 checksum against the vendor's origin before saving. A person's recipe takes precedence over a shipped recipe of the same name. Runs as the person with no root and no ask.".to_string(),
+            description: "Validate and save a vendor-app recipe in ~/.config/crowbaros/recipes/<name>.toml so vendor-apps install, update, remove, and Packages can manage the app. Pass either a structured 'recipe' object (matching the schema below) or raw 'toml' text, never both. Set check_release=true to verify the upstream release, asset for this machine, and its checksum (a SHA-256, or the SHA-512 a release manifest gives) against the vendor's origin before saving. A person's recipe takes precedence over a shipped recipe of the same name. Runs as the person with no root and no ask.".to_string(),
             mutates: true,
             needs_root: false,
             input_schema: vendor_app_save_input_schema(),
@@ -1225,9 +1225,10 @@ pub fn descriptor_for(id: ActionId) -> ActionDescriptor {
                             "release": { "type": "string" },
                             "asset": { "type": "string" },
                             "sha256": { "type": "string" },
+                            "sha512": { "type": "string" },
                             "checksum_source": { "type": "string" }
                         },
-                        "required": ["origin", "release", "asset", "sha256", "checksum_source"],
+                        "required": ["origin", "release", "asset", "checksum_source"],
                         "additionalProperties": false
                     }
                 },
@@ -1239,7 +1240,7 @@ pub fn descriptor_for(id: ActionId) -> ActionDescriptor {
             thing: id.thing().to_string(),
             act: id.act().to_string(),
             summary: "Install a vendor app from its recipe.".to_string(),
-            description: "Install a vendor app by its recipe name (for example claude-code, codex, google-chrome, t3-code, or a recipe created with vendor-apps save). Downloads the vendor's release, verifies its SHA-256, and places the app in ~/.local/share/crowbaros/apps/<name>/ as the person. If the recipe declares [root] acts, all root acts go to Base's root helper behind one Fulcrum ask before anything in home changes, and a refusal runs nothing. Recipes without [root] raise no ask.".to_string(),
+            description: "Install a vendor app by its recipe name (for example antigravity-cli, claude-code, codex, google-chrome, t3-code, or a recipe created with vendor-apps save). Downloads the vendor's release, verifies its SHA-256 (or the SHA-512 a release manifest gives), and places the app in ~/.local/share/crowbaros/apps/<name>/ as the person. If the recipe declares [root] acts, all root acts go to Base's root helper behind one Fulcrum ask before anything in home changes, and a refusal runs nothing. Recipes without [root] raise no ask.".to_string(),
             mutates: true,
             needs_root: false,
             input_schema: json!({
@@ -1258,6 +1259,7 @@ pub fn descriptor_for(id: ActionId) -> ActionDescriptor {
                     "release": { "type": "string" },
                     "asset": { "type": "string" },
                     "sha256": { "type": "string" },
+                    "sha512": { "type": "string" },
                     "installed_path": { "type": "string" },
                     "version": { "type": ["string", "null"] },
                     "links": { "type": "array", "items": { "type": "string" } },
@@ -1270,6 +1272,7 @@ pub fn descriptor_for(id: ActionId) -> ActionDescriptor {
                     "release",
                     "asset",
                     "sha256",
+                    "sha512",
                     "installed_path",
                     "version",
                     "links",
@@ -1504,7 +1507,7 @@ fn vendor_app_save_input_schema() -> Value {
                     },
                     "origin": {
                         "type": "object",
-                        "description": "Exactly one of github ('owner/repo'), url (+ latest or tag), or apt (+ suite, component, package).",
+                        "description": "Exactly one of github ('owner/repo'), url (+ latest or tag), apt (+ suite, component, package), or manifests (a folder of per-machine JSON release manifests, each giving version, url, and sha512 or sha256).",
                         "properties": {
                             "github": { "type": "string", "description": "GitHub repository 'owner/name'." },
                             "url": { "type": "string", "description": "HTTPS base URL on the vendor's site." },
@@ -1513,20 +1516,21 @@ fn vendor_app_save_input_schema() -> Value {
                             "suite": { "type": "string", "description": "Apt suite (e.g. 'stable')." },
                             "component": { "type": "string", "description": "Apt component (e.g. 'main')." },
                             "package": { "type": "string", "description": "Debian package name in the apt index." },
+                            "manifests": { "type": "string", "description": "HTTPS address of a vendor's folder of release manifests; assets names each machine's manifest under it, and checksum.source must be 'manifests'." },
                             "tag": { "type": "string", "description": "Optional pinned release tag or version." }
                         },
                         "additionalProperties": false
                     },
                     "assets": {
                         "type": "object",
-                        "description": "Map of machine ('x86_64', 'aarch64', 'x86_64-musl', 'aarch64-musl') to release asset filename/path (or Debian arch like 'amd64' for apt). Supports {version}.",
+                        "description": "Map of machine ('x86_64', 'aarch64', 'x86_64-musl', 'aarch64-musl') to release asset filename/path (or Debian arch like 'amd64' for apt, or the machine's manifest path under origin.manifests). Supports {version}.",
                         "additionalProperties": { "type": "string" }
                     },
                     "checksum": {
                         "type": "object",
-                        "description": "How SHA-256 is verified: source='github-digest', 'apt', 'sums' (with file), or 'manifest' (with file and dot-separated field string or per-machine map).",
+                        "description": "How the download is verified: source='github-digest', 'apt', 'sums' (with file), 'manifest' (with file and dot-separated field string or per-machine map), each a SHA-256, or 'manifests' (the SHA-512 or SHA-256 the machine's release manifest gives, with origin.manifests only).",
                         "properties": {
-                            "source": { "type": "string", "enum": ["github-digest", "sums", "manifest", "apt"] },
+                            "source": { "type": "string", "enum": ["github-digest", "sums", "manifest", "apt", "manifests"] },
                             "file": { "type": "string" },
                             "field": {
                                 "oneOf": [
@@ -1591,7 +1595,7 @@ fn vendor_app_save_input_schema() -> Value {
             },
             "check_release": {
                 "type": "boolean",
-                "description": "When true, resolves the live upstream release, asset, and SHA-256 checksum before saving."
+                "description": "When true, resolves the live upstream release, asset, and checksum before saving."
             }
         },
         "required": ["name"],

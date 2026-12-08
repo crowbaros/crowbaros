@@ -10,10 +10,10 @@ pub fn expected(release: &Release, manifest: &str, field: &str) -> Result<Expect
     let asset = release.asset(manifest)?;
     let text = fetch::text(&asset.url, "application/json")?;
     let sha256 = find(&text, field).map_err(|e| format!("the manifest {manifest}: {e}"))?;
-    Ok(Expected {
+    Ok(Expected::sha256(
         sha256,
-        source: format!("the field {field} of the manifest {manifest}"),
-    })
+        format!("the field {field} of the manifest {manifest}"),
+    ))
 }
 
 /// The SHA-256 the field holds.

@@ -6,7 +6,9 @@ use std::io::{Read, Write};
 use std::path::Path;
 use std::time::Duration;
 
-use sha2::{Digest, Sha256};
+use sha2::{Digest, Sha256, Sha512};
+
+use super::checksum::Hashes;
 
 /// The most a release's description or a file of checksums may take.
 const SMALL_LIMIT: u64 = 16 * 1024 * 1024;
@@ -248,14 +250,15 @@ fn resolve_redirect(current: &str, location: &str) -> Option<String> {
     Some(format!("{origin}{normalized}{suffix}"))
 }
 
-/// Downloads `url` into a new file at `to`, and returns its SHA-256 in hex.
-pub fn download(url: &str, to: &Path) -> Result<String, String> {
+/// Downloads `url` into a new file at `to`, and returns its SHA-256 and
+/// its SHA-512.
+pub fn download(url: &str, to: &Path) -> Result<Hashes, String> {
     download_at_most(url, to, DOWNLOAD_LIMIT)
 }
 
 /// As `download`, refusing a file larger than `limit`, of which nothing is
 /// kept.
-fn download_at_most(url: &str, to: &Path, limit: u64) -> Result<String, String> {
+fn download_at_most(url: &str, to: &Path, limit: u64) -> Result<Hashes, String> {
     let too_large = || format!("{url} is larger than {limit} bytes, so it is refused");
     let response = get(url, "application/octet-stream")?;
     let said = response
@@ -283,9 +286,10 @@ fn read_into(
     to: &Path,
     limit: u64,
     too_large: impl Fn() -> String,
-) -> Result<String, String> {
+) -> Result<Hashes, String> {
     let mut total: u64 = 0;
-    let mut hash = Sha256::new();
+    let mut sha256 = Sha256::new();
+    let mut sha512 = Sha512::new();
     let mut buffer = vec![0; 256 * 1024];
     loop {
         let n = body
@@ -298,13 +302,17 @@ fn read_into(
         if total > limit {
             return Err(too_large());
         }
-        hash.update(&buffer[..n]);
+        sha256.update(&buffer[..n]);
+        sha512.update(&buffer[..n]);
         file.write_all(&buffer[..n])
             .map_err(|e| format!("cannot write {}: {e}", to.display()))?;
     }
     file.sync_all()
         .map_err(|e| format!("cannot write {}: {e}", to.display()))?;
-    Ok(hex(&hash.finalize()))
+    Ok(Hashes {
+        sha256: hex(&sha256.finalize()),
+        sha512: hex(&sha512.finalize()),
+    })
 }
 
 pub fn hex(bytes: &[u8]) -> String {
@@ -359,6 +367,24 @@ mod tests {
             let _ = stream.write_all(&body);
         });
         format!("http://127.0.0.1:{port}/file")
+    }
+
+    #[test]
+    fn a_download_gives_both_its_sha256_and_its_sha512() {
+        let dir = crate::vendor_apps::testdir::TestDir::new();
+        let to = dir.path().join("download");
+        let hashes = download_at_most(&serve_once(b"abc".to_vec(), true), &to, 1000).unwrap();
+        // FIPS 180-4's own examples for "abc".
+        assert_eq!(
+            hashes.sha256,
+            "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"
+        );
+        assert_eq!(
+            hashes.sha512,
+            "ddaf35a193617abacc417349ae20413112e6fa4e89a97ea20a9eeee64b55d39a\
+             2192992a274fc1a836ba3c23a3feebbd454d4423643ce80e2a9ac94fa54ca49f"
+        );
+        assert_eq!(std::fs::read(&to).unwrap(), b"abc");
     }
 
     #[test]

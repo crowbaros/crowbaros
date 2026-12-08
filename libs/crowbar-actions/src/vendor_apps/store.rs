@@ -10,6 +10,7 @@ use std::path::{Path, PathBuf};
 use serde::{Deserialize, Serialize};
 
 use crate::vendor_apps::beneath;
+use crate::vendor_apps::checksum::{Algorithm, Expected};
 
 /// The record of an install, kept in the app's own folder, so the folder
 /// and its record are put in place, and removed, as one. It is written
@@ -419,7 +420,11 @@ pub struct Record {
     pub recipe: PathBuf,
     pub origin: String,
     pub asset: String,
+    /// The SHA-256 of the file installed.
     pub sha256: String,
+    /// Its SHA-512. A record written before these were kept has none.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sha512: Option<String>,
     /// Each program linked into `~/.local/bin`, and its file in the folder.
     pub links: BTreeMap<String, String>,
     /// The command that prints the app's version, its first word a link or
@@ -447,6 +452,19 @@ pub struct Record {
     /// Expanded root commands to run behind one ask when this app is removed.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub root_remove: Vec<crate::vendor_apps::recipe::RootCommand>,
+}
+
+impl Record {
+    /// Whether the file installed is `asset`, with the checksum expected.
+    /// A record from before SHA-512s were kept has none, so a file checked
+    /// against one is never taken for it.
+    pub fn is_file(&self, asset: &str, expected: &Expected) -> bool {
+        let hex = match expected.algorithm {
+            Algorithm::Sha256 => Some(self.sha256.as_str()),
+            Algorithm::Sha512 => self.sha512.as_deref(),
+        };
+        self.asset == asset && hex == Some(expected.hex.as_str())
+    }
 }
 
 /// An AppImage as installed: its file name in the app's folder, and the
@@ -537,6 +555,31 @@ mod tests {
             assert!(home.remove(outside).is_err(), "{outside}");
         }
         assert!(kept.join("file").is_file());
+    }
+
+    #[test]
+    fn a_record_is_the_file_expected_only_by_the_checksum_of_the_kind_expected() {
+        let mut record = crate::vendor_apps::journal::tests::record("1");
+        let sha256 = Expected::sha256("0".repeat(64), String::new());
+        let sha512 = Expected {
+            algorithm: Algorithm::Sha512,
+            hex: "5".repeat(128),
+            source: String::new(),
+        };
+        assert!(record.is_file("codex-1", &sha256));
+        assert!(!record.is_file("codex-2", &sha256));
+        // A record from before SHA-512s were kept is never taken for a file
+        // checked against one.
+        assert!(!record.is_file("codex-1", &sha512));
+        record.sha512 = Some("5".repeat(128));
+        assert!(record.is_file("codex-1", &sha512));
+        let old: Record = serde_json::from_str(
+            &serde_json::to_string(&record)
+                .unwrap()
+                .replace(&format!(r#","sha512":"{}""#, "5".repeat(128)), ""),
+        )
+        .unwrap();
+        assert_eq!(old.sha512, None);
     }
 
     #[test]

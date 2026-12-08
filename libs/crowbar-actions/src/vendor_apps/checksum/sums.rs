@@ -9,10 +9,10 @@ pub fn expected(release: &Release, sums: &str, file: &str) -> Result<Expected, S
     let asset = release.asset(sums)?;
     let text = fetch::text(&asset.url, "text/plain")?;
     let sha256 = find(&text, file).map_err(|e| format!("{sums}: {e}"))?;
-    Ok(Expected {
+    Ok(Expected::sha256(
         sha256,
-        source: format!("the release's file of checksums, {sums}"),
-    })
+        format!("the release's file of checksums, {sums}"),
+    ))
 }
 
 /// The SHA-256 the text gives `file`. Two lines that disagree are refused.
