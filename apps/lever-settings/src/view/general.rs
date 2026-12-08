@@ -134,11 +134,10 @@ pub(crate) fn render_general(
         .as_deref()
         .filter(|v| !v.is_empty())
         .unwrap_or(if state.connected { "Unknown" } else { "Not running" });
-    let settings_path = state
-        .settings_path
-        .as_deref()
-        .filter(|p| !p.is_empty())
-        .unwrap_or("~/.config/crowbaros/lever.json");
+    let settings_path = state.settings_path.as_deref().filter(|p| !p.is_empty()).map_or_else(
+        || format!("~/.config/crowbaros/{}", crowbar_protocol::lever::SETTINGS_FILE_NAME),
+        str::to_owned,
+    );
 
     let lever_group = settings_group(palette)
         .child(settings_row(
@@ -151,7 +150,7 @@ pub(crate) fn render_general(
         .child(settings_row(
             "Settings file",
             Some("Watched live; edits apply without a restart."),
-            mono_value(settings_path.to_string(), palette),
+            mono_value(settings_path, palette),
             palette,
         ));
 

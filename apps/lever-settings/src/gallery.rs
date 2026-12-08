@@ -301,7 +301,10 @@ fn sample_snapshot() -> InstancesSnapshot {
             effort: Some("medium".into()),
         },
         titles: TitleModel::default(),
-        settings_path: Some("/home/crowbar/.config/crowbaros/lever.json".into()),
+        settings_path: Some(format!(
+            "/home/crowbar/.config/crowbaros/{}",
+            crowbar_protocol::lever::SETTINGS_FILE_NAME
+        )),
         settings_error: None,
     }
 }

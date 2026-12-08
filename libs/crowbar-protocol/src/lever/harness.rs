@@ -45,6 +45,10 @@ pub fn steer_offset(whole: &str, from: usize, at: usize) -> usize {
 
 /// The program an OpenCode instance starts unless the person names another:
 /// where Base installs the OpenCode it ships.
+/// The file in the person's CrowbarOS settings folder that holds Lever's
+/// harness instances and what a new thread starts with.
+pub const SETTINGS_FILE_NAME: &str = "lever.json";
+
 pub const DEFAULT_OPENCODE_PROGRAM: &str = "/usr/local/bin/opencode";
 
 /// The program a Claude Code instance starts unless the person names

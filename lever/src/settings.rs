@@ -13,7 +13,7 @@ use crowbar_fs::{ReadError, crowbar_config_path, read_regular_bounded, write_pri
 pub use crowbar_protocol::lever::is_valid_instance_id;
 use crowbar_protocol::lever::{
     DEFAULT_CLAUDE_CODE_PROGRAM, DEFAULT_OPENCODE_PROGRAM, HarnessInstanceConfig, HarnessKind, InstanceModelsConfig,
-    NewThreadStart, STARTING_MODES, SecretValue, TitleModel, expand_tilde,
+    NewThreadStart, SETTINGS_FILE_NAME, STARTING_MODES, SecretValue, TitleModel, expand_tilde,
 };
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, HashSet};
@@ -39,7 +39,7 @@ const MAX_SETTINGS_BYTES: usize = 1024 * 1024;
 /// `$XDG_CONFIG_HOME/crowbaros/lever.json` when `XDG_CONFIG_HOME` is an
 /// absolute path, otherwise `$HOME/.config/crowbaros/lever.json`.
 pub fn default_settings_path() -> PathBuf {
-    crowbar_config_path("lever.json").unwrap_or_else(|_| PathBuf::from(".config/crowbaros/lever.json"))
+    crowbar_config_path(SETTINGS_FILE_NAME).unwrap_or_else(|_| Path::new(".config/crowbaros").join(SETTINGS_FILE_NAME))
 }
 
 /// Whether `id` is one of the two fixed built-in instance IDs.
