@@ -14,6 +14,7 @@ path = "src/lib.rs"
 # Reads an AppImage's squashfs in this process, so nothing in it runs at install.
 backhand = { workspace = true, features = ["zstd", "xz"] }
 crowbar-actions = { path = "../crowbar-actions" }
+crowbar-fs = { path = "../crowbar-fs" }
 crowbar-ipc = { path = "../crowbar-ipc" }
 flate2 = { workspace = true }
 libc = { workspace = true }

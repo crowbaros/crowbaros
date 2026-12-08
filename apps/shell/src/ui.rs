@@ -82,7 +82,7 @@ pub(crate) fn icon(name: &'static str, color: u32, size: f32) -> Svg {
 }
 
 pub(crate) fn asset(name: &str) -> PathBuf {
-    let installed = PathBuf::from("/usr/share/crowbaros-shell").join(name);
+    let installed = PathBuf::from(crowbar_theme::store::SHELL_ASSETS_DIR).join(name);
     if installed.exists() {
         installed
     } else {

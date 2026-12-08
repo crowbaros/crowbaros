@@ -253,7 +253,7 @@ pub(super) fn describe(id: ActionId, action: Action) -> ActionDescriptor {
             thing: id.thing().to_string(),
             act: id.act().to_string(),
             summary: "List known vendor-app recipes and which are installed.".to_string(),
-            description: "List every vendor-app recipe CrowbarOS ships (/usr/share/crowbaros/recipes) or the person created (~/.config/crowbaros/recipes) — such as antigravity-cli, claude-code, codex, google-chrome, and t3-code — along with whether each is installed and its reported version. Runs as the person with no root and no ask. Check this before installing a vendor app; if no recipe exists yet, create one with vendor-apps save.".to_string(),
+            description: format!("List every vendor-app recipe CrowbarOS ships ({}) or the person created (~/.config/crowbaros/recipes) — such as antigravity-cli, claude-code, codex, google-chrome, and t3-code — along with whether each is installed and its reported version. Runs as the person with no root and no ask. Check this before installing a vendor app; if no recipe exists yet, create one with vendor-apps save.", crate::vendor_apps::recipe::SHIPPED_RECIPES_DIR),
             mutates: false,
             needs_root: false,
             input_schema: empty_input_schema(),

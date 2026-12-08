@@ -114,7 +114,13 @@ impl LeverSettingsView {
         let wiz_id_input = make_input("e.g. claude-work", 64, true, palette, cx);
         let wiz_accent_input = make_input("#49D7E8", 16, true, palette, cx);
         let wiz_program_input = make_input(DEFAULT_OPENCODE_PROGRAM, 512, true, palette, cx);
-        let wiz_config_dir_input = make_input("~/.config/crowbaros/harnesses/work", 512, true, palette, cx);
+        let wiz_config_dir_input = make_input(
+            &format!("~/{}/harnesses/work", crowbar_fs::PERSON_CONFIG_DIR),
+            512,
+            true,
+            palette,
+            cx,
+        );
         let wiz_args_input = make_input("e.g. acp", 512, true, palette, cx);
         let wiz_new_env_key_input = make_input("VARIABLE_NAME", 128, true, palette, cx);
         let wiz_new_env_val_input = make_input("Value", 512, true, palette, cx);

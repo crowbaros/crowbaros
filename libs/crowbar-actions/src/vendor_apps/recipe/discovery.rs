@@ -5,7 +5,7 @@ use super::model::Recipe;
 use super::validate::{check_name, parse};
 
 /// Where CrowbarOS's own recipes are, owned by root.
-const SHIPPED: &str = "/usr/share/crowbaros/recipes";
+pub const SHIPPED_RECIPES_DIR: &str = "/usr/share/crowbaros/recipes";
 /// Names another folder for the shipped recipes, for the tests alone: they
 /// cannot write to /usr/share.
 const SHIPPED_OVERRIDE: &str = "CROWBAR_INSTALL_SHIPPED_RECIPES";
@@ -54,7 +54,7 @@ impl Places {
     pub fn new(person: PathBuf) -> Places {
         let shipped = std::env::var_os(SHIPPED_OVERRIDE)
             .map(PathBuf::from)
-            .unwrap_or_else(|| PathBuf::from(SHIPPED));
+            .unwrap_or_else(|| PathBuf::from(SHIPPED_RECIPES_DIR));
         Places { person, shipped }
     }
 

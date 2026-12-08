@@ -4,7 +4,7 @@
 mod backgrounds;
 mod crud;
 
-pub use backgrounds::{ShellAssetName, builtin_background_path};
+pub use backgrounds::{SHELL_ASSETS_DIR, ShellAssetName, builtin_background_path};
 
 use crate::{
     ActiveTheme, SCHEMA_VERSION, Theme, ThemeColors,

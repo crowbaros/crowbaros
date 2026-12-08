@@ -26,6 +26,10 @@ const APPS: &str = ".local/share/crowbaros/apps";
 /// `~/.local/bin`, from the home.
 const BIN: &str = ".local/bin";
 
+fn recipes_folder() -> PathBuf {
+    Path::new(crowbar_fs::PERSON_CONFIG_DIR).join("recipes")
+}
+
 /// The app's folder, as it is made in a staging folder before it is put in
 /// place.
 pub(crate) const STAGED: &str = "app";
@@ -88,14 +92,14 @@ impl Home {
 
     /// `~/.config/crowbaros/recipes`, where the person's own recipes are.
     pub(crate) fn recipes(&self) -> PathBuf {
-        self.home.join(".config/crowbaros/recipes")
+        self.home.join(recipes_folder())
     }
 
     /// Writes a person's recipe atomically into `~/.config/crowbaros/recipes/<name>.toml`,
     /// refusing any symlink on the way or at the destination.
     pub(crate) fn write_recipe(&self, name: &str, toml: &str) -> Result<PathBuf, String> {
         crowbar_actions::vendor_apps::recipe::check_name(name)?;
-        let dir = beneath::ensure_dir(&self.home, Path::new(".config/crowbaros/recipes"))?;
+        let dir = beneath::ensure_dir(&self.home, &recipes_folder())?;
         let file = format!("{name}.toml");
         if let Some(kind) = dir.kind(file.as_ref())
             && kind != beneath::Kind::File

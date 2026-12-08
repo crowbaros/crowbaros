@@ -64,7 +64,7 @@ impl AddHarnessWizard {
         let slug = self.id.trim();
         self.config_dir = match self.kind {
             HarnessKind::OpenCode | HarnessKind::ClaudeCode if !slug.is_empty() => {
-                format!("~/.config/crowbaros/harnesses/{slug}")
+                format!("~/{}/harnesses/{slug}", crowbar_fs::PERSON_CONFIG_DIR)
             }
             _ => String::new(),
         };

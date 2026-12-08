@@ -1609,6 +1609,7 @@ version = "0.1.0"
 dependencies = [
  "backhand",
  "crowbar-actions",
+ "crowbar-fs",
  "crowbar-ipc",
  "flate2",
  "libc",

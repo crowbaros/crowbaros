@@ -135,7 +135,13 @@ pub(crate) fn render_general(
         .filter(|v| !v.is_empty())
         .unwrap_or(if state.connected { "Unknown" } else { "Not running" });
     let settings_path = state.settings_path.as_deref().filter(|p| !p.is_empty()).map_or_else(
-        || format!("~/.config/crowbaros/{}", crowbar_protocol::lever::SETTINGS_FILE_NAME),
+        || {
+            format!(
+                "~/{}/{}",
+                crowbar_fs::PERSON_CONFIG_DIR,
+                crowbar_protocol::lever::SETTINGS_FILE_NAME
+            )
+        },
         str::to_owned,
     );
 
