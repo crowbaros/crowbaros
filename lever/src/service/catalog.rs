@@ -639,6 +639,14 @@ impl Service {
         }
     }
 
+    /// Saves the Model a thread's session is at. Gives the change for who
+    /// watches the thread, when the record had another, and whether the
+    /// store took it.
+    pub(super) fn save_model(&mut self, thread_id: &str, model: &str) -> (Option<Broadcast>, Result<(), String>) {
+        let changes = self.model_changes(thread_id, model);
+        (changes, self.store.set_thread_model(thread_id, model, unix_now()))
+    }
+
     /// Saves a thread's effort where the record has another, and tells who
     /// watches the thread.
     pub(super) fn save_effort(&mut self, thread_id: &str, effort: Option<&str>, log: &mut Log) -> Vec<Broadcast> {
@@ -959,8 +967,9 @@ impl Service {
                 &format!("The harness does not offer Model {model}."),
             );
         }
-        let mut broadcasts: Vec<Broadcast> = self.model_changes(thread_id, model).into_iter().collect();
-        if let Err(err) = self.store.set_thread_model(thread_id, model, unix_now()) {
+        let (changes, saved) = self.save_model(thread_id, model);
+        let mut broadcasts: Vec<Broadcast> = changes.into_iter().collect();
+        if let Err(err) = saved {
             store_failed(log, &err);
             return error_outcome(ErrorCode::StorageError, &err);
         }

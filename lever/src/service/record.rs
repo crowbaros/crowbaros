@@ -11,7 +11,7 @@ use super::wire::{
 use crate::log::Log;
 use crate::store::{
     ActPatch, NewRequest, Store, SubagentActPatch, SubagentPatch, SubagentRecord, ThreadMeta, ThreadRecord,
-    ThreadSummary,
+    ThreadSummary, TitleBy,
 };
 use crowbar_protocol::lever::{Event as WireEvent, NoteWire, RequestState, SubagentState, TurnState};
 use std::collections::HashMap;
@@ -322,6 +322,90 @@ impl<'a> Recorder<'a> {
     /// Tries again to save each end the store did not take.
     pub(super) fn save_endings(&mut self) {
         self.journal.flush(self.store);
+    }
+
+    /// Takes a piece of a turn's answer as the harness sends it. What of it
+    /// may be kept is written and told to who watches the thread, after any
+    /// break the store put before it, though the store did not take it.
+    /// None while all of it may yet be part of a picture.
+    pub(super) fn answer_text(&mut self, thread_id: &str, turn: u64, text: &str, log: &mut Log) -> Option<Broadcast> {
+        let safe_text = self
+            .turns
+            .text_redactor((thread_id.to_string(), String::new()))
+            .push(text);
+        if safe_text.is_empty() {
+            return None;
+        }
+        let lead = match self.store.append_answer(thread_id, turn, &safe_text, unix_now()) {
+            Ok(lead) => lead,
+            Err(err) => {
+                self.could_not_save(thread_id, &err, log);
+                ""
+            }
+        };
+        Some(Broadcast {
+            thread_id: thread_id.to_string(),
+            message: text_event(thread_id, turn, format!("{lead}{safe_text}")),
+        })
+    }
+
+    /// Takes a piece of what a subagent says in `role` as the harness sends
+    /// it. What of it may be kept is written, and told to who watches the
+    /// thread when the store took it, after any break the store put before
+    /// it. None while all of it may yet be part of a picture.
+    pub(super) fn subagent_text(
+        &mut self,
+        thread_id: &str,
+        turn: u64,
+        subagent_id: &str,
+        role: &str,
+        text: &str,
+        log: &mut Log,
+    ) -> Option<Broadcast> {
+        let safe_text = self
+            .turns
+            .text_redactor((thread_id.to_string(), format!("{subagent_id}:{role}")))
+            .push(text);
+        if safe_text.is_empty() {
+            return None;
+        }
+        match self
+            .store
+            .append_subagent_message(thread_id, subagent_id, role, &safe_text, unix_now())
+        {
+            Ok(Some(lead)) => Some(Broadcast {
+                thread_id: thread_id.to_string(),
+                message: subagent_text_event(thread_id, turn, subagent_id, role, format!("{lead}{safe_text}")),
+            }),
+            Ok(None) => None,
+            Err(err) => {
+                self.could_not_save(thread_id, &err, log);
+                None
+            }
+        }
+    }
+
+    /// Keeps the harness session a thread works in.
+    pub(super) fn harness_session(&mut self, thread_id: &str, session_id: &str) -> Result<(), String> {
+        self.store.set_harness_session_id(thread_id, session_id)
+    }
+
+    /// Keeps the mode a harness says a thread's session is at: in the turn
+    /// that works on it, and in the record.
+    pub(super) fn session_mode(&mut self, thread_id: &str, mode: &str, log: &mut Log) {
+        if let Some(active) = self.turns.working_turn_mut(thread_id) {
+            active.mode = mode.to_string();
+        }
+        if let Err(err) = self.store.set_thread_mode(thread_id, mode, unix_now()) {
+            self.could_not_save(thread_id, &err, log);
+        }
+    }
+
+    /// Writes a thread's title as `by` gave it, and says whether it was
+    /// written: a title the person or a Model wrote stands over a
+    /// harness's, and a thread that is gone takes none.
+    pub(super) fn title(&mut self, thread_id: &str, title: &str, by: TitleBy) -> Result<bool, String> {
+        self.store.set_thread_title(thread_id, title, by, unix_now())
     }
 
     /// Writes what is left of a turn's answer once the turn is over, and of

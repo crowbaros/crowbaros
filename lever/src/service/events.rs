@@ -5,7 +5,7 @@ use super::turns::TurnDispatch;
 use super::wire::{
     ACTIVITY, Broadcast, Effects, NEW_SESSION_NOTE, NEW_SESSION_SOURCE, NO_MODEL_MESSAGE, PeerReply, ThreadChange,
     TurnEnd, UNSAVED_MESSAGE, UNSAVED_SESSION_MESSAGE, commands_wire, default_cwd, efforts_reply, error_reply,
-    models_reply, store_failed, subagent_text_event, text_event, thread_updated, turn_ended, turn_failed, unix_now,
+    models_reply, store_failed, thread_updated, turn_ended, turn_failed,
 };
 use super::{HarnessKey, Service};
 use crate::harness::{EffortOption, HarnessCommand, HarnessEvent, ModelCatalog, TurnOutcome};
@@ -422,7 +422,7 @@ impl Service {
             return effects;
         }
         // Persist the session ID before use so a restart cannot hand it back to a prior thread.
-        if let Err(err) = self.store.set_harness_session_id(thread_id, session_id) {
+        if let Err(err) = self.record().harness_session(thread_id, session_id) {
             store_failed(log, &err);
             if let Some(harness) = self.thread_harness_mut(thread_id) {
                 harness.forget_session(thread_id);
@@ -469,10 +469,9 @@ impl Service {
                     if let Some(ref inst_id) = instance_id {
                         self.note_provider_models_seen(inst_id, true, log);
                     }
-                    let changes = self.model_changes(thread_id, model);
-                    match self.store.set_thread_model(thread_id, model, unix_now()) {
-                        Ok(()) => effects.broadcasts.extend(changes),
-                        Err(err) => store_failed(log, &err),
+                    match self.save_model(thread_id, model) {
+                        (changes, Ok(())) => effects.broadcasts.extend(changes),
+                        (_, Err(err)) => store_failed(log, &err),
                     }
                 }
                 effects.broadcasts.extend(self.mirror_effort(thread_id, log));
@@ -543,8 +542,8 @@ impl Service {
                 return effects;
             }
         }
-        let changes = self.model_changes(thread_id, model);
-        if let Err(err) = self.store.set_thread_model(thread_id, model, unix_now()) {
+        let (changes, saved) = self.save_model(thread_id, model);
+        if let Err(err) = saved {
             store_failed(log, &err);
             if let Some(t) = turn {
                 effects
@@ -685,9 +684,9 @@ impl Service {
         if !self.settling(thread_id) {
             let mut model_changed = false;
             if let Some(model) = current_model {
-                let changes = self.model_changes(thread_id, &model);
+                let (changes, saved) = self.save_model(thread_id, &model);
                 model_changed = changes.is_some();
-                match self.store.set_thread_model(thread_id, &model, unix_now()) {
+                match saved {
                     Ok(()) => effects.broadcasts.extend(changes),
                     Err(err) => store_failed(log, &err),
                 }
@@ -710,12 +709,7 @@ impl Service {
             // Ignore mode reports while a Lever-requested mode change is still settling.
             let settling_mode = self.catalog.has_mode_in_flight(thread_id);
             if prompt_sent && !settling_mode {
-                if let Some(active) = self.turns.working_turn_mut(thread_id) {
-                    active.mode = mode.clone();
-                }
-                if let Err(err) = self.store.set_thread_mode(thread_id, &mode, unix_now()) {
-                    self.record().could_not_save(thread_id, &err, log);
-                }
+                self.record().session_mode(thread_id, &mode, log);
                 effects.broadcasts.push(thread_updated(
                     thread_id,
                     ThreadChange {
@@ -914,30 +908,7 @@ impl Service {
             self.record()
                 .flush_subagent_text(thread_id, turn, &sub.id, Some(role), log),
         );
-        let safe_text = self
-            .turns
-            .text_redactor((thread_id.to_string(), format!("{}:{role}", sub.id)))
-            .push(text);
-        if safe_text.is_empty() {
-            return Effects {
-                broadcasts,
-                replies: Vec::new(),
-            };
-        }
-        match self
-            .store
-            .append_subagent_message(thread_id, &sub.id, role, &safe_text, unix_now())
-        {
-            // Prepend any post-act break inserted by the store.
-            Ok(Some(lead)) => {
-                broadcasts.push(Broadcast {
-                    thread_id: thread_id.to_string(),
-                    message: subagent_text_event(thread_id, turn, &sub.id, role, format!("{lead}{safe_text}")),
-                });
-            }
-            Ok(None) => {}
-            Err(err) => self.record().could_not_save(thread_id, &err, log),
-        }
+        broadcasts.extend(self.record().subagent_text(thread_id, turn, &sub.id, role, text, log));
         Effects {
             broadcasts,
             replies: Vec::new(),
@@ -1014,28 +985,7 @@ impl Service {
             return Effects::default();
         };
         self.record().handoff_delivered(thread_id, log);
-        let safe_text = self
-            .turns
-            .text_redactor((thread_id.to_string(), String::new()))
-            .push(text);
-        if safe_text.is_empty() {
-            return Effects {
-                broadcasts,
-                replies: Vec::new(),
-            };
-        }
-        // Broadcast even if persistence failed (turn end flags unsaved) and prepend any post-act break.
-        let lead = match self.store.append_answer(thread_id, turn, &safe_text, unix_now()) {
-            Ok(lead) => lead,
-            Err(err) => {
-                self.record().could_not_save(thread_id, &err, log);
-                ""
-            }
-        };
-        broadcasts.push(Broadcast {
-            thread_id: thread_id.to_string(),
-            message: text_event(thread_id, turn, format!("{lead}{safe_text}")),
-        });
+        broadcasts.extend(self.record().answer_text(thread_id, turn, text, log));
         Effects {
             broadcasts,
             replies: Vec::new(),
@@ -1108,10 +1058,7 @@ impl Service {
 
     fn on_title_updated(&mut self, thread_id: &str, title: &str, log: &mut Log) -> Effects {
         // A title the person or a Model wrote stands over the harness's own.
-        match self
-            .store
-            .set_thread_title(thread_id, title, crate::store::TitleBy::Harness, unix_now())
-        {
+        match self.record().title(thread_id, title, crate::store::TitleBy::Harness) {
             Ok(true) => {}
             Ok(false) => return Effects::default(),
             Err(err) => {
