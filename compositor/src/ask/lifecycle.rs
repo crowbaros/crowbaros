@@ -297,63 +297,6 @@ impl State {
         self.queue_redraw_all();
     }
 
-    /// Whether an ask can be answered now: the person's, open on the
-    /// unlocked desktop, or a thread's, shown over the Agent's surface.
-    pub(crate) fn ask_live(&self) -> bool {
-        if self.locked() {
-            return false;
-        }
-        match self.asks.active() {
-            Some(active) if active.caller.is_thread() => !self.asks.covered() && active.output_number.is_some(),
-            Some(_) => true,
-            None => false,
-        }
-    }
-
-    /// Whether the ask has the keyboard: the person's always, a thread's
-    /// while the Agent's surface is where the keyboard is on the desktop.
-    pub(crate) fn ask_takes_keyboard(&self) -> bool {
-        if !self.ask_live() {
-            return false;
-        }
-        match self.asks.active() {
-            Some(active) if active.caller.is_thread() => {
-                // Let exclusive keyboard layers like the launcher keep focus over a thread ask.
-                if self.exclusive_layer_keyboard_focus().is_some() {
-                    return false;
-                }
-                let agent = self.agent_surface();
-                agent.is_some() && self.desktop_keyboard_focus().map(|focus| self.root_of(focus)) == agent
-            }
-            Some(_) => true,
-            None => false,
-        }
-    }
-
-    /// Whether the ask has the pointer: the person's always, a thread's
-    /// while the pointer is over the Agent's surface, or a press began on it.
-    pub(crate) fn ask_takes_pointer(&self) -> bool {
-        if !self.ask_live() {
-            return false;
-        }
-        match self.asks.active() {
-            Some(active) if active.caller.is_thread() => {
-                let region = Rect::new(
-                    active.output_origin.0 + active.region_local.x,
-                    active.output_origin.1 + active.region_local.y,
-                    active.region_local.width,
-                    active.region_local.height,
-                );
-                let (px, py) = (self.pointer_at().0.floor() as i32, self.pointer_at().1.floor() as i32);
-                // Let an in-progress grab, drag, or button press keep the pointer until it ends.
-                let busy = self.grab.is_some() || self.dragging() || self.any_button_held();
-                active.pressed.is_some() || active.dragging_scrollbar || (rect_contains(region, px, py) && !busy)
-            }
-            Some(_) => true,
-            None => false,
-        }
-    }
-
     /// The Agent's surface takes the keyboard, as a click on it would give
     /// it: a thread's ask over it then has the keyboard.
     pub(crate) fn ask_give_agent_surface_the_keyboard(&mut self) {
@@ -368,11 +311,6 @@ impl State {
         } else {
             self.set_keyboard_focus(Some(agent));
         }
-    }
-
-    /// Whether the ask that shows is a thread's.
-    pub(crate) fn ask_is_threads(&self) -> bool {
-        self.asks.active().is_some_and(|a| a.caller.is_thread())
     }
 
     /// Whether the active ask has met every condition for a real yes at `now`.

@@ -18,6 +18,12 @@ use crate::{
 };
 
 impl State {
+    fn take_pointer_for_grab(&mut self) {
+        self.end_pointer_focus();
+        // Clear held human window-press gates on grab start since moving/resizing is not working inside the window.
+        self.forget_human_button_presses();
+    }
+
     /// Starts moving a window, held by `button`. A window in a mode floats
     /// again, under the pointer.
     pub(crate) fn start_move(&mut self, window: SurfaceId, button: u32) {
@@ -32,7 +38,7 @@ impl State {
         else {
             return;
         };
-        self.end_pointer_focus();
+        self.take_pointer_for_grab();
         self.grab = Some(Grab::Move {
             window,
             button,
@@ -57,7 +63,7 @@ impl State {
         else {
             return;
         };
-        self.end_pointer_focus();
+        self.take_pointer_for_grab();
         self.grab = Some(Grab::Resize {
             window,
             button,

@@ -104,26 +104,6 @@ impl State {
         })
     }
 
-    /// Returns the ask scene elements (backdrop scrim + card) for `output_number`,
-    /// if the active ask is shown on that output and unlocked/uncovered.
-    pub(crate) fn ask_scene_elements(&self, output_number: u64) -> Option<(Rect, Rect, u64)> {
-        if self.locked() || self.asks.covered() {
-            return None;
-        }
-        let active = self.asks.active()?;
-        if active.output_number != Some(output_number) {
-            return None;
-        }
-        Some((active.region_local, active.card_rect_local, active.serial))
-    }
-
-    /// Returns the current rendered physical-pixel card image for CPU/GLES drawing.
-    pub(crate) fn ask_rendered_image(&self) -> Option<(u64, &Image)> {
-        let active = self.asks.active()?;
-        let image = active.cached_image.as_ref()?;
-        Some((active.serial, image))
-    }
-
     pub(super) fn rebuild_active_ask_layout_and_render(&mut self) {
         let output_info = self.active_ask_output_info();
         let (active, font_store) = self.asks.active_and_font_store();

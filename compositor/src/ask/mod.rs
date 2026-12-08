@@ -32,6 +32,7 @@ use crate::{
     json::quote,
     model::ask::{
         ActiveAsk, AskButton, AskCaller, AskChrome, OwnAsk, PendingAsk, RootHelperConnection, RootHelperListener,
+        rect_contains,
     },
 };
 
@@ -197,10 +198,6 @@ It stays on while the desktop is locked."
     )
 }
 
-fn rect_contains(rect: Rect, x: i32, y: i32) -> bool {
-    x >= rect.x && y >= rect.y && x < rect.x.saturating_add(rect.width) && y < rect.y.saturating_add(rect.height)
-}
-
 /// Fulcrum's answer to an ask: the `id` and the exact `act` it was for.
 fn decision_reply(id: &str, decision: &str, reason: Option<&str>, act: &str) -> String {
     let reason = reason.map_or(String::new(), |reason| format!(",\"reason\":{}", quote(reason)));
@@ -225,16 +222,6 @@ mod tests {
         let start = Instant::now();
         assert!((start + Duration::from_millis(499)).saturating_duration_since(start) < ASK_DWELL);
         assert!((start + Duration::from_millis(500)).saturating_duration_since(start) >= ASK_DWELL);
-    }
-
-    #[test]
-    fn rect_contains_checks_half_open_bounds() {
-        let r = Rect::new(10, 20, 100, 40);
-        assert!(rect_contains(r, 10, 20));
-        assert!(rect_contains(r, 109, 59));
-        assert!(!rect_contains(r, 110, 59));
-        assert!(!rect_contains(r, 109, 60));
-        assert!(!rect_contains(r, 9, 20));
     }
 
     #[test]

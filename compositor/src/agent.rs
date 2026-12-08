@@ -121,19 +121,6 @@ impl State {
         Ok(())
     }
 
-    /// The desktop's focus is about to go to `next`: what has the keyboard
-    /// as the Agent's surface takes it is remembered, and forgotten when
-    /// the keyboard goes anywhere else.
-    pub(crate) fn note_focus_for_agent(&mut self, next: Option<SurfaceId>) {
-        let agent = self.agent_surface();
-        let current = self.desktop_keyboard_focus();
-        if next.is_none() || next != agent {
-            self.agent.keyboard_before = None;
-        } else if current != agent {
-            self.agent.keyboard_before = current;
-        }
-    }
-
     /// A layer surface was shown: the Agent's surface takes the keyboard if
     /// the shell asked for that while making it.
     pub(crate) fn layer_shown(&mut self, surface: SurfaceId) {

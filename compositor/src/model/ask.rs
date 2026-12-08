@@ -474,3 +474,22 @@ impl Asks {
         self.active.as_ref().is_some_and(|a| a.conn_id == id)
     }
 }
+
+pub(crate) fn rect_contains(rect: Rect, x: i32, y: i32) -> bool {
+    x >= rect.x && y >= rect.y && x < rect.x.saturating_add(rect.width) && y < rect.y.saturating_add(rect.height)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn rect_contains_checks_half_open_bounds() {
+        let r = Rect::new(10, 20, 100, 40);
+        assert!(rect_contains(r, 10, 20));
+        assert!(rect_contains(r, 109, 59));
+        assert!(!rect_contains(r, 110, 59));
+        assert!(!rect_contains(r, 109, 60));
+        assert!(!rect_contains(r, 9, 20));
+    }
+}

@@ -27,8 +27,6 @@ impl State {
     pub(crate) fn end_pointer_focus(&mut self) {
         self.leave_pointer_focus();
         self.seat.buttons.clear();
-        // Clear held human window-press gates on grab start since moving/resizing is not working inside the window.
-        self.forget_human_button_presses();
     }
 
     /// An ask took the desktop's input: a move, resize or drag in progress

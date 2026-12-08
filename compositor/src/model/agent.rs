@@ -15,6 +15,24 @@ pub(crate) struct Agent {
     pub(crate) keyboard_before: Option<SurfaceId>,
 }
 
+impl Agent {
+    /// The desktop's focus is about to go from `current` to `next`: what has
+    /// the keyboard as the Agent's surface, `agent`, takes it is remembered,
+    /// and forgotten when the keyboard goes anywhere else.
+    pub(crate) fn keyboard_goes_to(
+        &mut self,
+        next: Option<SurfaceId>,
+        agent: Option<SurfaceId>,
+        current: Option<SurfaceId>,
+    ) {
+        if next.is_none() || next != agent {
+            self.keyboard_before = None;
+        } else if current != agent {
+            self.keyboard_before = current;
+        }
+    }
+}
+
 /// The namespace of the shell's layer surface that is the Agent's surface.
 pub const AGENT_NAMESPACE: &str = "crowbaros-agent";
 

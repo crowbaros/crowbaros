@@ -10,7 +10,9 @@ impl State {
                 self.apply_keyboard_focus(surface);
             }
         } else if !lock_screen {
-            self.note_focus_for_agent(surface);
+            let agent = self.agent_surface();
+            self.agent
+                .keyboard_goes_to(surface, agent, self.seat.desktop_keyboard_focus);
             self.seat.desktop_keyboard_focus = surface;
             self.record_keyboard_history(surface);
             self.refresh_keyboard_focus();

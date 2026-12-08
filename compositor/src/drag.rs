@@ -16,7 +16,7 @@ use crate::{
     client::{ObjectKind, ProtocolError},
     model::{
         data_device::Offer,
-        drag::{AgentDrag, Drag, DragOffer, Phase, Target},
+        drag::{DragOffer, Phase, Target},
         ids::{ClientId, OfferId, SourceId, SurfaceId},
         surface::Role,
     },
@@ -34,96 +34,6 @@ pub(crate) struct DragStart {
 }
 
 impl State {
-    pub(crate) fn start_drag(
-        &mut self,
-        client: ClientId,
-        device: u32,
-        request: DragStart,
-    ) -> Result<(), ProtocolError> {
-        let origin = self.checked_surface(client, request.origin);
-        let icon = request.icon.map(|icon| self.checked_surface(client, icon));
-        if let Some(icon) = icon
-            && !matches!(self.surfaces[&icon].role, Role::None | Role::DragIcon)
-        {
-            return Err(ProtocolError {
-                object: device,
-                code: wl_data_device::error::ROLE,
-                message: "the drag icon already has another role".into(),
-            });
-        }
-        let source = request
-            .source
-            .map(|id| self.use_source(client, device, id))
-            .transpose()?;
-        let starts_human = self.client(client).is_some()
-            && !self.locked()
-            && self.data.drag.is_none()
-            && self.grab.is_none()
-            && self.has_drag_press(origin, request.serial);
-        if starts_human {
-            if let Some(icon) = icon {
-                self.assign_drag_icon(icon);
-            }
-            self.leave_pointer_focus();
-            self.data.drag = Some(Drag {
-                client,
-                origin,
-                source,
-                icon,
-                target: None,
-            });
-            self.refresh_pointer_focus();
-            self.queue_redraw_all();
-            return Ok(());
-        }
-        let agent_match =
-            if self.client(client).is_some() && !self.locked() && self.data.drag.is_none() && self.grab.is_none() {
-                let root = self.root_of(origin);
-                let toplevel = self.toplevel_of(root).unwrap_or(root);
-                self.agent_input
-                    .threads
-                    .iter()
-                    .find(|(thread, st)| {
-                        st.active_drag.is_none()
-                            && st.drag_press == Some((origin, request.serial))
-                            && self.agent_input.window_owner.get(&toplevel) == Some(*thread)
-                    })
-                    .map(|(thread, _)| (thread.clone(), toplevel))
-            } else {
-                None
-            };
-        if let Some((thread, window)) = agent_match {
-            if let Some(icon) = icon {
-                self.assign_drag_icon(icon);
-            }
-            self.leave_client_pointer(client);
-            if let Some(st) = self.agent_input.threads.get_mut(&thread) {
-                st.drag_press = None;
-                st.active_drag = Some(AgentDrag {
-                    client,
-                    origin,
-                    window,
-                    source,
-                    icon,
-                    target: None,
-                });
-            }
-            let pos = self.agent_input.threads.get(&thread).and_then(|st| st.pointer_pos);
-            if let Some(local) = pos {
-                let time = self.start_time.elapsed().as_millis() as u32;
-                self.agent_drag_motion(&thread, time, local);
-            }
-            if self.window_is_shown(window) {
-                self.queue_redraw_all();
-            }
-            return Ok(());
-        }
-        if let Some(source) = source {
-            self.send_source(source, 3, wl_data_source::Event::Cancelled);
-        }
-        Ok(())
-    }
-
     pub(crate) fn drag_client(&self) -> Option<ClientId> {
         self.data.drag.as_ref().map(|drag| drag.client)
     }
