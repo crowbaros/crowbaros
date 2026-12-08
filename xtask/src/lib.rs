@@ -61,11 +61,17 @@ const UI_EXTERNAL_CRATES: &[&str] = &[
     "gpui-pre-linux",
     "gpui-pre-wgpu",
     "gpui-component",
+    "gpui-component-macros",
     "gpui-base",
     "gpui-kit-assets",
 ];
 
 const EXCLUDED_DIRS: &[&str] = &[".git", "target", ".lab", "gpui-source"];
+
+const RUSTFMT_CONFIG_NAMES: &[&str] = &["rustfmt.toml", ".rustfmt.toml"];
+
+/// Crates whose `deny.toml` `wrappers` must list exactly their dependents in the root workspace.
+const DENY_WRAPPED_CRATES: &[&str] = &["gpui-pre", "crowbar-ui", "crowbar-actions", "fulcrum-wire"];
 
 /// Resolves the repository root from the `xtask` manifest directory.
 pub fn repo_root() -> Option<PathBuf> {
@@ -245,11 +251,16 @@ fn check_cycles(graph: &CrateGraph, errors: &mut Vec<String>) {
 pub fn check_repo(repo_root: &Path) -> Result<(), Vec<String>> {
     let mut errors = Vec::new();
     let mut member_manifests = Vec::new();
+    let mut root_members = BTreeSet::new();
 
-    match load_combined_graph(repo_root, &mut member_manifests) {
+    match load_combined_graph(repo_root, &mut member_manifests, &mut root_members) {
         Ok(graph) => {
             if let Err(mut graph_errors) = validate_graph(&graph) {
                 errors.append(&mut graph_errors);
+            }
+            match read_toml(&repo_root.join("deny.toml")) {
+                Ok(deny) => errors.extend(deny_wrapper_errors(&deny, &graph, &root_members)),
+                Err(err) => errors.push(err),
             }
         }
         Err(err) => errors.push(err),
@@ -259,6 +270,7 @@ pub fn check_repo(repo_root: &Path) -> Result<(), Vec<String>> {
     check_single_rustfmt(repo_root, &mut errors);
     check_identical_clippy_configs(repo_root, &mut errors);
     check_root_excludes(repo_root, &mut errors);
+    check_identical_workspace_lints(repo_root, &mut errors);
 
     if errors.is_empty() { Ok(()) } else { Err(errors) }
 }
@@ -306,7 +318,11 @@ fn load_workspace_metadata(manifest_path: &Path) -> Result<RawMetadata, String> 
         .map_err(|err| format!("invalid cargo metadata JSON for {}: {err}", manifest_path.display()))
 }
 
-fn load_combined_graph(repo_root: &Path, member_manifests: &mut Vec<PathBuf>) -> Result<CrateGraph, String> {
+fn load_combined_graph(
+    repo_root: &Path,
+    member_manifests: &mut Vec<PathBuf>,
+    root_members: &mut BTreeSet<String>,
+) -> Result<CrateGraph, String> {
     let mut crates = BTreeMap::new();
     for rel in ["Cargo.toml", "compositor/Cargo.toml"] {
         let metadata = load_workspace_metadata(&repo_root.join(rel))?;
@@ -316,6 +332,9 @@ fn load_combined_graph(repo_root: &Path, member_manifests: &mut Vec<PathBuf>) ->
                 continue;
             }
             member_manifests.push(pkg.manifest_path);
+            if rel == "Cargo.toml" {
+                root_members.insert(pkg.name.clone());
+            }
             let deps = pkg
                 .dependencies
                 .into_iter()
@@ -418,7 +437,7 @@ fn check_single_rustfmt(repo_root: &Path, errors: &mut Vec<String>) {
     }
 
     let mut found = Vec::new();
-    collect_named_files(repo_root, "rustfmt.toml", &mut found, errors);
+    collect_named_files(repo_root, RUSTFMT_CONFIG_NAMES, &mut found, errors);
     for path in found {
         if path != root_rustfmt {
             let rel = path.strip_prefix(repo_root).unwrap_or(&path);
@@ -430,7 +449,7 @@ fn check_single_rustfmt(repo_root: &Path, errors: &mut Vec<String>) {
     }
 }
 
-fn collect_named_files(dir: &Path, target_name: &str, found: &mut Vec<PathBuf>, errors: &mut Vec<String>) {
+fn collect_named_files(dir: &Path, target_names: &[&str], found: &mut Vec<PathBuf>, errors: &mut Vec<String>) {
     let entries = match fs::read_dir(dir) {
         Ok(entries) => entries,
         Err(err) => {
@@ -461,8 +480,8 @@ fn collect_named_files(dir: &Path, target_name: &str, found: &mut Vec<PathBuf>, 
             if EXCLUDED_DIRS.iter().any(|&skip| name == skip) {
                 continue;
             }
-            collect_named_files(&entry.path(), target_name, found, errors);
-        } else if file_type.is_file() && name == target_name {
+            collect_named_files(&entry.path(), target_names, found, errors);
+        } else if file_type.is_file() && target_names.iter().any(|&target| name == target) {
             found.push(entry.path());
         }
     }
@@ -500,6 +519,98 @@ fn check_root_excludes(repo_root: &Path, errors: &mut Vec<String>) {
     if !excludes.contains(&"compositor") {
         errors.push("root Cargo.toml `workspace.exclude` must contain `compositor`".to_owned());
     }
+}
+
+fn check_identical_workspace_lints(repo_root: &Path, errors: &mut Vec<String>) {
+    let tables = (
+        read_toml(&repo_root.join("Cargo.toml")),
+        read_toml(&repo_root.join("compositor/Cargo.toml")),
+    );
+    let (root_table, compositor_table) = match tables {
+        (Ok(root_table), Ok(compositor_table)) => (root_table, compositor_table),
+        (root_table, compositor_table) => {
+            errors.extend(root_table.err());
+            errors.extend(compositor_table.err());
+            return;
+        }
+    };
+    if !workspace_lints_match(&root_table, &compositor_table) {
+        errors.push(
+            "compositor/Cargo.toml `[workspace.lints]` must match root Cargo.toml `[workspace.lints]`".to_owned(),
+        );
+    }
+}
+
+fn workspace_lints_match(root_table: &toml::Table, compositor_table: &toml::Table) -> bool {
+    let lints = |table: &toml::Table| {
+        table
+            .get("workspace")
+            .and_then(toml::Value::as_table)
+            .and_then(|ws| ws.get("lints"))
+            .cloned()
+    };
+    let root_lints = lints(root_table);
+    root_lints.is_some() && root_lints == lints(compositor_table)
+}
+
+/// Compares each `deny.toml` `wrappers` list for [`DENY_WRAPPED_CRATES`] with
+/// the root workspace crates that depend on that crate. [`validate_graph`]
+/// decides which of those edges the layering allows, so `deny.toml` holds no
+/// layering policy of its own.
+fn deny_wrapper_errors(deny: &toml::Table, graph: &CrateGraph, root_members: &BTreeSet<String>) -> Vec<String> {
+    let bans: Vec<&toml::Table> = deny
+        .get("bans")
+        .and_then(toml::Value::as_table)
+        .and_then(|bans| bans.get("deny"))
+        .and_then(toml::Value::as_array)
+        .map(|entries| entries.iter().filter_map(toml::Value::as_table).collect())
+        .unwrap_or_default();
+
+    let mut errors = Vec::new();
+    for &wrapped in DENY_WRAPPED_CRATES {
+        let Some(ban) = bans
+            .iter()
+            .find(|ban| ban.get("crate").and_then(toml::Value::as_str) == Some(wrapped))
+        else {
+            errors.push(format!(
+                "deny.toml `[bans] deny` must restrict `{wrapped}` with `wrappers`"
+            ));
+            continue;
+        };
+        let listed: BTreeSet<&str> = ban
+            .get("wrappers")
+            .and_then(toml::Value::as_array)
+            .map(|wrappers| wrappers.iter().filter_map(toml::Value::as_str).collect())
+            .unwrap_or_default();
+        let listed_members: BTreeSet<&str> = listed
+            .iter()
+            .copied()
+            .filter(|name| root_members.contains(*name))
+            .collect();
+        let dependents: BTreeSet<&str> = root_members
+            .iter()
+            .map(String::as_str)
+            .filter(|&member| {
+                graph
+                    .crates
+                    .get(member)
+                    .is_some_and(|node| node.deps.iter().any(|dep| dep.name == wrapped))
+            })
+            .collect();
+        if listed_members != dependents {
+            errors.push(format!(
+                "deny.toml `wrappers` for `{wrapped}` lists workspace crates {listed_members:?}, but its dependents are {dependents:?}"
+            ));
+        }
+        for name in listed.difference(&listed_members) {
+            if classify_crate(name).is_some() {
+                errors.push(format!(
+                    "deny.toml `wrappers` for `{wrapped}` names `{name}`, which is not a root workspace crate"
+                ));
+            }
+        }
+    }
+    errors
 }
 
 #[cfg(test)]
@@ -651,6 +762,83 @@ mod tests {
         });
         let err = validate_graph(&graph).unwrap_err();
         assert!(err.iter().any(|msg| msg.contains("dependency cycle detected")));
+    }
+
+    fn root_members(graph: &CrateGraph) -> BTreeSet<String> {
+        graph
+            .crates
+            .keys()
+            .filter(|name| {
+                !name.starts_with("fulcrum-") && !matches!(name.as_str(), "crowbar-probe" | "crowbar-compositor")
+            })
+            .cloned()
+            .collect()
+    }
+
+    fn deny_with_wrappers(wrapped: &str, wrappers: &[&str]) -> toml::Table {
+        let mut deny = read_toml(&repo_root().unwrap().join("deny.toml")).unwrap();
+        let entries = deny["bans"]["deny"].as_array_mut().unwrap();
+        let ban = entries
+            .iter_mut()
+            .find(|ban| ban.get("crate").and_then(toml::Value::as_str) == Some(wrapped))
+            .unwrap()
+            .as_table_mut()
+            .unwrap();
+        ban.insert(
+            "wrappers".to_owned(),
+            toml::Value::Array(
+                wrappers
+                    .iter()
+                    .map(|&name| toml::Value::String(name.to_owned()))
+                    .collect(),
+            ),
+        );
+        deny
+    }
+
+    #[test]
+    fn deny_wrappers_must_match_the_layering() {
+        let graph = valid_baseline_graph();
+        let members = root_members(&graph);
+        let exact = deny_with_wrappers("fulcrum-wire", &["crowbar-actions", "crowbar-lever"]);
+        let errors = deny_wrapper_errors(&exact, &graph, &members);
+        assert!(!errors.iter().any(|msg| msg.contains("`fulcrum-wire`")), "{errors:?}");
+
+        let too_wide = deny_with_wrappers("fulcrum-wire", &["crowbar-actions", "crowbar-lever", "crowbar-notify"]);
+        let errors = deny_wrapper_errors(&too_wide, &graph, &members);
+        assert!(errors.iter().any(|msg| msg.contains("`fulcrum-wire`")), "{errors:?}");
+
+        let too_narrow = deny_with_wrappers("fulcrum-wire", &["crowbar-actions"]);
+        let errors = deny_wrapper_errors(&too_narrow, &graph, &members);
+        assert!(errors.iter().any(|msg| msg.contains("`fulcrum-wire`")), "{errors:?}");
+
+        let mut missing = too_narrow;
+        missing["bans"]["deny"]
+            .as_array_mut()
+            .unwrap()
+            .retain(|ban| ban.get("crate").and_then(toml::Value::as_str) != Some("crowbar-ui"));
+        let errors = deny_wrapper_errors(&missing, &graph, &members);
+        assert!(
+            errors.iter().any(|msg| msg.contains("must restrict `crowbar-ui`")),
+            "{errors:?}"
+        );
+    }
+
+    #[test]
+    fn workspace_lints_must_match_across_both_workspaces() {
+        let root: toml::Table = toml::from_str("[workspace.lints.clippy]\ntodo = \"deny\"\n").unwrap();
+        let same = root.clone();
+        let drifted: toml::Table = toml::from_str("[workspace.lints.clippy]\ntodo = \"warn\"\n").unwrap();
+        let none: toml::Table = toml::from_str("[workspace]\n").unwrap();
+        assert!(workspace_lints_match(&root, &same));
+        assert!(!workspace_lints_match(&root, &drifted));
+        assert!(!workspace_lints_match(&root, &none));
+        assert!(!workspace_lints_match(&none, &none));
+    }
+
+    #[test]
+    fn a_non_ui_crate_may_not_use_the_component_macros() {
+        assert_edge_rejected("crowbar-theme", "gpui-component-macros", DepKind::Normal);
     }
 
     #[test]

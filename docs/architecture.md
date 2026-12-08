@@ -67,8 +67,8 @@ CrowbarOS organizes its Rust crates into two Cargo workspaces:
 ## Deterministic guardrails
 
 - **Workspace lints** (`[workspace.lints]` in `Cargo.toml` and
-  `compositor/Cargo.toml`, opted into via `[lints] workspace = true` by every
-  member): deny `unreachable_pub`,
+  `compositor/Cargo.toml`, kept identical, and opted into via
+  `[lints] workspace = true` by every member): deny `unreachable_pub`,
   `unsafe_op_in_unsafe_fn`, `unused_must_use`, `unused_lifetimes`,
   `unused_macro_rules`, `clippy::all`, `clippy::dbg_macro`, `clippy::todo`,
   `clippy::unimplemented`, `clippy::unwrap_used`, `clippy::expect_used`,
@@ -88,5 +88,10 @@ CrowbarOS organizes its Rust crates into two Cargo workspaces:
   [`compositor/deny.toml`](../compositor/deny.toml) enforce `cargo deny check`.
 - **Unused dependencies**: `cargo machete` runs on both workspaces.
 - **Layering & hygiene tests**: `cargo test --locked -p xtask` validates every
-  layer boundary, acyclicity, `[lints] workspace = true` opt-in, single
-  `rustfmt.toml`, and `gpui-pre` feature hygiene directly against `cargo metadata`.
+  layer boundary, acyclicity, `[lints] workspace = true` opt-in, identical
+  `[workspace.lints]` in both workspaces, a single `rustfmt.toml`, and
+  `gpui-pre` feature hygiene directly against `cargo metadata`. `xtask` owns
+  the layering policy: each `wrappers` list in `deny.toml` for `gpui-pre`,
+  `crowbar-ui`, `crowbar-actions`, and `fulcrum-wire` must name exactly the
+  root workspace crates that depend on that crate, and the test fails when
+  the two disagree.
