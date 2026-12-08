@@ -5,8 +5,8 @@
 //! only when `CROWBAR_SHELL` names the binary. From `compositor/`:
 //!
 //! ```sh
-//! (cd ../apps/shell && python3 packaging/prepare-gpui.py && cargo build)
-//! CROWBAR_SHELL=$PWD/../apps/shell/target/debug/crowbaros-shell \
+//! (cd .. && python3 apps/shell/packaging/prepare-gpui.py && cargo build -p crowbaros-shell)
+//! CROWBAR_SHELL=$PWD/../target/debug/crowbaros-shell \
 //!     cargo test --test shell_outputs
 //! ```
 //!
