@@ -1,12 +1,8 @@
 use std::path::Path;
 
-use crowbar_ipc::root_helper::{
-    MAX_BATCH_ACTS, MAX_COMMAND_ARG_BYTES, MAX_COMMAND_ARGS, MAX_PACKAGES_PER_ACT, is_valid_xbps_package_name,
-};
+use crowbar_ipc::root_helper::{MAX_BATCH_ACTS, MAX_PACKAGES_PER_ACT, is_valid_xbps_package_name};
 
-use super::model::{
-    ARCHITECTURES, Checksum, Field, Format, MAX_ROOT_VERSION_BYTES, MUSL, Recipe, RootCommand, RootSteps,
-};
+use super::model::{ARCHITECTURES, Checksum, Field, Format, MUSL, Recipe, RootSteps, check_root_command};
 
 /// Folders of the home that hold more than one app's files, which no
 /// install step may claim as its own.
@@ -21,30 +17,6 @@ const SHARED: &[&str] = &[
     ".local/share/icons",
     ".local/state",
 ];
-
-/// Validates an upstream release tag before substituting `{version}` into any
-/// `[root]` command argument.
-pub(super) fn check_root_version_tag(tag: &str) -> Result<(), String> {
-    if tag.is_empty() || tag.len() > MAX_ROOT_VERSION_BYTES {
-        return Err(format!(
-            "release tag {tag:?} is not safe for a root command (must be 1..={MAX_ROOT_VERSION_BYTES} bytes)"
-        ));
-    }
-    if tag.starts_with('-') || tag.starts_with('.') || tag.contains("..") {
-        return Err(format!(
-            "release tag {tag:?} is not safe for a root command (must not start with '-' or '.' or contain '..')"
-        ));
-    }
-    if !tag
-        .bytes()
-        .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'_' | b'+' | b'-'))
-    {
-        return Err(format!(
-            "release tag {tag:?} is not safe for a root command (only [A-Za-z0-9._+-] allowed)"
-        ));
-    }
-    Ok(())
-}
 
 /// An app's name: what its recipe file, its folder, and its record are called.
 pub fn check_name(name: &str) -> Result<(), String> {
@@ -337,44 +309,6 @@ fn check_root_steps(root: &RootSteps) -> Result<(), String> {
         check_root_command(cmd).map_err(|e| format!("`root.remove[{i}]`: {e}"))?;
     }
     Ok(())
-}
-
-/// Validates one explicit root command (`argv` and `cwd`).
-pub(super) fn check_root_command(cmd: &RootCommand) -> Result<(), String> {
-    let Some(program) = cmd.argv.first() else {
-        return Err("`argv` must name a program".into());
-    };
-    if cmd.argv.len() > MAX_COMMAND_ARGS {
-        return Err(format!("`argv` has more than {MAX_COMMAND_ARGS} arguments"));
-    }
-    if program.is_empty() || program.chars().any(char::is_control) {
-        return Err("`argv[0]` must be a non-empty program name or absolute path".into());
-    }
-    if program.contains("{version}") {
-        return Err("`argv[0]` must not substitute `{version}`".into());
-    }
-    if !program.starts_with('/') && (program.contains('/') || program == "." || program == "..") {
-        return Err(format!(
-            "`argv[0]` ({program:?}) must be an absolute path or a plain program name"
-        ));
-    }
-    for arg in &cmd.argv {
-        if arg.len() > MAX_COMMAND_ARG_BYTES {
-            return Err(format!("an argument exceeds {MAX_COMMAND_ARG_BYTES} bytes"));
-        }
-        if arg.contains('\0') {
-            return Err("`argv` must not contain NUL bytes".into());
-        }
-    }
-    if !cmd.cwd.starts_with('/') || cmd.cwd.len() > MAX_COMMAND_ARG_BYTES || cmd.cwd.contains('\0') {
-        return Err(format!("`cwd` ({:?}) must be an absolute path", cmd.cwd));
-    }
-    Ok(())
-}
-
-/// Whether what an install step creates holds `~/.local/bin/<program>`.
-pub fn makes_program(creates: &[String], program: &str) -> bool {
-    creates.iter().any(|path| *path == format!(".local/bin/{program}"))
 }
 
 /// A path an install step makes, from the home, as `install.creates` and

@@ -1,9 +1,7 @@
 use std::collections::BTreeMap;
 
-use crowbar_ipc::root_helper::RootAct;
+use crowbar_ipc::root_helper::{MAX_COMMAND_ARG_BYTES, MAX_COMMAND_ARGS, RootAct};
 use serde::{Deserialize, Serialize};
-
-use super::validate::{check_root_command, check_root_version_tag, makes_program};
 
 /// The architectures a recipe may name a file for, as Rust names them.
 pub(super) const ARCHITECTURES: &[&str] = &["x86_64", "aarch64"];
@@ -13,7 +11,7 @@ pub(super) const ARCHITECTURES: &[&str] = &["x86_64", "aarch64"];
 pub(super) const MUSL: &str = "-musl";
 
 /// Maximum bytes in a release tag substituted into `[root]` command arguments.
-pub(super) const MAX_ROOT_VERSION_BYTES: usize = 64;
+const MAX_ROOT_VERSION_BYTES: usize = 64;
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -198,6 +196,63 @@ pub struct RootCommand {
     pub cwd: String,
 }
 
+/// Validates an upstream release tag before substituting `{version}` into any
+/// `[root]` command argument.
+pub(super) fn check_root_version_tag(tag: &str) -> Result<(), String> {
+    if tag.is_empty() || tag.len() > MAX_ROOT_VERSION_BYTES {
+        return Err(format!(
+            "release tag {tag:?} is not safe for a root command (must be 1..={MAX_ROOT_VERSION_BYTES} bytes)"
+        ));
+    }
+    if tag.starts_with('-') || tag.starts_with('.') || tag.contains("..") {
+        return Err(format!(
+            "release tag {tag:?} is not safe for a root command (must not start with '-' or '.' or contain '..')"
+        ));
+    }
+    if !tag
+        .bytes()
+        .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'_' | b'+' | b'-'))
+    {
+        return Err(format!(
+            "release tag {tag:?} is not safe for a root command (only [A-Za-z0-9._+-] allowed)"
+        ));
+    }
+    Ok(())
+}
+
+/// Validates one explicit root command (`argv` and `cwd`).
+pub(super) fn check_root_command(cmd: &RootCommand) -> Result<(), String> {
+    let Some(program) = cmd.argv.first() else {
+        return Err("`argv` must name a program".into());
+    };
+    if cmd.argv.len() > MAX_COMMAND_ARGS {
+        return Err(format!("`argv` has more than {MAX_COMMAND_ARGS} arguments"));
+    }
+    if program.is_empty() || program.chars().any(char::is_control) {
+        return Err("`argv[0]` must be a non-empty program name or absolute path".into());
+    }
+    if program.contains("{version}") {
+        return Err("`argv[0]` must not substitute `{version}`".into());
+    }
+    if !program.starts_with('/') && (program.contains('/') || program == "." || program == "..") {
+        return Err(format!(
+            "`argv[0]` ({program:?}) must be an absolute path or a plain program name"
+        ));
+    }
+    for arg in &cmd.argv {
+        if arg.len() > MAX_COMMAND_ARG_BYTES {
+            return Err(format!("an argument exceeds {MAX_COMMAND_ARG_BYTES} bytes"));
+        }
+        if arg.contains('\0') {
+            return Err("`argv` must not contain NUL bytes".into());
+        }
+    }
+    if !cmd.cwd.starts_with('/') || cmd.cwd.len() > MAX_COMMAND_ARG_BYTES || cmd.cwd.contains('\0') {
+        return Err(format!("`cwd` ({:?}) must be an absolute path", cmd.cwd));
+    }
+    Ok(())
+}
+
 impl RootCommand {
     /// Whether any argument contains `{version}`.
     pub(super) fn uses_version(&self) -> bool {
@@ -355,6 +410,11 @@ impl Recipe {
             .map(|(name, target)| (name.clone(), target.replace("{arch}", arch)))
             .collect()
     }
+}
+
+/// Whether what an install step creates holds `~/.local/bin/<program>`.
+pub fn makes_program(creates: &[String], program: &str) -> bool {
+    creates.iter().any(|path| *path == format!(".local/bin/{program}"))
 }
 
 impl InstallStep {

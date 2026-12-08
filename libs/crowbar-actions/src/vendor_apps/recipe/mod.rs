@@ -10,5 +10,5 @@ mod validate;
 
 pub use discovery::{Found, Places};
 pub use model::with_version;
-pub use model::{Checksum, Desktop, Field, Format, InstallStep, Origin, Recipe, RootCommand, RootSteps};
-pub use validate::{check_creates, check_name, makes_program, parse};
+pub use model::{Checksum, Desktop, Field, Format, InstallStep, Origin, Recipe, RootCommand, RootSteps, makes_program};
+pub use validate::{check_creates, check_name, parse};
