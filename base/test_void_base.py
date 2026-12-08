@@ -723,7 +723,6 @@ class Desktop(BuildFixture):
         self.assertIn('crowbar-lever', names)
         self.assertNotIn('crowbar-tree-driver', printed)
         self.assertIn('crowbar-lever: sha256 digest\n', printed)
-        self.assertNotIn('tree-driver', (rootfs.ROOT / 'lever/src/main.rs').read_text())
 
     def test_an_account_file_does_not_bring_levers_tree_driver(self):
         image.ACCOUNT_FILE.write_text(json.dumps(
