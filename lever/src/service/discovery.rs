@@ -3,6 +3,7 @@
 //! discovered threads.
 
 use super::decode::SendRequest;
+use super::instances::InstanceCoordinator;
 use super::wire::{
     Effects, PeerReply, ReplyFrame, ThreadChange, error_reply, initial_title, store_failed, thread_updated, unix_now,
 };
@@ -259,12 +260,11 @@ impl DiscoveryCoordinator {
     }
 }
 
-impl Service {
+impl DiscoveryCoordinator {
     /// Reconciles per-instance discovery watchers/runners against the current
     /// settings file.
-    pub(super) fn reconcile_discovery(&mut self) {
-        let instances: Vec<HarnessInstanceConfig> = self
-            .instances
+    pub(super) fn reconcile(&mut self, instances: &InstanceCoordinator) {
+        let enabled: Vec<HarnessInstanceConfig> = instances
             .settings
             .settings()
             .instances
@@ -272,11 +272,11 @@ impl Service {
             .filter(|i| i.enabled)
             .cloned()
             .collect();
-        let active_ids: HashSet<String> = instances.iter().map(|i| i.id.clone()).collect();
-        self.discovery.by_instance.retain(|id, _| active_ids.contains(id));
+        let active_ids: HashSet<String> = enabled.iter().map(|i| i.id.clone()).collect();
+        self.by_instance.retain(|id, _| active_ids.contains(id));
 
-        for inst in instances {
-            let keep_existing = self.discovery.by_instance.get(&inst.id).is_some_and(|existing| {
+        for inst in enabled {
+            let keep_existing = self.by_instance.get(&inst.id).is_some_and(|existing| {
                 existing
                     .config
                     .as_ref()
@@ -288,20 +288,31 @@ impl Service {
             let hcfg = settings::to_harness_config(&inst);
             let disc = factory::discoverer_for_harness_with_keyring(
                 &hcfg,
-                std::sync::Arc::clone(&self.instances.keyring),
+                std::sync::Arc::clone(&instances.keyring),
                 inst.sensitive_env.clone(),
             );
             if disc.is_some() {
-                self.discovery.by_instance.insert(
-                    inst.id.clone(),
-                    InstanceDiscovery::new(Some(inst), disc, self.discovery.debounce),
-                );
+                self.by_instance
+                    .insert(inst.id.clone(), InstanceDiscovery::new(Some(inst), disc, self.debounce));
             } else {
-                self.discovery.by_instance.remove(&inst.id);
+                self.by_instance.remove(&inst.id);
             }
         }
     }
 
+    /// Resumes any discovery scan that was skipped while `instance_id`'s
+    /// keyring secrets were locked.
+    pub(super) fn resume_deferred_for(&mut self, instance_id: &str) {
+        if let Some(d) = self.by_instance.get_mut(instance_id)
+            && d.deferred_until_unlock
+        {
+            d.deferred_until_unlock = false;
+            d.schedule.request_followup(Instant::now());
+        }
+    }
+}
+
+impl Service {
     /// Sets how long a running harness has to answer a `session/list`.
     pub fn set_live_list_timeout(&mut self, timeout: Duration) {
         self.discovery.live_list_timeout = timeout;
@@ -499,17 +510,6 @@ impl Service {
             d.write_retry_pending = true;
             d.schedule.request_followup(Instant::now() + d.listing_retry);
             d.listing_retry = (d.listing_retry * 2).min(DISCOVERY_READ_RETRY_MAX);
-        }
-    }
-
-    /// Resumes any discovery scan that was skipped while `instance_id`'s
-    /// keyring secrets were locked.
-    pub(super) fn resume_deferred_discovery_for(&mut self, instance_id: &str) {
-        if let Some(d) = self.discovery.by_instance.get_mut(instance_id)
-            && d.deferred_until_unlock
-        {
-            d.deferred_until_unlock = false;
-            d.schedule.request_followup(Instant::now());
         }
     }
 

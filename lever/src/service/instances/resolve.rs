@@ -23,6 +23,17 @@ impl Service {
         })
     }
 
+    /// Whether Lever has seen this instance offer a provider's Models.
+    pub(in super::super) fn instance_provider_models_seen(&self, instance_id: &str) -> bool {
+        self.store.instance_provider_models_seen(instance_id).unwrap_or(false)
+    }
+
+    /// Whether an instance is an OpenCode with free hosted Models on.
+    pub(in super::super) fn free_hosted_models_for(&self, instance_id: &str) -> bool {
+        self.instance_config(instance_id)
+            .is_some_and(|i| i.kind == HarnessKind::OpenCode && i.free_hosted_models)
+    }
+
     pub(in super::super) fn instances_broadcast(&self) -> Broadcast {
         Broadcast {
             thread_id: ACTIVITY.to_string(),

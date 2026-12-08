@@ -262,20 +262,11 @@ impl Service {
             .to_string()
     }
 
-    pub(super) fn free_hosted_models_for(&self, instance_id: &str) -> bool {
-        self.instance_config(instance_id)
-            .is_some_and(|i| i.kind == HarnessKind::OpenCode && i.free_hosted_models)
-    }
-
     /// Free hosted Models flag for the default/primary OpenCode instance (for
     /// `status` and backwards compatibility).
     pub(super) fn free_hosted_models(&self) -> bool {
         self.default_opencode_instance_id()
             .is_some_and(|id| self.free_hosted_models_for(&id))
-    }
-
-    pub(super) fn instance_provider_models_seen(&self, instance_id: &str) -> bool {
-        self.store.instance_provider_models_seen(instance_id).unwrap_or(false)
     }
 
     /// Whether the person has at least one enabled harness instance ready with

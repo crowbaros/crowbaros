@@ -7,7 +7,7 @@ use crate::harness::{Harness, HarnessConfig, HarnessLaunchOptions, HarnessSpawnE
 use crate::log::{Event, Log};
 use crate::store::SubagentRecord;
 use crowbar_protocol::lever::{SubagentState, TurnState};
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 /// Maximum idle time for the short-lived probe harness used for non-thread
 /// catalog (`models`, `efforts`, `commands`) and idle-thread `delete` calls.
@@ -49,18 +49,6 @@ impl Service {
         self.harnesses
             .values()
             .any(|s| s.instance_id == instance_id && s.free_models_stale)
-    }
-
-    /// The harness processes Lever has running, a title's run among them:
-    /// what ending another harness's processes, or reaping orphans, must
-    /// leave alone.
-    pub(super) fn active_harness_pids(&self, exclude: Option<&HarnessKey>) -> Vec<u32> {
-        self.harnesses
-            .iter()
-            .filter(|(k, _)| exclude != Some(*k))
-            .filter_map(|(_, s)| s.harness.pid())
-            .chain(self.title_run_pids())
-            .collect()
     }
 
     /// Whether `session_id` is currently owned or being loaded by any running
@@ -144,19 +132,6 @@ impl Service {
 
     pub(super) fn subagent_request_holds_prompt(&self, thread_id: &str) -> bool {
         self.holds_prompt_during_subagent_request(thread_id) && self.turns.has_waiting_subagent_request(thread_id)
-    }
-
-    pub(super) fn slot_has_active_work(&self, key: &HarnessKey) -> bool {
-        self.turns.has_active_work_for(key)
-            || key.thread_id().is_some_and(|tid| {
-                self.terminal_reads.has_work_for_thread(tid)
-                    || self.captures.has_work_for_thread(tid)
-                    || self.waits.has_work_for_thread(tid)
-                    || self.pending_actions.has_work_for_thread(tid)
-            })
-            || self.catalog.has_active_work_for(key)
-            || self.discovery.has_active_work_for(key)
-            || self.harnesses.get(key).is_some_and(|s| s.harness.probing_models())
     }
 
     fn harness_label(&self, key: &HarnessKey, instance_id: Option<&str>, pid: Option<u32>) -> String {
@@ -543,21 +518,5 @@ impl Service {
             HarnessKey::Title(_) => {}
         }
         replies
-    }
-
-    pub(super) fn refresh_idle_timers(&mut self) {
-        let keys: Vec<HarnessKey> = self.harnesses.keys().cloned().collect();
-        for key in keys {
-            let active = self.slot_has_active_work(&key);
-            if let Some(slot) = self.harnesses.get_mut(&key) {
-                if !active {
-                    if slot.idle_since.is_none() {
-                        slot.idle_since = Some(Instant::now());
-                    }
-                } else {
-                    slot.idle_since = None;
-                }
-            }
-        }
     }
 }

@@ -5,8 +5,8 @@
 mod ops;
 mod resolve;
 
+use super::Service;
 use super::wire::{ACTIVITY, Broadcast, Effects, PeerReply, ReplyFrame, error_reply, store_failed};
-use super::{HarnessKey, Service};
 use crate::keyring::{KEYRING_LOCKED_DETAIL, Keyring, KeyringSignal};
 use crate::log::{Event, Log};
 use crate::probe::{InstanceProber, KeyringProbe, ProbeBatchResults, ProbeResult, ProbeRunner};
@@ -595,27 +595,6 @@ impl Service {
         Effects {
             broadcasts: vec![self.instances_broadcast()],
             replies,
-        }
-    }
-
-    /// Stops any idle harness slots for `instance_id` and marks active ones
-    /// `env_stale` so the next harness process reads updated settings/secrets
-    /// without interrupting an active turn.
-    pub(super) fn mark_instance_slots_stale(&mut self, instance_id: &str, log: &mut Log) {
-        let keys: Vec<HarnessKey> = self.harnesses.keys().cloned().collect();
-        for key in keys {
-            let affects = self
-                .harnesses
-                .get(&key)
-                .is_some_and(|slot| slot.instance_id == instance_id);
-            if !affects {
-                continue;
-            }
-            if !self.slot_has_active_work(&key) {
-                self.stop_harness_slot(&key, "after harness settings changed", log);
-            } else if let Some(slot) = self.harnesses.get_mut(&key) {
-                slot.env_stale = true;
-            }
         }
     }
 

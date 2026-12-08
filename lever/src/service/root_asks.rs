@@ -148,6 +148,11 @@ impl RootAskCoordinator {
     }
 
     /// The descriptor Lever's poll loop watches for an act's answer.
+    /// The threads of the acts as root that are on their way to the person.
+    pub(super) fn thread_ids(&self) -> impl Iterator<Item = String> + '_ {
+        self.asks.values().map(|ask| ask.record.thread_id.clone())
+    }
+
     pub(super) fn wake_fd(&self) -> Option<RawFd> {
         self.wake_rx.as_ref().map(AsRawFd::as_raw_fd)
     }
@@ -222,7 +227,7 @@ impl RootAskCoordinator {
 
     /// Withdraws every act as root of `thread_id`, returning their records,
     /// the tool calls that wait on them, and whether each had begun.
-    fn withdraw_thread(&mut self, thread_id: &str) -> Vec<(RootAskRecord, Option<u64>, bool)> {
+    pub(super) fn withdraw_thread(&mut self, thread_id: &str) -> Vec<(RootAskRecord, Option<u64>, bool)> {
         let ids: Vec<String> = self
             .asks
             .iter()
@@ -460,10 +465,6 @@ impl Service {
         self.root_asks.in_turn_wait = wait;
     }
 
-    pub(super) fn root_ask_wake_fd(&self) -> Option<RawFd> {
-        self.root_asks.wake_fd()
-    }
-
     /// A thread's tool asks to act as root: one act, or an ordered list of
     /// them behind one ask. The reply waits for the person's answer.
     pub(super) fn begin_root_ask(
@@ -664,63 +665,6 @@ impl Service {
             },
             log,
         )
-    }
-
-    /// Withdraws every act as root of `thread_id`: the root helper cancels
-    /// each ask with Fulcrum, nothing runs, and a tool that waits is told.
-    pub(super) fn withdraw_root_asks(&mut self, thread_id: &str, why: &str, log: &mut Log) {
-        for (record, peer, running) in self.root_asks.withdraw_thread(thread_id) {
-            if let Err(err) = self.store.forget_root_ask(&record.id) {
-                let _ = log.write(
-                    Event::Error,
-                    &format!("could not forget a withdrawn act as root: {err}"),
-                );
-            }
-            if let Some(peer_id) = peer {
-                self.pending_peer_replies.push(PeerReply {
-                    peer_id,
-                    message: mcp_result(
-                        false,
-                        if running {
-                            format!("{why} The act as root had begun with the person's yes: a command is ended, and a software, power, or snapshot change finishes. Its result will not come: {}.", record.title)
-                        } else {
-                            format!("{why} The act as root was withdrawn, and nothing ran: {}.", record.title)
-                        },
-                        None,
-                    ),
-                    subscribe: None,
-                });
-            }
-        }
-        // Also purge unstarted DB rows queued for an unavailable root helper so they do not run after Stop.
-        if let Err(err) = self.store.forget_root_asks_of(thread_id) {
-            let _ = log.write(
-                Event::Error,
-                &format!("could not forget a thread's acts as root: {err}"),
-            );
-        }
-    }
-
-    /// The threads that have an act as root waiting on the person, on its
-    /// way or kept for a root helper that is not there yet.
-    pub(super) fn root_ask_thread_ids(&self) -> Vec<String> {
-        self.root_asks
-            .asks
-            .values()
-            .map(|ask| ask.record.thread_id.clone())
-            .chain(
-                self.store
-                    .root_asks()
-                    .unwrap_or_default()
-                    .into_iter()
-                    .map(|r| r.thread_id),
-            )
-            .collect()
-    }
-
-    /// Whether a thread has an act as root waiting on the person.
-    pub(super) fn has_root_ask(&self, thread_id: &str) -> bool {
-        self.root_asks.has_work_for_thread(thread_id)
     }
 }
 

@@ -46,7 +46,7 @@ use discovery::DiscoveryCoordinator;
 use journal::WriteBehindJournal;
 use mcp_tools::McpTools;
 use record::{Recorded, Recorder};
-use shares::CaptureEntry;
+use shares::{CaptureEntry, short_app_label};
 use titles::refused_for_thread;
 use turns::{TurnDispatch, TurnTracker};
 use wire::{ACTIVITY, error_outcome, refusal_about, store_failed};
@@ -433,6 +433,187 @@ impl Service {
     fn mcp_servers_for_thread(&mut self, thread_id: &str) -> Vec<McpServerSpec> {
         let perms = self.actions.permission_specs();
         self.mcp.servers_for_thread(thread_id, perms)
+    }
+
+    /// Whether a thread has an act as root waiting on the person.
+    fn has_root_ask(&self, thread_id: &str) -> bool {
+        self.root_asks.has_work_for_thread(thread_id)
+    }
+
+    /// What Lever polls to hear the root helper answer an ask.
+    fn root_ask_wake_fd(&self) -> Option<RawFd> {
+        self.root_asks.wake_fd()
+    }
+
+    /// The threads that have an act as root waiting on the person, on its
+    /// way or kept for a root helper that is not there yet.
+    fn root_ask_thread_ids(&self) -> Vec<String> {
+        self.root_asks
+            .thread_ids()
+            .chain(
+                self.store
+                    .root_asks()
+                    .unwrap_or_default()
+                    .into_iter()
+                    .map(|r| r.thread_id),
+            )
+            .collect()
+    }
+
+    /// Withdraws every act as root of `thread_id`: the root helper cancels
+    /// each ask with Fulcrum, nothing runs, and a tool that waits is told.
+    fn withdraw_root_asks(&mut self, thread_id: &str, why: &str, log: &mut Log) {
+        for (record, peer, running) in self.root_asks.withdraw_thread(thread_id) {
+            if let Err(err) = self.store.forget_root_ask(&record.id) {
+                let _ = log.write(
+                    Event::Error,
+                    &format!("could not forget a withdrawn act as root: {err}"),
+                );
+            }
+            if let Some(peer_id) = peer {
+                self.pending_peer_replies.push(wire::PeerReply {
+                    peer_id,
+                    message: wire::mcp_result(
+                        false,
+                        if running {
+                            format!("{why} The act as root had begun with the person's yes: a command is ended, and a software, power, or snapshot change finishes. Its result will not come: {}.", record.title)
+                        } else {
+                            format!("{why} The act as root was withdrawn, and nothing ran: {}.", record.title)
+                        },
+                        None,
+                    ),
+                    subscribe: None,
+                });
+            }
+        }
+        // Also purge unstarted DB rows queued for an unavailable root helper so they do not run after Stop.
+        if let Err(err) = self.store.forget_root_asks_of(thread_id) {
+            let _ = log.write(
+                Event::Error,
+                &format!("could not forget a thread's acts as root: {err}"),
+            );
+        }
+    }
+
+    /// What a share of `target` is called in a thread's record: a window by
+    /// its app and title, as the thread last saw them or as Fulcrum has them.
+    fn resolve_share_request_label(&mut self, thread_id: &str, kind: &str, target: Option<&str>) -> Option<String> {
+        let target = target?;
+        match kind {
+            "display" | "use_display" => Some(target.to_string()),
+            "window" | "use_window" => {
+                let norm_target = fulcrum::normalize_window_id(target);
+                let cached = self
+                    .turns
+                    .latest_desktop_context_for_thread(thread_id)
+                    .and_then(|s| {
+                        s.windows
+                            .iter()
+                            .find(|w| fulcrum::normalize_window_id(&w.id) == norm_target)
+                    })
+                    .cloned();
+                let win = cached.or_else(|| {
+                    self.fetch_fulcrum_snapshot().and_then(|s| {
+                        s.windows
+                            .into_iter()
+                            .find(|w| fulcrum::normalize_window_id(&w.id) == norm_target)
+                    })
+                });
+                if let Some(win) = win {
+                    let app = short_app_label(&win.app_id);
+                    let title = win.title.trim();
+                    if !app.is_empty() && !title.is_empty() && !title.eq_ignore_ascii_case(app) {
+                        return Some(format!("{app} — {title}"));
+                    }
+                    if !title.is_empty() {
+                        return Some(title.to_string());
+                    }
+                    if !app.is_empty() {
+                        return Some(app.to_string());
+                    }
+                }
+                Some(target.to_string())
+            }
+            _ => None,
+        }
+    }
+
+    /// Reconciles per-instance discovery watchers/runners against the current
+    /// settings file.
+    fn reconcile_discovery(&mut self) {
+        self.discovery.reconcile(&self.instances);
+    }
+
+    /// Resumes any discovery scan that was skipped while `instance_id`'s
+    /// keyring secrets were locked.
+    fn resume_deferred_discovery_for(&mut self, instance_id: &str) {
+        self.discovery.resume_deferred_for(instance_id);
+    }
+
+    /// Whether anything of a thread, or of an instance's probe, still needs
+    /// the harness process in this slot.
+    fn slot_has_active_work(&self, key: &HarnessKey) -> bool {
+        self.turns.has_active_work_for(key)
+            || key.thread_id().is_some_and(|tid| {
+                self.terminal_reads.has_work_for_thread(tid)
+                    || self.captures.has_work_for_thread(tid)
+                    || self.waits.has_work_for_thread(tid)
+                    || self.pending_actions.has_work_for_thread(tid)
+            })
+            || self.catalog.has_active_work_for(key)
+            || self.discovery.has_active_work_for(key)
+            || self.harnesses.get(key).is_some_and(|s| s.harness.probing_models())
+    }
+
+    /// Starts the idle clock of each harness nothing needs, and stops it for
+    /// each that something does.
+    fn refresh_idle_timers(&mut self) {
+        let keys: Vec<HarnessKey> = self.harnesses.keys().cloned().collect();
+        for key in keys {
+            let active = self.slot_has_active_work(&key);
+            if let Some(slot) = self.harnesses.get_mut(&key) {
+                if !active {
+                    if slot.idle_since.is_none() {
+                        slot.idle_since = Some(Instant::now());
+                    }
+                } else {
+                    slot.idle_since = None;
+                }
+            }
+        }
+    }
+
+    /// The harness processes Lever has running, a title's run among them:
+    /// what ending another harness's processes, or reaping orphans, must
+    /// leave alone.
+    fn active_harness_pids(&self, exclude: Option<&HarnessKey>) -> Vec<u32> {
+        self.harnesses
+            .iter()
+            .filter(|(k, _)| exclude != Some(*k))
+            .filter_map(|(_, s)| s.harness.pid())
+            .chain(self.title_run_pids())
+            .collect()
+    }
+
+    /// Stops any idle harness slots for `instance_id` and marks active ones
+    /// `env_stale` so the next harness process reads updated settings/secrets
+    /// without interrupting an active turn.
+    fn mark_instance_slots_stale(&mut self, instance_id: &str, log: &mut Log) {
+        let keys: Vec<HarnessKey> = self.harnesses.keys().cloned().collect();
+        for key in keys {
+            let affects = self
+                .harnesses
+                .get(&key)
+                .is_some_and(|slot| slot.instance_id == instance_id);
+            if !affects {
+                continue;
+            }
+            if !self.slot_has_active_work(&key) {
+                self.stop_harness_slot(&key, "after harness settings changed", log);
+            } else if let Some(slot) = self.harnesses.get_mut(&key) {
+                slot.env_stale = true;
+            }
+        }
     }
 
     /// A thread's record as it is to be read.

@@ -124,48 +124,6 @@ impl Service {
         }
     }
 
-    pub(in crate::service) fn resolve_share_request_label(
-        &mut self,
-        thread_id: &str,
-        kind: &str,
-        target: Option<&str>,
-    ) -> Option<String> {
-        let target = target?;
-        match kind {
-            "display" | "use_display" => Some(target.to_string()),
-            "window" | "use_window" => {
-                let norm_target = normalize_window_id(target);
-                let cached = self
-                    .turns
-                    .latest_desktop_context_for_thread(thread_id)
-                    .and_then(|s| s.windows.iter().find(|w| normalize_window_id(&w.id) == norm_target))
-                    .cloned();
-                let win = cached.or_else(|| {
-                    self.fetch_fulcrum_snapshot().and_then(|s| {
-                        s.windows
-                            .into_iter()
-                            .find(|w| normalize_window_id(&w.id) == norm_target)
-                    })
-                });
-                if let Some(win) = win {
-                    let app = short_app_label(&win.app_id);
-                    let title = win.title.trim();
-                    if !app.is_empty() && !title.is_empty() && !title.eq_ignore_ascii_case(app) {
-                        return Some(format!("{app} — {title}"));
-                    }
-                    if !title.is_empty() {
-                        return Some(title.to_string());
-                    }
-                    if !app.is_empty() {
-                        return Some(app.to_string());
-                    }
-                }
-                Some(target.to_string())
-            }
-            _ => None,
-        }
-    }
-
     /// Handles `op: "answer-share"` from the drawer's inline Share card.
     pub(super) fn handle_answer_share(
         &mut self,
@@ -831,7 +789,7 @@ pub(super) fn share_unavailable_message(kind: &str, msg: &str) -> String {
     }
 }
 
-fn short_app_label(app_id: &str) -> &str {
+pub(super) fn short_app_label(app_id: &str) -> &str {
     let trimmed = app_id.trim();
     trimmed.rsplit('.').next().filter(|s| !s.is_empty()).unwrap_or(trimmed)
 }
