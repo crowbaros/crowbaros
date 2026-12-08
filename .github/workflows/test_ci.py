@@ -353,6 +353,18 @@ class Changes(unittest.TestCase):
         self.assertEqual(needs['compositor'], 'true')
         self.assertEqual(needs['rust_packages'], '')
         self.assertEqual(needs['interface_packages'], '')
+        self.assertEqual(needs['lab_scripts'], 'true')
+
+    def test_fulcrums_workspace_manifest_runs_what_builds_on_its_wire(self):
+        mod = load_classify()
+        _, rev_deps, _ = mod.load_workspace_graph(REPO_ROOT)
+        before = self.git('rev-parse', 'HEAD')
+        head = self.commit({'compositor/Cargo.toml': '[workspace]\n'})
+        needs = self.needs(base=before, head=head)
+        self.assertEqual(needs['compositor'], 'true')
+        self.assertTrue(rev_deps['fulcrum-wire'])
+        for dependent in rev_deps['fulcrum-wire']:
+            self.assertIn(dependent, needs['rust_packages'].split() + needs['interface_packages'].split())
 
     def test_lever_runs_lever_and_agent_without_gpui_apps(self):
         head = self.commit({'lever/src/main.rs': 'fn main() { loop {} }\n'})

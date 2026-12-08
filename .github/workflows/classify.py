@@ -318,11 +318,15 @@ def classify(repo_root, env):
         if f == b".github/workflows/compositor.yml" or f.startswith(b"compositor/"):
             compositor = True
             boot = True
-            if f.startswith(b"compositor/wire/") or f.startswith(b"compositor/protocols/"):
+            if f.startswith((b"compositor/wire/", b"compositor/protocols/")) or f == b"compositor/Cargo.toml":
                 seed_pkgs.add("fulcrum-wire")
+            known_contract = False
             for contract, readers in CONTRACT_READERS.items():
                 if f.startswith(contract):
                     contract_readers.update(readers)
+                    known_contract = True
+            if f.startswith(CONTRACTS) and not known_contract:
+                lab_scripts = True
             matched = True
 
         if any(f.startswith(prefix) for prefix in GPUI_PATCH_PREFIXES):
