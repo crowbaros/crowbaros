@@ -265,12 +265,15 @@ class Changes(unittest.TestCase):
         head = self.commit({'lever/client/README.md': 'changed\n'})
         self.assertEqual(self.needs(base=before, head=head)['code'], 'false')
 
-    def test_a_source_bases_unit_tests_read_runs_them(self):
+    def test_a_source_a_python_unit_test_reads_runs_the_lab_scripts(self):
         mod = load_classify()
-        tests = (REPO_ROOT / 'base/test_void_base.py').read_text()
-        block = tests.split('class StatedInSeveralPlaces', 1)[1].split('\nclass ', 1)[0]
-        read = {path.encode() for path in re.findall(r"'([a-z][A-Za-z0-9_./-]+\.rs)'", block)}
-        self.assertEqual(mod.BASE_TEST_SOURCES, read)
+        read = set()
+        for tests in sorted((REPO_ROOT / 'base').glob('test_*.py')) + sorted((REPO_ROOT / 'lab/void').glob('test_*.py')):
+            for name in re.findall(r"""['"]([A-Za-z0-9_./-]+\.rs)['"]""", tests.read_text()):
+                for path in (name, f'base/{name}'):
+                    if (REPO_ROOT / path).is_file():
+                        read.add(path.encode())
+        self.assertEqual(mod.SCRIPT_TEST_SOURCES, read)
         for path in sorted(read):
             with self.subTest(path=path):
                 before = self.git('rev-parse', 'HEAD')
