@@ -22,6 +22,7 @@ mod record;
 mod requests;
 mod root_asks;
 mod share_audit_state;
+mod share_cards;
 mod shares;
 mod slots;
 mod socket;
@@ -46,6 +47,7 @@ use discovery::DiscoveryCoordinator;
 use journal::WriteBehindJournal;
 use mcp_tools::McpTools;
 use record::{Recorded, Recorder};
+use share_cards::ShareCards;
 use shares::{CaptureEntry, short_app_label};
 use titles::refused_for_thread;
 use turns::{TurnDispatch, TurnTracker};
@@ -626,23 +628,10 @@ impl Service {
         })
     }
 
-    /// Takes the person's answer to a card that still waited when the act it
-    /// let through then failed: the card ends answered with what they chose,
-    /// so the shell keeps the share they gave, and the paused tool call hears
-    /// why the act failed. None when the card no longer waits.
-    fn answer_card_after_failed_act(
-        &mut self,
-        request_id: &str,
-        answer: &str,
-        text: String,
-    ) -> Option<wire::Broadcast> {
-        let waiting = self.turns.take_waiting_share(request_id)?;
-        self.pending_peer_replies.push(wire::PeerReply {
-            peer_id: waiting.peer_id,
-            message: wire::mcp_result(false, text, None),
-            subscribe: None,
-        });
-        Some(self.turns.answered_card_event(waiting, answer))
+    /// The Share cards that wait, and what the threads were shown, with the
+    /// replies kept for the tools that wait on them.
+    fn share_cards(&mut self) -> ShareCards<'_> {
+        ShareCards::new(&mut self.turns, &mut self.pending_peer_replies)
     }
 
     /// Records one Agent input act (including exact typed text for `type`) in
@@ -743,10 +732,17 @@ impl Service {
             .unwrap_or(false);
         let desktop_unlocked = self.instances.last_desktop_locked && !desktop_locked;
         self.instances.last_desktop_locked = desktop_locked;
-        let mut effects = self.process_waits();
+        let effects = self.process_waits();
         if desktop_unlocked && self.instances.probed.values().any(|p| p.keyring_locked) {
             self.request_keyring_probe();
         }
+        self.settle(effects)
+    }
+
+    /// What ends each time Fulcrum or a wait woke Lever: the idle clocks are
+    /// set, and the effects leave with the change in what works and waits,
+    /// and with the replies kept for other peers.
+    fn settle(&mut self, mut effects: wire::Effects) -> wire::Effects {
         self.refresh_idle_timers();
         effects.broadcasts.extend(self.turns.activity_changed());
         effects.replies.extend(self.drain_peer_replies());

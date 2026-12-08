@@ -4,9 +4,7 @@ use super::super::shares::{
     AnswerShareCtx, CaptureSite, InputOpCall, PendingInputOp, PostInputOutcome, describe_input_done,
     format_input_refusal,
 };
-use super::super::wire::{
-    Broadcast, PeerReply, RequestOutcome, error_outcome_for_request, mcp_result, ok_reply, share_request_event,
-};
+use super::super::wire::{Broadcast, PeerReply, RequestOutcome, error_outcome_for_request, mcp_result, ok_reply};
 use super::coordinator::{ActiveDrawWait, ActiveWait};
 use super::spec::{
     DRAW_SOCKET_SETUP_TIMEOUT, DRAW_WAIT_BRIEF_POLL, EventMatcher, MAX_ACTIVE_WAITS_PER_THREAD, ParsedWait,
@@ -16,7 +14,7 @@ use crate::agent_ops::PendingDrawWait;
 use crate::fulcrum::{FulcrumError, InputDonePayload};
 use crate::mcp;
 use crate::sys;
-use crowbar_protocol::lever::{ActState, ErrorCode, ShareRequestState};
+use crowbar_protocol::lever::{ActState, ErrorCode};
 use serde_json::Value;
 use std::time::Duration;
 
@@ -88,7 +86,7 @@ impl Service {
             thread_id,
             turn,
         };
-        self.turns.mark_fulcrum_turn(thread_id.to_string());
+        self.share_cards().turn_reached_fulcrum(thread_id);
         if self.active_waits_for_thread(thread_id) >= MAX_ACTIVE_WAITS_PER_THREAD {
             let msg =
                 format!("Too many waits are already active on this thread (limit {MAX_ACTIVE_WAITS_PER_THREAD}).");
@@ -116,7 +114,7 @@ impl Service {
         };
         let wait_ms_u32 = u32::try_from(effective_wait_ms).unwrap_or(u32::MAX);
         let timeout = Duration::from_millis(effective_wait_ms.max(500) + 4000);
-        let alias = self.turns.pending_share_alias(thread_id).cloned();
+        let alias = self.share_cards().alias(thread_id);
 
         let primary_path = match self
             .fulcrum_wayland
@@ -283,9 +281,7 @@ impl Service {
                 (true, describe_input_done(&op, done.drawn))
             }
             Err(FulcrumError::NotShared) => {
-                if let Some(w) = self.turns.waiting_share_mut(&ctx.request_id) {
-                    w.resolving = false;
-                }
+                self.share_cards().answer_fell_through(&ctx.request_id);
                 return error_outcome_for_request(
                     ErrorCode::NotShared,
                     "Fulcrum has no active use share for this thread; answer the share card in the Agent's surface first.",
@@ -296,20 +292,13 @@ impl Service {
         };
         let err_ref = (!ok).then_some(text.as_str());
         let mut broadcasts = self.record_input_act(thread_id, turn, subagent_id.as_deref(), &op, ok, err_ref);
-        if let Some(waiting) = self.turns.take_waiting_share(&ctx.request_id) {
+        if let Some(waiting) = self.share_cards().take(&ctx.request_id) {
             self.reply_later(PeerReply {
                 peer_id: waiting.peer_id,
                 message: mcp_result(ok, text, None),
                 subscribe: None,
             });
-            let mut record = waiting.record;
-            record.state = ShareRequestState::Answered;
-            record.answer = Some(ctx.answer);
-            self.turns.heard_from(thread_id);
-            broadcasts.push(Broadcast {
-                thread_id: thread_id.to_string(),
-                message: share_request_event(thread_id, turn, &record),
-            });
+            broadcasts.push(self.share_cards().answered(waiting, &ctx.answer));
         } else {
             self.reply_later(PeerReply {
                 peer_id,

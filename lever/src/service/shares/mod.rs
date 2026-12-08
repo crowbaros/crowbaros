@@ -425,7 +425,8 @@ impl Service {
                     reply: Some(ok_reply()),
                     subscribe: None,
                     broadcasts: self
-                        .answer_card_after_failed_act(request_id, answer, text)
+                        .share_cards()
+                        .answered_after_failed_act(request_id, answer, text)
                         .into_iter()
                         .collect(),
                 }

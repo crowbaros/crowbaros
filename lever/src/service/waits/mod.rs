@@ -50,7 +50,7 @@ impl Service {
     /// wait in it hears what changed since it began, or while a wait on a
     /// service is set.
     fn wants_services_report(&self) -> bool {
-        self.turns.any_turn_works() || self.waits.has_service_wait() || self.later.has_service_wait()
+        self.recorded().any_turn_works() || self.waits.has_service_wait() || self.later.has_service_wait()
     }
 
     /// When Lever next tries again to read the service report.
@@ -858,7 +858,7 @@ impl Service {
                 draw.pending.cancel();
                 self.release_draw_ephemeral_socket(draw.ephemeral_socket.take());
                 if let Some(ctx) = draw.answer_share {
-                    let had_waiting = if let Some(waiting) = self.turns.take_waiting_share(&ctx.request_id) {
+                    let had_waiting = if let Some(waiting) = self.share_cards().take(&ctx.request_id) {
                         broadcasts.extend(self.record_input_act(
                             &draw.thread_id,
                             draw.turn,
@@ -868,7 +868,7 @@ impl Service {
                             Some(reason),
                         ));
                         // Cancelling the wait does not undo the person's share answer already received.
-                        let answered = self.turns.answered_card_event(waiting, &ctx.answer);
+                        let answered = self.share_cards().answered(waiting, &ctx.answer);
                         broadcasts.push(answered);
                         true
                     } else {
@@ -922,10 +922,7 @@ impl Service {
     /// Called by Lever's main poll loop whenever any wait descriptor (`pidfd`
     /// or per-thread `crowbar_agent_context_v1` socket) becomes readable.
     pub(super) fn wait_fds_ready(&mut self) -> Effects {
-        let mut effects = self.process_waits();
-        self.refresh_idle_timers();
-        effects.broadcasts.extend(self.turns.activity_changed());
-        effects.replies.extend(self.drain_peer_replies());
-        effects
+        let effects = self.process_waits();
+        self.settle(effects)
     }
 }

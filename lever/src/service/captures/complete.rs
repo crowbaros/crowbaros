@@ -177,7 +177,7 @@ impl Service {
                             Ok(CaptureOutcome::Captured(cap)) => {
                                 let is_display = matches!(share.kind.as_str(), "display" | "use_display");
                                 if !is_display {
-                                    self.turns.remember_window_capture(&thread_id, &cap.target, &cap);
+                                    self.share_cards().captured(&thread_id, &cap.target, &cap);
                                 }
                                 pre_attached.images.push(AttachedShareImage {
                                     kind: if is_display {
@@ -272,9 +272,9 @@ impl Service {
                 peer_id, answer_share, ..
             } => {
                 if let Some(ctx) = answer_share {
-                    let had_waiting = if let Some(waiting) = self.turns.take_waiting_share(&ctx.request_id) {
+                    let had_waiting = if let Some(waiting) = self.share_cards().take(&ctx.request_id) {
                         // Cancelling the act does not undo the person's share answer already received.
-                        let answered = self.turns.answered_card_event(waiting, &ctx.answer);
+                        let answered = self.share_cards().answered(waiting, &ctx.answer);
                         effects.broadcasts.push(answered);
                         true
                     } else {
@@ -314,7 +314,7 @@ impl Service {
                 ..
             } => {
                 if let Some(ctx) = answer_share {
-                    let had_waiting = if let Some(waiting) = self.turns.take_waiting_share(&ctx.request_id) {
+                    let had_waiting = if let Some(waiting) = self.share_cards().take(&ctx.request_id) {
                         effects.broadcasts.extend(self.record_input_act(
                             &thread_id,
                             turn,
@@ -324,7 +324,7 @@ impl Service {
                             Some(reason),
                         ));
                         // Cancelling the act does not undo the person's share answer already received.
-                        let answered = self.turns.answered_card_event(waiting, &ctx.answer);
+                        let answered = self.share_cards().answered(waiting, &ctx.answer);
                         effects.broadcasts.push(answered);
                         true
                     } else {
@@ -393,29 +393,24 @@ impl Service {
                     let (text, image, audit) = match outcome {
                         CaptureOutcome::Captured(cap) => {
                             if kind == "window" {
-                                self.turns.remember_window_capture(thread_id, &cap.target, &cap);
+                                self.share_cards().captured(thread_id, &cap.target, &cap);
                             }
                             format_mcp_capture(cap, now)
                         }
                         CaptureOutcome::Unchanged(unchanged) => format_mcp_unchanged(unchanged, now),
                     };
-                    if let Some(waiting) = self.turns.take_waiting_share(&ctx.request_id) {
+                    if let Some(waiting) = self.share_cards().take(&ctx.request_id) {
                         let extra_payload = image.as_ref().map(|img| img.data.as_str());
-                        self.turns
-                            .record_share_audit(thread_id, kind, audit, Some(text.as_str()), extra_payload);
+                        self.share_cards()
+                            .shown(thread_id, kind, audit, Some(text.as_str()), extra_payload);
                         effects.replies.push(PeerReply {
                             peer_id: waiting.peer_id,
                             message: mcp_result(true, text, image),
                             subscribe: None,
                         });
-                        let mut record = waiting.record;
-                        record.state = ShareRequestState::Answered;
-                        record.answer = Some(ctx.answer);
-                        self.turns.heard_from(thread_id);
-                        effects.broadcasts.push(Broadcast {
-                            thread_id: thread_id.to_string(),
-                            message: share_request_event(thread_id, turn, &record),
-                        });
+                        effects
+                            .broadcasts
+                            .push(self.share_cards().answered(waiting, &ctx.answer));
                         effects.replies.push(PeerReply {
                             peer_id: ctx.shell_peer_id,
                             message: ok_reply(),
@@ -424,9 +419,7 @@ impl Service {
                     }
                 }
                 Err(FulcrumError::NotShared) => {
-                    if let Some(waiting) = self.turns.waiting_share_mut(&ctx.request_id) {
-                        waiting.resolving = false;
-                    }
+                    self.share_cards().answer_fell_through(&ctx.request_id);
                     effects.replies.push(PeerReply {
                         peer_id: ctx.shell_peer_id,
                         message: error_reply_for_request(
@@ -440,7 +433,10 @@ impl Service {
                 // Post-answer capture failure does not undo the person's share answer or grant.
                 Err(err) => {
                     let text = act_failed_text(kind, false, err);
-                    let message = match self.answer_card_after_failed_act(&ctx.request_id, &ctx.answer, text) {
+                    let message = match self
+                        .share_cards()
+                        .answered_after_failed_act(&ctx.request_id, &ctx.answer, text)
+                    {
                         Some(answered) => {
                             effects.broadcasts.push(answered);
                             ok_reply()
@@ -466,15 +462,15 @@ impl Service {
                 let (text, image, audit) = match outcome {
                     CaptureOutcome::Captured(cap) => {
                         if kind == "window" {
-                            self.turns.remember_window_capture(thread_id, &cap.target, &cap);
+                            self.share_cards().captured(thread_id, &cap.target, &cap);
                         }
                         format_mcp_capture(cap, now)
                     }
                     CaptureOutcome::Unchanged(unchanged) => format_mcp_unchanged(unchanged, now),
                 };
                 let extra_payload = image.as_ref().map(|img| img.data.as_str());
-                self.turns
-                    .record_share_audit(thread_id, kind, audit, Some(text.as_str()), extra_payload);
+                self.share_cards()
+                    .shown(thread_id, kind, audit, Some(text.as_str()), extra_payload);
                 effects.replies.push(PeerReply {
                     peer_id,
                     message: mcp_result(true, text, image),
@@ -540,23 +536,20 @@ impl Service {
                     state: ShareRequestState::Waiting,
                     answer: None,
                 };
-                self.turns.hold_share_request(
-                    id.clone(),
-                    WaitingShare {
-                        id,
-                        peer_id,
-                        thread_id: thread_id.to_string(),
-                        turn,
-                        subagent_id: None,
-                        kind: kind.to_string(),
-                        target: Some(target),
-                        tool: tool.to_string(),
-                        input_op: None,
-                        record: record.clone(),
-                        created_at: Instant::now(),
-                        resolving: false,
-                    },
-                );
+                self.share_cards().hold(WaitingShare {
+                    id,
+                    peer_id,
+                    thread_id: thread_id.to_string(),
+                    turn,
+                    subagent_id: None,
+                    kind: kind.to_string(),
+                    target: Some(target),
+                    tool: tool.to_string(),
+                    input_op: None,
+                    record: record.clone(),
+                    created_at: Instant::now(),
+                    resolving: false,
+                });
                 effects.broadcasts.push(Broadcast {
                     thread_id: thread_id.to_string(),
                     message: share_request_event(thread_id, turn, &record),
@@ -592,23 +585,18 @@ impl Service {
                 Ok(cap) => {
                     let (base_text, image, audit) = format_mcp_capture(cap, now);
                     let text = format!("Zoomed region ({x}, {y}, {width}x{height}): {base_text}");
-                    if let Some(waiting) = self.turns.take_waiting_share(&ctx.request_id) {
+                    if let Some(waiting) = self.share_cards().take(&ctx.request_id) {
                         let extra_payload = image.as_ref().map(|img| img.data.as_str());
-                        self.turns
-                            .record_share_audit(thread_id, "window", audit, Some(text.as_str()), extra_payload);
+                        self.share_cards()
+                            .shown(thread_id, "window", audit, Some(text.as_str()), extra_payload);
                         effects.replies.push(PeerReply {
                             peer_id: waiting.peer_id,
                             message: mcp_result(true, text, image),
                             subscribe: None,
                         });
-                        let mut record = waiting.record;
-                        record.state = ShareRequestState::Answered;
-                        record.answer = Some(ctx.answer);
-                        self.turns.heard_from(thread_id);
-                        effects.broadcasts.push(Broadcast {
-                            thread_id: thread_id.to_string(),
-                            message: share_request_event(thread_id, turn, &record),
-                        });
+                        effects
+                            .broadcasts
+                            .push(self.share_cards().answered(waiting, &ctx.answer));
                         effects.replies.push(PeerReply {
                             peer_id: ctx.shell_peer_id,
                             message: ok_reply(),
@@ -617,9 +605,7 @@ impl Service {
                     }
                 }
                 Err(FulcrumError::NotShared) => {
-                    if let Some(waiting) = self.turns.waiting_share_mut(&ctx.request_id) {
-                        waiting.resolving = false;
-                    }
+                    self.share_cards().answer_fell_through(&ctx.request_id);
                     effects.replies.push(PeerReply {
                         peer_id: ctx.shell_peer_id,
                         message: error_reply_for_request(
@@ -632,20 +618,15 @@ impl Service {
                 }
                 Err(err) => {
                     let msg = format_input_refusal(&err, "window", true);
-                    if let Some(waiting) = self.turns.take_waiting_share(&ctx.request_id) {
+                    if let Some(waiting) = self.share_cards().take(&ctx.request_id) {
                         effects.replies.push(PeerReply {
                             peer_id: waiting.peer_id,
                             message: mcp_result(false, msg, None),
                             subscribe: None,
                         });
-                        let mut record = waiting.record;
-                        record.state = ShareRequestState::Answered;
-                        record.answer = Some(ctx.answer);
-                        self.turns.heard_from(thread_id);
-                        effects.broadcasts.push(Broadcast {
-                            thread_id: thread_id.to_string(),
-                            message: share_request_event(thread_id, turn, &record),
-                        });
+                        effects
+                            .broadcasts
+                            .push(self.share_cards().answered(waiting, &ctx.answer));
                     }
                     effects.replies.push(PeerReply {
                         peer_id: ctx.shell_peer_id,
@@ -662,8 +643,8 @@ impl Service {
                 let (base_text, image, audit) = format_mcp_capture(cap, now);
                 let text = format!("Zoomed region ({x}, {y}, {width}x{height}): {base_text}");
                 let extra_payload = image.as_ref().map(|img| img.data.as_str());
-                self.turns
-                    .record_share_audit(thread_id, "window", audit, Some(text.as_str()), extra_payload);
+                self.share_cards()
+                    .shown(thread_id, "window", audit, Some(text.as_str()), extra_payload);
                 effects.replies.push(PeerReply {
                     peer_id,
                     message: mcp_result(true, text, image),
@@ -690,29 +671,26 @@ impl Service {
                     state: ShareRequestState::Waiting,
                     answer: None,
                 };
-                self.turns.hold_share_request(
-                    req_id.clone(),
-                    WaitingShare {
-                        id: req_id,
-                        peer_id,
-                        thread_id: thread_id.to_string(),
-                        turn,
-                        subagent_id: None,
-                        kind: "window".to_string(),
-                        target: Some(id.clone()),
-                        tool: crate::mcp::TOOL_ZOOM.to_string(),
-                        input_op: Some(PendingInputOp::Zoom {
-                            id,
-                            x,
-                            y,
-                            width,
-                            height,
-                        }),
-                        record: record.clone(),
-                        created_at: Instant::now(),
-                        resolving: false,
-                    },
-                );
+                self.share_cards().hold(WaitingShare {
+                    id: req_id,
+                    peer_id,
+                    thread_id: thread_id.to_string(),
+                    turn,
+                    subagent_id: None,
+                    kind: "window".to_string(),
+                    target: Some(id.clone()),
+                    tool: crate::mcp::TOOL_ZOOM.to_string(),
+                    input_op: Some(PendingInputOp::Zoom {
+                        id,
+                        x,
+                        y,
+                        width,
+                        height,
+                    }),
+                    record: record.clone(),
+                    created_at: Instant::now(),
+                    resolving: false,
+                });
                 effects.broadcasts.push(Broadcast {
                     thread_id: thread_id.to_string(),
                     message: share_request_event(thread_id, turn, &record),

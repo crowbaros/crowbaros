@@ -52,6 +52,11 @@ impl<'a> Recorded<'a> {
         self.journal.has_unsaved_for_thread(thread_id)
     }
 
+    /// Whether any thread works on a turn.
+    pub(super) fn any_turn_works(&self) -> bool {
+        self.turns.any_turn_works()
+    }
+
     /// What the store holds about a thread apart from its turns.
     pub(super) fn meta(&self, thread_id: &str) -> Result<Option<ThreadMeta>, String> {
         self.store.thread_meta(thread_id)

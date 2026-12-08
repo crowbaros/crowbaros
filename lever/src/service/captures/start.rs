@@ -8,13 +8,12 @@ use super::super::shares::{
     normalize_window_id, share_locked_message, share_unavailable_message,
 };
 use super::super::wire::{
-    Broadcast, PeerReply, RequestOutcome, error_outcome, error_outcome_for_request, mcp_result, ok_reply,
-    share_request_event, unix_now,
+    PeerReply, RequestOutcome, error_outcome, error_outcome_for_request, mcp_result, ok_reply, unix_now,
 };
 use super::coordinator::{PendingCapture, PendingCaptureKind};
 use crate::fulcrum::{self, DesktopContext, FulcrumError};
 use crate::wayland::{CaptureOutcome, CaptureSpec, CaptureTarget, DamageMode, LogicalCrop};
-use crowbar_protocol::lever::{ErrorCode, SendShare, ShareRequestState};
+use crowbar_protocol::lever::{ErrorCode, SendShare};
 use std::path::PathBuf;
 
 impl Service {
@@ -166,7 +165,7 @@ impl Service {
             target,
             fresh,
         } = req;
-        let alias = self.turns.pending_share_alias(thread_id).cloned();
+        let alias = self.share_cards().alias(thread_id);
         let (socket_path, alias_socket_path, ephemeral) =
             match self.prepare_capture_sockets(thread_id, alias.as_deref()) {
                 Ok(s) => s,
@@ -224,7 +223,10 @@ impl Service {
     ) -> RequestOutcome {
         if let Some(ctx) = answer_share {
             let msg = act_failed_text(kind, false, err);
-            if let Some(answered) = self.answer_card_after_failed_act(&ctx.request_id, &ctx.answer, msg) {
+            if let Some(answered) = self
+                .share_cards()
+                .answered_after_failed_act(&ctx.request_id, &ctx.answer, msg)
+            {
                 return RequestOutcome {
                     reply: Some(ok_reply()),
                     subscribe: None,
@@ -270,28 +272,21 @@ impl Service {
             turn,
         } = site;
         let ZoomRegion { x, y, width, height } = region;
-        let coords = self.turns.last_window_capture(thread_id, &id);
+        let coords = self.share_cards().last_capture(thread_id, &id);
         let (mapped, c) = match (map_capture_rect(&id, x, y, width, height, coords), coords) {
             (Ok(mapped), Some(c)) => (mapped, c),
             (Err(msg), _) => {
                 if let Some(ctx) = answer_share {
-                    if let Some(waiting) = self.turns.take_waiting_share(&ctx.request_id) {
+                    if let Some(waiting) = self.share_cards().take(&ctx.request_id) {
                         self.reply_later(PeerReply {
                             peer_id: waiting.peer_id,
                             message: mcp_result(false, msg, None),
                             subscribe: None,
                         });
-                        let mut record = waiting.record;
-                        record.state = ShareRequestState::Answered;
-                        record.answer = Some(ctx.answer);
-                        self.turns.heard_from(thread_id);
                         return RequestOutcome {
                             reply: Some(ok_reply()),
                             subscribe: None,
-                            broadcasts: vec![Broadcast {
-                                thread_id: thread_id.to_string(),
-                                message: share_request_event(thread_id, turn, &record),
-                            }],
+                            broadcasts: vec![self.share_cards().answered(waiting, &ctx.answer)],
                         };
                     }
                     return error_outcome_for_request(
@@ -340,23 +335,16 @@ impl Service {
                 mapped.0, mapped.1, mapped.2, mapped.3, id, live_logical_w, live_logical_h
             );
             if let Some(ctx) = answer_share {
-                if let Some(waiting) = self.turns.take_waiting_share(&ctx.request_id) {
+                if let Some(waiting) = self.share_cards().take(&ctx.request_id) {
                     self.reply_later(PeerReply {
                         peer_id: waiting.peer_id,
                         message: mcp_result(false, msg, None),
                         subscribe: None,
                     });
-                    let mut record = waiting.record;
-                    record.state = ShareRequestState::Answered;
-                    record.answer = Some(ctx.answer);
-                    self.turns.heard_from(thread_id);
                     return RequestOutcome {
                         reply: Some(ok_reply()),
                         subscribe: None,
-                        broadcasts: vec![Broadcast {
-                            thread_id: thread_id.to_string(),
-                            message: share_request_event(thread_id, turn, &record),
-                        }],
+                        broadcasts: vec![self.share_cards().answered(waiting, &ctx.answer)],
                     };
                 }
                 return error_outcome_for_request(
@@ -379,11 +367,11 @@ impl Service {
             logical_width: live_logical_w,
             logical_height: live_logical_h,
         };
-        let alias = self.turns.pending_share_alias(thread_id).cloned();
+        let alias = self.share_cards().alias(thread_id);
         let (socket_path, alias_socket_path, ephemeral) =
             match self.prepare_capture_sockets(thread_id, alias.as_deref()) {
                 Ok(s) => s,
-                Err(err) => return self.immediate_zoom_error(thread_id, turn, err, answer_share),
+                Err(err) => return self.immediate_zoom_error(err, answer_share),
             };
         let spec = CaptureSpec {
             socket_path,
@@ -410,7 +398,7 @@ impl Service {
             },
             ephemeral,
         ) {
-            return self.immediate_zoom_error(thread_id, turn, FulcrumError::Unavailable(err), answer_share);
+            return self.immediate_zoom_error(FulcrumError::Unavailable(err), answer_share);
         }
         RequestOutcome {
             reply: None,
@@ -419,32 +407,19 @@ impl Service {
         }
     }
 
-    fn immediate_zoom_error(
-        &mut self,
-        thread_id: &str,
-        turn: u64,
-        err: FulcrumError,
-        answer_share: Option<AnswerShareCtx>,
-    ) -> RequestOutcome {
+    fn immediate_zoom_error(&mut self, err: FulcrumError, answer_share: Option<AnswerShareCtx>) -> RequestOutcome {
         let msg = format_input_refusal(&err, "window", true);
         if let Some(ctx) = answer_share {
-            if let Some(waiting) = self.turns.take_waiting_share(&ctx.request_id) {
+            if let Some(waiting) = self.share_cards().take(&ctx.request_id) {
                 self.reply_later(PeerReply {
                     peer_id: waiting.peer_id,
                     message: mcp_result(false, msg, None),
                     subscribe: None,
                 });
-                let mut record = waiting.record;
-                record.state = ShareRequestState::Answered;
-                record.answer = Some(ctx.answer);
-                self.turns.heard_from(thread_id);
                 return RequestOutcome {
                     reply: Some(ok_reply()),
                     subscribe: None,
-                    broadcasts: vec![Broadcast {
-                        thread_id: thread_id.to_string(),
-                        message: share_request_event(thread_id, turn, &record),
-                    }],
+                    broadcasts: vec![self.share_cards().answered(waiting, &ctx.answer)],
                 };
             }
             return error_outcome_for_request(
@@ -473,7 +448,7 @@ impl Service {
             thread_id,
             turn,
         } = site;
-        let alias = self.turns.pending_share_alias(thread_id).cloned();
+        let alias = self.share_cards().alias(thread_id);
         let (socket_path, alias_socket_path, ephemeral) =
             match self.prepare_capture_sockets(thread_id, alias.as_deref()) {
                 Ok(s) => s,
@@ -532,19 +507,19 @@ impl Service {
         let summary = describe_input_done(&op, drawn);
         let (ok, text, image) = match cap_res {
             Ok(CaptureOutcome::Captured(cap)) => {
-                self.turns.remember_window_capture(thread_id, &cap.target, &cap);
+                self.share_cards().captured(thread_id, &cap.target, &cap);
                 let (cap_text, image, audit) = format_mcp_capture(cap, unix_now());
                 let full_text = format!("{summary} {cap_text}");
                 let extra_payload = image.as_ref().map(|img| img.data.as_str());
-                self.turns
-                    .record_share_audit(thread_id, "window", audit, Some(full_text.as_str()), extra_payload);
+                self.share_cards()
+                    .shown(thread_id, "window", audit, Some(full_text.as_str()), extra_payload);
                 (true, full_text, image)
             }
             Ok(CaptureOutcome::Unchanged(unchanged)) => {
                 let (cap_text, image, audit) = format_mcp_unchanged(unchanged, unix_now());
                 let full_text = format!("{summary} {cap_text}");
-                self.turns
-                    .record_share_audit(thread_id, "window", audit, Some(full_text.as_str()), None);
+                self.share_cards()
+                    .shown(thread_id, "window", audit, Some(full_text.as_str()), None);
                 (true, full_text, image)
             }
             Err(FulcrumError::Locked) => (false, format_input_refusal(&FulcrumError::Locked, "window", true), None),
@@ -562,20 +537,13 @@ impl Service {
             (!ok).then_some(text.as_str()),
         );
         if let Some(ctx) = answer_share {
-            if let Some(waiting) = self.turns.take_waiting_share(&ctx.request_id) {
+            if let Some(waiting) = self.share_cards().take(&ctx.request_id) {
                 self.reply_later(PeerReply {
                     peer_id: waiting.peer_id,
                     message: mcp_result(ok, text, image),
                     subscribe: None,
                 });
-                let mut record = waiting.record;
-                record.state = ShareRequestState::Answered;
-                record.answer = Some(ctx.answer);
-                self.turns.heard_from(thread_id);
-                broadcasts.push(Broadcast {
-                    thread_id: thread_id.to_string(),
-                    message: share_request_event(thread_id, turn, &record),
-                });
+                broadcasts.push(self.share_cards().answered(waiting, &ctx.answer));
                 return RequestOutcome {
                     reply: Some(ok_reply()),
                     subscribe: None,

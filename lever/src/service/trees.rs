@@ -128,7 +128,7 @@ impl Service {
             )));
         }
         // Fall back to the pending share alias until the shell binds a new thread.
-        let alias = self.turns.pending_share_alias(thread_id).cloned();
+        let alias = self.share_cards().alias(thread_id);
         let tree = match self.read_tree_on(thread_id, None, &window_id) {
             Err(FulcrumError::NotShared) if alias.is_some() => {
                 self.read_tree_on(thread_id, alias.as_deref(), &window_id)?
@@ -235,7 +235,7 @@ impl Service {
         window_id: &str,
         snapshot: Option<&DesktopContext>,
     ) -> Option<CaptureCoords> {
-        let cached = self.turns.last_window_capture(thread_id, window_id);
+        let cached = self.share_cards().last_capture(thread_id, window_id);
         let current = snapshot.and_then(|ctx| {
             let window = ctx
                 .windows
@@ -251,7 +251,7 @@ impl Service {
         });
         let coords = coords_for(cached, current)?;
         if Some(coords) != cached {
-            self.turns.remember_window_coords(thread_id, window_id, coords);
+            self.share_cards().would_capture(thread_id, window_id, coords);
         }
         Some(coords)
     }
