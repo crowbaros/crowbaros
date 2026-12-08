@@ -12,7 +12,7 @@ use std::{
 
 use crate::{
     agent, appearance, calendar, catalog, chrome, clipboard_picker, compositor, drawer, events, launcher,
-    launcher_client, lock, notifications, quick_settings, theme, unlock,
+    launcher_client, lock, notifications, quick_settings, quick_status, theme, unlock,
 };
 
 actions!(
@@ -339,9 +339,7 @@ impl ActivePopover {
         match self {
             ActivePopover::Screenshot(w) => w.update(cx, super::screenshot::Overlay::close).is_ok(),
             ActivePopover::Launcher(w) => w.update(cx, super::launcher::Launcher::close).is_ok(),
-            ActivePopover::QuickSettings(w) => w
-                .update(cx, super::quick_settings::view::QuickSettingsPopover::close)
-                .is_ok(),
+            ActivePopover::QuickSettings(w) => w.update(cx, super::quick_settings::QuickSettingsPopover::close).is_ok(),
             ActivePopover::Calendar(w) => w.update(cx, super::calendar::view::CalendarPopover::close).is_ok(),
             ActivePopover::ThemeSwitcher(w) => w.update(cx, super::appearance::switcher::ThemeSwitcher::close).is_ok(),
             ActivePopover::Picker(w) => w.update(cx, super::clipboard_picker::Picker::close).is_ok(),
@@ -406,8 +404,8 @@ pub(crate) struct Model {
     pub(crate) pending_screenshot: Option<Task<()>>,
     pub(crate) active_popover: Option<ActivePopover>,
     pub(crate) osd: Option<WindowHandle<quick_settings::OsdOverlay>>,
-    pub(crate) quick_status: quick_settings::QuickStatus,
-    pub(crate) osd_state: Option<quick_settings::OsdState>,
+    pub(crate) quick_status: quick_status::QuickStatus,
+    pub(crate) osd_state: Option<quick_status::OsdState>,
     pub(crate) osd_seq: u64,
     /// An app's notifications, as cards, and the layer that draws them.
     pub(crate) notifications: notifications::Cards,
@@ -480,7 +478,7 @@ impl Model {
             pending_screenshot: None,
             active_popover: None,
             osd: None,
-            quick_status: quick_settings::QuickStatus::default(),
+            quick_status: quick_status::QuickStatus::default(),
             osd_state: None,
             osd_seq: 0,
             notifications: notifications::Cards::default(),

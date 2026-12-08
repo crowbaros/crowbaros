@@ -1,10 +1,6 @@
 // SPDX-License-Identifier: MIT
-//! Quick Settings data model, volume/brightness clamping, OSD timeout state,
-//! and co-located popover/OSD views.
-
-pub(crate) mod view;
-
-pub(crate) use view::{OsdOverlay, QuickSettingsPopover, close_osd, handle_media_key, show_osd, toggle};
+//! Quick Settings data model, volume/brightness clamping, and OSD timeout
+//! state.
 
 use crowbar_protocol::launcher::{self as wire, AudioStatus, BluetoothStatus, BrightnessStatus, WifiStatus};
 use std::time::{Duration, Instant};

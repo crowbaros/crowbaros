@@ -6,11 +6,11 @@ use crowbar_protocol::launcher::PowerAction;
 use gpui::{layer_shell::Anchor, layer_shell::*, prelude::*, *};
 use std::time::Instant;
 
-use super::{AudioQuickState, OSD_DURATION, OsdKind, OsdState};
 use crate::{
     chrome,
     events::{Event, MediaKey},
     launcher_client::LauncherClient,
+    quick_status::{AudioQuickState, OSD_DURATION, OsdKind, OsdState},
     ui::{
         ActivePopover, BAR_HEIGHT, Close, DOCK_HEIGHT, Model, clear_active_popover_if, close_active_popover, icon,
         layer, with_margin,

@@ -29,10 +29,10 @@ pub(crate) enum Event {
     /// A hardware volume, mute, or brightness key was pressed.
     MediaKey(MediaKey),
     /// Updated Quick Settings hardware status from the launcher service.
-    QuickStatus(crate::quick_settings::QuickStatus),
+    QuickStatus(crate::quick_status::QuickStatus),
     /// A transient OSD update triggered by a hardware key or Quick Settings.
     Osd {
-        kind: crate::quick_settings::OsdKind,
+        kind: crate::quick_status::OsdKind,
         percent: u32,
         muted: bool,
     },

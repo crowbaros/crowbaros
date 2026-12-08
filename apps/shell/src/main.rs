@@ -23,6 +23,7 @@ mod markdown;
 mod notifications;
 mod picker_history;
 mod quick_settings;
+mod quick_status;
 mod screenshot;
 mod slash;
 mod symbols;

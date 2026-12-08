@@ -26,7 +26,7 @@ use std::{
 
 use crate::compositor::CompositorClient;
 use crate::events::{Event, Sender};
-use crate::quick_settings::{
+use crate::quick_status::{
     AudioQuickState, BluetoothQuickState, BrightnessState, QuickStatus, WifiQuickState, clamp_brightness_percent,
     clamp_volume_percent, parse_audio, parse_bluetooth, parse_brightness, parse_quick_status, parse_wifi,
 };
