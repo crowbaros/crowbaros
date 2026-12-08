@@ -369,13 +369,13 @@ impl State {
     /// clients receive `hold(window_id, 0)` promptly even on an idle desktop.
     pub(crate) fn schedule_human_hold_timer(&mut self) {
         if let Some(timer) = self.agent_ops.take_hold_timer() {
-            self.event_loop.cancel_timer(timer);
+            self.cancel_timer(timer);
         }
         if self.agent_ops.nobody_hears_holds() {
             return;
         }
         if let Some(earliest) = self.agent_input.next_human_hold_expiry() {
-            let timer = self.event_loop.set_timer(earliest, TimerKey::HumanHoldCheck);
+            let timer = self.set_timer(earliest, TimerKey::HumanHoldCheck);
             self.agent_ops.set_hold_timer(timer);
         }
     }

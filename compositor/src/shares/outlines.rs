@@ -143,9 +143,7 @@ impl State {
         self.clear_capture_outlines(|o| o.target == target);
         let id = self.shares.next_outline_id();
         let visible = self.outline_target_is_visible(&target);
-        let timer = self
-            .event_loop
-            .set_timer(Instant::now() + CAPTURE_OUTLINE_DURATION, TimerKey::CaptureOutline(id));
+        let timer = self.set_timer(Instant::now() + CAPTURE_OUTLINE_DURATION, TimerKey::CaptureOutline(id));
         self.shares.add_outline(CaptureOutline { id, target, timer });
         if visible {
             self.queue_redraw_all();
@@ -175,7 +173,7 @@ impl State {
                 if self.outline_target_is_visible(&outline.target) {
                     redraw = true;
                 }
-                self.event_loop.cancel_timer(outline.timer);
+                self.cancel_timer(outline.timer);
             }
             if redraw {
                 self.queue_redraw_all();

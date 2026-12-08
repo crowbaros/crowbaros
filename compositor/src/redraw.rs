@@ -127,8 +127,7 @@ impl State {
         let frame = Duration::from_secs_f64(1_000.0 / f64::from(output.refresh.max(1_000)));
         if drawn != Drawn::Flip {
             // No display will say when this wait is over.
-            self.event_loop
-                .set_timer(Instant::now() + frame, TimerKey::FrameWait(number, draw));
+            self.set_timer(Instant::now() + frame, TimerKey::FrameWait(number, draw));
         }
         let shown = self.send_frames(number);
         self.wait_for_presentation(number, &shown);
@@ -231,7 +230,7 @@ impl State {
         if let Some(entry) = self.offscreen_redraw.remove(&workspace)
             && let Some(timer) = entry.timer
         {
-            self.event_loop.cancel_timer(timer);
+            self.cancel_timer(timer);
         }
         self.offscreen_draws_due.retain(|&ws| ws != workspace);
     }
@@ -242,7 +241,7 @@ impl State {
         let entries = std::mem::take(&mut self.offscreen_redraw);
         for (_, entry) in entries {
             if let Some(timer) = entry.timer {
-                self.event_loop.cancel_timer(timer);
+                self.cancel_timer(timer);
             }
         }
         self.offscreen_draws_due.clear();
@@ -340,9 +339,9 @@ impl State {
         let draw_seq = self.offscreen_draws;
         let frame = Duration::from_secs_f64(1_000.0 / f64::from(OFFSCREEN_REFRESH_MHZ));
         if let Some(old_timer) = self.offscreen_redraw.get_mut(&workspace).and_then(|e| e.timer.take()) {
-            self.event_loop.cancel_timer(old_timer);
+            self.cancel_timer(old_timer);
         }
-        let timer = self.event_loop.set_timer(
+        let timer = self.set_timer(
             Instant::now() + frame,
             TimerKey::OffscreenFrameWait(workspace, draw_seq),
         );

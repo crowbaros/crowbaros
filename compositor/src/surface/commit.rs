@@ -498,7 +498,7 @@ impl State {
         let Some(held) = self.explicit_sync.held.remove(&id) else {
             return;
         };
-        self.event_loop.remove(held.event.as_fd());
+        self.unwatch(held.event.as_fd());
         let Some(client) = self.surface(id).map(|surface| surface.client) else {
             return;
         };

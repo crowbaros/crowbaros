@@ -91,7 +91,7 @@ impl State {
             .collect();
         for id in wait_ids {
             if let Some(pending) = self.agent_input.pending_waits.remove(&id) {
-                self.event_loop.cancel_timer(pending.timer);
+                self.cancel_timer(pending.timer);
                 self.deactivate_offscreen_window_if_inactive(pending.surface);
                 self.finish_agent_op(
                     pending.reply,
@@ -311,7 +311,7 @@ impl State {
             .collect();
         for id in unauthorized_waits {
             if let Some(pending) = self.agent_input.pending_waits.remove(&id) {
-                self.event_loop.cancel_timer(pending.timer);
+                self.cancel_timer(pending.timer);
                 self.deactivate_offscreen_window_if_inactive(pending.surface);
                 self.finish_agent_op(pending.reply, Err(("not_shared", message)));
             }
@@ -708,7 +708,7 @@ impl State {
             .collect();
         for id in wait_ids {
             if let Some(p) = self.agent_input.pending_waits.remove(&id) {
-                self.event_loop.cancel_timer(p.timer);
+                self.cancel_timer(p.timer);
                 self.deactivate_offscreen_window_if_inactive(p.surface);
             }
         }
@@ -742,7 +742,7 @@ impl State {
             .collect();
         for id in wait_ids {
             if let Some(p) = self.agent_input.pending_waits.remove(&id) {
-                self.event_loop.cancel_timer(p.timer);
+                self.cancel_timer(p.timer);
                 self.deactivate_offscreen_window_if_inactive(p.surface);
             }
         }
@@ -762,7 +762,7 @@ impl State {
         let wait_ids: Vec<u64> = self.agent_input.pending_waits.keys().copied().collect();
         for id in wait_ids {
             if let Some(p) = self.agent_input.pending_waits.remove(&id) {
-                self.event_loop.cancel_timer(p.timer);
+                self.cancel_timer(p.timer);
                 hidden_surfaces.push(p.surface);
             }
         }

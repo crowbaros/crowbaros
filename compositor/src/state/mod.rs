@@ -4,7 +4,7 @@ use std::{collections::HashMap, io};
 
 use crate::{
     client::Client,
-    event_loop::{EventLoop, Remote, Token},
+    event_loop::{EventLoop, Remote, TimerId, TimerKey, Token},
     geometry::{Rect, Region},
     image::Image,
     model::{
@@ -306,6 +306,32 @@ impl State {
     /// Who each connected client is.
     pub fn client_identities(&self) -> Vec<crate::identity::Identity> {
         self.clients.values().map(|client| client.identity).collect()
+    }
+
+    /// Sets a timer the loop hands back as `key` once `at` has come.
+    pub(crate) fn set_timer(&mut self, at: std::time::Instant, key: TimerKey) -> TimerId {
+        self.event_loop.set_timer(at, key)
+    }
+
+    /// Lets go of a timer that has not run.
+    pub(crate) fn cancel_timer(&mut self, timer: TimerId) {
+        self.event_loop.cancel_timer(timer);
+    }
+
+    /// Whether a timer has yet to run.
+    pub(crate) fn timer_is_set(&self, timer: TimerId) -> bool {
+        self.event_loop.timer_is_set(timer)
+    }
+
+    /// Watches a descriptor, which the loop hands back as `token` when it
+    /// is ready.
+    pub(crate) fn watch_as(&self, fd: std::os::fd::BorrowedFd<'_>, token: Token, writable: bool) -> io::Result<()> {
+        self.event_loop.add(fd, token, writable)
+    }
+
+    /// Watches a descriptor no longer.
+    pub(crate) fn unwatch(&self, fd: std::os::fd::BorrowedFd<'_>) {
+        self.event_loop.remove(fd);
     }
 
     /// Watches a descriptor for the backend. When it is readable, the

@@ -55,7 +55,7 @@ impl State {
             }
         }
         for timer in cancel_timers {
-            self.event_loop.cancel_timer(timer);
+            self.cancel_timer(timer);
         }
         if let Some((client_id, frame_object)) = fail_pending
             && let Some(client) = self.client_mut(client_id)
@@ -238,17 +238,17 @@ impl State {
                             }
                         }
                         for timer in cancel_timers {
-                            self.event_loop.cancel_timer(timer);
+                            self.cancel_timer(timer);
                         }
                         if arm_idle {
-                            let timer = self.event_loop.set_timer(
+                            let timer = self.set_timer(
                                 Instant::now() + STREAM_IDLE_TIMEOUT,
                                 TimerKey::CaptureStreamIdle(session_id),
                             );
                             if let Some(session) = self.captures.sessions.get_mut(&session_id) {
                                 session.stream_idle_timer = Some(timer);
                             } else {
-                                self.event_loop.cancel_timer(timer);
+                                self.cancel_timer(timer);
                             }
                         }
                         if session_alive {
@@ -494,7 +494,7 @@ impl State {
             }
         }
         for timer in cancel_timers {
-            self.event_loop.cancel_timer(timer);
+            self.cancel_timer(timer);
         }
         if let Some(source) = redraw_source
             && self.capture_source_outline_visible(source)
@@ -531,17 +531,17 @@ impl State {
             }
         }
         for timer in cancel_timers {
-            self.event_loop.cancel_timer(timer);
+            self.cancel_timer(timer);
         }
         if let Some(session_id) = arm_idle_for {
-            let timer = self.event_loop.set_timer(
+            let timer = self.set_timer(
                 Instant::now() + STREAM_IDLE_TIMEOUT,
                 TimerKey::CaptureStreamIdle(session_id),
             );
             if let Some(session) = self.captures.sessions.get_mut(&session_id) {
                 session.stream_idle_timer = Some(timer);
             } else {
-                self.event_loop.cancel_timer(timer);
+                self.cancel_timer(timer);
             }
         }
     }
@@ -568,7 +568,7 @@ impl State {
             }
         }
         for timer in timers {
-            self.event_loop.cancel_timer(timer);
+            self.cancel_timer(timer);
         }
         self.captures.toplevel_lists.retain(|_, l| l.client != client_id);
         self.captures.toplevel_handles.retain(|_, h| h.client != client_id);

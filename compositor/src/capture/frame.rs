@@ -49,7 +49,7 @@ impl State {
     /// the timers that ran out before it reads its clients, so a request
     /// read in the same turn can replace one that is already on its way.
     fn capture_timer_was_replaced(&self, held: Option<TimerId>) -> bool {
-        held.is_some_and(|timer| self.event_loop.timer_is_set(timer))
+        held.is_some_and(|timer| self.timer_is_set(timer))
     }
 
     pub(crate) fn capture_pace_timer(&mut self, session_id: CaptureSessionId) {
@@ -90,7 +90,7 @@ impl State {
             }
         }
         if let Some(timer) = cancel_idle {
-            self.event_loop.cancel_timer(timer);
+            self.cancel_timer(timer);
         }
         if let Some(source) = promoted_source {
             if let Some(target) = self.capture_source_outline_target(source) {
@@ -319,27 +319,25 @@ impl State {
                     }
                 }
                 if let Some(timer) = cancel_pace {
-                    self.event_loop.cancel_timer(timer);
+                    self.cancel_timer(timer);
                 }
                 if let Some(timer) = cancel_idle {
-                    self.event_loop.cancel_timer(timer);
+                    self.cancel_timer(timer);
                 }
                 if let Some(deadline) = arm_pace {
-                    let timer = self.event_loop.set_timer(deadline, TimerKey::CapturePace(session_id));
+                    let timer = self.set_timer(deadline, TimerKey::CapturePace(session_id));
                     if let Some(session) = self.captures.sessions.get_mut(&session_id) {
                         session.pace_timer = Some(timer);
                     } else {
-                        self.event_loop.cancel_timer(timer);
+                        self.cancel_timer(timer);
                     }
                 }
                 if arm_park {
-                    let timer = self
-                        .event_loop
-                        .set_timer(now + STREAM_PARK_GRACE, TimerKey::CaptureStreamPromote(session_id));
+                    let timer = self.set_timer(now + STREAM_PARK_GRACE, TimerKey::CaptureStreamPromote(session_id));
                     if let Some(session) = self.captures.sessions.get_mut(&session_id) {
                         session.stream_park_timer = Some(timer);
                     } else {
-                        self.event_loop.cancel_timer(timer);
+                        self.cancel_timer(timer);
                     }
                 }
                 return;
@@ -354,10 +352,10 @@ impl State {
             cancel_park = session.stream_park_timer.take();
         }
         if let Some(timer) = cancel_pace {
-            self.event_loop.cancel_timer(timer);
+            self.cancel_timer(timer);
         }
         if let Some(timer) = cancel_park {
-            self.event_loop.cancel_timer(timer);
+            self.cancel_timer(timer);
         }
 
         let frame_buffer_damage = active_frame
@@ -456,16 +454,14 @@ impl State {
             (false, false, None)
         };
         if let Some(timer) = old_idle {
-            self.event_loop.cancel_timer(timer);
+            self.cancel_timer(timer);
         }
         if now_stream {
-            let idle_timer = self
-                .event_loop
-                .set_timer(now + STREAM_IDLE_TIMEOUT, TimerKey::CaptureStreamIdle(session_id));
+            let idle_timer = self.set_timer(now + STREAM_IDLE_TIMEOUT, TimerKey::CaptureStreamIdle(session_id));
             if let Some(session) = self.captures.sessions.get_mut(&session_id) {
                 session.stream_idle_timer = Some(idle_timer);
             } else {
-                self.event_loop.cancel_timer(idle_timer);
+                self.cancel_timer(idle_timer);
             }
             if !was_stream {
                 if let Some(target) = self.capture_source_outline_target(source) {

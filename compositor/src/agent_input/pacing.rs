@@ -29,7 +29,7 @@ impl State {
         }
         self.agent_input.next_wait += 1;
         let wait_id = self.agent_input.next_wait;
-        let timer = self.event_loop.set_timer(
+        let timer = self.set_timer(
             Instant::now() + Duration::from_millis(wait_ms),
             TimerKey::AgentInputWait(wait_id),
         );
@@ -102,7 +102,7 @@ impl State {
             .collect();
         for id in ready {
             if let Some(pending) = self.agent_input.pending_waits.remove(&id) {
-                self.event_loop.cancel_timer(pending.timer);
+                self.cancel_timer(pending.timer);
                 let result =
                     self.build_input_done_result(&pending.thread, pending.surface, true, pending.abort_on_step_in);
                 self.deactivate_offscreen_window_if_inactive(pending.surface);
@@ -142,7 +142,7 @@ impl State {
             .collect();
         for id in ids {
             if let Some(pending) = self.agent_input.pending_waits.remove(&id) {
-                self.event_loop.cancel_timer(pending.timer);
+                self.cancel_timer(pending.timer);
                 self.deactivate_offscreen_window_if_inactive(pending.surface);
                 self.finish_agent_op(pending.reply, Err((code, message)));
             }
@@ -204,7 +204,7 @@ impl State {
     }
 
     pub(super) fn abort_paced_op(&mut self, pending: PendingPacedOp, reply: Option<(&str, &str)>) {
-        self.event_loop.cancel_timer(pending.timer);
+        self.cancel_timer(pending.timer);
         if let PacedAction::Drag {
             button,
             grabbed_surface,
@@ -251,9 +251,7 @@ impl State {
     pub(super) fn schedule_paced_op(&mut self, target: PacedTarget, delay: Duration, action: PacedAction) {
         self.agent_input.next_pace += 1;
         let id = self.agent_input.next_pace;
-        let timer = self
-            .event_loop
-            .set_timer(Instant::now() + delay, TimerKey::AgentInputPace(id));
+        let timer = self.set_timer(Instant::now() + delay, TimerKey::AgentInputPace(id));
         self.agent_input
             .pending_paced
             .insert(id, PendingPacedOp { target, timer, action });

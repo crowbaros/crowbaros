@@ -115,7 +115,7 @@ impl State {
         fs::set_permissions(&part.socket, fs::Permissions::from_mode(0o660))?;
         listener.set_nonblocking(true)?;
         let index = self.listeners.len();
-        self.event_loop.add(listener.as_fd(), Token::Listener(index), false)?;
+        self.watch_as(listener.as_fd(), Token::Listener(index), false)?;
         self.listeners.push(PathListener {
             listener,
             uid: part.uid,
@@ -168,9 +168,8 @@ impl State {
                 Err(error) => {
                     log::warning!("could not accept a connection ({:?}): {error}", part.identity);
                     self.failed_accepts += 1;
-                    self.event_loop.remove(part.listener.as_fd());
-                    self.event_loop
-                        .set_timer(Instant::now() + ACCEPT_RETRY, TimerKey::RetryListener(index));
+                    self.unwatch(part.listener.as_fd());
+                    self.set_timer(Instant::now() + ACCEPT_RETRY, TimerKey::RetryListener(index));
                     return;
                 }
             }
@@ -179,9 +178,7 @@ impl State {
 
     pub(crate) fn retry_listener(&mut self, index: usize) {
         if let Some(part) = self.listeners.get(index)
-            && let Err(error) = self
-                .event_loop
-                .add(part.listener.as_fd(), Token::Listener(index), false)
+            && let Err(error) = self.watch_as(part.listener.as_fd(), Token::Listener(index), false)
         {
             log::warning!("could not listen again: {error}");
         }
@@ -198,10 +195,7 @@ impl State {
             }
         };
         client.pid = pid;
-        if let Err(error) = self
-            .event_loop
-            .add(client.conn.stream().as_fd(), Token::Client(id), false)
-        {
+        if let Err(error) = self.watch_as(client.conn.stream().as_fd(), Token::Client(id), false) {
             log::warning!("could not watch a client: {error}");
             return;
         }
@@ -216,7 +210,7 @@ impl State {
         self.forget_client_trees(id);
         if let Some(client) = self.clients.remove(&id) {
             let identity = client.identity;
-            self.event_loop.remove(client.conn.stream().as_fd());
+            self.unwatch(client.conn.stream().as_fd());
             for object in client.objects.values() {
                 self.forget(&object.kind);
             }
@@ -285,7 +279,7 @@ impl State {
         let Some(sock) = self.thread_sockets.take(sock_id) else {
             return;
         };
-        self.event_loop.remove(sock.listener.as_fd());
+        self.unwatch(sock.listener.as_fd());
         drop(sock.listener);
         let _ = fs::remove_file(&sock.path);
         log::info!("thread socket closed id={} thread={}", sock.id, sock.thread_id);

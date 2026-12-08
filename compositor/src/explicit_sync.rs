@@ -245,7 +245,7 @@ impl State {
         let replaces = held.is_some();
         let state = match held {
             Some(held) => {
-                self.event_loop.remove(held.event.as_fd());
+                self.unwatch(held.event.as_fd());
                 state.over(held.state)
             }
             None => state,
@@ -266,7 +266,7 @@ impl State {
         }
         match acquire.timeline.eventfd(acquire.point) {
             Ok(event) => {
-                if self.event_loop.add(event.as_fd(), Token::Held(id), false).is_err() {
+                if self.watch_as(event.as_fd(), Token::Held(id), false).is_err() {
                     return Some(state);
                 }
                 self.explicit_sync.held.insert(id, Held { state, event });
@@ -290,7 +290,7 @@ impl State {
     /// done with.
     pub(crate) fn forget_held(&mut self, id: SurfaceId) {
         if let Some(mut held) = self.explicit_sync.held.remove(&id) {
-            self.event_loop.remove(held.event.as_fd());
+            self.unwatch(held.event.as_fd());
             State::signal_release(held.state.release.take());
         }
     }
