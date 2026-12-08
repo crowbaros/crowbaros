@@ -7,7 +7,7 @@ impl State {
     /// Why an act as root from `caller` passes with no ask, if it does:
     /// YOLO mode, or that thread's root allowance.
     pub(super) fn root_passes(&self, caller: &AskCaller) -> Option<&'static str> {
-        if self.shares.yolo_mode {
+        if self.shares.yolo_mode() {
             return Some("yolo-mode");
         }
         match caller {
@@ -21,7 +21,7 @@ impl State {
     #[doc(hidden)]
     pub fn root_state(&self) -> RootState {
         RootState {
-            yolo: self.shares.yolo_mode,
+            yolo: self.shares.yolo_mode(),
             allowances: self.asks.root_allowances(),
         }
     }
@@ -60,7 +60,7 @@ impl State {
     /// Raises Fulcrum's ask to turn YOLO mode on. Nothing happens while it is
     /// on already, or while its ask is open.
     pub(crate) fn raise_yolo_mode_ask(&mut self) -> Result<(), String> {
-        if self.shares.yolo_mode || self.own_ask_open(|own| *own == OwnAsk::YoloMode) {
+        if self.shares.yolo_mode() || self.own_ask_open(|own| *own == OwnAsk::YoloMode) {
             return Ok(());
         }
         log::info!("YOLO mode asks for the person's yes");
@@ -129,7 +129,7 @@ impl State {
 
     /// Turns YOLO mode off, with one act and no yes.
     pub(crate) fn yolo_mode_off(&mut self) {
-        if self.shares.yolo_mode {
+        if self.shares.yolo_mode() {
             log::info!("YOLO mode is off");
         }
         self.set_yolo_mode(false);

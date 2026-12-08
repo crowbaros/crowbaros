@@ -118,7 +118,7 @@ impl State {
         if is_person
             && !self
                 .shares
-                .is_authorized_clipboard(self.shares.agent_session, &thread, token.as_deref())
+                .is_authorized_clipboard(self.shares.agent_session(), &thread, token.as_deref())
         {
             let msg = if want_clip.0 {
                 "clipboard is not shared with this thread"
@@ -220,7 +220,7 @@ impl State {
         });
 
         if is_person {
-            let session_id = self.shares.agent_session;
+            let session_id = self.shares.agent_session();
             self.shares.authorize_clipboard(session_id, &thread, token.as_deref());
             if clip_read.is_some() {
                 self.emit_share_take(&thread, "clipboard", None);

@@ -14,8 +14,7 @@ impl State {
     /// Sets machine-wide YOLO mode in Fulcrum's memory (for Ask/YOLO wiring and tests).
     /// Even when enabled, reads are always refused while the desktop is locked.
     pub fn set_yolo_mode(&mut self, enabled: bool) {
-        let was_enabled = self.shares.yolo_mode;
-        self.shares.yolo_mode = enabled;
+        let was_enabled = self.shares.set_yolo_mode(enabled);
         if was_enabled && !enabled {
             self.agent_input_yolo_disabled();
         }
@@ -125,17 +124,14 @@ impl State {
     /// Returns the active Agent session ID when Lever is connected over
     /// `--agent-wayland-socket`.
     pub(crate) fn active_agent_session_id(&self) -> Option<u64> {
-        self.has_lever_wayland_client().then_some(self.shares.agent_session)
+        self.has_lever_wayland_client().then_some(self.shares.agent_session())
     }
 
     /// Ends any window-pinned shares/allowances when that window unmaps or closes.
     pub(crate) fn shares_window_closed(&mut self, surface: SurfaceId, was_shown: bool) {
         let target = ShareTarget::Window(surface);
         let use_target = ShareTarget::UseWindow(surface);
-        self.shares.once.retain(|(_, t, _), _| *t != target && *t != use_target);
-        self.shares
-            .allowances
-            .retain(|(_, t), _| *t != target && *t != use_target);
+        self.shares.target_gone(&target, &use_target);
         self.clear_capture_outlines_with_redraw(
             |o| matches!(o.target, CaptureOutlineTarget::Window(s) if s == surface),
             was_shown,
@@ -148,10 +144,7 @@ impl State {
     pub(crate) fn shares_display_removed(&mut self, name: &str) {
         let target = ShareTarget::Display(name.to_string());
         let use_target = ShareTarget::UseDisplay(name.to_string());
-        self.shares.once.retain(|(_, t, _), _| *t != target && *t != use_target);
-        self.shares
-            .allowances
-            .retain(|(_, t), _| *t != target && *t != use_target);
+        self.shares.target_gone(&target, &use_target);
         self.clear_capture_outlines(|o| matches!(&o.target, CaptureOutlineTarget::Display(n) if n == name));
         self.agent_input_display_removed();
     }
@@ -172,13 +165,12 @@ impl State {
 
     pub(crate) fn show_capture_outline(&mut self, target: CaptureOutlineTarget) {
         self.clear_capture_outlines(|o| o.target == target);
-        self.shares.next_outline += 1;
-        let id = self.shares.next_outline;
+        let id = self.shares.next_outline_id();
         let visible = self.outline_target_is_visible(&target);
         let timer = self
             .event_loop
             .set_timer(Instant::now() + CAPTURE_OUTLINE_DURATION, TimerKey::CaptureOutline(id));
-        self.shares.capture_outlines.push(CaptureOutline { id, target, timer });
+        self.shares.add_outline(CaptureOutline { id, target, timer });
         if visible {
             self.queue_redraw_all();
         }
@@ -200,15 +192,7 @@ impl State {
     }
 
     fn clear_capture_outlines_with_redraw(&mut self, predicate: impl Fn(&CaptureOutline) -> bool, force_redraw: bool) {
-        let mut removed = Vec::new();
-        let mut idx = 0;
-        while idx < self.shares.capture_outlines.len() {
-            if predicate(&self.shares.capture_outlines[idx]) {
-                removed.push(self.shares.capture_outlines.swap_remove(idx));
-            } else {
-                idx += 1;
-            }
-        }
+        let removed = self.shares.take_outlines(predicate);
         if !removed.is_empty() {
             let mut redraw = force_redraw;
             for outline in removed {
@@ -227,7 +211,7 @@ impl State {
     /// either from a recent single capture or from a live capture stream.
     #[doc(hidden)]
     pub fn has_active_capture_outline(&self) -> bool {
-        !self.shares.capture_outlines.is_empty() || self.has_open_capture_stream()
+        self.shares.has_outlines() || self.has_open_capture_stream()
     }
 
     /// Clears shares and allowances when Lever's Wayland manager connection
@@ -236,9 +220,7 @@ impl State {
         if self.has_lever_wayland_client() {
             return;
         }
-        self.shares.once.clear();
-        self.shares.allowances.clear();
-        self.shares.agent_session = self.shares.agent_session.wrapping_add(1);
+        self.shares.agent_went();
         // A root allowance ends when Lever restarts (ADR 0054).
         self.root_allowances_lever_gone();
         self.agent_input_all_disconnected();

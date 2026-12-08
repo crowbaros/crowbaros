@@ -196,8 +196,7 @@ impl State {
             }
         }
         // Draw capture outlines above OVERLAY layers and popups so drawers cannot hide active takes (ADR 0047).
-        let mut outline_targets: Vec<crate::model::shares::CaptureOutlineTarget> =
-            self.shares.capture_outlines.iter().map(|o| o.target.clone()).collect();
+        let mut outline_targets: Vec<crate::model::shares::CaptureOutlineTarget> = self.shares.outlined_targets();
         for target in self.open_capture_stream_targets() {
             if !outline_targets.contains(&target) {
                 outline_targets.push(target);

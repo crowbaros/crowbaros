@@ -43,14 +43,7 @@ impl State {
             session_id,
             workspace: self.workspace_showing_for(&target),
         };
-        match scope {
-            ShareScope::Once => {
-                self.shares.once.insert((thread.clone(), target.clone(), token), grant);
-            }
-            ShareScope::Allowance => {
-                self.shares.allowances.insert((thread.clone(), target.clone()), grant);
-            }
-        }
+        self.shares.grant(scope, &thread, target.clone(), token, grant);
         log::info!(
             "share granted thread={thread} kind={} scope={scope:?}",
             target.kind_str()
@@ -131,14 +124,7 @@ impl State {
                 session_id,
                 workspace: self.workspace_showing_for(&target),
             };
-            match scope {
-                ShareScope::Once => {
-                    self.shares.once.insert((thread.clone(), target.clone(), token), grant);
-                }
-                ShareScope::Allowance => {
-                    self.shares.allowances.insert((thread.clone(), target.clone()), grant);
-                }
-            }
+            self.shares.grant(scope, &thread, target.clone(), token, grant);
             log::info!(
                 "share granted thread={thread} kind={} scope={scope:?}",
                 target.kind_str()
@@ -173,8 +159,7 @@ impl State {
                 if token.is_some() {
                     return Err("token requires kind".into());
                 }
-                self.shares.once.retain(|(t, _, _), _| t != &thread);
-                self.shares.allowances.retain(|(t, _), _| t != &thread);
+                self.shares.revoke_thread(&thread);
                 self.agent_input_share_revoked(&thread);
             }
             Some(kind_val) => {
@@ -184,7 +169,7 @@ impl State {
                 };
                 if let Some(tok) = token {
                     let target = self.parse_share_target(Some(kind_val), request.get("target"), false)?;
-                    self.shares.once.remove(&(thread.clone(), target.clone(), Some(tok)));
+                    self.shares.revoke_once(&thread, &target, tok);
                     if target.is_use() {
                         self.agent_input_share_revoked(&thread);
                     }
@@ -192,24 +177,17 @@ impl State {
                 }
                 match request.get("target") {
                     None | Some(Value::Null) => {
-                        let matches_kind = |target: &ShareTarget| target.kind_str() == kind;
                         if !matches!(kind, "clipboard" | "window" | "display" | "use_window" | "use_display") {
                             return Err(format!("unknown share kind {kind:?}"));
                         }
-                        self.shares
-                            .once
-                            .retain(|(t, k, _), _| !(t == &thread && matches_kind(k)));
-                        self.shares
-                            .allowances
-                            .retain(|(t, k), _| !(t == &thread && matches_kind(k)));
+                        self.shares.revoke_kind(&thread, kind);
                         if matches!(kind, "use_window" | "use_display") {
                             self.agent_input_share_revoked(&thread);
                         }
                     }
                     Some(_) => {
                         let target = self.parse_share_target(Some(kind_val), request.get("target"), false)?;
-                        self.shares.once.retain(|(t, k, _), _| !(t == &thread && k == &target));
-                        self.shares.allowances.remove(&(thread.clone(), target.clone()));
+                        self.shares.revoke_target(&thread, &target);
                         if target.is_use() {
                             self.agent_input_share_revoked(&thread);
                         }
@@ -232,28 +210,7 @@ impl State {
         if thread.starts_with("pending:") {
             return Err("thread must not be a pending share key".into());
         }
-        let moved_once: Vec<(ShareTarget, Option<String>, ShareGrant)> = self
-            .shares
-            .once
-            .iter()
-            .filter(|((t, _, _), _)| t == &from)
-            .map(|((_, k, tok), g)| (k.clone(), tok.clone(), *g))
-            .collect();
-        for (target, token, grant) in moved_once {
-            self.shares.once.remove(&(from.clone(), target.clone(), token.clone()));
-            self.shares.once.insert((thread.clone(), target, token), grant);
-        }
-        let moved_allow: Vec<(ShareTarget, ShareGrant)> = self
-            .shares
-            .allowances
-            .iter()
-            .filter(|((t, _), _)| t == &from)
-            .map(|((_, k), g)| (k.clone(), *g))
-            .collect();
-        for (target, grant) in moved_allow {
-            self.shares.allowances.remove(&(from.clone(), target.clone()));
-            self.shares.allowances.insert((thread.clone(), target), grant);
-        }
+        self.shares.rebind_thread(&from, &thread);
         self.agent_input_rebind_thread(&from, &thread);
         Ok(())
     }
@@ -283,8 +240,7 @@ impl State {
 
     /// Revokes all shares, allowances, and Agent input state for `thread`.
     pub(crate) fn revoke_thread_shares_for_thread(&mut self, thread: &str) {
-        self.shares.once.retain(|(t, _, _), _| t != thread);
-        self.shares.allowances.retain(|(t, _), _| t != thread);
+        self.shares.revoke_thread(thread);
         self.end_root_allowance(thread, true);
         self.agent_input_thread_ended(thread);
     }

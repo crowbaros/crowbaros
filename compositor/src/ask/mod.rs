@@ -281,6 +281,6 @@ mod tests {
 
         state.ask_pointer_button(BTN_LEFT, false);
         assert!(state.asks.active().is_some());
-        assert!(!state.shares.yolo_mode);
+        assert!(!state.shares.yolo_mode());
     }
 }
