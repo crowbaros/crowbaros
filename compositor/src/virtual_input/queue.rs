@@ -139,33 +139,6 @@ impl State {
         }
     }
 
-    /// A virtual event's op that was in flight has answered.
-    pub(crate) fn virtual_op_finished(&mut self, id: u64, done: bool) {
-        if !done {
-            self.virtual_input.note_dropped(1);
-        }
-        let Some(queue) = self.virtual_input.queue_mut(id) else {
-            return;
-        };
-        let refused_glide = queue.gliding && !done;
-        queue.gliding = false;
-        if refused_glide {
-            // Leave the pointer in no window if a glide fails partway so later clicks cannot hit the intermediate target.
-            let thread = queue.thread.clone();
-            let from = self.agent_input.threads.get(&thread).and_then(|st| st.pointer_window);
-            self.virtual_pointer_in_no_window(&thread, from);
-        }
-        let Some(queue) = self.virtual_input.queue_mut(id) else {
-            return;
-        };
-        queue.waiting = false;
-        if queue.timer.is_none() && !queue.events.is_empty() {
-            // Schedule the next event via timer to avoid re-entering completion callbacks.
-            queue.waiting = true;
-            queue.timer = Some(self.event_loop.set_timer(Instant::now(), TimerKey::VirtualInput(id)));
-        }
-    }
-
     pub(crate) fn virtual_input_timer(&mut self, id: u64) {
         if let Some(queue) = self.virtual_input.queue_mut(id) {
             queue.timer = None;
@@ -344,22 +317,6 @@ impl State {
         }
     }
 
-    /// The Agent's pointer is in no window, and its drawn pointer goes.
-    fn virtual_pointer_in_no_window(&mut self, thread: &str, from: Option<SurfaceId>) {
-        // Suppress pointer leave while a button pressed in that window remains held for its release.
-        let held_there = from.is_some_and(|window| st_holds_any_button(self, thread, window));
-        if !held_there {
-            self.leave_virtual_pointer(thread, from, None);
-        }
-        if let Some(st) = self.agent_input.threads.get_mut(thread) {
-            st.pointer_window = None;
-            st.pointer_pos = None;
-        }
-        if from.is_some_and(|from| self.window_is_shown(from)) {
-            self.queue_redraw_all();
-        }
-    }
-
     /// A thread's socket is closing: what waits in its queue is dropped, and
     /// every key and button it holds down is let go while the thread can
     /// still be named.
@@ -431,29 +388,6 @@ impl State {
             .then_some(toplevel)
     }
 
-    /// The Agent's pointer leaves the window it was in when a virtual pointer
-    /// takes it to another, or to none.
-    fn leave_virtual_pointer(&mut self, thread: &str, from: Option<SurfaceId>, to: Option<SurfaceId>) {
-        let Some(from) = from.filter(|from| Some(*from) != to) else {
-            return;
-        };
-        let Some(client_id) = self.surface(from).map(|s| s.client) else {
-            return;
-        };
-        let held_by_thread = self
-            .agent_input
-            .client_pointer_focus
-            .get(&client_id)
-            .is_some_and(|(surface, holder)| {
-                let root = self.root_of(*surface);
-                self.toplevel_of(root).unwrap_or(root) == from
-                    && matches!(holder, crate::model::agent_input::FocusHolder::Agent(t) if t == thread)
-            });
-        if held_by_thread {
-            self.leave_client_pointer(client_id);
-        }
-    }
-
     /// The window that has the thread's Agent's keyboard, with its size.
     fn virtual_keyboard_window(&self, thread: &str) -> Option<(SurfaceId, (i32, i32))> {
         let surface = self.agent_input.threads.get(thread)?.keyboard_window?;
@@ -488,14 +422,6 @@ impl State {
             self.enqueue_virtual(pointer.thread_socket, VirtualEvent::Button { button, pressed: false });
         }
     }
-}
-
-fn st_holds_any_button(state: &State, thread: &str, window: SurfaceId) -> bool {
-    state
-        .agent_input
-        .threads
-        .get(thread)
-        .is_some_and(|st| st.held_buttons.iter().any(|&(held, _)| held == window))
 }
 
 fn st_holds_button(state: &State, thread: &str, window: SurfaceId, button: u32) -> bool {

@@ -44,17 +44,6 @@ impl State {
         }
     }
 
-    /// Emits `crowbar_agent_ops_v1.stop(active)` to every bound ops object.
-    pub(crate) fn notify_agent_stop(&mut self, active: bool) {
-        let targets = self.agent_ops.ops_watchers();
-        let active = u32::from(active);
-        for (client_id, object_id) in targets {
-            if let Some(client) = self.client_mut(client_id) {
-                client.send(object_id, crowbar_agent_ops_v1::Event::Stop { active });
-            }
-        }
-    }
-
     pub(crate) fn agent_ops_watcher_count(&self, client_id: ClientId) -> usize {
         self.agent_ops.ops_watchers_of(client_id)
     }

@@ -2,7 +2,7 @@ use std::borrow::Cow;
 
 use fulcrum_wire::protocol::crowbar_agent_v1::{crowbar_agent_clipboard_read_v1, crowbar_agent_op_v1};
 
-use super::{MAX_PENDING_WAYLAND_OPS_PER_CLIENT, op_reason_code};
+use super::MAX_PENDING_WAYLAND_OPS_PER_CLIENT;
 use crate::{
     State,
     client::{ObjectKind, ProtocolError},
@@ -10,40 +10,6 @@ use crate::{
 };
 
 impl State {
-    /// Sends the final `done` or `refused` result for an Agent input/wait op.
-    pub(crate) fn finish_agent_op(&mut self, target: AgentOpReplyTarget, result: Result<bool, (&str, &str)>) {
-        match target {
-            AgentOpReplyTarget::Virtual { queue } => self.virtual_op_finished(queue, result.is_ok()),
-            AgentOpReplyTarget::Wayland { client_id, object_id } => {
-                let Some(client) = self.client_mut(client_id) else {
-                    return;
-                };
-                if !client.objects.contains_key(&object_id) {
-                    return;
-                }
-                match result {
-                    Ok(drawn) => {
-                        client.send(
-                            object_id,
-                            crowbar_agent_op_v1::Event::Done {
-                                drawn: u32::from(drawn),
-                            },
-                        );
-                    }
-                    Err((code, msg)) => {
-                        client.send(
-                            object_id,
-                            crowbar_agent_op_v1::Event::Refused {
-                                reason: op_reason_code(code),
-                                message: msg.to_string(),
-                            },
-                        );
-                    }
-                }
-            }
-        }
-    }
-
     fn count_pending_wayland_ops_for_client(&self, client_id: ClientId) -> usize {
         let paced = self
             .agent_input

@@ -10,7 +10,7 @@
 //! descriptors with zero image decoding in Fulcrum, and pushes thread-scoped
 //! `share_take`, `hold`, and `stop` events.
 
-use fulcrum_wire::protocol::crowbar_agent_v1::{crowbar_agent_op_v1, crowbar_agent_ops_v1};
+use fulcrum_wire::protocol::crowbar_agent_v1::crowbar_agent_ops_v1;
 
 pub(crate) const AGENT_OPS_VERSION: u32 = 2;
 
@@ -23,22 +23,6 @@ const BTN_MIDDLE: u32 = 0x112;
 
 const TEXT_MIMES: [&str; 3] = ["text/plain;charset=utf-8", "UTF8_STRING", "text/plain"];
 const PNG_MIME: &str = "image/png";
-
-pub(crate) fn op_reason_code(code: &str) -> u32 {
-    use crowbar_agent_op_v1::reason;
-    match code {
-        "not_shared" => reason::NOT_SHARED,
-        "stepped_in" => reason::STEPPED_IN,
-        "in_use" => reason::IN_USE,
-        "locked" => reason::LOCKED,
-        "stopped" => reason::STOPPED,
-        "not_found" => reason::NOT_FOUND,
-        "not_visible" => reason::NOT_VISIBLE,
-        "invalid_request" => reason::INVALID_REQUEST,
-        "busy" => reason::BUSY,
-        _ => reason::UNAVAILABLE,
-    }
-}
 
 pub(crate) fn protocol_button_to_evdev(button: u32) -> Result<u32, &'static str> {
     match button {

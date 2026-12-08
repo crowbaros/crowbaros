@@ -242,6 +242,45 @@ impl State {
         }
     }
 
+    /// The Agent's pointer leaves the window it was in when a virtual pointer
+    /// takes it to another, or to none.
+    pub(crate) fn leave_virtual_pointer(&mut self, thread: &str, from: Option<SurfaceId>, to: Option<SurfaceId>) {
+        let Some(from) = from.filter(|from| Some(*from) != to) else {
+            return;
+        };
+        let Some(client_id) = self.surface(from).map(|s| s.client) else {
+            return;
+        };
+        let held_by_thread = self
+            .agent_input
+            .client_pointer_focus
+            .get(&client_id)
+            .is_some_and(|(surface, holder)| {
+                let root = self.root_of(*surface);
+                self.toplevel_of(root).unwrap_or(root) == from
+                    && matches!(holder, crate::model::agent_input::FocusHolder::Agent(t) if t == thread)
+            });
+        if held_by_thread {
+            self.leave_client_pointer(client_id);
+        }
+    }
+
+    /// The Agent's pointer is in no window, and its drawn pointer goes.
+    pub(crate) fn virtual_pointer_in_no_window(&mut self, thread: &str, from: Option<SurfaceId>) {
+        // Suppress pointer leave while a button pressed in that window remains held for its release.
+        let held_there = from.is_some_and(|window| st_holds_any_button(self, thread, window));
+        if !held_there {
+            self.leave_virtual_pointer(thread, from, None);
+        }
+        if let Some(st) = self.agent_input.threads.get_mut(thread) {
+            st.pointer_window = None;
+            st.pointer_pos = None;
+        }
+        if from.is_some_and(|from| self.window_is_shown(from)) {
+            self.queue_redraw_all();
+        }
+    }
+
     /// Ensures the person's seat keyboard focus surface is entered on its client
     /// with the person's clipboard/primary selection offered (restoring from any
     /// prior Agent keyboard or pointer hold on that same client).
@@ -516,4 +555,12 @@ impl State {
             );
         }
     }
+}
+
+fn st_holds_any_button(state: &State, thread: &str, window: SurfaceId) -> bool {
+    state
+        .agent_input
+        .threads
+        .get(thread)
+        .is_some_and(|st| st.held_buttons.iter().any(|&(held, _)| held == window))
 }
