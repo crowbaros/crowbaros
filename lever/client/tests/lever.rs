@@ -341,13 +341,15 @@ fn an_act_in_the_middle_of_a_line_adds_nothing_to_a_piped_answer_and_ends_the_li
         ]
     }));
 
-    // Down a pipe, standard output is the answer and nothing else.
+    // Down a pipe, standard output is the answer and nothing else: as Lever
+    // keeps it, with the words after the act a paragraph of their own.
     let piped = lab.run(&["Hello?"], "");
-    assert_eq!((piped.status, piped.out.as_str()), (0, "Hello.\n"), "{piped:?}");
+    assert_eq!((piped.status, piped.out.as_str()), (0, "Hel\n\nlo.\n"), "{piped:?}");
     assert_eq!(piped.err, "[act] Look (done)\n[update] Halfway\n", "{piped:?}");
 
     // On one terminal the act would land in the answer's open line, so that
-    // line is ended first.
+    // line is ended first, and the words after the act stand one blank line
+    // below it.
     let (mut keys, screen) = terminal();
     let mut on_terminal = lab.agent(&["Hello again?"]);
     on_terminal
@@ -364,7 +366,10 @@ fn an_act_in_the_middle_of_a_line_adds_nothing_to_a_piped_answer_and_ends_the_li
         shown.extend_from_slice(&bytes[..count]);
     }
     assert_eq!(child.wait().expect("crowbar-agent ends").code(), Some(0));
-    assert_eq!(String::from_utf8_lossy(&shown), "Hel\r\n[act] Look (done)\r\nlo.\r\n");
+    assert_eq!(
+        String::from_utf8_lossy(&shown),
+        "Hel\r\n[act] Look (done)\r\n\r\nlo.\r\n"
+    );
 }
 
 #[test]

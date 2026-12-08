@@ -5,6 +5,14 @@ use super::records::*;
 use crate::sys;
 use rusqlite::{OptionalExtension, params};
 
+/// What stands between the words before an act and the words after it in a
+/// turn's answer: the break of a paragraph.
+pub const ANSWER_BREAK: &str = "\n\n";
+
+/// An act as the record has it: its ID, its turn, its kind, title, state,
+/// and detail, and where in the answer it falls.
+type ExistingAct = (String, u64, String, String, String, Option<String>, Option<u64>);
+
 impl Store {
     /// Begins a turn with the person's message, in a new thread when
     /// `new_thread` is given. The turn, and the thread from it on, is in
@@ -141,16 +149,44 @@ impl Store {
         Ok(())
     }
 
-    pub fn append_answer(&self, thread_id: &str, turn_number: u64, chunk: &str, now: i64) -> Result<(), String> {
+    /// Adds words to a turn's answer, and gives back what it put before
+    /// them. Words that follow an act begin a paragraph of their own, so
+    /// what the Agent says between its acts does not run together: the
+    /// break is given back for who watches the thread to add as well.
+    pub fn append_answer(
+        &self,
+        thread_id: &str,
+        turn_number: u64,
+        chunk: &str,
+        now: i64,
+    ) -> Result<&'static str, String> {
         let safe_chunk = super::strip_base64_png_payloads(chunk);
+        let follows_act: bool = self
+            .conn
+            .query_row(
+                "SELECT length(t.answer) > 0 AND substr(t.answer, -2) != char(10, 10) AND EXISTS (\
+                     SELECT 1 FROM acts a WHERE a.thread_id = t.thread_id AND a.turn_number = t.turn_number \
+                     AND a.at = length(CAST(t.answer AS BLOB))) \
+                 FROM turns t WHERE t.thread_id = ?1 AND t.turn_number = ?2",
+                params![thread_id, turn_number as i64],
+                |r| r.get(0),
+            )
+            .optional()
+            .map_err(|e| format!("could not read where the answer stands: {e}"))?
+            .unwrap_or(false);
+        let lead = if follows_act && !safe_chunk.starts_with("\n\n") {
+            ANSWER_BREAK
+        } else {
+            ""
+        };
         self.conn
             .execute(
-                "UPDATE turns SET answer = answer || ?1 WHERE thread_id = ?2 AND turn_number = ?3",
-                params![safe_chunk.as_ref(), thread_id, turn_number as i64],
+                "UPDATE turns SET answer = answer || ?1 || ?2 WHERE thread_id = ?3 AND turn_number = ?4",
+                params![lead, safe_chunk.as_ref(), thread_id, turn_number as i64],
             )
             .map_err(|e| format!("could not append answer: {e}"))?;
         self.touch_thread(thread_id, now)?;
-        Ok(())
+        Ok(lead)
     }
 
     pub fn finish_turn(
@@ -252,10 +288,10 @@ impl Store {
     /// (`ToolCallUpdate`), lookup matches the most recent act with that
     /// `harness_call_id` on the thread so post-turn updates find their act.
     pub fn upsert_act(&self, patch: &ActPatch<'_>, now: i64) -> Result<(u64, ActRecord), String> {
-        let existing: Option<(String, u64, String, String, String, Option<String>)> = if patch.is_new {
+        let existing: Option<ExistingAct> = if patch.is_new {
             self.conn
                 .query_row(
-                    "SELECT id, turn_number, kind, title, state, detail FROM acts \
+                    "SELECT id, turn_number, kind, title, state, detail, at FROM acts \
                      WHERE thread_id = ?1 AND turn_number = ?2 AND harness_call_id = ?3",
                     params![patch.thread_id, patch.turn_number as i64, patch.harness_call_id],
                     |r| {
@@ -266,6 +302,7 @@ impl Store {
                             r.get(3)?,
                             r.get(4)?,
                             r.get(5)?,
+                            r.get::<_, Option<i64>>(6)?.map(|at| at as u64),
                         ))
                     },
                 )
@@ -274,7 +311,7 @@ impl Store {
         } else {
             self.conn
                 .query_row(
-                    "SELECT id, turn_number, kind, title, state, detail FROM acts \
+                    "SELECT id, turn_number, kind, title, state, detail, at FROM acts \
                      WHERE thread_id = ?1 AND harness_call_id = ?2 \
                      ORDER BY turn_number DESC, seq DESC LIMIT 1",
                     params![patch.thread_id, patch.harness_call_id],
@@ -286,6 +323,7 @@ impl Store {
                             r.get(3)?,
                             r.get(4)?,
                             r.get(5)?,
+                            r.get::<_, Option<i64>>(6)?.map(|at| at as u64),
                         ))
                     },
                 )
@@ -296,50 +334,63 @@ impl Store {
         let safe_detail = super::sanitize_act_detail_for_storage(patch.detail);
         let safe_title = patch.title.map(|t| super::strip_base64_png_payloads(t).into_owned());
         let redact_existing = patch.detail.is_some_and(super::contains_base64_png_payload);
-        let (recorded_turn, record) =
-            if let Some((id, orig_turn, cur_kind, cur_title, cur_state, cur_detail)) = existing {
-                let new_kind = patch.kind.map(str::to_string).unwrap_or(cur_kind);
-                let new_title = safe_title.unwrap_or(cur_title);
-                let new_state = patch.state.map(str::to_string).unwrap_or(cur_state);
-                let new_detail = if patch.replace_detail || redact_existing {
-                    safe_detail
-                } else {
-                    safe_detail.or(cur_detail)
-                };
-                self.conn
-                    .execute(
-                        "UPDATE acts SET kind = ?1, title = ?2, state = ?3, detail = ?4 WHERE id = ?5",
-                        params![new_kind, new_title, new_state, new_detail, id],
-                    )
-                    .map_err(|e| format!("could not update act: {e}"))?;
-                (
-                    orig_turn,
-                    ActRecord {
-                        id,
-                        kind: new_kind,
-                        title: new_title,
-                        state: new_state,
-                        detail: new_detail,
-                    },
-                )
+        let (recorded_turn, record) = if let Some((id, orig_turn, cur_kind, cur_title, cur_state, cur_detail, at)) =
+            existing
+        {
+            let new_kind = patch.kind.map(str::to_string).unwrap_or(cur_kind);
+            let new_title = safe_title.unwrap_or(cur_title);
+            let new_state = patch.state.map(str::to_string).unwrap_or(cur_state);
+            let new_detail = if patch.replace_detail || redact_existing {
+                safe_detail
             } else {
-                let seq: i64 = self
-                    .conn
-                    .query_row(
-                        "SELECT COALESCE(MAX(seq), 0) + 1 FROM acts WHERE thread_id = ?1",
-                        params![patch.thread_id],
-                        |r| r.get(0),
-                    )
-                    .map_err(|e| format!("could not compute act sequence: {e}"))?;
-                let id = format!("act-{}", sys::random_hex(6));
-                let new_kind = patch.kind.unwrap_or("other").to_string();
-                let new_title = safe_title.unwrap_or_else(|| "Act".to_string());
-                let new_state = patch.state.unwrap_or("pending").to_string();
-                let new_detail = safe_detail;
-                self.conn
+                safe_detail.or(cur_detail)
+            };
+            self.conn
                 .execute(
-                    "INSERT INTO acts (id, thread_id, turn_number, harness_call_id, kind, title, state, detail, seq) \
-                     VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)",
+                    "UPDATE acts SET kind = ?1, title = ?2, state = ?3, detail = ?4 WHERE id = ?5",
+                    params![new_kind, new_title, new_state, new_detail, id],
+                )
+                .map_err(|e| format!("could not update act: {e}"))?;
+            (
+                orig_turn,
+                ActRecord {
+                    id,
+                    kind: new_kind,
+                    title: new_title,
+                    state: new_state,
+                    detail: new_detail,
+                    at,
+                },
+            )
+        } else {
+            let seq: i64 = self
+                .conn
+                .query_row(
+                    "SELECT COALESCE(MAX(seq), 0) + 1 FROM acts WHERE thread_id = ?1",
+                    params![patch.thread_id],
+                    |r| r.get(0),
+                )
+                .map_err(|e| format!("could not compute act sequence: {e}"))?;
+            let id = format!("act-{}", sys::random_hex(6));
+            let new_kind = patch.kind.unwrap_or("other").to_string();
+            let new_title = safe_title.unwrap_or_else(|| "Act".to_string());
+            let new_state = patch.state.unwrap_or("pending").to_string();
+            let new_detail = safe_detail;
+            // The act falls where the turn's answer has come to.
+            let at: Option<u64> = self
+                .conn
+                .query_row(
+                    "SELECT length(CAST(answer AS BLOB)) FROM turns WHERE thread_id = ?1 AND turn_number = ?2",
+                    params![patch.thread_id, patch.turn_number as i64],
+                    |r| r.get::<_, i64>(0),
+                )
+                .optional()
+                .map_err(|e| format!("could not read where the answer stands: {e}"))?
+                .map(|at| at as u64);
+            self.conn
+                .execute(
+                    "INSERT INTO acts (id, thread_id, turn_number, harness_call_id, kind, title, state, detail, seq, at) \
+                     VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)",
                     params![
                         id,
                         patch.thread_id,
@@ -349,21 +400,23 @@ impl Store {
                         new_title,
                         new_state,
                         new_detail,
-                        seq
+                        seq,
+                        at.map(|at| at as i64)
                     ],
                 )
                 .map_err(|e| format!("could not insert act: {e}"))?;
-                (
-                    patch.turn_number,
-                    ActRecord {
-                        id,
-                        kind: new_kind,
-                        title: new_title,
-                        state: new_state,
-                        detail: new_detail,
-                    },
-                )
-            };
+            (
+                patch.turn_number,
+                ActRecord {
+                    id,
+                    kind: new_kind,
+                    title: new_title,
+                    state: new_state,
+                    detail: new_detail,
+                    at,
+                },
+            )
+        };
 
         self.touch_thread(patch.thread_id, now)?;
         Ok((recorded_turn, record))

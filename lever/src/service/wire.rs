@@ -396,6 +396,7 @@ fn act_wire(a: &ActRecord) -> ActWire {
         title: a.title.clone(),
         state: a.state.clone(),
         detail: a.detail.clone(),
+        at: a.at,
     }
 }
 

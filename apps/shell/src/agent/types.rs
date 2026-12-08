@@ -42,6 +42,11 @@ pub struct Act {
     pub state: ActState,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub detail: Option<String>,
+    /// How many bytes of the turn's answer had come when the act began:
+    /// where in the answer it falls. A subagent's act has none, and neither
+    /// has one from a record kept before Lever marked it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub at: Option<usize>,
 }
 
 impl Act {
@@ -961,7 +966,88 @@ pub enum AnswerPart<'a> {
     Steered(&'a Steer),
 }
 
+/// A piece of what a turn did on the way to its answer, in the order it
+/// came.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum WorkPart<'a> {
+    /// What the Agent said before an act.
+    Said(&'a str),
+    Act(&'a Act),
+    /// A message the harness took into the turn before its last act.
+    Steered(&'a Steer),
+}
+
+/// A turn as it shows: its work, then its answer.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct TurnParts<'a> {
+    /// The acts, with what the Agent said between them.
+    pub work: Vec<WorkPart<'a>>,
+    /// What the Agent said after its last act.
+    pub answer: Vec<AnswerPart<'a>>,
+}
+
+/// Words as they show apart from what is around them: without the blank
+/// lines at their ends, and nothing where they are blank.
+fn words(text: &str) -> Option<&str> {
+    let text = text.trim_matches(['\n', '\r']);
+    (!text.trim().is_empty()).then_some(text)
+}
+
 impl Turn {
+    /// The turn's work and its answer. What the Agent said before an act is
+    /// work, with the act; what it said after its last act is the answer.
+    /// While the turn works, the words coming now are so the answer until
+    /// an act follows them. A turn that ended on an act has the last words
+    /// before it as its answer, so it never ends with none shown.
+    ///
+    /// A turn none of whose acts has a place, as one from a record kept
+    /// before Lever marked them, has its acts as its work and every word as
+    /// its answer.
+    pub fn parts(&self) -> TurnParts<'_> {
+        if self.acts.iter().all(|act| act.at.is_none()) {
+            return TurnParts {
+                work: self.acts.iter().map(WorkPart::Act).collect(),
+                answer: self.answer_parts(),
+            };
+        }
+        let whole = self.answer.as_str();
+        let place = |from: usize, at: usize| crowbar_ipc::protocol::steer_offset(whole, from, at);
+        let mut work = Vec::new();
+        let mut steers = self.steered.iter().peekable();
+        let mut from = 0;
+        for act in &self.acts {
+            // An act with no place falls where the one before it did.
+            let at = act.at.map_or(from, |at| place(from, at));
+            // A message the harness took before the act shows before it.
+            while let Some(steer) = steers.next_if(|steer| place(from, steer.at) < at) {
+                let taken = place(from, steer.at);
+                work.extend(words(&whole[from..taken]).map(WorkPart::Said));
+                work.push(WorkPart::Steered(steer));
+                from = taken;
+            }
+            work.extend(words(&whole[from..at]).map(WorkPart::Said));
+            work.push(WorkPart::Act(act));
+            from = at;
+        }
+        let mut answer = Vec::new();
+        for steer in steers {
+            let taken = place(from, steer.at);
+            answer.extend(words(&whole[from..taken]).map(AnswerPart::Text));
+            answer.push(AnswerPart::Steered(steer));
+            from = taken;
+        }
+        answer.extend(words(&whole[from..]).map(AnswerPart::Text));
+        let said_after = answer.iter().any(|part| matches!(part, AnswerPart::Text(_)));
+        if !said_after
+            && !matches!(self.state, TurnState::Working)
+            && let Some(last) = work.iter().rposition(|part| matches!(part, WorkPart::Said(_)))
+            && let WorkPart::Said(text) = work.remove(last)
+        {
+            answer.insert(0, AnswerPart::Text(text));
+        }
+        TurnParts { work, answer }
+    }
+
     /// The turn's answer, with each message the harness took into the turn
     /// at the place in the answer it took it. Words of no length are left
     /// out.

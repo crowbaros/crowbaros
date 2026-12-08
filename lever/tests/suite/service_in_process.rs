@@ -143,6 +143,17 @@ fn in_process_turn_lifecycle_persists_to_sqlite_and_streams_events() {
     ]);
     let effects = svc.on_harness_readable(&mut log);
     assert!(effects.broadcasts.iter().any(|b| b.message["event"] == "done"));
+    // The act says where in the answer it fell, and the words after it
+    // come as a paragraph of their own, to who watches as in the record.
+    let said: Vec<&str> = effects
+        .broadcasts
+        .iter()
+        .filter(|b| b.message["event"] == "text")
+        .filter_map(|b| b.message["text"].as_str())
+        .collect();
+    assert_eq!(said, vec!["hi ", "\n\nthere"]);
+    let act = effects.broadcasts.iter().find(|b| b.message["event"] == "act").unwrap();
+    assert_eq!(act.message["at"], 3);
 
     let resumed = svc
         .handle_request(
@@ -156,9 +167,10 @@ fn in_process_turn_lifecycle_persists_to_sqlite_and_streams_events() {
         .unwrap();
     assert_eq!(resumed["reply"], "resumed");
     assert_eq!(resumed["working"], false);
-    assert_eq!(resumed["turns"][0]["answer"], "hi there");
+    assert_eq!(resumed["turns"][0]["answer"], "hi \n\nthere");
     assert_eq!(resumed["turns"][0]["state"], "done");
     assert_eq!(resumed["turns"][0]["acts"][0]["title"], "Read README");
+    assert_eq!(resumed["turns"][0]["acts"][0]["at"], 3);
 }
 
 #[test]

@@ -86,7 +86,8 @@ fn thread_streams_answer_and_acts_and_persists_across_restart() {
         .filter(|e| e["event"] == "text")
         .filter_map(|e| e["text"].as_str())
         .collect();
-    assert_eq!(combined, "Checking done.");
+    // The words after the act come as a paragraph of their own.
+    assert_eq!(combined, "Checking \n\ndone.");
 
     // Harness is now started.
     write_frame(&mut peer, &json!({ "op": "status" })).unwrap();
@@ -116,7 +117,7 @@ fn thread_streams_answer_and_acts_and_persists_across_restart() {
     assert_eq!(resumed["title"], "Inspect workspace");
     let turn = &resumed["turns"][0];
     assert_eq!(turn["message"], "List the files");
-    assert_eq!(turn["answer"], "Checking done.");
+    assert_eq!(turn["answer"], "Checking \n\ndone.");
     assert_eq!(turn["state"], "done");
     assert_eq!(turn["acts"][0]["title"], "Run ls");
     assert_eq!(turn["acts"][0]["state"], "done");

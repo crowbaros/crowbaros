@@ -473,8 +473,8 @@ impl Store {
                     let safe_detail = super::sanitize_act_detail_for_storage(act.detail.as_deref());
                     self.conn
                         .execute(
-                            "INSERT OR IGNORE INTO acts (id, thread_id, turn_number, harness_call_id, kind, title, state, detail, seq) \
-                             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)",
+                            "INSERT OR IGNORE INTO acts (id, thread_id, turn_number, harness_call_id, kind, title, state, detail, seq, at) \
+                             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)",
                             params![
                                 act_id,
                                 thread_id,
@@ -485,6 +485,7 @@ impl Store {
                                 act.state,
                                 safe_detail.as_deref(),
                                 act_seq,
+                                act.at.map(|at| at as i64),
                             ],
                         )
                         .map_err(|e| format!("could not insert imported act: {e}"))?;
@@ -898,7 +899,7 @@ impl Store {
         let mut act_stmt = self
             .conn
             .prepare(
-                "SELECT turn_number, id, kind, title, state, detail \
+                "SELECT turn_number, id, kind, title, state, detail, at \
                  FROM acts WHERE thread_id = ?1 ORDER BY seq ASC",
             )
             .map_err(|e| format!("could not prepare acts query: {e}"))?;
@@ -912,6 +913,7 @@ impl Store {
                         title: r.get(3)?,
                         state: r.get(4)?,
                         detail: r.get(5)?,
+                        at: r.get::<_, Option<i64>>(6)?.map(|at| at as u64),
                     },
                 ))
             })

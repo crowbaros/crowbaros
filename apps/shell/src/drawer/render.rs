@@ -5377,6 +5377,30 @@ pub(crate) fn acts_folded(acts: usize, whole: bool) -> usize {
     }
 }
 
+/// The parts of a turn's work that show while its first `folded` acts are
+/// folded away, each with its place in the work: every message the person
+/// said into the turn, and all from the words before the first act that
+/// shows.
+pub(crate) fn work_shown<'a>(work: &[agent::WorkPart<'a>], folded: usize) -> Vec<(usize, agent::WorkPart<'a>)> {
+    let mut first = if folded == 0 {
+        0
+    } else {
+        work.iter()
+            .enumerate()
+            .filter(|(_, part)| matches!(part, agent::WorkPart::Act(_)))
+            .nth(folded)
+            .map_or(work.len(), |(ix, _)| ix)
+    };
+    if first > 0 && matches!(work[first - 1], agent::WorkPart::Said(_)) {
+        first -= 1;
+    }
+    work.iter()
+        .copied()
+        .enumerate()
+        .filter(|(ix, part)| *ix >= first || matches!(part, agent::WorkPart::Steered(_)))
+        .collect()
+}
+
 /// A line with a dot that says how a turn stands while it is not done:
 /// working, waiting for the person, or paused.
 fn turn_status(label: String, color: u32) -> Div {
@@ -5606,6 +5630,17 @@ fn code_block(id: String, language: Option<&str>, text: String, p: Palette, view
 fn answer_blocks(prefix: &str, text: &str, p: Palette, code: &CodeView) -> Div {
     answer_blocks_at(prefix, text, p, style::BODY, style::BODY_LINE, code)
 }
+
+/// What the Agent said between its acts, on the way to its answer: smaller
+/// and quieter than the answer, so the two read apart.
+fn said_blocks(prefix: &str, text: &str, p: Palette, code: &CodeView) -> Div {
+    let mut quiet = p;
+    quiet.text = p.muted;
+    answer_blocks_at(prefix, text, quiet, style::SMALL, SAID_LINE, code).py(px(2.))
+}
+
+/// The line height of what the Agent said between its acts.
+const SAID_LINE: f32 = 18.;
 
 /// An answer's blocks with its paragraphs at a size and line height.
 fn answer_blocks_at(prefix: &str, text: &str, p: Palette, size: f32, line: f32, code: &CodeView) -> Div {
@@ -6771,6 +6806,7 @@ impl AgentSurface {
             n => Some(format!("{n} acts")),
         };
         let acts_open = working || controller.opened_turns.contains(&turn.turn);
+        let parts = turn.parts();
         let contexts = turn_contexts(turn);
         let shares = turn_shares(turn);
         let has_context_or_shares = !contexts.is_empty() || !shares.is_empty();
@@ -6937,10 +6973,24 @@ impl AgentSurface {
                     cx,
                 ));
             }
-            for act in turn.acts.iter().skip(folded) {
-                list = list.child(self.act_row(controller, &turn.state, act, p, cx));
+            for (part_ix, part) in work_shown(&parts.work, folded) {
+                list = list.child(match part {
+                    agent::WorkPart::Said(text) => {
+                        said_blocks(&format!("said-{}-{part_ix}", turn.turn), text, p, &self.code_view(cx))
+                    }
+                    agent::WorkPart::Act(act) => self.act_row(controller, &turn.state, act, p, cx),
+                    agent::WorkPart::Steered(steer) => message_bubble(steer.text.clone(), p),
+                });
             }
             turn_col = turn_col.child(list);
+        } else {
+            // What the person said into the turn never folds away with
+            // the acts around it.
+            for part in &parts.work {
+                if let agent::WorkPart::Steered(steer) = part {
+                    turn_col = turn_col.child(message_bubble(steer.text.clone(), p));
+                }
+            }
         }
         let subagent_working = turn.subagents.iter().any(|s| s.state.is_working());
         if !working && subagent_working {
@@ -7005,7 +7055,7 @@ impl AgentSurface {
                     ),
             );
         }
-        for (part_ix, part) in turn.answer_parts().into_iter().enumerate() {
+        for (part_ix, part) in parts.answer.into_iter().enumerate() {
             turn_col = turn_col.child(match part {
                 agent::AnswerPart::Text(text) if part_ix == 0 => {
                     answer_blocks(&format!("md-{}", turn.turn), text, p, &self.code_view(cx))
@@ -8569,7 +8619,7 @@ mod tests {
     use super::{
         View, WaitTone, act_outcomes, acts_folded, bar_offers_new_thread, code_spans, context_label, instance_trouble,
         model_matches, offers_send_again, table_cells, title_adds_to_path, wait_came_line, wait_icon, wait_line,
-        wait_title,
+        wait_title, work_shown,
     };
     use crate::agent;
     use crate::agent::types::{Act, ActState, DesktopContext, Request, RequestAnswer, RequestState, Turn, TurnState};
@@ -8667,6 +8717,7 @@ mod tests {
                 title: "ls".into(),
                 state: ActState::Done,
                 detail: None,
+                at: None,
             }],
             notes: Vec::new(),
             requests: vec![
@@ -8913,6 +8964,7 @@ mod tests {
             title: "crowbar_desktop_context".into(),
             state: ActState::Done,
             detail: Some(detail),
+            at: None,
         };
         assert!(done_act.is_desktop_context());
         assert_eq!(done_act.display_kind_label(), "Desktop");
@@ -8929,6 +8981,7 @@ mod tests {
             title: "desktop_context".into(),
             state: ActState::Working,
             detail: None,
+            at: None,
         };
         assert_eq!(working_act.display_kind_label(), "Desktop");
         assert_eq!(working_act.display_title(), "Checking desktop context");
@@ -8941,6 +8994,7 @@ mod tests {
             title: "/home/crowbar/docs/desktop_context".into(),
             state: ActState::Done,
             detail: None,
+            at: None,
         };
         assert!(!file_read.is_desktop_context());
         assert_eq!(file_read.display_kind_label(), "Read");
@@ -8952,6 +9006,7 @@ mod tests {
             title: "cat /tmp/desktop_context".into(),
             state: ActState::Done,
             detail: None,
+            at: None,
         };
         assert!(!shell_cmd.is_desktop_context());
         assert_eq!(shell_cmd.display_kind_label(), "Command");
@@ -8964,6 +9019,7 @@ mod tests {
             title: "crowbar_desktop_context".into(),
             state: ActState::Failed,
             detail: Some("Desktop context is not available right now.".into()),
+            at: None,
         };
         assert!(read_mcp.is_desktop_context());
         assert_eq!(read_mcp.display_kind_label(), "Desktop");
@@ -8975,6 +9031,7 @@ mod tests {
             title: "desktop_context".into(),
             state: ActState::Done,
             detail: None,
+            at: None,
         };
         assert!(!plain_read.is_desktop_context());
 
@@ -8984,6 +9041,7 @@ mod tests {
             title: "crowbaros/notes/desktop_context".into(),
             state: ActState::Done,
             detail: None,
+            at: None,
         };
         assert!(!repo_path_read.is_desktop_context());
     }
@@ -8999,6 +9057,7 @@ mod tests {
                 r#"{"kind":"clipboard","mime":"text/plain;charset=utf-8","bytes":2048,"truncated":true,"timestamp":1700000000}"#
                     .into(),
             ),
+            at: None,
         };
         assert!(clip_act.is_read_clipboard());
         assert_eq!(clip_act.display_kind_label(), "Clipboard");
@@ -9014,6 +9073,7 @@ mod tests {
             title: "read_selection".into(),
             state: ActState::Working,
             detail: Some("raw text that is not valid ShareAudit json".into()),
+            at: None,
         };
         assert!(sel_act.is_read_selection());
         assert_eq!(sel_act.display_kind_label(), "Selection");
@@ -9043,6 +9103,7 @@ mod tests {
                 r#"{"kind":"window","target":"0x2","title":"notes.md","app_id":"com.crowbaros.Editor","width":1280,"height":800,"scale":120,"mime":"image/png","bytes":84200,"truncated":false,"timestamp":1700000001}"#
                     .into(),
             ),
+            at: None,
         };
         assert!(win_act.is_capture_window());
         assert!(win_act.is_share_read());
@@ -9062,6 +9123,7 @@ mod tests {
                 r#"{"kind":"display","target":"Virtual-1","title":"Virtual-1","width":1920,"height":1080,"scale":120,"mime":"image/png","bytes":192400,"truncated":false,"timestamp":1700000002}"#
                     .into(),
             ),
+            at: None,
         };
         assert!(disp_act.is_capture_display());
         assert!(disp_act.is_share_read());
@@ -9182,6 +9244,43 @@ mod tests {
         assert_eq!(acts_folded(9, false), 3);
         assert_eq!(acts_folded(14, false), 8);
         assert_eq!(acts_folded(14, true), 0);
+    }
+
+    #[test]
+    fn folded_acts_take_the_words_before_them_and_leave_what_the_person_said() {
+        let act = |id: &str| Act {
+            id: id.into(),
+            kind: "read".into(),
+            title: id.into(),
+            state: ActState::Done,
+            detail: None,
+            at: None,
+        };
+        let acts = [act("a"), act("b"), act("c")];
+        let steer = crate::agent::types::Steer {
+            text: "Also the docs".into(),
+            at: 0,
+            context: None,
+            shares: Vec::new(),
+        };
+        let work = [
+            agent::WorkPart::Said("First."),
+            agent::WorkPart::Act(&acts[0]),
+            agent::WorkPart::Steered(&steer),
+            agent::WorkPart::Act(&acts[1]),
+            agent::WorkPart::Said("Third."),
+            agent::WorkPart::Act(&acts[2]),
+        ];
+        let places =
+            |folded: usize| -> Vec<usize> { work_shown(&work, folded).into_iter().map(|(ix, _)| ix).collect() };
+        assert_eq!(places(0), vec![0, 1, 2, 3, 4, 5], "with none folded, all of it shows");
+        // The words before a folded act fold with it; the person's message
+        // stays, and so do the words before the first act that shows.
+        assert_eq!(places(1), vec![2, 3, 4, 5]);
+        assert_eq!(places(2), vec![2, 4, 5]);
+        assert_eq!(places(3), vec![2]);
+        // Each part keeps its place in the work, whatever is folded.
+        assert_eq!(work_shown(&work, 2)[1], (4, agent::WorkPart::Said("Third.")));
     }
 
     #[test]

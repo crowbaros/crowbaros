@@ -264,6 +264,10 @@ pub struct ActRecord {
     pub title: String,
     pub state: String,
     pub detail: Option<String>,
+    /// How much of the turn's answer, in bytes, had come when the act began:
+    /// where in the answer it falls. A subagent's act has none, and neither
+    /// has an act kept before Lever recorded it.
+    pub at: Option<u64>,
 }
 
 /// Fields carried when creating or updating an act in Lever's record.

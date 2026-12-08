@@ -301,6 +301,7 @@ fn parses_every_lever_surface_message() {
                 title: "Edit main.rs".into(),
                 state: ActState::Working,
                 detail: Some("src/main.rs".into()),
+                at: None,
             }
         })
     );
@@ -411,6 +412,7 @@ fn turn_streaming_acts_notes_and_mark_transitions_behind_drawer() {
                 title: "shell".into(),
                 state: ActState::Pending,
                 detail: None,
+                at: None,
             },
         },
         true,
@@ -425,6 +427,7 @@ fn turn_streaming_acts_notes_and_mark_transitions_behind_drawer() {
                 title: "id -un".into(),
                 state: ActState::Done,
                 detail: Some("crowbar".into()),
+                at: None,
             },
         },
         true,
@@ -1673,6 +1676,7 @@ fn terminal_turn_never_displays_unfinished_act_as_working() {
         title: "sleep 10".into(),
         state: ActState::Working,
         detail: None,
+        at: None,
     };
     let pending_act = Act {
         id: "a2".into(),
@@ -1680,6 +1684,7 @@ fn terminal_turn_never_displays_unfinished_act_as_working() {
         title: "ls".into(),
         state: ActState::Pending,
         detail: None,
+        at: None,
     };
     let stopped_err_act = Act {
         id: "a3".into(),
@@ -1687,6 +1692,7 @@ fn terminal_turn_never_displays_unfinished_act_as_working() {
         title: "sleep 45".into(),
         state: ActState::Failed,
         detail: Some("Command interrupted by the user.".into()),
+        at: None,
     };
     assert_eq!(
         act_display_status(&TurnState::Working, &working_act),
@@ -5184,6 +5190,205 @@ fn ending_a_wait_that_already_ended_disturbs_nothing() {
     }))
     .unwrap();
     assert!(matches!(other.into_agent_event(), Some(AgentEvent::Error { .. })));
+}
+
+#[test]
+fn what_the_agent_says_before_an_act_is_work_and_after_its_last_act_the_answer() {
+    // As the screenshot had it: words, acts, words, acts, then the answer.
+    let said = [
+        "Chrome is open. I'll go to Wikipedia.",
+        "My click missed. I'll retype it.",
+        "Chrome is open on your screen.",
+    ];
+    let answer = format!("{}\n\n{}\n\n{}", said[0], said[1], said[2]);
+    let first = said[0].len();
+    let second = first + 2 + said[1].len();
+    let rec = parse_turn(&serde_json::json!({
+        "turn": 1, "message": "Open Chrome", "answer": answer, "state": "done",
+        "acts": [
+            { "act": "act-0", "kind": "command", "title": "launch", "state": "done", "at": 0 },
+            { "act": "act-1", "kind": "input", "title": "click", "state": "done", "at": first },
+            { "act": "act-2", "kind": "input", "title": "type", "state": "done", "at": first },
+            { "act": "act-3", "kind": "input", "title": "key", "state": "done", "at": second }
+        ]
+    }))
+    .unwrap();
+    assert_eq!(rec.acts[1].at, Some(first), "the record says where each act fell");
+    let parts = rec.parts();
+    assert_eq!(
+        parts.work,
+        vec![
+            WorkPart::Act(&rec.acts[0]),
+            WorkPart::Said(said[0]),
+            WorkPart::Act(&rec.acts[1]),
+            WorkPart::Act(&rec.acts[2]),
+            WorkPart::Said(said[1]),
+            WorkPart::Act(&rec.acts[3]),
+        ],
+        "each piece shows apart, before the acts it came before, with no blank lines of its own"
+    );
+    assert_eq!(parts.answer, vec![AnswerPart::Text(said[2])]);
+
+    // While the turn works, the words coming now are the answer until an
+    // act follows them, and a turn that works on after an act has none yet.
+    let mut working = rec.clone();
+    working.state = TurnState::Working;
+    working.answer.truncate(second);
+    working.acts.truncate(3);
+    let parts = working.parts();
+    assert_eq!(parts.work.last(), Some(&WorkPart::Act(&working.acts[2])));
+    assert_eq!(parts.answer, vec![AnswerPart::Text(said[1])]);
+    working.acts = rec.acts.clone();
+    let parts = working.parts();
+    assert_eq!(
+        parts.work[4..],
+        [WorkPart::Said(said[1]), WorkPart::Act(&working.acts[3])]
+    );
+    assert!(parts.answer.is_empty());
+
+    // A turn that ended on an act has the last words before it as its
+    // answer: it never ends with none shown.
+    working.state = TurnState::Stopped;
+    let parts = working.parts();
+    assert_eq!(
+        parts.work[3..],
+        [WorkPart::Act(&working.acts[2]), WorkPart::Act(&working.acts[3])]
+    );
+    assert_eq!(parts.answer, vec![AnswerPart::Text(said[1])]);
+}
+
+#[test]
+fn a_message_taken_into_the_turn_shows_among_its_work_or_in_its_answer_where_it_was_taken() {
+    let rec = parse_turn(&serde_json::json!({
+        "turn": 1, "message": "Look", "answer": "Looking.\n\nFound it. Also the docs.", "state": "done",
+        "acts": [
+            { "act": "act-0", "kind": "read", "title": "README.md", "state": "done", "at": 0 },
+            { "act": "act-1", "kind": "read", "title": "docs", "state": "done", "at": 8 }
+        ],
+        "steered": [
+            { "text": "Check the docs", "at": 4 },
+            { "text": "And the tests", "at": 8 },
+            { "text": "Thanks", "at": 20 }
+        ]
+    }))
+    .unwrap();
+    let parts = rec.parts();
+    assert_eq!(
+        parts.work,
+        vec![
+            WorkPart::Act(&rec.acts[0]),
+            WorkPart::Said("Look"),
+            WorkPart::Steered(&rec.steered[0]),
+            WorkPart::Said("ing."),
+            WorkPart::Act(&rec.acts[1]),
+        ]
+    );
+    // One taken where the last act began, or after it, is in the answer.
+    assert_eq!(
+        parts.answer,
+        vec![
+            AnswerPart::Steered(&rec.steered[1]),
+            AnswerPart::Text("Found it. "),
+            AnswerPart::Steered(&rec.steered[2]),
+            AnswerPart::Text("Also the docs."),
+        ]
+    );
+}
+
+#[test]
+fn a_turn_whose_acts_have_no_place_shows_its_acts_then_every_word_as_its_answer() {
+    // A record kept before Lever marked where acts fall.
+    let old = parse_turn(&serde_json::json!({
+        "turn": 1, "message": "Look", "answer": "Looking. Found it.", "state": "done",
+        "acts": [{ "act": "act-0", "kind": "read", "title": "README.md", "state": "done" }],
+        "steered": [{ "text": "Also the docs", "at": 9 }]
+    }))
+    .unwrap();
+    let parts = old.parts();
+    assert_eq!(parts.work, vec![WorkPart::Act(&old.acts[0])]);
+    assert_eq!(parts.answer, old.answer_parts());
+
+    // A place the answer does not have, or one inside a letter, falls where
+    // the act before it did, and one past the answer's end at its end.
+    let mut odd = old.clone();
+    odd.steered.clear();
+    odd.answer = "Né. Done.".into();
+    odd.acts[0].at = Some(2);
+    odd.acts.push(Act {
+        at: Some(400),
+        ..odd.acts[0].clone()
+    });
+    let parts = odd.parts();
+    assert_eq!(
+        parts.work,
+        vec![WorkPart::Act(&odd.acts[0]), WorkPart::Act(&odd.acts[1])],
+        "the words before the last act are the answer of a turn that said none after it"
+    );
+    assert_eq!(parts.answer, vec![AnswerPart::Text("Né. Done.")]);
+}
+
+#[test]
+fn an_act_falls_where_the_answer_had_come_to_and_an_update_leaves_it_there() {
+    let mut state = connected_state(true);
+    state.apply(
+        AgentEvent::Sent {
+            thread: "t-1".into(),
+            turn: 1,
+        },
+        true,
+    );
+    let event = |value: serde_json::Value| lever_event(value);
+    state.apply(
+        event(serde_json::json!({ "event": "message", "thread": "t-1", "turn": 1, "text": "Look" })),
+        true,
+    );
+    state.apply(
+        event(serde_json::json!({ "event": "text", "thread": "t-1", "turn": 1, "text": "Looking." })),
+        true,
+    );
+    // Lever says where the act fell.
+    state.apply(
+        event(serde_json::json!({
+            "event": "act", "thread": "t-1", "turn": 1, "act": "act-a", "kind": "read",
+            "title": "README.md", "state": "working", "at": 8
+        })),
+        true,
+    );
+    // One it gives no place falls where the answer has come to here, and
+    // an update with none leaves the act where it was.
+    state.apply(
+        event(serde_json::json!({
+            "event": "act", "thread": "t-1", "turn": 1, "act": "act-b", "kind": "read",
+            "title": "docs", "state": "working"
+        })),
+        true,
+    );
+    state.apply(
+        event(serde_json::json!({ "event": "text", "thread": "t-1", "turn": 1, "text": "\n\nFound it." })),
+        true,
+    );
+    state.apply(
+        event(serde_json::json!({
+            "event": "act", "thread": "t-1", "turn": 1, "act": "act-b", "kind": "read",
+            "title": "docs", "state": "done"
+        })),
+        true,
+    );
+    let turn = &state.turns[0];
+    assert_eq!(
+        turn.acts.iter().map(|act| act.at).collect::<Vec<_>>(),
+        vec![Some(8), Some(8)]
+    );
+    let parts = turn.parts();
+    assert_eq!(
+        parts.work,
+        vec![
+            WorkPart::Said("Looking."),
+            WorkPart::Act(&turn.acts[0]),
+            WorkPart::Act(&turn.acts[1]),
+        ]
+    );
+    assert_eq!(parts.answer, vec![AnswerPart::Text("Found it.")]);
 }
 
 #[test]

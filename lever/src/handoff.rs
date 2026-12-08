@@ -436,6 +436,7 @@ mod tests {
             title: "ls".into(),
             state: "done".into(),
             detail: Some("README.md".into()),
+            at: None,
         });
         t1.steered.push(SteerRecord {
             text: "Use plain Markdown files".into(),

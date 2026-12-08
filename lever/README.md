@@ -1760,7 +1760,7 @@ Request:
 Reply:
 
 ```json
-{"reply":"resumed","thread":"t-01a2b3c4d5e6","title":"List the files","cwd":"/home/crowbar","instance":"opencode","harness_name":"OpenCode","started":1764000000,"updated":1764000005,"working":false,"mode":"ask-first","turns":[{"turn":1,"message":"List the files","answer":"Here are the files.","state":"done","started":1764000000,"ended":1764000005,"mode":"ask-first","acts":[{"act":"act-01a2b3c4d5e6","kind":"command","title":"Run ls","state":"done","detail":"Cargo.toml"}],"requests":[{"request":"r-01a2b3c4d5e6","act":"act-01a2b3c4d5e6","kind":"command","title":"Run ls","detail":"ls","answers":[{"answer":"once","name":"Allow once"},{"answer":"always","name":"Always allow"},{"answer":"no","name":"Reject"}],"state":"answered","answer":"once"}],"notes":[{"note":"note-01a2b3c4d5e6","text":"Cache warm"}],"subagents":[{"subagent":"sub-01a2b3c4d5e6","title":"Inspect files","state":"done","started":1764000001,"ended":1764000004,"messages":[{"role":"prompt","text":"Check the repository layout"},{"role":"answer","text":"Found Cargo.toml"}],"acts":[{"act":"act-02b3c4d5e6f7","kind":"read","title":"Cargo.toml","state":"done"}]}]}]}
+{"reply":"resumed","thread":"t-01a2b3c4d5e6","title":"List the files","cwd":"/home/crowbar","instance":"opencode","harness_name":"OpenCode","started":1764000000,"updated":1764000005,"working":false,"mode":"ask-first","turns":[{"turn":1,"message":"List the files","answer":"Here are the files.","state":"done","started":1764000000,"ended":1764000005,"mode":"ask-first","acts":[{"act":"act-01a2b3c4d5e6","kind":"command","title":"Run ls","state":"done","detail":"Cargo.toml","at":0}],"requests":[{"request":"r-01a2b3c4d5e6","act":"act-01a2b3c4d5e6","kind":"command","title":"Run ls","detail":"ls","answers":[{"answer":"once","name":"Allow once"},{"answer":"always","name":"Always allow"},{"answer":"no","name":"Reject"}],"state":"answered","answer":"once"}],"notes":[{"note":"note-01a2b3c4d5e6","text":"Cache warm"}],"subagents":[{"subagent":"sub-01a2b3c4d5e6","title":"Inspect files","state":"done","started":1764000001,"ended":1764000004,"messages":[{"role":"prompt","text":"Check the repository layout"},{"role":"answer","text":"Found Cargo.toml"}],"acts":[{"act":"act-02b3c4d5e6f7","kind":"read","title":"Cargo.toml","state":"done"}]}]}]}
 ```
 
 When a turn ended with `"state":"failed"`, the turn object also carries
@@ -1777,7 +1777,8 @@ its subagents (`"subagents":[...]`, each with Lever's `subagent` ID, `title`,
 `text`, and `acts`). A turn the harness took messages into while it worked
 carries them in the order it took them (`"steered":[...]`, each with its
 `text`, the `context` it carried when it had one, and `at`: how many bytes of
-the turn's `answer` had come when the harness took it, so it shows there),
+the turn's `answer` had come when the harness took it, so it shows there; an
+act of the turn carries the same `at` for where it began),
 and the messages that wait behind it, or that a Stop dropped
 (`"queued":[...]`, each with Lever's `queued` ID, its `text`, the `context`
 it carried when it had one, and `state`: `queued` or `dropped`). A turn the harness began itself carries
@@ -2042,7 +2043,9 @@ Pushed to every connection subscribed to `thread`:
   ```
 
 - **`text`** — a streamed piece of the answer (also taken if it arrives after a
-  turn ended):
+  turn ended). The first piece that follows an act begins with a blank line,
+  as the record keeps it, so what the Agent says between its acts reads as
+  paragraphs:
 
   ```json
   {"event":"text","thread":"t-01a2b3c4d5e6","turn":1,"text":"Here are the files."}
@@ -2051,10 +2054,12 @@ Pushed to every connection subscribed to `thread`:
 - **`act`** — an act started, progressed, or finished (with Lever's own `act`
   ID, `kind` in `read`, `edit`, `delete`, `move`, `search`, `command`, `think`,
   `fetch`, `mode`, `other`, `state` in `pending`, `working`, `done`, `failed`,
-  and optional `detail`):
+  optional `detail`, and `at`: how many bytes of the turn's `answer` had come
+  when the act began, so the words before it and after it can show apart.
+  An act kept before Lever recorded its place carries no `at`):
 
   ```json
-  {"event":"act","thread":"t-01a2b3c4d5e6","turn":1,"act":"act-01a2b3c4d5e6","kind":"command","title":"Run ls","state":"done","detail":"Cargo.toml"}
+  {"event":"act","thread":"t-01a2b3c4d5e6","turn":1,"act":"act-01a2b3c4d5e6","kind":"command","title":"Run ls","state":"done","detail":"Cargo.toml","at":19}
   ```
 
 - **`note`** — an update Lever shows as neither text nor an act, kept as JSON

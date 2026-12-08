@@ -1064,17 +1064,22 @@ impl Service {
             };
         }
         // The answer still goes to who is watching. The turn's end says that
-        // not all of it was saved.
-        if let Err(err) = self.store.append_answer(thread_id, turn, &safe_text, unix_now()) {
-            self.could_not_save(thread_id, &err, log);
-        }
+        // not all of it was saved. Words that follow an act come with the
+        // break the record put before them.
+        let lead = match self.store.append_answer(thread_id, turn, &safe_text, unix_now()) {
+            Ok(lead) => lead,
+            Err(err) => {
+                self.could_not_save(thread_id, &err, log);
+                ""
+            }
+        };
         broadcasts.push(Broadcast {
             thread_id: thread_id.to_string(),
             message: json!({
                 "event": "text",
                 "thread": thread_id,
                 "turn": turn,
-                "text": safe_text,
+                "text": format!("{lead}{safe_text}"),
             }),
         });
         Effects {

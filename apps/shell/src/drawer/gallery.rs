@@ -570,6 +570,7 @@ fn act(id: &str, kind: &str, title: &str, state: ActState, detail: Option<&str>)
         title: title.into(),
         state,
         detail: detail.map(Into::into),
+        at: None,
     }
 }
 
@@ -649,31 +650,47 @@ To check it worked:
 
 > This changes the default for your account only.";
 
+/// Puts each act where the turn's answer stands after `said`, as Lever
+/// marks an act that began once those words had come.
+fn after(said: &str, acts: Vec<Act>) -> Vec<Act> {
+    acts.into_iter()
+        .map(|act| Act {
+            at: Some(said.len()),
+            ..act
+        })
+        .collect()
+}
+
 fn chrome_thread() -> ResumedThread {
+    // What the Agent said before it looked folds away with its acts.
+    let looking = "I'll check which browser is the default now, and where that is set.";
     let mut first = turn(
         1,
         "I installed Chrome. How do I make it the default browser?",
-        CHROME_ANSWER,
+        &format!("{looking}\n\n{CHROME_ANSWER}"),
         TurnState::Done,
         (640, 617),
     );
-    first.acts = vec![
-        act("a1", "read", "/etc/xdg/mimeapps.list", ActState::Done, None),
-        act(
-            "a2",
-            "search",
-            "x-scheme-handler in ~/.config",
-            ActState::Done,
-            Some("No matches."),
-        ),
-        act(
-            "a3",
-            "command",
-            "xdg-mime query default x-scheme-handler/https",
-            ActState::Done,
-            Some("chromium.desktop"),
-        ),
-    ];
+    first.acts = after(
+        looking,
+        vec![
+            act("a1", "read", "/etc/xdg/mimeapps.list", ActState::Done, None),
+            act(
+                "a2",
+                "search",
+                "x-scheme-handler in ~/.config",
+                ActState::Done,
+                Some("No matches."),
+            ),
+            act(
+                "a3",
+                "command",
+                "xdg-mime query default x-scheme-handler/https",
+                ActState::Done,
+                Some("chromium.desktop"),
+            ),
+        ],
+    );
     let mut second = turn(
         2,
         "Do it for me, and check that it worked.",
@@ -742,25 +759,35 @@ fn request_act_thread() -> ResumedThread {
 }
 
 fn request_thread() -> ResumedThread {
+    // What the Agent says between its acts shows among them while it works.
+    let looking = "I'll look at how your prompt is set.";
+    let found = "The prompt comes from bash, not from the terminal, and Base uses Void's default. \
+                 I'll set a shorter one in your `~/.bashrc`.";
+    let said = format!("{looking}\n\n{found}");
     let mut first = turn(
         1,
         "Make the terminal prompt show only the folder, not my user name.",
-        "The prompt comes from bash, not from the terminal, and Base uses Void's default. \
-         I'll set a shorter one in your `~/.bashrc`.",
+        &said,
         TurnState::Working,
         (18, 0),
     );
-    first.acts = vec![
-        act("a1", "read", "~/.bashrc", ActState::Done, None),
-        act(
-            "a2",
-            "command",
-            "grep -n PS1 /etc/bash/bashrc",
-            ActState::Done,
-            Some("12:PS1='[\\u@\\h \\W]\\$ '"),
-        ),
-        act("a3", "edit", "~/.bashrc", ActState::Pending, None),
-    ];
+    first.acts = after(
+        looking,
+        vec![
+            act("a1", "read", "~/.bashrc", ActState::Done, None),
+            act(
+                "a2",
+                "command",
+                "grep -n PS1 /etc/bash/bashrc",
+                ActState::Done,
+                Some("12:PS1='[\\u@\\h \\W]\\$ '"),
+            ),
+        ],
+    );
+    first.acts.extend(after(
+        &said,
+        vec![act("a3", "edit", "~/.bashrc", ActState::Pending, None)],
+    ));
     first.requests = vec![
         Request {
             id: "r1".into(),

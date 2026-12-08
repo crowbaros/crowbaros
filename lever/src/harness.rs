@@ -222,6 +222,8 @@ pub struct ImportedAct {
     pub title: String,
     pub state: String,
     pub detail: Option<String>,
+    /// How much of the turn's answer, in bytes, came before the act.
+    pub at: Option<u64>,
 }
 
 /// One imported subagent within a turn read from a harness's history.

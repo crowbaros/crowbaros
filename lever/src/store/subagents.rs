@@ -36,6 +36,7 @@ impl Store {
                     title: r.get(2)?,
                     state: r.get(3)?,
                     detail: r.get(4)?,
+                    at: None,
                 })
             })
             .map_err(|e| format!("could not query subagent acts: {e}"))?;
@@ -362,6 +363,7 @@ impl Store {
                 title: new_title,
                 state: new_state,
                 detail: new_detail,
+                at: None,
             }
         } else {
             let seq: i64 = self
@@ -400,6 +402,7 @@ impl Store {
                 title: new_title,
                 state: new_state,
                 detail: new_detail,
+                at: None,
             }
         };
 
