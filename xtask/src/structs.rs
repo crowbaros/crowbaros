@@ -232,19 +232,24 @@ fn struct_knot_errors(dir: &str, type_name: &str, graph: &ModuleGraph, knots: &[
     let cycles = module_cycles(graph);
     let cyclic: BTreeSet<&str> = cycles.iter().flatten().map(String::as_str).collect();
     let mut errors = Vec::new();
-    for cycle in &cycles {
-        let joined: Vec<String> = cycle
+    for module in cyclic.difference(&listed) {
+        let mut through: Vec<&Vec<String>> = cycles
             .iter()
-            .filter(|module| !listed.contains(module.as_str()))
-            .map(|module| format!("`{module}`"))
+            .filter(|cycle| cycle.iter().any(|on_cycle| on_cycle == module))
             .collect();
-        if !joined.is_empty() {
-            errors.push(format!(
-                "{dir}: {} may not join a cycle of calls between `impl {type_name}` blocks: {}",
-                joined.join(" and "),
-                cycle_text(cycle)
-            ));
-        }
+        through.sort_by_key(|cycle| cycle.len());
+        let Some(shortest) = through.first() else {
+            continue;
+        };
+        let more = match through.len() - 1 {
+            0 => String::new(),
+            1 => ", and 1 more cycle".to_owned(),
+            more => format!(", and {more} more cycles"),
+        };
+        errors.push(format!(
+            "{dir}: `{module}` may not join a cycle of calls between `impl {type_name}` blocks: {}{more}",
+            cycle_text(shortest)
+        ));
     }
     for module in listed.difference(&cyclic) {
         errors.push(format!(
@@ -309,7 +314,8 @@ mod tests {
         assert_eq!(
             knots(&files, &[]),
             [
-                "lever/src/service: `queue` and `turns` may not join a cycle of calls between `impl Service` blocks: queue -> turns -> queue"
+                "lever/src/service: `queue` may not join a cycle of calls between `impl Service` blocks: queue -> turns -> queue",
+                "lever/src/service: `turns` may not join a cycle of calls between `impl Service` blocks: queue -> turns -> queue",
             ]
         );
         assert_eq!(
@@ -367,7 +373,7 @@ mod tests {
         assert_eq!(knots(&files, &[]), Vec::<String>::new());
 
         let defined_once: Vec<(&str, &str)> = files[..3].to_vec();
-        assert_eq!(knots(&defined_once, &[]).len(), 1);
+        assert_eq!(knots(&defined_once, &["queue"]).len(), 1);
     }
 
     #[test]
@@ -413,9 +419,42 @@ mod tests {
             ),
         ];
         assert_eq!(
-            knots(&files, &[]),
+            knots(&files, &["queue"]),
             [
-                "lever/src/service: `queue` and `shares` may not join a cycle of calls between `impl Service` blocks: queue -> shares -> queue"
+                "lever/src/service: `shares` may not join a cycle of calls between `impl Service` blocks: queue -> shares -> queue"
+            ]
+        );
+    }
+
+    #[test]
+    fn a_module_that_joins_is_told_the_shortest_cycle_it_is_on() {
+        let files = [
+            DECLARED,
+            (
+                "lever/src/service/queue.rs",
+                "impl Service {\n    fn enqueue(&mut self) { self.next_turn(); }\n}\n",
+            ),
+            (
+                "lever/src/service/turns.rs",
+                "impl Service {\n    fn next_turn(&mut self) { self.retitle(); }\n}\n",
+            ),
+            (
+                "lever/src/service/titles.rs",
+                "impl Service {\n    fn retitle(&mut self) { self.enqueue(); self.attach(); }\n}\n",
+            ),
+            (
+                "lever/src/service/shares.rs",
+                "impl Service {\n    fn attach(&mut self) { self.retitle(); self.next_turn(); }\n}\n",
+            ),
+        ];
+        assert_eq!(
+            knots(&files, &["queue", "shares", "titles", "turns"]),
+            Vec::<String>::new()
+        );
+        assert_eq!(
+            knots(&files, &["queue", "titles", "turns"]),
+            [
+                "lever/src/service: `shares` may not join a cycle of calls between `impl Service` blocks: shares -> titles -> shares, and 1 more cycle"
             ]
         );
     }
