@@ -1,7 +1,7 @@
+use super::super::decode::SendRequest;
 use super::super::shares::{AttachedSharePayload, PendingInputOp};
 use crate::wayland::CaptureWorker;
 use crowbar_protocol::lever::SendShare;
-use serde_json::Value;
 use std::collections::HashMap;
 use std::os::fd::RawFd;
 use std::path::PathBuf;
@@ -48,7 +48,7 @@ pub(super) enum PendingCaptureKind {
     SendAttach {
         peer_id: u64,
         is_person: bool,
-        value: Value,
+        request: SendRequest,
         from_queue: bool,
         thread_id: String,
         pre_attached: AttachedSharePayload,

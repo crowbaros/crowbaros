@@ -149,7 +149,7 @@ impl Service {
                 PendingCaptureKind::SendAttach {
                     peer_id,
                     is_person,
-                    value,
+                    request,
                     from_queue,
                     thread_id,
                     mut pre_attached,
@@ -233,7 +233,7 @@ impl Service {
                                 is_person,
                                 from_queue,
                             },
-                            &value,
+                            &request,
                             Some(pre_attached),
                             Some(thread_id.clone()),
                             log,

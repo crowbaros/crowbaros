@@ -6,9 +6,7 @@ mod attach;
 mod input;
 
 pub use attach::sweep_stale_captures_dir;
-pub(super) use attach::{
-    AttachedShareImage, AttachedSharePayload, CAPTURE_TTL, CaptureEntry, PreparedAttachedShares, parse_send_shares,
-};
+pub(super) use attach::{AttachedShareImage, AttachedSharePayload, CAPTURE_TTL, CaptureEntry, PreparedAttachedShares};
 pub(super) use input::{
     PendingInputOp, describe_input_done, format_input_refusal, format_mcp_capture, format_mcp_unchanged,
 };

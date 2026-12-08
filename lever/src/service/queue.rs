@@ -1,6 +1,7 @@
 //! Active-turn steering and queued-message drain (ADR 0037).
 
 use super::Service;
+use super::decode::SendRequest;
 use super::shares::AttachedSharePayload;
 use super::turns::{PendingSteer, TurnDispatch, Wanted};
 use super::wire::{
@@ -10,10 +11,9 @@ use super::wire::{
 use crate::log::{Event, Log};
 use crate::store::{QueuedRecord, ThreadMeta};
 use crowbar_protocol::lever::{Event as WireEvent, Reply as WireReply, SendShare, SteerWire};
-use serde_json::{Value, json};
 
 pub(super) struct PendingTurnInput<'a> {
-    pub(super) value: &'a Value,
+    pub(super) request: &'a SendRequest,
     pub(super) thread_id: &'a str,
     pub(super) meta: &'a ThreadMeta,
     pub(super) text: &'a str,
@@ -67,7 +67,7 @@ impl Service {
             return self.queue_message(peer_id, is_person, input, log);
         }
         let PendingTurnInput {
-            value,
+            request,
             thread_id,
             meta,
             text,
@@ -96,7 +96,7 @@ impl Service {
                             is_person,
                             from_queue: false,
                         },
-                        value.clone(),
+                        request.clone(),
                         thread_id.to_string(),
                         pre_attached,
                         visual_shares,
@@ -218,7 +218,7 @@ impl Service {
         log: &mut Log,
     ) -> RequestOutcome {
         let PendingTurnInput {
-            value,
+            request,
             thread_id,
             meta,
             text,
@@ -256,7 +256,7 @@ impl Service {
                             is_person,
                             from_queue: false,
                         },
-                        value.clone(),
+                        request.clone(),
                         thread_id.to_string(),
                         pre_attached,
                         visual_shares,
@@ -558,8 +558,10 @@ impl Service {
                 }),
                 None => None,
             };
-            let value = json!({ "op": "send", "thread": thread_id, "text": queued.text });
-            let outcome = self.send_message_with_shares(0, is_person, &value, true, effective_share, log);
+            let outcome = match SendRequest::to_thread(&thread_id, &queued.text) {
+                Ok(request) => self.send_message_with_shares(0, is_person, &request, true, effective_share, log),
+                Err(outcome) => outcome,
+            };
             if outcome.reply.as_ref().and_then(ReplyFrame::sent_turn).is_none() {
                 if let Some(share) = queued_share {
                     self.turns.queued_shares.insert(queued.id.clone(), share);

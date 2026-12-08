@@ -1,5 +1,6 @@
 use super::super::Service;
 use super::super::coords::map_capture_rect;
+use super::super::decode::SendRequest;
 use super::super::ops::SendOrigin;
 use super::super::shares::{
     AttachedSharePayload, act_failed_text, describe_input_done, format_input_refusal, format_mcp_capture,
@@ -14,7 +15,6 @@ use super::{CaptureSite, PostInputOutcome, VisualCaptureRequest, ZoomRegion};
 use crate::fulcrum::{self, DesktopContext, FulcrumError};
 use crate::wayland::{CaptureOutcome, CaptureSpec, CaptureTarget, DamageMode, LogicalCrop};
 use crowbar_protocol::lever::SendShare;
-use serde_json::Value;
 use std::path::PathBuf;
 
 impl Service {
@@ -585,7 +585,7 @@ impl Service {
     pub(in super::super) fn start_send_visual_captures(
         &mut self,
         origin: SendOrigin,
-        value: Value,
+        request: SendRequest,
         thread_id: String,
         pre_attached: AttachedSharePayload,
         visual_shares: Vec<SendShare>,
@@ -672,7 +672,7 @@ impl Service {
             PendingCaptureKind::SendAttach {
                 peer_id,
                 is_person,
-                value,
+                request,
                 from_queue,
                 thread_id,
                 pre_attached,

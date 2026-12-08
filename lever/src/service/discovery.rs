@@ -2,6 +2,7 @@
 //! settling, retry backoff, and on-demand history import for unopened
 //! discovered threads.
 
+use super::decode::SendRequest;
 use super::wire::{
     Effects, PeerReply, ReplyFrame, ThreadChange, error_reply, initial_title, store_failed, thread_updated, unix_now,
 };
@@ -14,7 +15,6 @@ use crate::settings;
 use crate::sys;
 use crate::watcher::StoreWatcher;
 use crowbar_protocol::lever::{HarnessInstanceConfig, Reply as WireReply};
-use serde_json::Value;
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::os::fd::RawFd;
 use std::time::{Duration, Instant};
@@ -40,7 +40,7 @@ pub(super) struct PendingSend {
     pub(super) peer_id: u64,
     pub(super) is_person: bool,
     pub(super) thread_id: String,
-    pub(super) value: Value,
+    pub(super) request: SendRequest,
     pub(super) stopped: bool,
     pub(super) from_thread: bool,
 }
@@ -1054,7 +1054,7 @@ impl Service {
                 });
                 continue;
             }
-            let mut outcome = self.send_message(item.peer_id, item.is_person, &item.value, false, log);
+            let mut outcome = self.send_message(item.peer_id, item.is_person, &item.request, false, log);
             if !item.from_thread {
                 outcome = self.lift_holds_on_message(outcome, log);
             }

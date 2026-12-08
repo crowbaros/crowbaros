@@ -6,7 +6,6 @@ use crate::log::Log;
 use crate::runtime_dir;
 use crate::sys;
 use crowbar_protocol::lever::{SendShare, ShareAudit};
-use serde_json::Value;
 use std::ffi::OsStr;
 use std::os::fd::AsFd;
 use std::path::{Path, PathBuf};
@@ -61,56 +60,6 @@ pub(in super::super) enum PreparedAttachedShares {
 }
 
 /// Parses optional `"shares": [...]` from a `send` request.
-pub(in super::super) fn parse_send_shares(value: &Value) -> Result<Vec<SendShare>, RequestOutcome> {
-    let Some(raw) = value.get("shares") else {
-        return Ok(Vec::new());
-    };
-    if raw.is_null() {
-        return Ok(Vec::new());
-    }
-    let shares: Vec<SendShare> = serde_json::from_value(raw.clone())
-        .map_err(|_| error_outcome("invalid-request", "Expected shares to be a list of share objects."))?;
-    for share in &shares {
-        if !matches!(
-            share.kind.as_str(),
-            "clipboard" | "window" | "display" | "use_window" | "use_display"
-        ) {
-            return Err(error_outcome(
-                "invalid-request",
-                &format!("Unsupported share kind {}.", share.kind),
-            ));
-        }
-        if !matches!(share.scope.as_str(), "once" | "allowance") {
-            return Err(error_outcome(
-                "invalid-request",
-                &format!("Unsupported share scope {}.", share.scope),
-            ));
-        }
-        match share.kind.as_str() {
-            "clipboard" => {
-                if share.target.is_some() {
-                    return Err(error_outcome("invalid-request", "Clipboard shares take no target."));
-                }
-            }
-            "window" | "display" | "use_window" | "use_display" => {
-                if share.target.as_deref().is_none_or(|t| t.trim().is_empty()) {
-                    return Err(error_outcome(
-                        "invalid-request",
-                        &format!("{} shares require a non-empty target.", share.kind),
-                    ));
-                }
-            }
-            other => {
-                return Err(error_outcome(
-                    "invalid-request",
-                    &format!("Unsupported share kind {other}."),
-                ));
-            }
-        }
-    }
-    Ok(shares)
-}
-
 impl Service {
     /// Validates `SendShare.share_thread` against cross-thread aliasing:
     /// `share_thread` is only valid when creating a brand-new thread, must be

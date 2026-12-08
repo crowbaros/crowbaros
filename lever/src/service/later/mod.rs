@@ -23,6 +23,7 @@
 
 mod schedule;
 
+use super::decode::SendRequest;
 pub(super) use schedule::LaterWaits;
 use schedule::{
     CLOCK_LOOK, FILES_RETRY, HELD_FOR_STOP, HELD_FOR_TOO_OFTEN, HELD_PASSED, Live, MAX_WAITS, MAX_WAITS_PER_THREAD, On,
@@ -577,8 +578,10 @@ impl Service {
                     continue;
                 }
             };
-            let value = json!({ "op": "send", "thread": record.thread_id, "text": text });
-            let outcome = self.send_message(0, true, &value, true, log);
+            let outcome = match SendRequest::to_thread(&record.thread_id, &text) {
+                Ok(request) => self.send_message(0, true, &request, true, log),
+                Err(outcome) => outcome,
+            };
             let Some(turn) = outcome.reply.as_ref().and_then(ReplyFrame::sent_turn) else {
                 let restored = if ends {
                     self.store.insert_wait(&record)

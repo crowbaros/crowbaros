@@ -1,9 +1,9 @@
 //! Peer request routing (`status`, `list`, `resume`, `watch`, `send`) and
 //! decomposed turn-initiation flow.
 
-use super::decode::{self, McpCall, ThreadEnd};
+use super::decode::{self, McpCall, SendRequest, ThreadEnd};
 use super::discovery::PendingSend;
-use super::shares::{AttachedSharePayload, parse_send_shares};
+use super::shares::AttachedSharePayload;
 use super::titles::refused_for_thread;
 use super::turns::{TurnDispatch, Wanted, WorkingTurn};
 use super::wire::{
@@ -21,7 +21,6 @@ use crate::sys;
 use crate::version::LEVER_VERSION;
 use crowbar_protocol::lever::{ClientRequest, Event as WireEvent, Reply as WireReply, SendShare, ThreadSummary};
 use serde_json::Value;
-use std::path::Path;
 
 #[derive(Clone, Copy)]
 pub(super) struct SendOrigin {
@@ -51,6 +50,21 @@ struct ParsedSend<'a> {
     requested_mode: Option<&'a str>,
     requested_effort: Option<&'a str>,
     shares: Vec<SendShare>,
+}
+
+impl<'a> ParsedSend<'a> {
+    fn of(request: &'a SendRequest) -> Self {
+        Self {
+            text: &request.text,
+            requested_thread: request.thread.as_deref(),
+            requested_cwd: request.cwd.as_deref(),
+            requested_instance: request.instance.as_deref(),
+            requested_model: request.model.as_deref(),
+            requested_mode: request.mode.as_deref(),
+            requested_effort: request.effort.as_deref(),
+            shares: request.shares.clone(),
+        }
+    }
 }
 
 /// Resolved target thread state ready to begin a new turn.
@@ -208,8 +222,27 @@ impl Service {
                 path,
             } => self.handle_make_project(&thread, name.as_deref(), place.as_deref(), path.as_deref(), log),
             ClientRequest::ListDirs { path } => self.handle_list_dirs(path.as_deref()),
-            ClientRequest::Send { .. } => {
-                let outcome = self.send_message(peer_id, is_person, value, false, log);
+            ClientRequest::Send {
+                thread,
+                text,
+                cwd,
+                instance,
+                mode,
+                model,
+                effort,
+                shares,
+            } => {
+                let request = SendRequest {
+                    thread,
+                    text,
+                    cwd,
+                    instance,
+                    mode,
+                    model,
+                    effort,
+                    shares,
+                };
+                let outcome = self.send_message(peer_id, is_person, &request, false, log);
                 // Only user-initiated sends lift a Stop wait hold; thread-originated sends do not (ADR 0058).
                 if self.request_from_thread() {
                     outcome
@@ -444,94 +477,10 @@ impl Service {
         }
     }
 
-    fn parse_send_request<'a>(&self, value: &'a Value) -> Result<ParsedSend<'a>, RequestOutcome> {
-        let Some(text) = value
-            .get("text")
-            .and_then(Value::as_str)
-            .filter(|s| !s.trim().is_empty())
-        else {
-            return Err(error_outcome(
-                "invalid-request",
-                "Expected a non-empty string text field.",
-            ));
-        };
-        let requested_thread = match value.get("thread") {
-            None | Some(Value::Null) => None,
-            Some(Value::String(s)) if !s.is_empty() => Some(s.as_str()),
-            _ => {
-                return Err(error_outcome(
-                    "invalid-request",
-                    "Expected thread to be a string or null.",
-                ));
-            }
-        };
-        let requested_cwd = match value.get("cwd") {
-            None | Some(Value::Null) => None,
-            Some(Value::String(s)) if Path::new(s).is_absolute() => Some(s.as_str()),
-            _ => return Err(error_outcome("invalid-request", "Expected cwd to be an absolute path.")),
-        };
-        let requested_instance = match value.get("instance") {
-            None | Some(Value::Null) => None,
-            Some(Value::String(s)) if !s.trim().is_empty() => Some(s.as_str()),
-            _ => {
-                return Err(error_outcome(
-                    "invalid-request",
-                    "Expected instance to be a non-empty string or null.",
-                ));
-            }
-        };
-        let requested_model = match value.get("model") {
-            None | Some(Value::Null) => None,
-            Some(Value::String(s)) if !s.trim().is_empty() => Some(s.as_str()),
-            _ => {
-                return Err(error_outcome(
-                    "invalid-request",
-                    "Expected model to be a non-empty string or null.",
-                ));
-            }
-        };
-        let requested_mode = match value.get("mode") {
-            None | Some(Value::Null) => None,
-            Some(Value::String(s)) => {
-                if !crate::harness::is_mode(s) {
-                    return Err(error_outcome("invalid-mode", &format!("There is no mode {s}.")));
-                }
-                Some(s.as_str())
-            }
-            _ => {
-                return Err(error_outcome(
-                    "invalid-request",
-                    "Expected mode to be a string or null.",
-                ));
-            }
-        };
-        let requested_effort = match value.get("effort") {
-            None | Some(Value::Null) => None,
-            Some(Value::String(s)) if !s.trim().is_empty() => Some(s.as_str()),
-            _ => {
-                return Err(error_outcome(
-                    "invalid-request",
-                    "Expected effort to be a non-empty string or null.",
-                ));
-            }
-        };
-        let shares = parse_send_shares(value)?;
-        Ok(ParsedSend {
-            text,
-            requested_thread,
-            requested_cwd,
-            requested_instance,
-            requested_model,
-            requested_mode,
-            requested_effort,
-            shares,
-        })
-    }
-
     fn resolve_send_target(
         &mut self,
         origin: SendOrigin,
-        value: &Value,
+        request: &SendRequest,
         parsed: &ParsedSend<'_>,
         queued_share: Option<AttachedSharePayload>,
         pre_thread_id: Option<String>,
@@ -640,7 +589,7 @@ impl Service {
                 peer_id,
                 is_person,
                 thread_id: tid.to_string(),
-                value: value.clone(),
+                request: request.clone(),
                 stopped: false,
                 from_thread: self.request_from_thread(),
             });
@@ -667,7 +616,7 @@ impl Service {
                 peer_id,
                 is_person,
                 super::queue::PendingTurnInput {
-                    value,
+                    request,
                     thread_id: tid,
                     meta: &meta,
                     text: parsed.text,
@@ -688,7 +637,7 @@ impl Service {
                     turn,
                     &session_id,
                     super::queue::PendingTurnInput {
-                        value,
+                        request,
                         thread_id: tid,
                         meta: &meta,
                         text: parsed.text,
@@ -704,7 +653,7 @@ impl Service {
                     peer_id,
                     is_person,
                     super::queue::PendingTurnInput {
-                        value,
+                        request,
                         thread_id: tid,
                         meta: &meta,
                         text: parsed.text,
@@ -760,18 +709,18 @@ impl Service {
         &mut self,
         peer_id: u64,
         is_person: bool,
-        value: &Value,
+        request: &SendRequest,
         from_queue: bool,
         log: &mut Log,
     ) -> RequestOutcome {
-        self.send_message_with_shares(peer_id, is_person, value, from_queue, None, log)
+        self.send_message_with_shares(peer_id, is_person, request, from_queue, None, log)
     }
 
     pub(super) fn send_message_with_shares(
         &mut self,
         peer_id: u64,
         is_person: bool,
-        value: &Value,
+        request: &SendRequest,
         from_queue: bool,
         queued_share: Option<AttachedSharePayload>,
         log: &mut Log,
@@ -782,7 +731,7 @@ impl Service {
                 is_person,
                 from_queue,
             },
-            value,
+            request,
             queued_share,
             None,
             log,
@@ -792,7 +741,7 @@ impl Service {
     pub(super) fn send_message_with_shares_and_thread(
         &mut self,
         origin: SendOrigin,
-        value: &Value,
+        request: &SendRequest,
         queued_share: Option<AttachedSharePayload>,
         pre_thread_id: Option<String>,
         log: &mut Log,
@@ -802,10 +751,7 @@ impl Service {
             is_person,
             from_queue,
         } = origin;
-        let parsed = match self.parse_send_request(value) {
-            Ok(p) => p,
-            Err(outcome) => return outcome,
-        };
+        let parsed = ParsedSend::of(request);
 
         // Refuse new turns while the previous turn's ending is still unsaved in SQLite.
         self.save_endings();
@@ -818,7 +764,8 @@ impl Service {
             );
         }
 
-        let target = match self.resolve_send_target(origin, value, &parsed, queued_share.clone(), pre_thread_id, log) {
+        let target = match self.resolve_send_target(origin, request, &parsed, queued_share.clone(), pre_thread_id, log)
+        {
             Ok(target) => target,
             Err(outcome) => return outcome,
         };
@@ -867,7 +814,7 @@ impl Service {
                             is_person,
                             from_queue,
                         },
-                        value.clone(),
+                        request.clone(),
                         target.thread_id,
                         pre_attached,
                         visual_shares,

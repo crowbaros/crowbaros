@@ -4,7 +4,7 @@
 //! words Lever has for what is wrong with it, and the fields are checked in
 //! the order a client is told about them.
 
-use super::wire::{RequestOutcome, error_outcome, error_outcome_for_request};
+use super::wire::{RequestOutcome, error_outcome, error_outcome_for_request, to_wire};
 use crate::settings;
 use crowbar_protocol::lever::{
     ClientRequest, HarnessInstanceConfig, LastPick, NewThreadStart, SecretValue, SendShare, TitleModel,
@@ -35,6 +35,53 @@ pub(super) struct McpCall<'a> {
     pub(super) meta_session: Option<&'a str>,
     pub(super) tool: &'a str,
     pub(super) arguments: &'a Value,
+}
+
+/// A message for a thread, or one that begins a thread, that passed the
+/// checks Lever makes of a `send` request.
+#[derive(Clone)]
+pub(super) struct SendRequest {
+    pub(super) thread: Option<String>,
+    pub(super) text: String,
+    pub(super) cwd: Option<String>,
+    pub(super) instance: Option<String>,
+    pub(super) mode: Option<String>,
+    pub(super) model: Option<String>,
+    pub(super) effort: Option<String>,
+    pub(super) shares: Vec<SendShare>,
+}
+
+impl SendRequest {
+    /// A message Lever sends a thread itself: one that waited behind a turn,
+    /// or one a wait starts a turn with. It is checked as a client's is.
+    pub(super) fn to_thread(thread: &str, text: &str) -> Result<Self, RequestOutcome> {
+        let frame = to_wire(&ClientRequest::Send {
+            thread: Some(thread.to_string()),
+            text: text.to_string(),
+            cwd: None,
+            instance: None,
+            mode: None,
+            model: None,
+            effort: None,
+            shares: Vec::new(),
+        });
+        send(&frame).map_err(|outcome| *outcome)
+    }
+}
+
+impl From<SendRequest> for ClientRequest {
+    fn from(request: SendRequest) -> Self {
+        Self::Send {
+            thread: request.thread,
+            text: request.text,
+            cwd: request.cwd,
+            instance: request.instance,
+            mode: request.mode,
+            model: request.model,
+            effort: request.effort,
+            shares: request.shares,
+        }
+    }
 }
 
 /// Whether Lever refuses `op` while its settings file cannot be read: each
@@ -122,7 +169,7 @@ fn decode(op: &str, value: &Value) -> Decoded<ClientRequest> {
             }
         }
         "resume" => ClientRequest::Resume { thread: thread(value)? },
-        "send" => send(value)?,
+        "send" => send(value)?.into(),
         "stop" => ClientRequest::Stop {
             thread: thread(value)?,
             turn: match value.get("turn") {
@@ -485,7 +532,7 @@ fn answer(value: &Value) -> Decoded<ClientRequest> {
     })
 }
 
-fn send(value: &Value) -> Decoded<ClientRequest> {
+fn send(value: &Value) -> Decoded<SendRequest> {
     let Some(text) = filled(value, "text") else {
         return refused("Expected a non-empty string text field.");
     };
@@ -516,7 +563,7 @@ fn send(value: &Value) -> Decoded<ClientRequest> {
     };
     let effort = optional_filled(value, "effort", "Expected effort to be a non-empty string or null.")?;
     let shares = send_shares(value)?;
-    Ok(ClientRequest::Send {
+    Ok(SendRequest {
         thread,
         text: text.to_string(),
         cwd,
