@@ -7,8 +7,8 @@
 pub(super) use gpui::{prelude::*, *};
 
 pub(super) use super::{
-    AGENT_HEADER_HEIGHT, AgentSurface, ControlFrame, ProjectStep, code, controls_on_display, place, project_sources,
-    rows, should_answer_with_alt_digit, should_take_composer_enter,
+    AGENT_HEADER_HEIGHT, AgentSurface, ControlFrame, ProjectStep, code, controls_on_display, project_sources, rows,
+    should_answer_with_alt_digit, should_take_composer_enter,
     style::{self, Layout},
     thread_list, tracked,
 };
@@ -19,7 +19,7 @@ pub(super) use crate::{
         slash::{Menu, MenuKind, Run},
         validate_project_form,
     },
-    chrome as shell_chrome, composer, markdown,
+    chrome as shell_chrome, composer, drawer_place, markdown,
     theme::Palette,
     ui::{Next, Previous, SendMessage, icon},
 };
@@ -744,7 +744,11 @@ impl Render for AgentSurface {
                 }
                 if modifiers.control && modifiers.alt && matches!(key, "left" | "right") {
                     cx.stop_propagation();
-                    let step = if key == "left" { place::STEP } else { -place::STEP };
+                    let step = if key == "left" {
+                        drawer_place::STEP
+                    } else {
+                        -drawer_place::STEP
+                    };
                     let width: f32 = w.viewport_size().width.into();
                     this.set_width(width + step, w, cx);
                     this.keep_width(cx);

@@ -8,7 +8,6 @@ mod code;
 mod effects;
 #[cfg(feature = "gallery")]
 pub(crate) mod gallery;
-mod place;
 mod render;
 mod rows;
 mod style;
@@ -16,7 +15,6 @@ mod thread_list;
 mod window;
 
 pub(crate) use effects::{apply_effects_from_app, stop_all_from_mark, yolo_off_from_mark};
-pub(crate) use place::{DrawerPlace, Keeper as PlaceKeeper};
 pub(crate) use window::{
     handle_agent_event, put_drawer_away, reconcile_drawer_window, spawn_sync_external_drawer_place, summoned,
     sync_mark_overlay,
@@ -30,7 +28,7 @@ use window::show_agent_surface;
 use crate::{
     agent::{self, AgentEffect, AgentIntent, FocusTarget, ThreadAction},
     composer::Composer,
-    compositor,
+    compositor, drawer_place,
     ui::Model,
 };
 
@@ -779,18 +777,18 @@ impl AgentSurface {
             return;
         }
         // Refresh display width from the window in case the output mode changed since summon.
-        self.display_width = place::display_width_now(
+        self.display_width = drawer_place::display_width_now(
             self.display_width,
             window.display(cx).map(|display| display.bounds().size.width.into()),
         );
-        let width = place::clamp_width(self.display_width, width);
+        let width = drawer_place::clamp_width(self.display_width, width);
         let viewport = window.viewport_size();
         if (width - f32::from(viewport.width)).abs() < 0.5 {
             return;
         }
         window.resize(size(px(width), viewport.height));
         self.left = (self.display_width - width).max(0.);
-        let fraction = place::fraction_for(self.display_width, width);
+        let fraction = drawer_place::fraction_for(self.display_width, width);
         self.model.update(cx, |m, _| m.drawer_place.fraction = fraction);
         cx.notify();
     }
@@ -812,7 +810,7 @@ impl AgentSurface {
             return;
         }
         // During a pointer grab, coordinates are relative to the press-time origin, so offset from initial width.
-        self.set_width(place::dragged_width(width, (x - grab).into()), window, cx);
+        self.set_width(drawer_place::dragged_width(width, (x - grab).into()), window, cx);
     }
 
     /// The person let go of the drawer's edge.

@@ -16,6 +16,7 @@ mod compositor;
 mod control_server;
 mod dock;
 mod drawer;
+mod drawer_place;
 mod events;
 mod launcher;
 mod launcher_client;
@@ -495,7 +496,7 @@ fn run() -> anyhow::Result<()> {
         });
 
         model.update(cx, |m, _| {
-            m.drawer_place_keeper = drawer::PlaceKeeper::for_shell(&m.launcher_client);
+            m.drawer_place_keeper = drawer_place::Keeper::for_shell(&m.launcher_client);
             m.drawer_place = m.drawer_place_keeper.read();
             m.dock_keeper = dock::Keeper::for_shell(&m.launcher_client);
             m.dock = dock::Dock::with_pins(m.dock_keeper.read());

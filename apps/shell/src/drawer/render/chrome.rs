@@ -1505,7 +1505,7 @@ impl AgentSurface {
                     cx.stop_propagation();
                     if event.click_count >= 2 {
                         this.resize_grab = None;
-                        this.set_width(place::agent_surface_width(this.display_width), w, cx);
+                        this.set_width(drawer_place::agent_surface_width(this.display_width), w, cx);
                         this.keep_width(cx);
                     } else {
                         this.resize_grab = Some((event.position.x, w.viewport_size().width.into()));

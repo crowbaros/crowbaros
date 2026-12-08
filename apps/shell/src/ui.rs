@@ -11,7 +11,7 @@ use std::{
 };
 
 use crate::{
-    agent, appearance, calendar, catalog, chrome, clipboard_picker, compositor, drawer, events, launcher,
+    agent, appearance, calendar, catalog, chrome, clipboard_picker, compositor, drawer, drawer_place, events, launcher,
     launcher_client, lock, notifications, quick_settings, quick_status, quick_timer, theme, unlock,
 };
 
@@ -417,9 +417,9 @@ pub(crate) struct Model {
     /// The Agent's surface, while it is up.
     pub(crate) agent_window: Option<WindowHandle<drawer::AgentSurface>>,
     /// Where the Agent's surface shows, and how wide.
-    pub(crate) drawer_place: drawer::DrawerPlace,
+    pub(crate) drawer_place: drawer_place::DrawerPlace,
     /// Where the place is kept between one summon and the next.
-    pub(crate) drawer_place_keeper: drawer::PlaceKeeper,
+    pub(crate) drawer_place_keeper: drawer_place::Keeper,
     /// True while a background poll of `drawer.json` is already running.
     pub(crate) drawer_place_polling: Arc<std::sync::atomic::AtomicBool>,
     /// The floating Agent mark shown over a fullscreen window.
@@ -487,8 +487,8 @@ impl Model {
             timer: quick_timer::QuickTimer::default(),
             lock: None,
             agent_window: None,
-            drawer_place: drawer::DrawerPlace::default(),
-            drawer_place_keeper: drawer::PlaceKeeper::Nowhere,
+            drawer_place: drawer_place::DrawerPlace::default(),
+            drawer_place_keeper: drawer_place::Keeper::Nowhere,
             drawer_place_polling: Arc::new(std::sync::atomic::AtomicBool::new(false)),
             mark_overlay: None,
             share_take_seq: 0,

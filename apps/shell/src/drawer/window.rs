@@ -1,10 +1,9 @@
 // SPDX-License-Identifier: MIT
 use gpui::{layer_shell::Anchor, layer_shell::*, *};
 
-use super::place;
 use crate::{
     agent::{self, AgentEffect, AgentIntent, fullscreen_mark_overlay_output},
-    chrome, compositor,
+    chrome, compositor, drawer_place,
     ui::{AGENT_LAYER, MARK_LAYER, Model, close_active_popover, layer, with_margin},
 };
 
@@ -137,8 +136,8 @@ pub(crate) fn handle_agent_event(model: &Entity<Model>, agent_event: agent::Agen
 /// The Agent's surface as a window of its own: an ordinary window the
 /// compositor lays out with the person's others.
 fn agent_window_options() -> WindowOptions {
-    let (width, height) = place::WINDOW_SIZE;
-    let (min_width, min_height) = place::WINDOW_MIN;
+    let (width, height) = drawer_place::WINDOW_SIZE;
+    let (min_width, min_height) = drawer_place::WINDOW_MIN;
     WindowOptions {
         titlebar: Some(TitlebarOptions {
             title: Some("Agent".into()),
@@ -181,7 +180,7 @@ pub(super) fn show_agent_surface(model: &Entity<Model>, summon: &compositor::Sum
             cx.new(|cx| super::AgentSurface::new(surface, output, 0., display_width, true, cx))
         })
     } else {
-        let width = place::drawer_width(display_width, place.fraction);
+        let width = drawer_place::drawer_width(display_width, place.fraction);
         log::info!("SHELL agent-surface up=true output={} width={width}", summon.output);
         let left = (display_width - width).max(0.);
         cx.open_window(
@@ -222,7 +221,7 @@ pub(crate) fn spawn_sync_external_drawer_place(model: &Entity<Model>, cx: &mut A
         let m = model.read(cx);
         (m.drawer_place_keeper.clone(), m.drawer_place_polling.clone())
     };
-    if matches!(keeper, place::Keeper::Nowhere) || keeper.is_saving() {
+    if matches!(keeper, drawer_place::Keeper::Nowhere) || keeper.is_saving() {
         return;
     }
     if polling
@@ -273,7 +272,7 @@ pub(crate) fn spawn_sync_external_drawer_place(model: &Entity<Model>, cx: &mut A
                     model.update(cx, |m, _| m.drawer_place = latest);
                     if !latest.popped {
                         let _ = handle.update(cx, |surface, w, cx| {
-                            let width = place::drawer_width(surface.display_width, latest.fraction);
+                            let width = drawer_place::drawer_width(surface.display_width, latest.fraction);
                             let viewport = w.viewport_size();
                             if (width - f32::from(viewport.width)).abs() >= 0.5 {
                                 w.resize(size(px(width), viewport.height));

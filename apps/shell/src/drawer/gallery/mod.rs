@@ -23,12 +23,13 @@ use std::{
     time::Duration,
 };
 
-use super::{DrawerPlace, apply_effects_from_app, handle_agent_event, place, summoned};
+use super::{apply_effects_from_app, handle_agent_event, summoned};
 use crate::{
     agent::{AgentController, AgentEffect, AgentEvent, AgentIntent, AgentViewSnapshot},
     catalog::AppEntry,
     chrome, composer,
     compositor::{Client, CompositorClient, Snapshot, Summon, Workspace},
+    drawer_place::{self, DrawerPlace},
     events,
     launcher_client::LauncherClient,
     theme::{Preferences, Theme},
@@ -227,7 +228,7 @@ pub(crate) fn run(args: Vec<String>) -> anyhow::Result<()> {
             m.drawer_place = DrawerPlace {
                 fraction: options
                     .width
-                    .and_then(|width| place::fraction_for(options.display_width, width)),
+                    .and_then(|width| drawer_place::fraction_for(options.display_width, width)),
                 popped: options.window,
             };
         });
