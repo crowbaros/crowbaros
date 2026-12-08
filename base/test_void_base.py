@@ -3463,6 +3463,11 @@ class StatedInSeveralPlaces(unittest.TestCase):
                 said('base/launcher/src/accessibility_bus.rs', r'format!\("/run/user/\{uid\}/([^"]+)"\)'),
                 python('A11Y_SOCKET', in_runtime_dir(boot_checks.A11Y_SOCKET)),
             ],
+            "where the snapshot helper mounts the whole of the person's storage": [
+                said('base/system/snapshot-mounts', r'^top=(\S+)$'),
+                const('base/helpers/src/snapshots.rs', 'TOP'),
+                said('apps/studio-settings/src/storage.rs', r'v\.target != "([^"]+)"'),
+            ],
         }
         agreed = {}
         for what, places in stated.items():

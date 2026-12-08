@@ -93,9 +93,11 @@ DOCS_TESTS_READ = {
 
 # Rust sources a Python unit test under base/ or lab/void/ reads, to hold a value stated in several places together.
 SCRIPT_TEST_SOURCES = {
+    b"apps/studio-settings/src/storage.rs",
     b"base/helpers/src/ctrl_alt_del.rs",
     b"base/helpers/src/root_helper/mod.rs",
     b"base/helpers/src/shell_connect.rs",
+    b"base/helpers/src/snapshots.rs",
     b"base/helpers/src/unlock.rs",
     b"base/launcher/src/accessibility_bus.rs",
     b"base/notify/src/main.rs",
