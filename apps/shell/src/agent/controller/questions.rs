@@ -318,7 +318,7 @@ impl AgentController {
                 drafts,
                 stashed_composer_draft: to_stash.map(|s| (key, s)),
             });
-            self.dismissed = None;
+            self.slash_menu.forget_dismissal();
             self.set_composer_text_only(initial_custom, effects);
             self.sync_composer_placeholder(effects);
             return;

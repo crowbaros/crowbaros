@@ -16,6 +16,7 @@ mod fulcrum;
 mod questions;
 mod send;
 mod shares;
+mod slash_menu;
 mod types;
 
 use desktop::Desktop;
@@ -23,13 +24,16 @@ use fetches::CatalogFetches;
 #[cfg(test)]
 pub(crate) use fetches::should_reset_offer_on_menu_close;
 use shares::Shares;
+use slash_menu::SlashMenu;
+#[cfg(test)]
+pub(crate) use slash_menu::list_for_key;
 pub(crate) use types::*;
 use types::{DEFAULT_COMPOSER_PLACEHOLDER, PendingQuestionState, QueuedAsk, SavedQuestionProgress};
 
 use std::collections::{BTreeMap, HashMap, HashSet};
 
 use super::state::AgentState;
-use super::types::{AgentCommand, AgentEvent, DirListing, ListSnapshot, draft_after_send};
+use super::types::{AgentCommand, AgentEvent, DirListing, draft_after_send};
 use crate::agent::slash::{self, Menu, MenuKind};
 use crate::compositor::Snapshot;
 
@@ -63,16 +67,11 @@ pub(crate) struct AgentController {
     expanded_context: HashSet<u64>,
     opened_turns: HashSet<u64>,
     expanded_subagents: HashSet<String>,
-    highlight: usize,
-    list_for: String,
-    dismissed: Option<String>,
     said_of: Option<String>,
-    provider: Option<String>,
-    effort_after: Option<String>,
-    last_menu_kind: Option<MenuKind>,
     desktop: Desktop,
     shares: Shares,
     fetches: CatalogFetches,
+    slash_menu: SlashMenu,
     /// The person stopped the Agent's hands and Fulcrum has not yet reported
     /// `stopped: true`, so an earlier `stopped: false` still in flight must
     /// not clear the stop.
@@ -107,16 +106,11 @@ impl AgentController {
             expanded_context: HashSet::new(),
             opened_turns: HashSet::new(),
             expanded_subagents: HashSet::new(),
-            highlight: 0,
-            list_for: String::new(),
-            dismissed: None,
             said_of: None,
-            provider: None,
-            effort_after: None,
-            last_menu_kind: None,
             desktop: Desktop::new(),
             shares: Shares::new(),
             fetches: CatalogFetches::new(seen_catalog_epoch),
+            slash_menu: SlashMenu::new(),
             stop_unconfirmed: false,
             was_choosing,
             pending_question: None,
@@ -209,7 +203,7 @@ impl AgentController {
     /// frame without cloning saved drafts, submission tracking, or fetch guards.
     pub(crate) fn render_snapshot(&self) -> AgentRenderSnapshot {
         let menu = self.menu();
-        let list_snapshot = self.list_snapshot(menu.as_ref());
+        let list_snapshot = self.slash_menu.list_snapshot(menu.as_ref());
         let pending_question = self.pending_question_snapshot();
         let pending_ask = self.pending_ask_snapshot(pending_question.as_ref());
         AgentRenderSnapshot {
@@ -217,7 +211,7 @@ impl AgentController {
             draft: self.current_draft.clone(),
             menu,
             list_snapshot,
-            highlight: self.highlight,
+            highlight: self.slash_menu.highlight,
             confirm_delete: self.confirm_delete,
             delete_target: self.delete_target.clone(),
             looked_at: self.looked_at().map(str::to_string),
@@ -269,24 +263,7 @@ impl AgentController {
         {
             return None;
         }
-        if self.dismissed.as_deref() == Some(self.current_draft.as_str()) {
-            return None;
-        }
-        slash::menu(&self.current_draft, &self.state, self.provider.as_deref())
-    }
-
-    /// Snapshot of the open slash list for the control socket.
-    pub(crate) fn list_snapshot(&self, menu: Option<&Menu>) -> Option<ListSnapshot> {
-        menu.map(|menu| ListSnapshot {
-            kind: format!("{:?}", menu.kind).to_lowercase(),
-            items: menu.items.iter().map(|item| item.id.clone()).collect(),
-            highlighted: menu
-                .items
-                .get(self.highlight.min(menu.items.len().saturating_sub(1)))
-                .map(|item| item.id.clone()),
-            provider: menu.provider.clone(),
-            note: menu.note.clone(),
-        })
+        self.slash_menu.open_for(&self.current_draft, &self.state)
     }
 
     fn reset_ephemeral_drawer_ui(&mut self) {
@@ -306,13 +283,8 @@ impl AgentController {
         self.expanded_context.clear();
         self.opened_turns.clear();
         self.expanded_subagents.clear();
-        self.highlight = 0;
-        self.list_for.clear();
-        self.dismissed = None;
+        self.slash_menu.drawer_reset();
         self.said_of = None;
-        self.provider = None;
-        self.effort_after = None;
-        self.last_menu_kind = None;
         self.fetches.drawer_reset(&self.state);
         self.shares.close_share_menu();
         self.was_choosing = self.state.needs_first_run_card();
@@ -478,9 +450,7 @@ impl AgentController {
                 if let Some(next) =
                     reconcile_draft_on_sent(&mut self.drafts, &key, &new_key, &submitted_text, open_input)
                 {
-                    if self.dismissed.as_deref().is_some_and(|closed| closed != next) {
-                        self.dismissed = None;
-                    }
+                    self.slash_menu.forget_dismissal_unless_for(&next);
                     self.current_draft = next.clone();
                     effects.push(AgentEffect::SetComposerText(next));
                 }
@@ -597,9 +567,7 @@ impl AgentController {
                 }
                 let text_changed = text != self.current_draft;
                 self.current_draft = text.clone();
-                if self.dismissed.as_deref().is_some_and(|closed| closed != text) {
-                    self.dismissed = None;
-                }
+                self.slash_menu.forget_dismissal_unless_for(&text);
                 if !self.state.list_view {
                     if text_changed && self.said_of.as_deref() != Some(text.as_str()) {
                         self.said_of = None;
@@ -655,7 +623,7 @@ impl AgentController {
                 }
             }
             AgentIntent::ClickMenuRow(at) => {
-                self.highlight = at;
+                self.slash_menu.highlight = at;
                 if let Some(menu) = self.menu() {
                     self.take(&menu, &mut effects);
                 }
@@ -664,8 +632,8 @@ impl AgentController {
                 }
             }
             AgentIntent::HoverMenuRow(at) => {
-                if self.highlight != at {
-                    self.highlight = at;
+                if self.slash_menu.highlight != at {
+                    self.slash_menu.highlight = at;
                     effects.push(AgentEffect::NotifyDrawer);
                 }
             }
@@ -673,7 +641,7 @@ impl AgentController {
                 if let Some(menu) = self.menu() {
                     let rows = menu.items.len() as isize;
                     if rows > 0 {
-                        self.highlight = (self.highlight as isize + by).rem_euclid(rows) as usize;
+                        self.slash_menu.highlight = (self.slash_menu.highlight as isize + by).rem_euclid(rows) as usize;
                         effects.push(AgentEffect::NotifyDrawer);
                     }
                 }
@@ -687,14 +655,14 @@ impl AgentController {
                         .unwrap_or(0) as isize;
                     let rows = menu.rail.len() as isize;
                     if rows > 0 {
-                        self.provider = Some(menu.rail[(at + by).rem_euclid(rows) as usize].id.clone());
+                        self.slash_menu.provider = Some(menu.rail[(at + by).rem_euclid(rows) as usize].id.clone());
                         self.reconcile_ui(&mut effects);
                         effects.push(AgentEffect::NotifyDrawer);
                     }
                 }
             }
             AgentIntent::SelectProvider(provider) => {
-                self.provider = Some(provider);
+                self.slash_menu.provider = Some(provider);
                 self.reconcile_ui(&mut effects);
                 effects.push(AgentEffect::Focus(FocusTarget::Composer));
                 effects.push(AgentEffect::NotifyDrawer);
@@ -709,7 +677,7 @@ impl AgentController {
                 } else if self.project_form_open() {
                     self.apply_action(ThreadAction::CancelMakeProject, &mut effects);
                 } else if self.menu().is_some() {
-                    self.dismissed = Some(self.current_draft.clone());
+                    self.slash_menu.dismiss_for(self.current_draft.clone());
                     self.reconcile_ui(&mut effects);
                     effects.push(AgentEffect::NotifyDrawer);
                 }
@@ -978,9 +946,7 @@ impl AgentController {
     fn set_composer_text(&mut self, text: impl Into<String>, effects: &mut Vec<AgentEffect>) {
         let text = text.into();
         self.current_draft = text.clone();
-        if self.dismissed.as_deref().is_some_and(|closed| closed != text) {
-            self.dismissed = None;
-        }
+        self.slash_menu.forget_dismissal_unless_for(&text);
         if !self.state.list_view {
             let key = draft_key(&self.state);
             if text.trim().is_empty() || slash::is_drawer_command(&text) {
@@ -1039,14 +1005,14 @@ impl AgentController {
             effects.push(AgentEffect::Focus(FocusTarget::Surface));
         }
 
-        if let Some(model) = self.effort_after.clone() {
+        if let Some(model) = self.slash_menu.effort_after.clone() {
             if self.state.error.is_some() {
-                self.effort_after = None;
+                self.slash_menu.effort_after = None;
             } else if self.state.shown_model().as_deref() == Some(model.as_str())
                 && let Some(levels) = self.state.efforts.get(&model)
             {
                 let has_levels = !levels.is_empty();
-                self.effort_after = None;
+                self.slash_menu.effort_after = None;
                 if has_levels && self.current_draft.is_empty() && !self.state.mode_locked() {
                     self.set_composer_text("/effort ", effects);
                 }
@@ -1059,22 +1025,15 @@ impl AgentController {
 
         let menu = self.menu();
         let menu_kind = menu.as_ref().map(|m| m.kind);
-        if self.last_menu_kind != menu_kind {
-            if self.last_menu_kind == Some(MenuKind::Models) {
-                self.provider = None;
+        if self.slash_menu.last_menu_kind != menu_kind {
+            if self.slash_menu.last_menu_kind == Some(MenuKind::Models) {
+                self.slash_menu.provider = None;
             }
-            self.fetches.menu_closed(self.last_menu_kind, &self.state);
-            self.last_menu_kind = menu_kind;
+            self.fetches.menu_closed(self.slash_menu.last_menu_kind, &self.state);
+            self.slash_menu.last_menu_kind = menu_kind;
         }
 
-        let list_for = menu
-            .as_ref()
-            .map(|menu| list_for_key(menu, &self.current_draft))
-            .unwrap_or_default();
-        if list_for != self.list_for {
-            self.highlight = menu.as_ref().map(Menu::start).unwrap_or(0);
-            self.list_for = list_for;
-        }
+        self.slash_menu.highlight_start_of(&menu, &self.current_draft);
 
         self.fetches.prefetch_offer(&mut self.state, effects);
 
@@ -1154,16 +1113,6 @@ pub(crate) fn reconcile_draft_on_sent(
             None
         }
     }
-}
-
-/// Identity key for the open slash menu used to reset highlight to `menu.start()`.
-pub(crate) fn list_for_key(menu: &Menu, draft: &str) -> String {
-    let named = match slash::typed(draft) {
-        slash::Typed::Name(query) => query.to_string(),
-        slash::Typed::Command { arg, .. } => arg.to_string(),
-        slash::Typed::Words => String::new(),
-    };
-    format!("{:?}|{named}|{:?}|{}", menu.kind, menu.provider, menu.items.is_empty())
 }
 
 /// Joins a base place (`~/Projects`, `~/Code`, `/home/crowbar`, etc.) with a project name when given.

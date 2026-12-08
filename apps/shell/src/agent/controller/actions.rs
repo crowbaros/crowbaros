@@ -87,8 +87,8 @@ impl AgentController {
                 self.opened_turns.clear();
                 self.expanded_subagents.clear();
                 self.fetches.forget_commands();
-                self.provider = None;
-                self.effort_after = None;
+                self.slash_menu.provider = None;
+                self.slash_menu.effort_after = None;
                 effects.push(AgentEffect::ResetScroll);
                 effects.push(AgentEffect::ScrollToBottom);
                 effects.push(AgentEffect::Focus(FocusTarget::Composer));

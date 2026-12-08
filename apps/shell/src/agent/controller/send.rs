@@ -13,7 +13,10 @@ impl AgentController {
     }
 
     pub(super) fn take(&mut self, menu: &Menu, effects: &mut Vec<AgentEffect>) {
-        let Some(item) = menu.items.get(self.highlight.min(menu.items.len().saturating_sub(1))) else {
+        let Some(item) = menu
+            .items
+            .get(self.slash_menu.highlight.min(menu.items.len().saturating_sub(1)))
+        else {
             return;
         };
         match item.take.clone() {
@@ -50,7 +53,7 @@ impl AgentController {
                     self.set_composer_text("", effects);
                 }
                 self.state.error = None;
-                self.provider = None;
+                self.slash_menu.provider = None;
                 if self.state.configured {
                     if let SettingPick::SetThread { thread, value } = pick {
                         effects.push(AgentEffect::SendLeverCommand(AgentCommand::SetModel {
@@ -72,7 +75,7 @@ impl AgentController {
                     }
                 }
                 if typed {
-                    self.effort_after = Some(model);
+                    self.slash_menu.effort_after = Some(model);
                 }
             }
             Run::PickModel(model) => {
@@ -88,7 +91,7 @@ impl AgentController {
                     self.set_composer_text("", effects);
                 }
                 self.state.error = None;
-                self.provider = None;
+                self.slash_menu.provider = None;
                 if self.state.configured {
                     if let SettingPick::SetThread { thread, value } = pick {
                         effects.push(AgentEffect::SendLeverCommand(AgentCommand::SetModel {
@@ -114,7 +117,7 @@ impl AgentController {
                     }
                 }
                 if typed {
-                    self.effort_after = Some(model);
+                    self.slash_menu.effort_after = Some(model);
                 }
             }
             Run::PickEffort(effort) => {
