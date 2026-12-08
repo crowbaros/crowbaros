@@ -6,11 +6,77 @@
 use crate::log::{Event, Log};
 use crate::version::PROTOCOL_VERSION;
 use crowbar_ipc::frames::{self, DEFAULT_MAX_FRAME, FrameDecoder};
+use crowbar_protocol::lever as wire;
+use serde::Serialize;
 use serde_json::{Value, json};
 use std::collections::{HashSet, VecDeque};
 use std::io::{self, Read, Write};
 use std::os::fd::{AsRawFd, RawFd};
 use std::os::unix::net::UnixStream;
+
+/// A reply as Lever sends it: one the contract's [`wire::Reply`] names, or
+/// one of the replies that say more or less than it can.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+#[serde(untagged)]
+pub enum ReplyFrame {
+    Reply(Box<wire::Reply>),
+    StoppedAll(wire::StoppedAll),
+    TerminalTextTaken(wire::TerminalTextTaken),
+    UnnamedThreadRefused(wire::UnnamedThreadRefused),
+}
+
+impl From<wire::Reply> for ReplyFrame {
+    fn from(reply: wire::Reply) -> Self {
+        Self::Reply(Box::new(reply))
+    }
+}
+
+impl From<wire::StoppedAll> for ReplyFrame {
+    fn from(reply: wire::StoppedAll) -> Self {
+        Self::StoppedAll(reply)
+    }
+}
+
+impl From<wire::TerminalTextTaken> for ReplyFrame {
+    fn from(reply: wire::TerminalTextTaken) -> Self {
+        Self::TerminalTextTaken(reply)
+    }
+}
+
+/// An event as Lever sends it: one the contract's [`wire::Event`] names, or
+/// the `message` of a turn a wait started.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+#[serde(untagged)]
+pub enum EventFrame {
+    Event(wire::Event),
+    WaitMessage(wire::WaitMessage),
+}
+
+impl From<wire::Event> for EventFrame {
+    fn from(event: wire::Event) -> Self {
+        Self::Event(event)
+    }
+}
+
+/// One broadcast event targeted at peers subscribed to `thread_id`.
+pub struct Broadcast {
+    pub thread_id: String,
+    pub message: EventFrame,
+}
+
+/// One deferred reply targeted at a specific peer connection.
+pub struct PeerReply {
+    pub peer_id: u64,
+    pub message: ReplyFrame,
+    pub subscribe: Option<String>,
+}
+
+/// Outbound messages produced by harness activity or timers.
+#[derive(Default)]
+pub struct Effects {
+    pub broadcasts: Vec<Broadcast>,
+    pub replies: Vec<PeerReply>,
+}
 
 /// Result of handling one decoded client request on a [`Peer`].
 pub struct DispatchResult<B> {

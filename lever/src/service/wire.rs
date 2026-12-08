@@ -1,6 +1,7 @@
 //! Wire-protocol types, typed `crowbar-protocol` serializers, and shared message
 //! constants for Lever's Unix socket API.
 
+pub(super) use crate::channel::{Broadcast, Effects, EventFrame, PeerReply, ReplyFrame};
 use crate::harness::{self, EffortOption, HarnessCommand, ModelCatalog};
 use crate::log::{Event, Log};
 use crate::store::{
@@ -48,17 +49,6 @@ pub(super) const NEW_SESSION_SOURCE: &str = r#"{"lever":"new-session"}"#;
 pub(super) const STEER_CHANGES_MESSAGE: &str = "A message sent while the thread works cannot change its mode, Model, or \
      effort. Send it without them, or when the turn ends.";
 
-/// A reply as Lever sends it: one the contract's [`wire::Reply`] names, or
-/// one of the replies that say more or less than it can.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
-#[serde(untagged)]
-pub(super) enum ReplyFrame {
-    Reply(Box<wire::Reply>),
-    StoppedAll(wire::StoppedAll),
-    TerminalTextTaken(wire::TerminalTextTaken),
-    UnnamedThreadRefused(wire::UnnamedThreadRefused),
-}
-
 impl ReplyFrame {
     /// The contract's reply, when this is one.
     pub(super) fn as_reply(&self) -> Option<&wire::Reply> {
@@ -102,59 +92,6 @@ impl ReplyFrame {
             _ => None,
         }
     }
-}
-
-impl From<wire::Reply> for ReplyFrame {
-    fn from(reply: wire::Reply) -> Self {
-        Self::Reply(Box::new(reply))
-    }
-}
-
-impl From<wire::StoppedAll> for ReplyFrame {
-    fn from(reply: wire::StoppedAll) -> Self {
-        Self::StoppedAll(reply)
-    }
-}
-
-impl From<wire::TerminalTextTaken> for ReplyFrame {
-    fn from(reply: wire::TerminalTextTaken) -> Self {
-        Self::TerminalTextTaken(reply)
-    }
-}
-
-/// An event as Lever sends it: one the contract's [`wire::Event`] names, or
-/// the `message` of a turn a wait started.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
-#[serde(untagged)]
-pub(super) enum EventFrame {
-    Event(wire::Event),
-    WaitMessage(wire::WaitMessage),
-}
-
-impl From<wire::Event> for EventFrame {
-    fn from(event: wire::Event) -> Self {
-        Self::Event(event)
-    }
-}
-
-/// One broadcast event targeted at peers subscribed to `thread_id`.
-pub(super) struct Broadcast {
-    pub(super) thread_id: String,
-    pub(super) message: EventFrame,
-}
-
-/// One deferred reply targeted at a specific peer connection.
-pub(super) struct PeerReply {
-    pub(super) peer_id: u64,
-    pub(super) message: ReplyFrame,
-    pub(super) subscribe: Option<String>,
-}
-
-/// Outbound messages produced by harness activity or timers.
-#[derive(Default)]
-pub(super) struct Effects {
-    pub(super) broadcasts: Vec<Broadcast>,
-    pub(super) replies: Vec<PeerReply>,
 }
 
 impl Effects {
