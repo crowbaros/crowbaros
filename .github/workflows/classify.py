@@ -135,6 +135,12 @@ def is_doc(path_bytes):
     )
 
 
+def is_program_by_its_place(path_bytes):
+    """Whether Cargo takes this file as a program with no manifest naming
+    it. Base's Python tests list every program Cargo builds."""
+    return b"/src/bin/" in path_bytes
+
+
 def load_workspace_graph(repo_root):
     """Read root Cargo.toml and member Cargo.tomls to map paths, deps, and GPUI usage."""
     root_manifest = repo_root / "Cargo.toml"
@@ -316,6 +322,9 @@ def classify(repo_root, env):
         if f == b"Cargo.toml" or f.endswith(b"/Cargo.toml"):
             if "xtask" in all_pkgs:
                 seed_pkgs.add("xtask")
+            lab_scripts = True
+
+        if is_program_by_its_place(f):
             lab_scripts = True
 
         if f == b".github/workflows/compositor.yml" or f.startswith(b"compositor/"):

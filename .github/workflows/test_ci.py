@@ -297,6 +297,14 @@ class Changes(unittest.TestCase):
         head = self.commit({'lever/client/Cargo.toml': '[package]\nname = "crowbar-agent"\n'})
         self.assertEqual(self.needs(base=before, head=head)['lab_scripts'], 'true')
 
+    def test_what_makes_a_program_of_either_workspace_runs_the_lab_scripts_which_list_them(self):
+        for path in ('compositor/Cargo.toml', 'compositor/codegen/Cargo.toml', 'lever/src/bin/another.rs',
+                     'compositor/probe/src/bin/another/main.rs'):
+            with self.subTest(path=path):
+                before = self.git('rev-parse', 'HEAD')
+                head = self.commit({path: '\n'})
+                self.assertEqual(self.needs(base=before, head=head)['lab_scripts'], 'true')
+
     def test_a_dependency_for_one_target_alone_still_counts(self):
         mod = load_classify()
         with tempfile.TemporaryDirectory() as tmp:
