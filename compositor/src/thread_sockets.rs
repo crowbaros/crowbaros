@@ -11,16 +11,7 @@
 //! connection, closes the listening socket, unlinks its socket file, and
 //! disconnects any clients connected through it.
 
-use std::{
-    borrow::Cow,
-    fs, io,
-    os::{
-        fd::AsFd,
-        unix::{fs::PermissionsExt, net::UnixListener},
-    },
-    path::PathBuf,
-    time::Instant,
-};
+use std::{borrow::Cow, fs, io, os::fd::AsFd, path::PathBuf, time::Instant};
 
 use fulcrum_wire::protocol::crowbar_agent_v1::{crowbar_agent_manager_v1, crowbar_thread_socket_v1};
 
@@ -32,7 +23,7 @@ use crate::{
     identity::Identity,
     limits::MAX_THREAD_SOCKETS,
     log,
-    model::{ids::ClientId, thread_sockets::ThreadSocket},
+    model::ids::ClientId,
 };
 
 pub(crate) const AGENT_MANAGER_VERSION: u32 = 1;
@@ -48,36 +39,12 @@ fn validate_thread_id(thread_id: &str) -> Result<(), &'static str> {
     Ok(())
 }
 
-fn random_hex_4() -> String {
-    let mut bytes = [0u8; 4];
-    let mut filled = 0;
-    while filled < bytes.len() {
-        match rustix::rand::getrandom(&mut bytes[filled..], rustix::rand::GetRandomFlags::empty()) {
-            Ok(n) if n > 0 => filled += n,
-            _ => break,
-        }
-    }
-    format!("{:02x}{:02x}{:02x}{:02x}", bytes[0], bytes[1], bytes[2], bytes[3])
-}
-
 impl State {
     /// Configures the directory where per-thread Wayland sockets are created
     /// and the user ID allowed to connect to them. Removes any stale `thread-*`
     /// sockets left behind by a previous compositor instance.
     pub(crate) fn configure_thread_sockets_dir(&mut self, dir: PathBuf, uid: u32) -> io::Result<()> {
-        fs::create_dir_all(&dir)?;
-        if let Ok(entries) = fs::read_dir(&dir) {
-            for entry in entries.flatten() {
-                if let Some(name) = entry.file_name().to_str()
-                    && name.starts_with("thread-")
-                {
-                    let _ = fs::remove_file(entry.path());
-                }
-            }
-        }
-        self.thread_sockets.dir = Some(dir);
-        self.thread_sockets.uid = uid;
-        Ok(())
+        self.thread_sockets.configure_dir(dir, uid)
     }
 
     /// Whether a live Lever Wayland manager connection exists.
@@ -89,10 +56,7 @@ impl State {
 
     /// Returns the thread ID for a thread socket ID.
     pub(crate) fn thread_id_for_socket(&self, sock_id: u64) -> Option<&str> {
-        self.thread_sockets
-            .sockets
-            .get(&sock_id)
-            .map(|sock| sock.thread_id.as_str())
+        self.thread_sockets.thread_id_for(sock_id)
     }
 
     /// Handles requests on `crowbar_agent_manager_v1`.
@@ -180,60 +144,19 @@ impl State {
     ) -> Result<(u64, PathBuf), String> {
         validate_thread_id(thread_id).map_err(str::to_string)?;
         self.may_make_thread_socket().map_err(|over| over.to_string())?;
-        let Some(dir) = self.thread_sockets.dir.clone() else {
-            return Err("thread sockets directory is not configured".to_string());
-        };
-        if let Err(err) = fs::create_dir_all(&dir) {
-            return Err(format!("could not create thread sockets directory: {err}"));
-        }
-        self.thread_sockets.next_id += 1;
-        let sock_id = self.thread_sockets.next_id;
-        let filename = format!("thread-{sock_id}-{}", random_hex_4());
-        let path = dir.join(filename);
-        let _ = fs::remove_file(&path);
-        let listener = UnixListener::bind(&path).map_err(|err| format!("could not bind thread socket: {err}"))?;
-        if let Err(err) =
-            fs::set_permissions(&path, fs::Permissions::from_mode(0o660)).and_then(|()| listener.set_nonblocking(true))
-        {
-            drop(listener);
-            let _ = fs::remove_file(&path);
-            return Err(format!("could not configure thread socket: {err}"));
-        }
-        if let Err(err) = self
-            .event_loop
-            .add(listener.as_fd(), Token::ThreadListener(sock_id), false)
-        {
-            drop(listener);
-            let _ = fs::remove_file(&path);
-            return Err(format!("could not watch thread socket: {err}"));
-        }
-        log::info!(
-            "thread socket created id={sock_id} thread={thread_id} path={}",
-            path.display()
-        );
-        self.thread_sockets.sockets.insert(
-            sock_id,
-            ThreadSocket {
-                id: sock_id,
-                thread_id: thread_id.to_string(),
-                owner_client,
-                owner_object,
-                path: path.clone(),
-                listener,
-            },
-        );
-        Ok((sock_id, path))
+        self.thread_sockets
+            .create(&mut self.event_loop, owner_client, owner_object, thread_id)
     }
 
     /// Accepts incoming clients on a per-thread Wayland socket.
     pub(crate) fn accept_thread_socket(&mut self, sock_id: u64) {
-        let uid = self.thread_sockets.uid;
+        let uid = self.thread_sockets.uid();
         loop {
             let accept_result = {
-                let Some(sock) = self.thread_sockets.sockets.get(&sock_id) else {
+                let Some(listener) = self.thread_sockets.listener(sock_id) else {
                     return;
                 };
-                sock.listener.accept()
+                listener.accept()
             };
             match accept_result {
                 Ok((stream, _)) => match peer_cred(&stream) {
@@ -258,8 +181,8 @@ impl State {
                 Err(error) => {
                     log::warning!("could not accept a connection on thread socket {sock_id}: {error}");
                     self.failed_accepts += 1;
-                    if let Some(sock) = self.thread_sockets.sockets.get(&sock_id) {
-                        self.event_loop.remove(sock.listener.as_fd());
+                    if let Some(listener) = self.thread_sockets.listener(sock_id) {
+                        self.event_loop.remove(listener.as_fd());
                     }
                     self.event_loop
                         .set_timer(Instant::now() + ACCEPT_RETRY, TimerKey::RetryThreadListener(sock_id));
@@ -270,10 +193,10 @@ impl State {
     }
 
     pub(crate) fn retry_thread_listener(&mut self, sock_id: u64) {
-        if let Some(sock) = self.thread_sockets.sockets.get(&sock_id)
+        if let Some(listener) = self.thread_sockets.listener(sock_id)
             && let Err(error) = self
                 .event_loop
-                .add(sock.listener.as_fd(), Token::ThreadListener(sock_id), false)
+                .add(listener.as_fd(), Token::ThreadListener(sock_id), false)
         {
             log::warning!("could not listen again on thread socket {sock_id}: {error}");
         }
@@ -282,11 +205,11 @@ impl State {
     /// Closes a per-thread socket, unlinks its path, and disconnects every
     /// client connected through it.
     pub(crate) fn close_thread_socket(&mut self, sock_id: u64, notify_owner: bool) {
-        if !self.thread_sockets.sockets.contains_key(&sock_id) {
+        if !self.thread_sockets.contains(sock_id) {
             return;
         }
         self.virtual_input_socket_closing(sock_id);
-        let Some(sock) = self.thread_sockets.sockets.remove(&sock_id) else {
+        let Some(sock) = self.thread_sockets.take(sock_id) else {
             return;
         };
         self.event_loop.remove(sock.listener.as_fd());
@@ -316,35 +239,25 @@ impl State {
     /// Closes every per-thread socket created by `owner_client` (called when
     /// Lever's manager connection disconnects or is replaced).
     pub(crate) fn close_thread_sockets_for_owner(&mut self, owner_client: ClientId) {
-        let ids: Vec<u64> = self
-            .thread_sockets
-            .sockets
-            .values()
-            .filter(|sock| sock.owner_client == owner_client)
-            .map(|sock| sock.id)
-            .collect();
-        for sock_id in ids {
+        for sock_id in self.thread_sockets.owned_by(owner_client) {
             self.close_thread_socket(sock_id, false);
         }
     }
 
     /// Removes all thread socket files on compositor shutdown.
     pub(crate) fn cleanup_all_thread_sockets(&mut self) {
-        let paths: Vec<PathBuf> = self.thread_sockets.sockets.drain().map(|(_, sock)| sock.path).collect();
-        for path in paths {
-            let _ = fs::remove_file(&path);
-        }
+        self.thread_sockets.unlink_all();
     }
 
     /// Returns the number of active per-thread Wayland sockets (for limits/tests).
     pub(crate) fn thread_socket_count(&self) -> usize {
-        self.thread_sockets.sockets.len()
+        self.thread_sockets.count()
     }
 
     /// Whether one more per-thread socket may be created without exceeding
     /// [`MAX_THREAD_SOCKETS`] or touching the shell's descriptor reserve.
     pub(crate) fn may_make_thread_socket(&self) -> Result<(), crate::limits::OverBudget> {
-        if self.thread_sockets.sockets.len() >= MAX_THREAD_SOCKETS {
+        if self.thread_sockets.count() >= MAX_THREAD_SOCKETS {
             return Err(crate::limits::OverBudget::ThreadSockets);
         }
         if self.descriptors_left() <= crate::limits::RESERVE {

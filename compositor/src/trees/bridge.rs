@@ -378,8 +378,8 @@ impl State {
         self.locked().hash(&mut h);
         self.workspace.hash(&mut h);
         self.shares.state_fingerprint().hash(&mut h);
-        for sock in self.thread_sockets.sockets.values() {
-            sock.thread_id.hash(&mut h);
+        for thread_id in self.thread_sockets.thread_ids() {
+            thread_id.hash(&mut h);
         }
         for o in &self.outputs {
             o.name.hash(&mut h);

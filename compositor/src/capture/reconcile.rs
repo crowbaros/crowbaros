@@ -114,8 +114,8 @@ impl State {
             .map(|visit| (visit.workspace, visit.output))
             .hash(&mut h);
         self.shares.state_fingerprint().hash(&mut h);
-        self.thread_sockets.next_id.hash(&mut h);
-        self.thread_sockets.sockets.len().hash(&mut h);
+        self.thread_sockets.made().hash(&mut h);
+        self.thread_sockets.count().hash(&mut h);
         self.outputs.len().hash(&mut h);
         for o in &self.outputs {
             o.number.hash(&mut h);

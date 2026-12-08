@@ -99,12 +99,7 @@ impl State {
 
     /// Whether any thread with a socket may see `surface` now.
     pub(super) fn some_thread_can_see(&self, surface: SurfaceId) -> bool {
-        let threads: HashSet<&str> = self
-            .thread_sockets
-            .sockets
-            .values()
-            .map(|s| s.thread_id.as_str())
-            .collect();
+        let threads: HashSet<&str> = self.thread_sockets.thread_ids().collect();
         threads.into_iter().any(|t| self.thread_can_see_window(t, surface))
     }
 

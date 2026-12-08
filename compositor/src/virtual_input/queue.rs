@@ -366,11 +366,7 @@ impl State {
         let Some(thread) = self.thread_id_for_socket(thread_socket).map(str::to_string) else {
             return;
         };
-        let others_serve_thread = self
-            .thread_sockets
-            .sockets
-            .values()
-            .any(|sock| sock.id != thread_socket && sock.thread_id == thread);
+        let others_serve_thread = self.thread_sockets.another_serves(thread_socket, &thread);
         if others_serve_thread {
             // When other sockets serve the thread, release only devices owned by this disconnecting socket.
             let keyboards: Vec<VirtualDeviceId> = self
