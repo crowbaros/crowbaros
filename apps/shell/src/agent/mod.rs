@@ -8,6 +8,7 @@ pub(crate) mod slash;
 pub(crate) mod state;
 pub(crate) mod transport;
 pub(crate) mod types;
+mod view;
 pub(crate) mod wire;
 
 #[cfg(test)]
@@ -24,9 +25,10 @@ pub(crate) use controller::{
 pub(crate) use state::AgentState;
 pub(crate) use transport::{CommandSender, start_from_env};
 pub(crate) use types::{
-    Act, ActTone, ActionField, ActionRequest, AgentEvent, AgentViewSnapshot, AnswerPart, ControlBounds, DEFAULT_MODES,
-    DetailLine, Mark, Provider, Request, RequestView, RootSign, ShareAudit, ShareRequest, Subagent, SubagentState,
-    Turn, TurnState, WorkPart, act_display_status, action_request, format_act_detail, format_context_summary,
-    format_elapsed, format_share_audit_line, format_shares_summary, fullscreen_mark_overlay_output, mode_name,
-    providers, request_detail_lines, request_view, share_request_view, unix_now,
+    Act, ActTone, ActionField, ActionRequest, AgentEvent, AnswerPart, ControlBounds, DEFAULT_MODES, DetailLine, Mark,
+    Provider, Request, RequestView, RootSign, ShareAudit, ShareRequest, Subagent, SubagentState, Turn, TurnState,
+    WorkPart, act_display_status, action_request, format_act_detail, format_context_summary, format_elapsed,
+    format_share_audit_line, format_shares_summary, fullscreen_mark_overlay_output, mode_name, providers,
+    request_detail_lines, request_view, share_request_view, unix_now,
 };
+pub(crate) use view::AgentViewSnapshot;
