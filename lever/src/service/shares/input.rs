@@ -569,7 +569,7 @@ impl Service {
         let coords = self.turns.last_window_capture(thread_id, op.window_id());
         if let PendingInputOp::Key { key, .. } = op
             && self.terminal_reads.active.is_some()
-            && super::super::terminal::is_foot_pipe_chord(key)
+            && is_foot_pipe_chord(key)
         {
             return Err(FulcrumError::InvalidRequest(
                 "A terminal read is in progress; cannot send foot's terminal-pipe chord right now. Use read_terminal or retry in a moment.".to_string(),
@@ -1088,9 +1088,57 @@ pub(in super::super) fn format_input_refusal(err: &FulcrumError, kind: &str, sur
     }
 }
 
+/// Returns `true` when a `key` tool specification matches one of the two
+/// `foot` pipe chords (`Control+Print` or `Control+Shift+Print`, under any of
+/// Fulcrum's modifier/key synonyms). Refused while a `read_terminal` is in
+/// flight so another thread's `key` tool cannot inject a helper frame into the
+/// active read.
+fn is_foot_pipe_chord(spec: &str) -> bool {
+    let trimmed = spec.trim();
+    if trimmed.is_empty() {
+        return false;
+    }
+    let parts: Vec<&str> = trimmed.split('+').map(str::trim).filter(|p| !p.is_empty()).collect();
+    if parts.len() < 2 {
+        return false;
+    }
+    let Some(main_key) = parts.last().map(|s| s.to_ascii_lowercase()) else {
+        return false;
+    };
+    if !matches!(main_key.as_str(), "print" | "sys_req") {
+        return false;
+    }
+    let mut has_ctrl = false;
+    for part in &parts[..parts.len() - 1] {
+        match part.to_ascii_lowercase().as_str() {
+            "ctrl" | "control" | "control_l" | "lctrl" => has_ctrl = true,
+            "shift" | "shift_l" | "lshift" => {}
+            _ => return false,
+        }
+    }
+    has_ctrl
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn is_foot_pipe_chord_matches_both_pipe_chords_across_aliases() {
+        assert!(is_foot_pipe_chord("Control+Print"));
+        assert!(is_foot_pipe_chord("Ctrl+Print"));
+        assert!(is_foot_pipe_chord("Control+Shift+Print"));
+        assert!(is_foot_pipe_chord("Shift+Ctrl+Print"));
+        assert!(is_foot_pipe_chord("control_l + lshift + print"));
+        assert!(is_foot_pipe_chord("Ctrl+Sys_Req"));
+        assert!(!is_foot_pipe_chord("Print"));
+        assert!(!is_foot_pipe_chord("Shift+Print"));
+        assert!(!is_foot_pipe_chord("Alt+Print"));
+        assert!(!is_foot_pipe_chord("Control+Alt+Print"));
+        assert!(!is_foot_pipe_chord("Super+Control+Print"));
+        assert!(!is_foot_pipe_chord("Ctrl+c"));
+        assert!(!is_foot_pipe_chord(""));
+    }
 
     #[test]
     fn format_input_refusal_trims_trailing_period_without_double_period() {

@@ -115,37 +115,6 @@ pub(super) fn is_foot_app_id(app_id: &str) -> bool {
     matches!(app_id.trim().to_ascii_lowercase().as_str(), "foot" | "footclient")
 }
 
-/// Returns `true` when a `key` tool specification matches one of the two
-/// `foot` pipe chords (`Control+Print` or `Control+Shift+Print`, under any of
-/// Fulcrum's modifier/key synonyms). Refused while a `read_terminal` is in
-/// flight so another thread's `key` tool cannot inject a helper frame into the
-/// active read.
-pub(super) fn is_foot_pipe_chord(spec: &str) -> bool {
-    let trimmed = spec.trim();
-    if trimmed.is_empty() {
-        return false;
-    }
-    let parts: Vec<&str> = trimmed.split('+').map(str::trim).filter(|p| !p.is_empty()).collect();
-    if parts.len() < 2 {
-        return false;
-    }
-    let Some(main_key) = parts.last().map(|s| s.to_ascii_lowercase()) else {
-        return false;
-    };
-    if !matches!(main_key.as_str(), "print" | "sys_req") {
-        return false;
-    }
-    let mut has_ctrl = false;
-    for part in &parts[..parts.len() - 1] {
-        match part.to_ascii_lowercase().as_str() {
-            "ctrl" | "control" | "control_l" | "lctrl" => has_ctrl = true,
-            "shift" | "shift_l" | "lshift" => {}
-            _ => return false,
-        }
-    }
-    has_ctrl
-}
-
 fn chord_for_scope(scope: &str) -> &'static str {
     if scope == SCOPE_SCROLLBACK {
         FOOT_CHORD_SCROLLBACK
@@ -851,22 +820,5 @@ mod tests {
         assert!(!is_foot_app_id("com.crowbaros.StudioSettings"));
         assert!(!is_foot_app_id("chromium"));
         assert!(!is_foot_app_id("foot-wrapper"));
-    }
-
-    #[test]
-    fn is_foot_pipe_chord_matches_both_pipe_chords_across_aliases() {
-        assert!(is_foot_pipe_chord("Control+Print"));
-        assert!(is_foot_pipe_chord("Ctrl+Print"));
-        assert!(is_foot_pipe_chord("Control+Shift+Print"));
-        assert!(is_foot_pipe_chord("Shift+Ctrl+Print"));
-        assert!(is_foot_pipe_chord("control_l + lshift + print"));
-        assert!(is_foot_pipe_chord("Ctrl+Sys_Req"));
-        assert!(!is_foot_pipe_chord("Print"));
-        assert!(!is_foot_pipe_chord("Shift+Print"));
-        assert!(!is_foot_pipe_chord("Alt+Print"));
-        assert!(!is_foot_pipe_chord("Control+Alt+Print"));
-        assert!(!is_foot_pipe_chord("Super+Control+Print"));
-        assert!(!is_foot_pipe_chord("Ctrl+c"));
-        assert!(!is_foot_pipe_chord(""));
     }
 }
