@@ -245,7 +245,7 @@ impl State {
     pub(crate) fn agent_context_bound(&mut self, client_id: ClientId, object_id: u32) {
         let snap = self.current_context_snapshot();
         self.emit_full_context(client_id, object_id, &snap);
-        self.agent_ops.context_watchers.insert((client_id, object_id), snap);
+        self.agent_ops.context_told((client_id, object_id), snap);
     }
 
     /// Handles requests on `crowbar_agent_context_v1`.
@@ -258,15 +258,15 @@ impl State {
         match request {
             crowbar_agent_context_v1::Request::Refresh => {
                 let curr = self.current_context_snapshot();
-                if let Some(prev) = self.agent_ops.context_watchers.get(&(client_id, object_id)).cloned() {
+                if let Some(prev) = self.agent_ops.last_context((client_id, object_id)).cloned() {
                     self.emit_context_diff(client_id, object_id, &prev, &curr, true);
                 } else {
                     self.emit_full_context(client_id, object_id, &curr);
                 }
-                self.agent_ops.context_watchers.insert((client_id, object_id), curr);
+                self.agent_ops.context_told((client_id, object_id), curr);
             }
             crowbar_agent_context_v1::Request::Destroy => {
-                self.agent_ops.context_watchers.remove(&(client_id, object_id));
+                self.agent_ops.forget_context((client_id, object_id));
             }
         }
     }
@@ -276,11 +276,11 @@ impl State {
     /// watchers.
     pub(crate) fn tell_agent_of_changes(&mut self) {
         self.reconcile_agent_hold_events();
-        if self.agent_ops.context_watchers.is_empty() {
+        if !self.agent_ops.has_context_watchers() {
             return;
         }
         let curr = self.current_context_snapshot();
-        let watchers: Vec<(ClientId, u32)> = self.agent_ops.context_watchers.keys().copied().collect();
+        let watchers = self.agent_ops.context_watchers();
         for key @ (client_id, object_id) in watchers {
             let Some(client) = self.clients.get(&client_id) else {
                 continue;
@@ -289,14 +289,14 @@ impl State {
                 // Keep previous snapshot so the next diff or refresh catches up after backpressure clears.
                 continue;
             }
-            if self.agent_ops.context_watchers.get(&key) == Some(&curr) {
+            if self.agent_ops.last_context(key) == Some(&curr) {
                 continue;
             }
-            let Some(prev) = self.agent_ops.context_watchers.remove(&key) else {
+            let Some(prev) = self.agent_ops.forget_context(key) else {
                 continue;
             };
             self.emit_context_diff(client_id, object_id, &prev, &curr, false);
-            self.agent_ops.context_watchers.insert(key, curr.clone());
+            self.agent_ops.context_told(key, curr.clone());
         }
     }
 
@@ -314,9 +314,7 @@ impl State {
         let Some(thread) = self.thread_id_for_client(client_id) else {
             return;
         };
-        self.agent_ops
-            .ops_watchers
-            .insert((client_id, object_id), thread.clone());
+        self.agent_ops.watch_ops((client_id, object_id), thread.clone());
         if self.agent_input.global_stop
             && let Some(client) = self.clients.get_mut(&client_id)
         {
@@ -329,13 +327,7 @@ impl State {
     /// Emits `crowbar_agent_ops_v1.share_take` to every bound ops object on
     /// `thread`'s socket.
     pub(crate) fn notify_thread_share_take(&mut self, thread: &str, kind: &str, target: Option<&str>) {
-        let targets: Vec<(ClientId, u32)> = self
-            .agent_ops
-            .ops_watchers
-            .iter()
-            .filter(|(_, t)| t.as_str() == thread)
-            .map(|(&key, _)| key)
-            .collect();
+        let targets = self.agent_ops.ops_watchers_for(thread);
         for (client_id, object_id) in targets {
             if let Some(client) = self.clients.get_mut(&client_id) {
                 client.send(
@@ -351,7 +343,7 @@ impl State {
 
     /// Emits `crowbar_agent_ops_v1.stop(active)` to every bound ops object.
     pub(crate) fn notify_agent_stop(&mut self, active: bool) {
-        let targets: Vec<(ClientId, u32)> = self.agent_ops.ops_watchers.keys().copied().collect();
+        let targets = self.agent_ops.ops_watchers();
         let active = u32::from(active);
         for (client_id, object_id) in targets {
             if let Some(client) = self.clients.get_mut(&client_id) {
@@ -362,43 +354,35 @@ impl State {
 
     /// Whether the single human-hold expiration timer is currently armed.
     pub fn has_human_hold_timer(&self) -> bool {
-        self.agent_ops.hold_timer.is_some()
+        self.agent_ops.has_hold_timer()
     }
 
     pub(crate) fn agent_context_watcher_count(&self, client_id: ClientId) -> usize {
-        self.agent_ops
-            .context_watchers
-            .keys()
-            .filter(|(cid, _)| *cid == client_id)
-            .count()
+        self.agent_ops.context_watchers_of(client_id)
     }
 
     pub(crate) fn agent_ops_watcher_count(&self, client_id: ClientId) -> usize {
-        self.agent_ops
-            .ops_watchers
-            .keys()
-            .filter(|(cid, _)| *cid == client_id)
-            .count()
+        self.agent_ops.ops_watchers_of(client_id)
     }
 
     /// Schedules the single earliest human-hold expiration timer so bound
     /// clients receive `hold(window_id, 0)` promptly even on an idle desktop.
     pub(crate) fn schedule_human_hold_timer(&mut self) {
-        if let Some(timer) = self.agent_ops.hold_timer.take() {
+        if let Some(timer) = self.agent_ops.take_hold_timer() {
             self.event_loop.cancel_timer(timer);
         }
-        if self.agent_ops.ops_watchers.is_empty() && self.agent_ops.reported_holds.is_empty() {
+        if self.agent_ops.nobody_hears_holds() {
             return;
         }
         if let Some(earliest) = self.agent_input.next_human_hold_expiry() {
             let timer = self.event_loop.set_timer(earliest, TimerKey::HumanHoldCheck);
-            self.agent_ops.hold_timer = Some(timer);
+            self.agent_ops.set_hold_timer(timer);
         }
     }
 
     /// Event-loop timer callback when the earliest human hold deadline arrives.
     pub(crate) fn human_hold_timer_expired(&mut self) {
-        self.agent_ops.hold_timer = None;
+        self.agent_ops.take_hold_timer();
         self.reconcile_agent_hold_events();
         self.schedule_human_hold_timer();
     }
@@ -406,14 +390,14 @@ impl State {
     /// Synchronizes `crowbar_agent_ops_v1.hold(window_id, 1|0)` with currently
     /// active human step-in holds on windows concerning each bound thread.
     pub(crate) fn reconcile_agent_hold_events(&mut self) {
-        if self.agent_ops.ops_watchers.is_empty() && self.agent_ops.reported_holds.is_empty() {
+        if self.agent_ops.nobody_hears_holds() {
             return;
         }
         let now = Instant::now();
         let held_pkeys: HashSet<crate::model::agent_input::ProcessKey> = self.agent_input.active_human_hold_keys(now);
 
         let mut desired: HashSet<(ClientId, u32, SurfaceId)> = HashSet::new();
-        if !held_pkeys.is_empty() && !self.agent_ops.ops_watchers.is_empty() {
+        if !held_pkeys.is_empty() && self.agent_ops.has_ops_watchers() {
             let held_windows: Vec<SurfaceId> = self
                 .windows
                 .iter()
@@ -425,12 +409,7 @@ impl State {
                 })
                 .map(|w| w.surface)
                 .collect();
-            let watchers: Vec<(ClientId, u32, String)> = self
-                .agent_ops
-                .ops_watchers
-                .iter()
-                .map(|(&(cid, oid), t)| (cid, oid, t.clone()))
-                .collect();
+            let watchers = self.agent_ops.ops_watchers_with_threads();
             for (client_id, object_id, thread) in watchers {
                 for &surface in &held_windows {
                     let owned =
@@ -443,11 +422,10 @@ impl State {
             }
         }
 
-        let ended: Vec<(ClientId, u32, SurfaceId)> =
-            self.agent_ops.reported_holds.difference(&desired).copied().collect();
+        let ended = self.agent_ops.holds_ended(&desired);
         for key @ (client_id, object_id, surface) in ended {
-            self.agent_ops.reported_holds.remove(&key);
-            if self.agent_ops.ops_watchers.contains_key(&(client_id, object_id))
+            self.agent_ops.hold_over(key);
+            if self.agent_ops.watches_ops((client_id, object_id))
                 && let Some(client) = self.clients.get_mut(&client_id)
             {
                 client.send(
@@ -460,11 +438,10 @@ impl State {
             }
         }
 
-        let started: Vec<(ClientId, u32, SurfaceId)> =
-            desired.difference(&self.agent_ops.reported_holds).copied().collect();
+        let started = self.agent_ops.holds_started(&desired);
         let any_started = !started.is_empty();
         for key @ (client_id, object_id, surface) in started {
-            self.agent_ops.reported_holds.insert(key);
+            self.agent_ops.hold_reported(key);
             if let Some(client) = self.clients.get_mut(&client_id) {
                 client.send(
                     object_id,
@@ -475,7 +452,7 @@ impl State {
                 );
             }
         }
-        if any_started && self.agent_ops.hold_timer.is_none() {
+        if any_started && !self.agent_ops.has_hold_timer() {
             self.schedule_human_hold_timer();
         }
     }

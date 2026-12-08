@@ -125,10 +125,7 @@ impl State {
         let thread = self.thread_id_for_client(client_id);
         match request {
             crowbar_agent_ops_v1::Request::Destroy => {
-                self.agent_ops.ops_watchers.remove(&(client_id, object_id));
-                self.agent_ops
-                    .reported_holds
-                    .retain(|&(cid, oid, _)| !(cid == client_id && oid == object_id));
+                self.agent_ops.forget_ops((client_id, object_id));
             }
             crowbar_agent_ops_v1::Request::PointerMove {
                 id,
@@ -435,9 +432,7 @@ impl State {
     /// Cleans up all `crowbar_agent_context_v1`, `crowbar_agent_ops_v1`, and
     /// in-flight `crowbar_agent_op_v1` state owned by `client_id` on disconnect.
     pub(crate) fn forget_client_agent_ops(&mut self, client_id: ClientId) {
-        self.agent_ops.context_watchers.retain(|&(cid, _), _| cid != client_id);
-        self.agent_ops.ops_watchers.retain(|&(cid, _), _| cid != client_id);
-        self.agent_ops.reported_holds.retain(|&(cid, _, _)| cid != client_id);
+        self.agent_ops.forget_client(client_id);
         self.cancel_wayland_ops_for_client(client_id);
     }
 }

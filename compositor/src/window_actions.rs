@@ -30,10 +30,7 @@
 //!   person's apps that maps while they type opens beneath the window their
 //!   keys go to and leaves the keyboard there (`windows.rs`).
 
-use std::{
-    borrow::Cow,
-    time::{Duration, Instant},
-};
+use std::{borrow::Cow, time::Duration};
 
 use fulcrum_wire::{
     NewId,
@@ -147,43 +144,34 @@ impl State {
     /// `/proc/<pid>/cgroup` names them, so that a thread's process on the
     /// person's actions socket is held to that thread's rules.
     pub fn set_thread_cgroups(&mut self, path: Option<String>) {
-        self.window_actions.thread_cgroups = path;
+        self.window_actions.set_thread_cgroups(path);
     }
 
     /// For the tests: how long the person counts as typing after their last
     /// key.
     pub fn set_typing_quiet(&mut self, quiet: Duration) {
-        self.window_actions.typing_quiet = quiet;
+        self.window_actions.set_typing_quiet(quiet);
     }
 
     /// For the tests: how long a thread's `starting_app` holds.
     pub fn set_starting_app_hold(&mut self, hold: Duration) {
-        self.window_actions.starting_app_hold = hold;
+        self.window_actions.set_starting_app_hold(hold);
     }
 
     /// Whether the person is typing now.
     pub fn person_is_typing(&self) -> bool {
-        let state = &self.window_actions;
-        !state.typing_keys.is_empty() || state.last_typed.is_some_and(|at| at.elapsed() < state.typing_quiet)
+        self.window_actions.person_is_typing()
     }
 
     /// The person's own key went down and was sent to `focus`.
     pub(crate) fn note_person_typed(&mut self, key: u32) {
-        let state = &mut self.window_actions;
-        if !state.typing_keys.contains(&key) {
-            state.typing_keys.push(key);
-        }
-        state.last_typed = Some(Instant::now());
+        self.window_actions.note_typed(key);
     }
 
     /// The person's own key went up. Only a key that counted going down
     /// counts going up.
     pub(crate) fn note_person_key_up(&mut self, key: u32) {
-        let state = &mut self.window_actions;
-        if let Some(at) = state.typing_keys.iter().position(|held| *held == key) {
-            state.typing_keys.remove(at);
-            state.last_typed = Some(Instant::now());
-        }
+        self.window_actions.note_key_up(key);
     }
 
     /// The thread a client acts for: the thread of its socket, or, on the
@@ -203,7 +191,7 @@ impl State {
     /// Reads the control group of a new client on the person's actions
     /// socket, and holds it to a thread's rules where it is a thread's.
     pub(crate) fn attribute_person_client(&mut self, client_id: ClientId) {
-        let Some(threads) = self.window_actions.thread_cgroups.clone() else {
+        let Some(threads) = self.window_actions.thread_cgroups() else {
             return;
         };
         let Some(client) = self.clients.get_mut(&client_id) else {
@@ -426,7 +414,7 @@ impl State {
             .window_actions_thread(client_id)
             .unwrap_or_else(|| "the person".to_string());
         log::info!("windows: {who} is starting an app");
-        self.window_actions.starting_app_until = Some(Instant::now() + self.window_actions.starting_app_hold);
+        self.window_actions.app_is_starting();
         self.answer_windows_op(client_id, object, Ok(()));
         Ok(())
     }
@@ -435,10 +423,7 @@ impl State {
     /// their keyboard where it is: they are typing, and a thread said a
     /// little while ago that it was starting an app.
     pub(crate) fn holds_keyboard_for_a_starting_app(&self) -> bool {
-        self.window_actions
-            .starting_app_until
-            .is_some_and(|until| Instant::now() < until)
-            && self.person_is_typing()
+        self.window_actions.an_app_is_starting() && self.person_is_typing()
     }
 
     /// Handles a request on `crowbar_windows_v1`.
