@@ -170,8 +170,7 @@ impl Service {
         };
         let existing_id = self
             .turns
-            .working_subagents()
-            .find(|s| s.thread_id == thread_id && s.harness_session_id == harness_subagent_id)
+            .working_subagent_of_session(thread_id, harness_subagent_id)
             .map(|s| s.subagent_id.clone());
         // Known subagents keep their own stop_asked so a later turn's Stop does not catch older subagents.
         let stop_asked = match existing_id.as_deref().and_then(|id| self.turns.working_subagent(id)) {
@@ -305,8 +304,8 @@ impl Service {
     pub(super) fn stop_untracked_subagent(&mut self, thread_id: &str, harness_subagent_id: &str, turn: u64) {
         let tracked = self
             .turns
-            .working_subagents()
-            .any(|s| s.thread_id == thread_id && s.harness_session_id == harness_subagent_id);
+            .working_subagent_of_session(thread_id, harness_subagent_id)
+            .is_some();
         if !tracked
             && self
                 .stop_for_new_subagent(thread_id, harness_subagent_id, turn)
@@ -399,9 +398,7 @@ impl Service {
     /// The working subagent of a thread that launched a nested one.
     pub(super) fn launcher(&self, thread_id: &str, harness_subagent_id: &str) -> Option<&WorkingSubagent> {
         let launcher_sid = self.thread_harness(thread_id)?.launcher_of(harness_subagent_id)?;
-        self.turns
-            .working_subagents()
-            .find(|s| s.thread_id == thread_id && s.harness_session_id == launcher_sid)
+        self.turns.working_subagent_of_session(thread_id, launcher_sid)
     }
 
     /// The turn a subagent's update belongs to: a nested subagent's is the

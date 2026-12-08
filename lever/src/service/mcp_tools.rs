@@ -314,8 +314,7 @@ impl Service {
             let is_subagent = harness.is_subagent_session(sid);
             let tid = if is_subagent {
                 self.turns
-                    .working_subagents()
-                    .find(|s| s.thread_id == owner_tid && s.harness_session_id == sid)
+                    .working_subagent_of_session(&owner_tid, sid)
                     .map(|s| s.thread_id.clone())
             } else {
                 harness
@@ -418,11 +417,9 @@ impl Service {
             }
             mcp::TOOL_DESKTOP_CONTEXT => {
                 if is_subagent {
-                    let live_sub = caller_session_id.as_deref().is_some_and(|sid| {
-                        self.turns
-                            .working_subagents()
-                            .any(|s| s.harness_session_id == sid && s.stop_asked.is_none())
-                    });
+                    let live_sub = caller_session_id
+                        .as_deref()
+                        .is_some_and(|sid| self.turns.unstopped_subagent_of_session(sid).is_some());
                     if !live_sub {
                         return mcp_error("Could not identify an active subagent for this tool call.");
                     }
@@ -467,12 +464,10 @@ impl Service {
             | mcp::TOOL_CAPTURE
             | mcp::TOOL_READ_TREE => {
                 let turn = if is_subagent {
-                    let Some(sub_turn) = caller_session_id.as_deref().and_then(|sid| {
-                        self.turns
-                            .working_subagents()
-                            .find(|s| s.harness_session_id == sid && s.stop_asked.is_none())
-                            .map(|s| s.turn)
-                    }) else {
+                    let Some(sub_turn) = caller_session_id
+                        .as_deref()
+                        .and_then(|sid| self.turns.unstopped_subagent_of_session(sid).map(|s| s.turn))
+                    else {
                         return mcp_error("Could not identify an active subagent for this tool call.");
                     };
                     sub_turn
@@ -577,8 +572,7 @@ impl Service {
                 let (turn, subagent_id) = if is_subagent {
                     let Some((sub_turn, sub_id)) = caller_session_id.as_deref().and_then(|sid| {
                         self.turns
-                            .working_subagents()
-                            .find(|s| s.harness_session_id == sid && s.stop_asked.is_none())
+                            .unstopped_subagent_of_session(sid)
                             .map(|s| (s.turn, s.subagent_id.clone()))
                     }) else {
                         return mcp_error("Could not identify an active subagent for this tool call.");
@@ -610,8 +604,7 @@ impl Service {
                 let (turn, subagent_id) = if is_subagent {
                     let Some((sub_turn, sub_id)) = caller_session_id.as_deref().and_then(|sid| {
                         self.turns
-                            .working_subagents()
-                            .find(|s| s.harness_session_id == sid && s.stop_asked.is_none())
+                            .unstopped_subagent_of_session(sid)
                             .map(|s| (s.turn, s.subagent_id.clone()))
                     }) else {
                         return mcp_error("Could not identify an active subagent for this tool call.");
@@ -630,8 +623,7 @@ impl Service {
                 let (turn, subagent_id) = if is_subagent {
                     let Some((sub_turn, sub_id)) = caller_session_id.as_deref().and_then(|sid| {
                         self.turns
-                            .working_subagents()
-                            .find(|s| s.harness_session_id == sid && s.stop_asked.is_none())
+                            .unstopped_subagent_of_session(sid)
                             .map(|s| (s.turn, s.subagent_id.clone()))
                     }) else {
                         return mcp_error("Could not identify an active subagent for this tool call.");
@@ -653,11 +645,9 @@ impl Service {
             mcp::TOOL_SET_WAIT | mcp::TOOL_LIST_WAITS | mcp::TOOL_END_WAIT => {
                 // A wait belongs to the thread, whichever of its sessions sets it.
                 if is_subagent {
-                    let live_sub = caller_session_id.as_deref().is_some_and(|sid| {
-                        self.turns
-                            .working_subagents()
-                            .any(|s| s.harness_session_id == sid && s.stop_asked.is_none())
-                    });
+                    let live_sub = caller_session_id
+                        .as_deref()
+                        .is_some_and(|sid| self.turns.unstopped_subagent_of_session(sid).is_some());
                     if !live_sub {
                         return mcp_error("Could not identify an active subagent for this tool call.");
                     }
@@ -674,12 +664,10 @@ impl Service {
             }
             mcp::TOOL_RUN_AS_ROOT | mcp::TOOL_RUN_AS_ROOT_IN_ORDER => {
                 let turn = if is_subagent {
-                    let Some(sub_turn) = caller_session_id.as_deref().and_then(|sid| {
-                        self.turns
-                            .working_subagents()
-                            .find(|s| s.harness_session_id == sid && s.stop_asked.is_none())
-                            .map(|s| s.turn)
-                    }) else {
+                    let Some(sub_turn) = caller_session_id
+                        .as_deref()
+                        .and_then(|sid| self.turns.unstopped_subagent_of_session(sid).map(|s| s.turn))
+                    else {
                         return mcp_error("Could not identify an active subagent for this tool call.");
                     };
                     sub_turn
@@ -705,11 +693,9 @@ impl Service {
                     return mcp_error(&format!("Unknown tool: {other}"));
                 };
                 if is_subagent {
-                    let live_sub = caller_session_id.as_deref().is_some_and(|sid| {
-                        self.turns
-                            .working_subagents()
-                            .any(|s| s.harness_session_id == sid && s.stop_asked.is_none())
-                    });
+                    let live_sub = caller_session_id
+                        .as_deref()
+                        .is_some_and(|sid| self.turns.unstopped_subagent_of_session(sid).is_some());
                     if !live_sub {
                         return mcp_error("Could not identify an active subagent for this tool call.");
                     }

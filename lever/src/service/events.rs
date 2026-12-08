@@ -411,11 +411,7 @@ impl Service {
             if let Some(harness) = self.thread_harness_mut(thread_id) {
                 harness.forget_session(thread_id);
             }
-            let waiting = self
-                .turns
-                .working_turn(thread_id)
-                .filter(|active| matches!(active.dispatch, TurnDispatch::WaitingForSession))
-                .map(|active| active.turn);
+            let waiting = self.turns.turn_waiting_for_session(thread_id);
             if let Some(turn) = waiting {
                 effects.broadcasts.extend(self.fail_turn(
                     thread_id,
@@ -432,11 +428,7 @@ impl Service {
             if let Some(harness) = self.thread_harness_mut(thread_id) {
                 harness.forget_session(thread_id);
             }
-            let waiting = self
-                .turns
-                .working_turn(thread_id)
-                .filter(|active| matches!(active.dispatch, TurnDispatch::WaitingForSession))
-                .map(|active| active.turn);
+            let waiting = self.turns.turn_waiting_for_session(thread_id);
             if let Some(turn) = waiting {
                 effects
                     .broadcasts
@@ -460,11 +452,7 @@ impl Service {
             .working_turn(thread_id)
             .filter(|active| matches!(active.dispatch, TurnDispatch::WaitingForSession))
             .and_then(|active| active.desired_model.clone());
-        let waiting_turn = self
-            .turns
-            .working_turn(thread_id)
-            .filter(|active| matches!(active.dispatch, TurnDispatch::WaitingForSession))
-            .map(|active| active.turn);
+        let waiting_turn = self.turns.turn_waiting_for_session(thread_id);
         if let Some(turn) = waiting_turn
             && self.thread_harness(thread_id).is_some()
         {

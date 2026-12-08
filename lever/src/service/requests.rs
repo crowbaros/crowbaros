@@ -186,8 +186,7 @@ impl Service {
                 None => stopped_turn.is_some(),
                 Some(cid) => self
                     .turns
-                    .working_subagents()
-                    .find(|s| s.thread_id == thread_id && s.harness_session_id == cid)
+                    .working_subagent_of_session(thread_id, cid)
                     .is_some_and(|s| s.stop_asked.is_some() || stopped_turn == Some(s.turn)),
             };
         // Main-session requests can start a wake turn after subagents ran; subagent requests stay on the current turn.

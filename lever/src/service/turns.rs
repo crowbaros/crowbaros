@@ -305,6 +305,14 @@ impl TurnTracker {
         self.working_turns.get(thread_id).map(|active| active.turn)
     }
 
+    /// The number of a thread's turn that waits for its harness session.
+    pub(super) fn turn_waiting_for_session(&self, thread_id: &str) -> Option<u64> {
+        self.working_turns
+            .get(thread_id)
+            .filter(|active| matches!(active.dispatch, TurnDispatch::WaitingForSession))
+            .map(|active| active.turn)
+    }
+
     /// Ends the tracking of a thread's turn, and gives the turn back.
     pub(super) fn take_working_turn(&mut self, thread_id: &str) -> Option<WorkingTurn> {
         self.working_turns.remove(thread_id)
@@ -341,6 +349,25 @@ impl TurnTracker {
 
     pub(super) fn working_subagent(&self, subagent_id: &str) -> Option<&WorkingSubagent> {
         self.working_subagents.get(subagent_id)
+    }
+
+    /// The working subagent that runs in a harness session, unless the
+    /// person asked to stop it.
+    pub(super) fn unstopped_subagent_of_session(&self, harness_session_id: &str) -> Option<&WorkingSubagent> {
+        self.working_subagents
+            .values()
+            .find(|s| s.harness_session_id == harness_session_id && s.stop_asked.is_none())
+    }
+
+    /// A thread's working subagent that runs in a harness session.
+    pub(super) fn working_subagent_of_session(
+        &self,
+        thread_id: &str,
+        harness_session_id: &str,
+    ) -> Option<&WorkingSubagent> {
+        self.working_subagents
+            .values()
+            .find(|s| s.thread_id == thread_id && s.harness_session_id == harness_session_id)
     }
 
     pub(super) fn is_working_subagent(&self, subagent_id: &str) -> bool {
