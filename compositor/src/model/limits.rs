@@ -75,3 +75,23 @@ impl std::fmt::Display for OverBudget {
         }
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use std::collections::BTreeMap;
+
+    use super::*;
+    use crate::json::{Value, parse_object};
+
+    #[test]
+    fn the_limits_on_a_node_s_name_and_value_are_the_two_written_once() {
+        let written = parse_object(include_str!(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/tests/fixtures/tree-limits/limits.json"
+        )))
+        .unwrap();
+        let held = [("name", TREE_NAME_BYTES), ("value", TREE_VALUE_BYTES)]
+            .map(|(text, bytes)| (text.to_string(), Value::Number(i64::try_from(bytes).unwrap())));
+        assert_eq!(written, BTreeMap::from(held));
+    }
+}

@@ -621,6 +621,19 @@ pub(crate) mod tests {
         }
     }
 
+    #[test]
+    fn a_name_and_a_value_are_cut_to_the_limits_fulcrum_takes() {
+        let fulcrum: std::collections::BTreeMap<String, usize> = serde_json::from_str(include_str!(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../compositor/tests/fixtures/tree-limits/limits.json"
+        )))
+        .unwrap();
+        let cut_to = [("name", NAME_BYTES), ("value", VALUE_BYTES)]
+            .map(|(text, bytes)| (text.to_string(), bytes))
+            .into();
+        assert_eq!(fulcrum, cut_to);
+    }
+
     pub(crate) fn key(app: &str, path: &str) -> NodeKey {
         (app.to_string(), path.to_string())
     }
