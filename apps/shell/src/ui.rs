@@ -12,7 +12,7 @@ use std::{
 
 use crate::{
     agent, appearance, calendar, catalog, chrome, clipboard_picker, compositor, drawer, events, launcher,
-    launcher_client, lock, notifications, quick_settings, quick_status, theme, unlock,
+    launcher_client, lock, notifications, quick_settings, quick_status, quick_timer, theme, unlock,
 };
 
 actions!(
@@ -412,7 +412,7 @@ pub(crate) struct Model {
     pub(crate) notify_window: Option<(WindowHandle<notifications::CardsView>, notifications::Place)>,
     /// The link to the person's notification service, if the shell has one.
     pub(crate) notify_link: Option<notifications::Link>,
-    pub(crate) timer: calendar::QuickTimer,
+    pub(crate) timer: quick_timer::QuickTimer,
     pub(crate) lock: Option<WindowHandle<lock::LockScreen>>,
     /// The Agent's surface, while it is up.
     pub(crate) agent_window: Option<WindowHandle<drawer::AgentSurface>>,
@@ -484,7 +484,7 @@ impl Model {
             notifications: notifications::Cards::default(),
             notify_window: None,
             notify_link: init.notify_link,
-            timer: calendar::QuickTimer::default(),
+            timer: quick_timer::QuickTimer::default(),
             lock: None,
             agent_window: None,
             drawer_place: drawer::DrawerPlace::default(),

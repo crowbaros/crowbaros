@@ -24,6 +24,7 @@ mod notifications;
 mod picker_history;
 mod quick_settings;
 mod quick_status;
+mod quick_timer;
 mod screenshot;
 mod slash;
 mod symbols;
