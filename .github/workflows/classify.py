@@ -78,6 +78,16 @@ CONTRACT_READERS = {
 }
 
 
+# Files outside a crate's own directory that the crate's sources embed with include_str! or include_bytes!.
+EMBEDDED_READERS = {
+    b"base/desktop/monitor-status-run": ("crowbar-protocol",),
+    b"base/system/04-crowbar-snapshots.sh": ("crowbar-helpers",),
+}
+
+# Base's image carries the stub model for its boot check, though the file lives with the lab's scripts.
+BOOT_CHECK_INPUTS = (b"lab/void/stub_model.py",)
+
+
 def sanitize(path_bytes):
     """Render arbitrary path bytes as safe ASCII with no runner command tokens."""
     return SAFE_LOG_RE.sub(b"?", path_bytes).decode("ascii")
@@ -122,8 +132,10 @@ def load_workspace_graph(repo_root):
 
     for pkg, data in raw_manifests.items():
         all_deps = {}
-        for section in ("dependencies", "dev-dependencies", "build-dependencies"):
-            all_deps.update(data.get(section, {}))
+        tables = [data, *(t for t in data.get("target", {}).values() if isinstance(t, dict))]
+        for table in tables:
+            for section in ("dependencies", "dev-dependencies", "build-dependencies"):
+                all_deps.update(table.get(section, {}))
         for dep_key, spec in all_deps.items():
             dep_name = spec.get("package", dep_key) if isinstance(spec, dict) else dep_key
             if dep_name in ("gpui-pre", "gpui-pre-platform", "gpui-pre-linux", "gpui-pre-wgpu"):
@@ -294,6 +306,11 @@ def classify(repo_root, env):
         ):
             boot = True
             matched = True
+
+        if f in BOOT_CHECK_INPUTS:
+            boot = True
+
+        seed_pkgs.update(all_pkgs.intersection(EMBEDDED_READERS.get(f, ())))
 
         for prefix, pkg in member_prefixes:
             if f.startswith(prefix):

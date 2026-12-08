@@ -4,6 +4,7 @@ packages a change needs), `ci.yml` / `compositor.yml` structure, and the boot
 job's step that gives the files its cached build was made from an old time."""
 import importlib.util
 import os
+import re
 from pathlib import Path
 import shutil
 import subprocess
@@ -193,6 +194,53 @@ class Changes(unittest.TestCase):
         before = self.git('rev-parse', 'HEAD')
         head = self.commit({'base/launcher/README.md': 'text\n'})
         self.assertNotIn('crowbar-actions', self.needs(base=before, head=head)['rust_packages'].split())
+
+    def test_a_file_a_crate_embeds_from_outside_itself_runs_that_crate(self):
+        mod = load_classify()
+        dir_to_pkg, _, _ = mod.load_workspace_graph(REPO_ROOT)
+        members = sorted(dir_to_pkg, key=len, reverse=True)
+        embed = re.compile(r'include_(?:str|bytes)!\(\s*"([^"]+)"')
+        embedded = {}
+        for member in members:
+            for source in (REPO_ROOT / member).rglob('*.rs'):
+                relative = source.relative_to(REPO_ROOT).as_posix()
+                if 'target' in Path(relative).parts or 'gpui-source' in Path(relative).parts:
+                    continue
+                if next(m for m in members if relative.startswith(f'{m}/')) != member:
+                    continue
+                for path in embed.findall(source.read_text()):
+                    target = os.path.normpath(os.path.join(os.path.dirname(relative), path))
+                    if any(target.startswith(f'{m}/') for m in members):
+                        continue
+                    if target.startswith(mod.CONTRACTS.decode()):
+                        continue
+                    embedded.setdefault(target.encode(), set()).add(dir_to_pkg[member])
+        self.assertEqual({k: set(v) for k, v in mod.EMBEDDED_READERS.items()}, embedded)
+        for path, readers in mod.EMBEDDED_READERS.items():
+            with self.subTest(path=path):
+                before = self.git('rev-parse', 'HEAD')
+                head = self.commit({path.decode(): 'changed\n'})
+                needs = self.needs(base=before, head=head)
+                selected = set(needs['rust_packages'].split()) | set(needs['interface_packages'].split())
+                self.assertLessEqual(set(readers), selected)
+
+    def test_a_dependency_for_one_target_alone_still_counts(self):
+        mod = load_classify()
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            (root / 'Cargo.toml').write_text('[workspace]\nmembers = ["a", "b"]\n')
+            for name, deps in (('a', ''), ('b', '[target."cfg(target_os = \\"linux\\")".dependencies]\na = { path = "../a" }\n')):
+                (root / name).mkdir()
+                (root / name / 'Cargo.toml').write_text(f'[package]\nname = "{name}"\n{deps}')
+            _, rev_deps, _ = mod.load_workspace_graph(root)
+            self.assertEqual(rev_deps['a'], {'b'})
+
+    def test_the_stub_model_base_installs_runs_the_boot_check(self):
+        before = self.git('rev-parse', 'HEAD')
+        head = self.commit({'lab/void/stub_model.py': 'pass\n'})
+        needs = self.needs(base=before, head=head, event='push')
+        self.assertEqual(needs['lab_scripts'], 'true')
+        self.assertEqual(needs['boot'], 'true')
 
     def test_each_contract_runs_every_crate_that_reads_it(self):
         mod = load_classify()
