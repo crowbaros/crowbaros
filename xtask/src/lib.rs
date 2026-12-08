@@ -94,6 +94,33 @@ const DENY_WRAPPED_CRATES: &[&str] = &[
     "ruzstd",
 ];
 
+/// Every crate Cargo resolves into `crowbar-helpers` outside tests when the
+/// whole workspace is built, as Base builds it: all the code the process
+/// that acts as root is built from, with the features other crates turn on.
+const ROOT_HELPER_CLOSURE: &[&str] = &[
+    "allocator-api2",
+    "autocfg",
+    "crowbar-helpers",
+    "crowbar-ipc",
+    "crowbar-person",
+    "equivalent",
+    "foldhash",
+    "hashbrown",
+    "indexmap",
+    "itoa",
+    "libc",
+    "memchr",
+    "proc-macro2",
+    "quote",
+    "serde",
+    "serde_core",
+    "serde_derive",
+    "serde_json",
+    "syn",
+    "unicode-ident",
+    "zmij",
+];
+
 /// Resolves the repository root from the `xtask` manifest directory.
 pub fn repo_root() -> Option<PathBuf> {
     Path::new(env!("CARGO_MANIFEST_DIR")).parent().map(Path::to_path_buf)
@@ -307,6 +334,11 @@ pub fn check_repo(repo_root: &Path) -> Result<(), Vec<String>> {
         Err(err) => errors.push(err),
     }
 
+    match load_resolved_graph(&repo_root.join("Cargo.toml")) {
+        Ok(resolved) => errors.extend(root_helper_closure_errors(&resolved)),
+        Err(err) => errors.push(err),
+    }
+
     check_member_manifests(repo_root, &member_manifests, &mut errors);
     check_single_rustfmt(repo_root, &mut errors);
     check_identical_clippy_configs(repo_root, &mut errors);
@@ -334,6 +366,112 @@ struct RawPackage {
 struct RawDependency {
     name: String,
     kind: Option<String>,
+}
+
+#[derive(Deserialize)]
+struct RawResolvedMetadata {
+    packages: Vec<RawResolvedPackage>,
+    resolve: RawResolve,
+}
+
+#[derive(Deserialize)]
+struct RawResolvedPackage {
+    id: String,
+    name: String,
+}
+
+#[derive(Deserialize)]
+struct RawResolve {
+    nodes: Vec<RawResolveNode>,
+}
+
+#[derive(Deserialize)]
+struct RawResolveNode {
+    id: String,
+    deps: Vec<RawResolveDep>,
+}
+
+#[derive(Deserialize)]
+struct RawResolveDep {
+    pkg: String,
+    dep_kinds: Vec<RawResolveDepKind>,
+}
+
+#[derive(Deserialize)]
+struct RawResolveDepKind {
+    kind: Option<String>,
+}
+
+/// Each resolved crate's name and the names of what it links outside tests.
+type ResolvedGraph = BTreeMap<String, BTreeSet<String>>;
+
+fn load_resolved_graph(manifest_path: &Path) -> Result<ResolvedGraph, String> {
+    let cargo = std::env::var_os("CARGO").unwrap_or_else(|| OsString::from("cargo"));
+    let output = Command::new(cargo)
+        .arg("metadata")
+        .arg("--format-version")
+        .arg("1")
+        .arg("--locked")
+        .arg("--manifest-path")
+        .arg(manifest_path)
+        .output()
+        .map_err(|err| format!("failed to run cargo metadata on {}: {err}", manifest_path.display()))?;
+    if !output.status.success() {
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        return Err(format!(
+            "cargo metadata failed for {}: {}",
+            manifest_path.display(),
+            stderr.trim()
+        ));
+    }
+    let metadata: RawResolvedMetadata = serde_json::from_slice(&output.stdout)
+        .map_err(|err| format!("invalid cargo metadata JSON for {}: {err}", manifest_path.display()))?;
+    let names: HashMap<&str, &str> = metadata
+        .packages
+        .iter()
+        .map(|pkg| (pkg.id.as_str(), pkg.name.as_str()))
+        .collect();
+    let mut graph = ResolvedGraph::new();
+    for node in &metadata.resolve.nodes {
+        let Some(&name) = names.get(node.id.as_str()) else {
+            continue;
+        };
+        let linked = graph.entry(name.to_owned()).or_default();
+        for dep in &node.deps {
+            let outside_tests = dep.dep_kinds.iter().any(|kind| kind.kind.as_deref() != Some("dev"));
+            if let (true, Some(&dep_name)) = (outside_tests, names.get(dep.pkg.as_str())) {
+                linked.insert(dep_name.to_owned());
+            }
+        }
+    }
+    Ok(graph)
+}
+
+/// Compares what Cargo resolves into `crowbar-helpers` with [`ROOT_HELPER_CLOSURE`].
+fn root_helper_closure_errors(resolved: &ResolvedGraph) -> Vec<String> {
+    let mut closure = BTreeSet::new();
+    let mut queue = vec!["crowbar-helpers"];
+    while let Some(name) = queue.pop() {
+        if !closure.insert(name) {
+            continue;
+        }
+        if let Some(linked) = resolved.get(name) {
+            queue.extend(linked.iter().map(String::as_str));
+        }
+    }
+    let expected: BTreeSet<&str> = ROOT_HELPER_CLOSURE.iter().copied().collect();
+    let mut errors = Vec::new();
+    for name in closure.difference(&expected) {
+        errors.push(format!(
+            "`{name}` is now linked into the root helper: remove it, or add it to ROOT_HELPER_CLOSURE on purpose"
+        ));
+    }
+    for name in expected.difference(&closure) {
+        errors.push(format!(
+            "`{name}` is no longer linked into the root helper: remove it from ROOT_HELPER_CLOSURE"
+        ));
+    }
+    errors
 }
 
 fn load_workspace_metadata(manifest_path: &Path) -> Result<RawMetadata, String> {
@@ -838,6 +976,47 @@ mod tests {
             kind: DepKind::Dev,
         });
         validate_graph(&graph).unwrap();
+    }
+
+    fn resolved(edges: &[(&str, &[&str])]) -> ResolvedGraph {
+        edges
+            .iter()
+            .map(|&(name, linked)| (name.to_owned(), linked.iter().map(|&dep| dep.to_owned()).collect()))
+            .collect()
+    }
+
+    #[test]
+    fn the_root_helpers_resolved_crates_must_be_the_listed_ones() {
+        let through_serde_json: Vec<&str> = ROOT_HELPER_CLOSURE
+            .iter()
+            .copied()
+            .filter(|&name| !matches!(name, "crowbar-helpers" | "serde_json"))
+            .collect();
+        let listed = resolved(&[
+            ("crowbar-helpers", &["serde_json"]),
+            ("serde_json", &through_serde_json),
+            ("crowbar-actions", &["ureq"]),
+        ]);
+        assert_eq!(root_helper_closure_errors(&listed), Vec::<String>::new());
+
+        let mut grown = listed.clone();
+        grown
+            .entry("serde_json".to_owned())
+            .or_default()
+            .insert("ureq".to_owned());
+        let errors = root_helper_closure_errors(&grown);
+        assert!(
+            errors.iter().any(|msg| msg.contains("`ureq` is now linked")),
+            "{errors:?}"
+        );
+
+        let mut shrunk = listed;
+        shrunk.entry("serde_json".to_owned()).or_default().remove("indexmap");
+        let errors = root_helper_closure_errors(&shrunk);
+        assert!(
+            errors.iter().any(|msg| msg.contains("`indexmap` is no longer linked")),
+            "{errors:?}"
+        );
     }
 
     #[test]
