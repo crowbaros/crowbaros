@@ -572,8 +572,8 @@ class Desktop(BuildFixture):
             'crowbaros-shell', 'crowbaros-files', 'crowbaros-editor', 'crowbaros-monitor',
             'crowbaros-viewer', 'crowbaros-calc', 'crowbaros-software', 'crowbaros-theme-studio',
             'crowbaros-studio-settings', 'crowbaros-lever-settings', 'crowbar-helpers',
-            'crowbar-launcher', 'crowbar-lever', 'crowbar-agent', 'crowbar-portal', 'crowbar-notify',
-            'crowbar'])
+            'crowbar-launcher', 'crowbar-lever', 'crowbar-tree-driver', 'crowbar-agent', 'crowbar-portal',
+            'crowbar-notify', 'crowbar'])
         self.assertEqual(build['WORKSPACE_BINS'], ' '.join(image.workspace_programs()))
 
     def test_fulcrums_programs_are_left_in_its_own_target_dir_and_the_rest_in_the_workspaces(self):
@@ -688,7 +688,7 @@ class Desktop(BuildFixture):
         printed = self.built()
         names = [Path(path).name for path in self.image_programs()]
         self.assertNotIn('crowbar-probe', names)
-        self.assertEqual(names, [name for name in image.PROGRAMS if name != 'crowbar-probe'])
+        self.assertEqual(names, [name for name in image.PROGRAMS if name not in image.LAB_PROGRAMS])
         self.assertNotIn('crowbar-probe', printed)
         self.assertIn('crowbar-compositor: sha256 digest\n', printed)
 
@@ -710,12 +710,44 @@ class Desktop(BuildFixture):
                       (rootfs.HERE / 'host/image.sh').read_text())
 
     def test_fulcrums_test_client_is_built_whichever_image_the_build_is_for(self):
-        self.assertEqual(image.LAB_PROGRAMS, ('crowbar-probe',))
+        self.assertEqual(image.LAB_PROGRAMS, ('crowbar-probe', 'crowbar-tree-driver'))
         self.assertEqual(list(image.binaries()), list(image.PROGRAMS))
-        for name in image.LAB_PROGRAMS:
-            self.assertEqual(image.PROGRAMS[name], 'compositor/probe')
-            self.assertIn(name, image.compositor_programs())
-            self.assertIn(f'--bin {name}', (rootfs.HERE / 'host/build.sh').read_text())
+        self.assertEqual(image.PROGRAMS['crowbar-probe'], 'compositor/probe')
+        self.assertIn('crowbar-probe', image.compositor_programs())
+        self.assertIn('--bin crowbar-probe', (rootfs.HERE / 'host/build.sh').read_text())
+
+    def test_a_persons_image_is_not_given_levers_tree_driver(self):
+        printed = self.built()
+        names = [Path(path).name for path in self.image_programs()]
+        self.assertNotIn('crowbar-tree-driver', names)
+        self.assertIn('crowbar-lever', names)
+        self.assertNotIn('crowbar-tree-driver', printed)
+        self.assertIn('crowbar-lever: sha256 digest\n', printed)
+        self.assertNotIn('tree-driver', (rootfs.ROOT / 'lever/src/main.rs').read_text())
+
+    def test_an_account_file_does_not_bring_levers_tree_driver(self):
+        image.ACCOUNT_FILE.write_text(json.dumps(
+            {'name': 'ada', 'password_hash': '$6$saltsalt$' + 'h' * 86}))
+        printed = self.built()
+        self.assertNotIn('crowbar-tree-driver', [Path(path).name for path in self.image_programs()])
+        self.assertNotIn('crowbar-tree-driver', printed)
+
+    def test_an_image_built_with_the_lab_account_is_given_levers_tree_driver(self):
+        printed = self.built(lab_account=True)
+        programs = self.image_programs()
+        self.assertIn(str(image.TARGET / 'release/crowbar-tree-driver'), programs)
+        self.assertIn('crowbar-tree-driver: sha256 digest\n', printed)
+
+    def test_levers_tree_driver_is_built_whichever_image_the_build_is_for(self):
+        self.assertEqual(image.PROGRAMS['crowbar-tree-driver'], 'lever')
+        self.assertIn('crowbar-tree-driver', image.workspace_programs())
+        self.assertEqual(image.binaries()['crowbar-tree-driver'], image.TARGET / 'release/crowbar-tree-driver')
+        image.compile_desktop(force=False)
+        build = next(env for command, env in zip(self.commands, self.envs)
+                     if any(arg.endswith('host/build.sh') for arg in command))
+        self.assertIn('crowbar-tree-driver', build['WORKSPACE_BINS'].split())
+        script = (rootfs.HERE / 'host/build.sh').read_text()
+        self.assertIn('for bin in $WORKSPACE_BINS; do\n      set -- "$@" --bin "$bin"\n    done', script)
 
     def test_calculator_and_shared_evaluator_are_built_with_the_desktop(self):
         self.assertIn('crowbaros-calc', image.workspace_programs())

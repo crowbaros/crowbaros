@@ -30,13 +30,13 @@ PROGRAMS = {
     "crowbaros-studio-settings": "apps/studio-settings",
     "crowbaros-lever-settings": "apps/lever-settings",
     "crowbar-helpers": "base/helpers", "crowbar-launcher": "base/launcher",
-    "crowbar-lever": "lever",
+    "crowbar-lever": "lever", "crowbar-tree-driver": "lever",
     "crowbar-agent": "lever/client",
     "crowbar-portal": "base/portal",
     "crowbar-notify": "base/notify",
     "crowbar": "libs/crowbar-actions/cli",
 }
-LAB_PROGRAMS = ("crowbar-probe",)
+LAB_PROGRAMS = ("crowbar-probe", "crowbar-tree-driver")
 
 NEEDS = [
     ("unshare", "util-linux"), ("newuidmap", "shadow"), ("curl", "curl"),
@@ -115,8 +115,9 @@ def binaries():
 def image_binaries(lab_account):
     """The programs an image holds, and where the build leaves each: the
     desktop's, and in an image built with the lab account the lab's too
-    (`LAB_PROGRAMS`). The lab's checks run Fulcrum's test client inside the
-    guest and nothing in the desktop does, so a person's image has none."""
+    (`LAB_PROGRAMS`). The lab's checks run Fulcrum's test client and Lever's
+    tree driver inside the guest and nothing in the desktop does, so a
+    person's image has neither."""
     return {name: path for name, path in binaries().items()
             if lab_account or name not in LAB_PROGRAMS}
 
