@@ -94,9 +94,7 @@ CrowbarOS organizes its Rust crates into two Cargo workspaces:
   `std::process::ExitCode` from `main`), `std::process::abort`,
   `fontdb::Database::load_system_fonts` ([ADR 0055](adr/0055-fulcrum-shapes-ask-text-with-cosmic-text-and-root-owned-system-fonts.md)),
   `std::collections::LinkedList`, and `std::sync::Once` are disallowed, and
-  so are the `libc::inotify_*` calls outside `crowbar_fs::inotify`, and
-  `crowbar_theme::images::apply` and `cycle` outside the two functions in
-  `crowbar_actions::appearance` through which every program applies a theme.
+  so are the `libc::inotify_*` calls outside `crowbar_fs::inotify`.
 - **Formatting**: a single [`rustfmt.toml`](../rustfmt.toml) at the repository
   root governs both workspaces (note: if `compositor/` is ever split out via
   `git subtree split` per [ADR 0031](adr/0031-the-compositor-is-built-in-this-repository-again.md),

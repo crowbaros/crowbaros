@@ -602,12 +602,10 @@ and neither is a named action:
   with none named, the one it already shows or its first.
 - `cycle_background(paths)` moves the active theme on to its next background.
 
-Both write the files above through `crowbar-theme`, and publish the
-background's pixels as `wallpaper.rgba`, or remove that file when the theme
-has no background. They leave `studio` and `reduced_motion` as they are, and
-do not take `appearance.lock`. Base's launcher calls them for the shell's
-theme switcher, and the parity test keeps it, and the desktop apps it scans,
-from calling `crowbar-theme`'s `images::apply` and `images::cycle` directly.
+Both write the files above, and publish the background's pixels as
+`wallpaper.rgba`, or remove that file when the theme has no background. They
+leave `studio` and `reduced_motion` as they are, and do not take
+`appearance.lock`. Base's launcher calls them for the shell's theme switcher.
 
 Fulcrum has no window or workspace animations and exposes no reduced-motion
 IPC. The `crowbar` command uses `NoAnimations` so it works identically on the
