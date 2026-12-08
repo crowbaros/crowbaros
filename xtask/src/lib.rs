@@ -228,7 +228,9 @@ const SETTINGS_FILE_OWNERS: &[(&str, &str)] = &[
     ("input.json", "libs/crowbar-actions"),
     ("power.json", "libs/crowbar-actions"),
     ("drawer.json", "libs/crowbar-protocol"),
+    ("lever.json", "libs/crowbar-protocol"),
     ("dock.json", "base/launcher"),
+    ("files.json", "apps/files"),
 ];
 
 /// Resolves the repository root from the `xtask` manifest directory.
@@ -1148,7 +1150,11 @@ fn settings_file_name_errors(files: &[(String, String)], owners: &[(&str, &str)]
             let Token::Text(text) = token else {
                 continue;
             };
-            if let Some((name, owner)) = owners.iter().find(|(name, _)| *name == text)
+            let names = |name: &str| {
+                text.strip_suffix(name)
+                    .is_some_and(|before| before.is_empty() || before.ends_with('/'))
+            };
+            if let Some((name, owner)) = owners.iter().find(|(name, _)| names(name))
                 && !path.starts_with(&format!("{owner}/src/"))
             {
                 errors.insert(format!(
@@ -2339,10 +2345,19 @@ mod tests {
         )];
         let errors = settings_file_name_errors(&spelled_again, &owners);
         assert_eq!(errors.len(), 1, "{errors:?}");
+
         assert!(
             errors[0].starts_with("base/portal/src/appearance.rs: `appearance.json` is named by `libs/crowbar-theme`"),
             "{errors:?}"
         );
+
+        let under_a_folder = [(
+            "apps/files/src/state.rs".to_owned(),
+            "const SAVED: &str = \".config/crowbaros/appearance.json\";\nconst OTHER: &str = \"my-appearance.json\";\n"
+                .to_owned(),
+        )];
+        let errors = settings_file_name_errors(&under_a_folder, &owners);
+        assert_eq!(errors.len(), 1, "{errors:?}");
     }
 
     #[test]

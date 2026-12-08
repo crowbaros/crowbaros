@@ -147,8 +147,9 @@ CrowbarOS organizes its Rust crates into two Cargo workspaces:
   files `APP_UNSAFE_FILES` names with the reason each must. And it holds
   each file the person's settings are kept in (`appearance.json`,
   `current-theme.json`, `wallpaper.rgba`, `input.json`, `power.json`,
-  `drawer.json`, `dock.json`) to one crate that names it: any other crate
-  that spells the name outside tests fails the test. Lever's own suite fails when one harness adapter names
+  `drawer.json`, `lever.json`, `dock.json`, `files.json`) to one crate that
+  names it: any other crate that spells the name outside tests, alone or at
+  the end of a path, fails the test. Lever's own suite fails when one harness adapter names
   another's module, and when a request its wire defines has no handler.
 - **Acts go through actions**: the parity test in `crowbar-actions` scans the
   sources of every app in the workspace and of Base's launcher for a setting
