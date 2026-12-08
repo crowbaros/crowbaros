@@ -20,6 +20,8 @@ for weight, style in [(400, "Regular"), (600, "SemiBold"), (700, "Bold")]:
     static.save(f"Manrope-{style}.ttf")
 ```
 
-If regeneration is needed, run from this directory in a Python environment with
-FontTools 4.68.0 installed. Normal builds use the checked-in static faces and
+If regeneration is needed, copy `Manrope-Variable.ttf` from the
+[brand kit's fonts](../../../docs/branding/crowbaros-brand-kit/fonts/) into this
+directory and run there in a Python environment with FontTools 4.68.0
+installed. Normal builds use the checked-in static faces and
 do not need FontTools. `BUILD-MANIFEST.txt` records the font digests.
