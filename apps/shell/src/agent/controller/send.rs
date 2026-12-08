@@ -430,67 +430,71 @@ impl AgentController {
 
                     if clip_mode != ClipboardShareMode::Off {
                         let is_allowance = clip_mode == ClipboardShareMode::Allowance;
-                        let scope = if is_allowance { "allowance" } else { "once" };
+                        let scope = if is_allowance {
+                            ShareScope::Allowance
+                        } else {
+                            ShareScope::Once
+                        };
                         let token = (!is_allowance).then(|| format!("tok:{pending_key}:clip"));
-                        pending_grants.push(("clipboard".to_string(), None, is_allowance));
+                        pending_grants.push((ShareKind::Clipboard, None, is_allowance));
                         shares.push(SendShare {
-                            kind: "clipboard".to_string(),
-                            scope: scope.to_string(),
+                            kind: ShareKind::Clipboard.as_str().to_string(),
+                            scope: scope.as_str().to_string(),
                             target: None,
                             share_thread: Some(pending_key.clone()),
                             token: token.clone(),
                         });
                         grants_before_send.push(ShareGrant {
                             thread: pending_key.clone(),
-                            kind: "clipboard".to_string(),
+                            kind: ShareKind::Clipboard,
                             target: None,
-                            scope: scope.to_string(),
+                            scope,
                             token,
                         });
                     }
                     if let Some((target, is_allowance)) = vis_active {
-                        let scope = if is_allowance { "allowance" } else { "once" };
+                        let scope = if is_allowance {
+                            ShareScope::Allowance
+                        } else {
+                            ShareScope::Once
+                        };
                         let token = (!is_allowance).then(|| format!("tok:{pending_key}:vis"));
-                        pending_grants.push((
-                            target.kind().to_string(),
-                            Some(target.target().to_string()),
-                            is_allowance,
-                        ));
+                        pending_grants.push((target.kind(), Some(target.target().to_string()), is_allowance));
                         shares.push(SendShare {
-                            kind: target.kind().to_string(),
-                            scope: scope.to_string(),
+                            kind: target.kind().as_str().to_string(),
+                            scope: scope.as_str().to_string(),
                             target: Some(target.target().to_string()),
                             share_thread: Some(pending_key.clone()),
                             token: token.clone(),
                         });
                         grants_before_send.push(ShareGrant {
                             thread: pending_key.clone(),
-                            kind: target.kind().to_string(),
+                            kind: target.kind(),
                             target: Some(target.target().to_string()),
-                            scope: scope.to_string(),
+                            scope,
                             token,
                         });
                     }
                     if let Some((target, is_allowance)) = use_active {
-                        let scope = if is_allowance { "allowance" } else { "once" };
+                        let scope = if is_allowance {
+                            ShareScope::Allowance
+                        } else {
+                            ShareScope::Once
+                        };
                         let token = (!is_allowance).then(|| format!("tok:{pending_key}:use"));
-                        pending_grants.push((
-                            target.use_kind().to_string(),
-                            Some(target.target().to_string()),
-                            is_allowance,
-                        ));
+                        pending_grants.push((target.use_kind(), Some(target.target().to_string()), is_allowance));
                         shares.push(SendShare {
-                            kind: target.use_kind().to_string(),
-                            scope: scope.to_string(),
+                            kind: target.use_kind().as_str().to_string(),
+                            scope: scope.as_str().to_string(),
                             target: Some(target.target().to_string()),
                             share_thread: Some(pending_key.clone()),
                             token: token.clone(),
                         });
                         grants_before_send.push(ShareGrant {
                             thread: pending_key.clone(),
-                            kind: target.use_kind().to_string(),
+                            kind: target.use_kind(),
                             target: Some(target.target().to_string()),
-                            scope: scope.to_string(),
+                            scope,
                             token,
                         });
                     }
@@ -518,17 +522,17 @@ impl AgentController {
                     self.pending_once_sends
                         .push((AllowanceKey::clipboard(tid), token.clone()));
                     shares.push(SendShare {
-                        kind: "clipboard".to_string(),
-                        scope: "once".to_string(),
+                        kind: ShareKind::Clipboard.as_str().to_string(),
+                        scope: ShareScope::Once.as_str().to_string(),
                         target: None,
                         share_thread: None,
                         token: token.clone(),
                     });
                     grants_before_send.push(ShareGrant {
                         thread: tid.to_string(),
-                        kind: "clipboard".to_string(),
+                        kind: ShareKind::Clipboard,
                         target: None,
-                        scope: "once".to_string(),
+                        scope: ShareScope::Once,
                         token,
                     });
                     route_via_share_worker = true;
@@ -538,8 +542,8 @@ impl AgentController {
                         && self.clipboard_attach_on_next_send.remove(tid)
                     {
                         shares.push(SendShare {
-                            kind: "clipboard".to_string(),
-                            scope: "allowance".to_string(),
+                            kind: ShareKind::Clipboard.as_str().to_string(),
+                            scope: ShareScope::Allowance.as_str().to_string(),
                             target: None,
                             share_thread: None,
                             token: None,
@@ -556,17 +560,17 @@ impl AgentController {
                         self.pending_once_sends
                             .push((AllowanceKey::visual(tid, &target), token.clone()));
                         shares.push(SendShare {
-                            kind: target.kind().to_string(),
-                            scope: "once".to_string(),
+                            kind: target.kind().as_str().to_string(),
+                            scope: ShareScope::Once.as_str().to_string(),
                             target: Some(target.target().to_string()),
                             share_thread: None,
                             token: token.clone(),
                         });
                         grants_before_send.push(ShareGrant {
                             thread: tid.to_string(),
-                            kind: target.kind().to_string(),
+                            kind: target.kind(),
                             target: Some(target.target().to_string()),
-                            scope: "once".to_string(),
+                            scope: ShareScope::Once,
                             token,
                         });
                         route_via_share_worker = true;
@@ -578,8 +582,8 @@ impl AgentController {
                             .has_allowance(tid, attach_target.kind(), Some(attach_target.target()));
                     if (confirmed_allow || pending_allow) && self.is_visual_target_live(&attach_target) {
                         shares.push(SendShare {
-                            kind: attach_target.kind().to_string(),
-                            scope: "allowance".to_string(),
+                            kind: attach_target.kind().as_str().to_string(),
+                            scope: ShareScope::Allowance.as_str().to_string(),
                             target: Some(attach_target.target().to_string()),
                             share_thread: None,
                             token: None,
@@ -595,17 +599,17 @@ impl AgentController {
                         self.pending_once_sends
                             .push((AllowanceKey::use_target(tid, &target), token.clone()));
                         shares.push(SendShare {
-                            kind: target.use_kind().to_string(),
-                            scope: "once".to_string(),
+                            kind: target.use_kind().as_str().to_string(),
+                            scope: ShareScope::Once.as_str().to_string(),
                             target: Some(target.target().to_string()),
                             share_thread: None,
                             token: token.clone(),
                         });
                         grants_before_send.push(ShareGrant {
                             thread: tid.to_string(),
-                            kind: target.use_kind().to_string(),
+                            kind: target.use_kind(),
                             target: Some(target.target().to_string()),
-                            scope: "once".to_string(),
+                            scope: ShareScope::Once,
                             token,
                         });
                         route_via_share_worker = true;
@@ -617,8 +621,8 @@ impl AgentController {
                             .has_allowance(tid, attach_target.use_kind(), Some(attach_target.target()));
                     if (confirmed_allow || pending_allow) && self.is_visual_target_live(&attach_target) {
                         shares.push(SendShare {
-                            kind: attach_target.use_kind().to_string(),
-                            scope: "allowance".to_string(),
+                            kind: attach_target.use_kind().as_str().to_string(),
+                            scope: ShareScope::Allowance.as_str().to_string(),
                             target: Some(attach_target.target().to_string()),
                             share_thread: None,
                             token: None,

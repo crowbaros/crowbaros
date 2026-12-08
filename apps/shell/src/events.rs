@@ -65,7 +65,7 @@ pub(crate) enum Event {
     ShareGrantFailed {
         thread: Option<String>,
         request: Option<String>,
-        kind: Option<String>,
+        kind: Option<crate::compositor::ShareKind>,
         target: Option<String>,
         message: String,
     },

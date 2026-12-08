@@ -167,27 +167,33 @@ fn the_shell_sends_each_request_of_fulcrums_control_contract_and_reads_each_repl
     assert_eq!(compositor.clipboard_history(false).unwrap(), copied);
     assert_eq!(compositor.clipboard_history(true).unwrap(), copied);
     compositor
-        .grant_share(THREAD, "use_window", Some(PERSONS_WINDOW), "allowance", None)
+        .grant_share(
+            THREAD,
+            ShareKind::UseWindow,
+            Some(PERSONS_WINDOW),
+            ShareScope::Allowance,
+            None,
+        )
         .unwrap();
     compositor
         .grant_shares(
             THREAD,
             &SharesGrantRequest {
-                clipboard_scope: Some("once"),
+                clipboard_scope: Some(ShareScope::Once),
                 clipboard_token: Some(&clipboard),
-                visual_kind: Some("display"),
+                visual_kind: Some(ShareKind::Display),
                 visual_target: Some(DISPLAY),
-                visual_scope: Some("once"),
+                visual_scope: Some(ShareScope::Once),
                 visual_token: Some(&visual),
-                use_kind: Some("use_display"),
+                use_kind: Some(ShareKind::UseDisplay),
                 use_target: Some(DISPLAY),
-                use_scope: Some("once"),
+                use_scope: Some(ShareScope::Once),
                 use_token: Some(&used),
             },
         )
         .unwrap();
     compositor
-        .revoke_share(THREAD, Some("use_display"), Some(DISPLAY), Some(&used))
+        .revoke_share(THREAD, Some(ShareKind::UseDisplay), Some(DISPLAY), Some(&used))
         .unwrap();
     compositor.bind_share("pending:1a2b-1", "t-ba9876543210").unwrap();
     assert_eq!(

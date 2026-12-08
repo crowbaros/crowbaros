@@ -9,6 +9,7 @@ use super::types::{
     AgentCommand, AgentEvent, CommandInfo, DirEntry, DirListing, EffortInfo, Mark, ModeInfo, ModelInfo, Offer, Request,
     RequestAnswer, RequestState, StatusInfo, ThreadSummary, Turn, TurnState,
 };
+use crate::compositor::{ShareKind, ShareScope};
 
 fn status(free_hosted_models: bool, models_chosen: bool) -> StatusInfo {
     StatusInfo {
@@ -1121,8 +1122,8 @@ fn clipboard_share_controls_bind_new_threads_attach_once_and_revoke_in_one_click
                 command: AgentCommand::Send { shares, .. },
             } if grants.len() == 1 => {
                 let grant = &grants[0];
-                assert_eq!(grant.kind, "clipboard");
-                assert_eq!(grant.scope, "allowance");
+                assert_eq!(grant.kind, ShareKind::Clipboard);
+                assert_eq!(grant.scope, ShareScope::Allowance);
                 assert_eq!(shares.len(), 1);
                 assert_eq!(shares[0].share_thread.as_deref(), Some(grant.thread.as_str()));
                 Some(grant.thread.clone())
@@ -1168,7 +1169,7 @@ fn clipboard_share_controls_bind_new_threads_attach_once_and_revoke_in_one_click
     assert!(clear_effects.iter().any(|e| matches!(
         e,
         AgentEffect::RevokeShare { thread, kind, target, .. }
-            if thread == "t-real" && kind.as_deref() == Some("clipboard") && target.is_none()
+            if thread == "t-real" && *kind == Some(ShareKind::Clipboard) && target.is_none()
     )));
 
     let _ = ctrl.handle_intent(AgentIntent::SharesChanged(Vec::new()));
@@ -1182,9 +1183,9 @@ fn clipboard_share_controls_bind_new_threads_attach_once_and_revoke_in_one_click
     )));
     assert!(grant_effects.contains(&AgentEffect::GrantShare(ShareGrant {
         thread: "t-real".into(),
-        kind: "clipboard".into(),
+        kind: ShareKind::Clipboard,
         target: None,
-        scope: "allowance".into(),
+        scope: ShareScope::Allowance,
         token: None,
     })));
     assert_eq!(
@@ -1214,7 +1215,7 @@ fn clipboard_share_controls_bind_new_threads_attach_once_and_revoke_in_one_click
     assert!(off_before_ack.iter().any(|e| matches!(
         e,
         AgentEffect::RevokeShare { thread, kind, target, .. }
-            if thread == "t-real" && kind.as_deref() == Some("clipboard") && target.is_none()
+            if thread == "t-real" && *kind == Some(ShareKind::Clipboard) && target.is_none()
     )));
     assert_eq!(ctrl.current_clipboard_share(), ClipboardShareMode::Off);
 
@@ -1239,7 +1240,7 @@ fn clipboard_share_controls_bind_new_threads_attach_once_and_revoke_in_one_click
     assert!(err_effects.iter().any(|e| matches!(
         e,
         AgentEffect::RevokeShare { thread, kind, target, .. }
-            if thread == "t-real" && kind.as_deref() == Some("clipboard") && target.is_none()
+            if thread == "t-real" && *kind == Some(ShareKind::Clipboard) && target.is_none()
     )));
 
     let _ = ctrl.handle_intent(AgentIntent::SharesChanged(vec![ShareAllowance {
@@ -1340,8 +1341,8 @@ fn inline_share_card_grants_before_answering_handles_alt_digits_and_surfaces_fai
             request,
             answer,
         } if g.thread == "t-clip"
-            && g.kind == "clipboard"
-            && g.scope == "allowance"
+            && g.kind == ShareKind::Clipboard
+            && g.scope == ShareScope::Allowance
             && thread == "t-clip"
             && request == "sh-1"
             && answer == "allowance"
@@ -1350,7 +1351,7 @@ fn inline_share_card_grants_before_answering_handles_alt_digits_and_surfaces_fai
     let _ = ctrl.handle_intent(AgentIntent::ShareGrantFailed {
         thread: Some("t-clip".into()),
         request: Some("sh-1".into()),
-        kind: Some("clipboard".into()),
+        kind: Some(ShareKind::Clipboard),
         target: None,
         message: "Desktop is locked.".into(),
     });
@@ -1398,7 +1399,7 @@ fn inline_share_card_grants_before_answering_handles_alt_digits_and_surfaces_fai
     assert!(race_effects.iter().any(|e| matches!(
         e,
         AgentEffect::RevokeShare { thread, kind, target, .. }
-            if thread == "t-clip" && kind.as_deref() == Some("clipboard") && target.is_none()
+            if thread == "t-clip" && *kind == Some(ShareKind::Clipboard) && target.is_none()
     )));
 
     let _ = ctrl.handle_event(AgentEvent::ShareRequest {
@@ -1468,7 +1469,7 @@ fn inline_share_card_grants_before_answering_handles_alt_digits_and_surfaces_fai
         exact_err.iter().any(|e| matches!(
             e,
             AgentEffect::RevokeShare { thread, kind, target, .. }
-                if thread == "t-clip" && kind.as_deref() == Some("clipboard") && target.is_none()
+                if thread == "t-clip" && *kind == Some(ShareKind::Clipboard) && target.is_none()
         )),
         "exact request-id match must still revoke sh-second after unrelated errors"
     );
@@ -1535,7 +1536,7 @@ fn inline_share_card_grants_before_answering_handles_alt_digits_and_surfaces_fai
                 target,
                 token,
             } if thread == "t-clip"
-                && kind.as_deref() == Some("clipboard")
+                && *kind == Some(ShareKind::Clipboard)
                 && target.is_none()
                 && token.as_deref() == Some("sh-a")
         )),
@@ -1601,7 +1602,7 @@ fn inline_share_card_grants_before_answering_handles_alt_digits_and_surfaces_fai
         own_err.iter().any(|e| matches!(
             e,
             AgentEffect::RevokeShare { thread, kind, target, .. }
-                if thread == "t-clip" && kind.as_deref() == Some("clipboard") && target.is_none()
+                if thread == "t-clip" && *kind == Some(ShareKind::Clipboard) && target.is_none()
         )),
         "a failed Share card must still revoke its own orphaned Allowance even after SharesChanged arrived"
     );
@@ -1650,7 +1651,7 @@ fn inline_share_card_grants_before_answering_handles_alt_digits_and_surfaces_fai
     let newer_failed = ctrl.handle_intent(AgentIntent::ShareGrantFailed {
         thread: Some("t-clip".into()),
         request: Some("sh-newer".into()),
-        kind: Some("clipboard".into()),
+        kind: Some(ShareKind::Clipboard),
         target: None,
         message: "Desktop is locked.".into(),
     });
@@ -1658,7 +1659,7 @@ fn inline_share_card_grants_before_answering_handles_alt_digits_and_surfaces_fai
         newer_failed.iter().any(|e| matches!(
             e,
             AgentEffect::RevokeShare { thread, kind, target, .. }
-                if thread == "t-clip" && kind.as_deref() == Some("clipboard") && target.is_none()
+                if thread == "t-clip" && *kind == Some(ShareKind::Clipboard) && target.is_none()
         )),
         "when a newer provisional Allowance grant is rejected, any deferred orphaned Allowance must be revoked"
     );
@@ -1757,26 +1758,31 @@ fn visual_share_pins_window_id_ignores_focus_changes_switches_targets_auto_clear
 
     let _ = ctrl.handle_intent(AgentIntent::DraftChanged("compare clipboard and editor".into()));
     let send_effects = ctrl.handle_intent(AgentIntent::Enter);
-    let pending_key =
-        send_effects
-            .iter()
-            .find_map(|e| match e {
-                AgentEffect::SendWithShare {
-                    grants,
-                    command: AgentCommand::Send { shares, .. },
-                } => {
-                    assert_eq!(grants.len(), 2, "must batch clipboard and window grants atomically");
-                    assert_eq!(shares.len(), 2);
-                    assert_eq!(grants[0].thread, grants[1].thread);
-                    assert!(grants.iter().any(|g| g.kind == "clipboard" && g.scope == "once"));
-                    assert!(grants.iter().any(|g| {
-                        g.kind == "window" && g.target.as_deref() == Some("0x2") && g.scope == "allowance"
-                    }));
-                    Some(grants[0].thread.clone())
-                }
-                _ => None,
-            })
-            .expect("new thread with clipboard + window must emit batched SendWithShare");
+    let pending_key = send_effects
+        .iter()
+        .find_map(|e| match e {
+            AgentEffect::SendWithShare {
+                grants,
+                command: AgentCommand::Send { shares, .. },
+            } => {
+                assert_eq!(grants.len(), 2, "must batch clipboard and window grants atomically");
+                assert_eq!(shares.len(), 2);
+                assert_eq!(grants[0].thread, grants[1].thread);
+                assert!(
+                    grants
+                        .iter()
+                        .any(|g| g.kind == ShareKind::Clipboard && g.scope == ShareScope::Once)
+                );
+                assert!(grants.iter().any(|g| {
+                    g.kind == ShareKind::Window
+                        && g.target.as_deref() == Some("0x2")
+                        && g.scope == ShareScope::Allowance
+                }));
+                Some(grants[0].thread.clone())
+            }
+            _ => None,
+        })
+        .expect("new thread with clipboard + window must emit batched SendWithShare");
 
     let sent_effects = ctrl.handle_event(AgentEvent::Sent {
         thread: "t-vis".into(),
@@ -1817,13 +1823,13 @@ fn visual_share_pins_window_id_ignores_focus_changes_switches_targets_auto_clear
     assert!(switch_effects.iter().any(|e| matches!(
         e,
         AgentEffect::RevokeShare { thread, kind, target, .. }
-            if thread == "t-vis" && kind.as_deref() == Some("window") && target.as_deref() == Some("0x2")
+            if thread == "t-vis" && *kind == Some(ShareKind::Window) && target.as_deref() == Some("0x2")
     )));
     assert!(switch_effects.contains(&AgentEffect::GrantShare(ShareGrant {
         thread: "t-vis".into(),
-        kind: "display".into(),
+        kind: ShareKind::Display,
         target: Some("Virtual-1".into()),
-        scope: "allowance".into(),
+        scope: ShareScope::Allowance,
         token: None,
     })));
     assert_eq!(
@@ -1835,7 +1841,7 @@ fn visual_share_pins_window_id_ignores_focus_changes_switches_targets_auto_clear
     assert!(clear_effects.iter().any(|e| matches!(
         e,
         AgentEffect::RevokeShare { thread, kind, target, .. }
-            if thread == "t-vis" && kind.as_deref() == Some("display") && target.as_deref() == Some("Virtual-1")
+            if thread == "t-vis" && *kind == Some(ShareKind::Display) && target.as_deref() == Some("Virtual-1")
     )));
     let _ = ctrl.handle_intent(AgentIntent::SharesChanged(Vec::new()));
     assert_eq!(ctrl.current_visual_share(), VisualShareMode::Off);
@@ -1947,9 +1953,9 @@ fn inline_visual_share_card_grants_exact_window_or_display_target() {
             request,
             answer,
         } if g.thread == "t-cap"
-            && g.kind == "window"
+            && g.kind == ShareKind::Window
             && g.target.as_deref() == Some("0x2")
-            && g.scope == "allowance"
+            && g.scope == ShareScope::Allowance
             && thread == "t-cap"
             && request == "sh-win"
             && answer == "allowance"
@@ -1967,9 +1973,9 @@ fn inline_visual_share_card_grants_exact_window_or_display_target() {
             request,
             answer,
         } if g.thread == "t-cap"
-            && g.kind == "display"
+            && g.kind == ShareKind::Display
             && g.target.as_deref() == Some("Virtual-1")
-            && g.scope == "once"
+            && g.scope == ShareScope::Once
             && g.token.as_deref() == Some("sh-disp")
             && thread == "t-cap"
             && request == "sh-disp"
@@ -2077,7 +2083,7 @@ fn a_window_cards_grant_holds_once_answered_and_is_revoked_when_its_answer_cross
     for effects in [&granted, &answered, &ended, &next] {
         assert!(revokes(effects).is_empty(), "the allowance is kept: {effects:?}");
     }
-    assert!(ctrl.state().has_allowance("t-calc", "window", Some("0x11d")));
+    assert!(ctrl.state().has_allowance("t-calc", ShareKind::Window, Some("0x11d")));
 
     let _ = ctrl.handle_intent(AgentIntent::AnswerShare {
         request: "sh-once".into(),
@@ -2195,7 +2201,7 @@ fn multiple_visual_allowances_individual_revoke_workspace_default_and_sent_bind_
     assert!(early_revoke.iter().any(|e| matches!(
         e,
         AgentEffect::RevokeShare { thread, kind, target, .. }
-            if thread == "t-multi" && kind.as_deref() == Some("clipboard") && target.is_none()
+            if thread == "t-multi" && *kind == Some(ShareKind::Clipboard) && target.is_none()
     )));
 
     let _ = ctrl.handle_intent(AgentIntent::SharesChanged(vec![
@@ -2235,7 +2241,7 @@ fn multiple_visual_allowances_individual_revoke_workspace_default_and_sent_bind_
     assert!(single_revoke.iter().any(|e| matches!(
         e,
         AgentEffect::RevokeShare { thread, kind, target, .. }
-            if thread == "t-multi" && kind.as_deref() == Some("window") && target.as_deref() == Some("0x3")
+            if thread == "t-multi" && *kind == Some(ShareKind::Window) && target.as_deref() == Some("0x3")
     )));
 }
 
@@ -2365,7 +2371,7 @@ fn round2_revoke_while_busy_token_scoped_card_cleanup_and_off_workspace_refusal(
                 kind,
                 target,
                 token: None
-            } if thread == "t-busy" && kind.as_deref() == Some("window") && target.as_deref() == Some("0x2")
+            } if thread == "t-busy" && *kind == Some(ShareKind::Window) && target.as_deref() == Some("0x2")
         )),
         "RevokeVisualAllowance must succeed while sending == true, got {busy_revoke:?}"
     );
@@ -2388,7 +2394,7 @@ fn round2_revoke_while_busy_token_scoped_card_cleanup_and_off_workspace_refusal(
                 target,
                 token,
             } if thread == "t-busy"
-                && kind.as_deref() == Some("window")
+                && *kind == Some(ShareKind::Window)
                 && target.as_deref() == Some("0x2")
                 && token.as_deref() == Some("sh-once-a")
         )),
@@ -2603,9 +2609,9 @@ fn use_share_composer_tray_turn_uses_and_inline_card_lifecycle() {
                 grants,
                 command: AgentCommand::Send { shares, .. },
             } if grants.len() == 1
-                && grants[0].kind == "use_window"
+                && grants[0].kind == ShareKind::UseWindow
                 && grants[0].target.as_deref() == Some("0x2")
-                && grants[0].scope == "once"
+                && grants[0].scope == ShareScope::Once
                 && shares.len() == 1
                 && shares[0].kind == "use_window"
         )),
@@ -2648,7 +2654,7 @@ fn use_share_composer_tray_turn_uses_and_inline_card_lifecycle() {
             e,
             AgentEffect::RevokeShare { thread, kind, target, .. }
                 if thread == "t-use"
-                    && kind.as_deref() == Some("use_window")
+                    && *kind == Some(ShareKind::UseWindow)
                     && target.as_deref() == Some("0x2")
         )),
         "one-click tray revoke must revoke use_window in Fulcrum"
@@ -2664,9 +2670,9 @@ fn use_share_composer_tray_turn_uses_and_inline_card_lifecycle() {
             e,
             AgentEffect::GrantShare(g)
                 if g.thread == "t-use"
-                    && g.kind == "use_display"
+                    && g.kind == ShareKind::UseDisplay
                     && g.target.as_deref() == Some("Virtual-1")
-                    && g.scope == "allowance"
+                    && g.scope == ShareScope::Allowance
         )),
         "PickUseShare(Allowance) must grant use_display immediately"
     );
@@ -2685,7 +2691,7 @@ fn use_share_composer_tray_turn_uses_and_inline_card_lifecycle() {
         e,
         AgentEffect::RevokeShare { thread, kind, target, .. }
             if thread == "t-use"
-                && kind.as_deref() == Some("use_display")
+                && *kind == Some(ShareKind::UseDisplay)
                 && target.as_deref() == Some("Virtual-1")
     )));
 
@@ -2724,9 +2730,9 @@ fn use_share_composer_tray_turn_uses_and_inline_card_lifecycle() {
             request,
             answer,
         } if g.thread == "t-use"
-            && g.kind == "use_window"
+            && g.kind == ShareKind::UseWindow
             && g.target.as_deref() == Some("0x3")
-            && g.scope == "once"
+            && g.scope == ShareScope::Once
             && g.token.as_deref() == Some("sh-use-card")
             && thread == "t-use"
             && request == "sh-use-card"
@@ -3428,8 +3434,8 @@ fn a_send_stopped_before_lever_frees_the_composer_and_revokes_only_its_own_grant
         retry.iter().any(|e| matches!(
             e,
             AgentEffect::ResumeAndSend { grants, .. }
-                if grants.iter().any(|g| g.kind == "use_window"
-                    && g.scope == "once"
+                if grants.iter().any(|g| g.kind == ShareKind::UseWindow
+                    && g.scope == ShareScope::Once
                     && g.target.as_deref() == Some("0x2")
                     && g.thread != pending_key)
         )),
@@ -3496,7 +3502,7 @@ fn a_send_stopped_before_lever_frees_the_composer_and_revokes_only_its_own_grant
             e,
             AgentEffect::ResumeAndSend { grants, .. }
                 if grants.iter().any(|g| g.thread == "t-1"
-                    && g.kind == "use_window"
+                    && g.kind == ShareKind::UseWindow
                     && g.target.as_deref() == Some("0x2")
                     && g.token.as_ref().is_some_and(|t| *t != token))
         )),

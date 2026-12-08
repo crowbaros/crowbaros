@@ -17,7 +17,7 @@ impl AgentController {
         self.pending_clipboard_allowance.retain(|tid| {
             let confirmed = allowances
                 .iter()
-                .any(|a| a.thread == *tid && a.kind == "clipboard" && a.target.is_none());
+                .any(|a| a.thread == *tid && a.kind == ShareKind::Clipboard.as_str() && a.target.is_none());
             if confirmed {
                 confirmed_keys.push(AllowanceKey::clipboard(tid.clone()));
             }
@@ -28,7 +28,7 @@ impl AgentController {
             let confirmed = allowances.iter().any(|a| {
                 !a.turn_only
                     && a.thread == *tid
-                    && a.kind == target.kind()
+                    && a.kind == target.kind().as_str()
                     && a.target.as_deref() == Some(target.target())
             });
             if confirmed {
@@ -41,7 +41,7 @@ impl AgentController {
             let confirmed = allowances.iter().any(|a| {
                 !a.turn_only
                     && a.thread == *tid
-                    && a.kind == target.use_kind()
+                    && a.kind == target.use_kind().as_str()
                     && a.target.as_deref() == Some(target.target())
             });
             if confirmed {
@@ -58,14 +58,11 @@ impl AgentController {
         }
         for a in &allowances {
             if !a.turn_only
-                && matches!(
-                    a.kind.as_str(),
-                    "clipboard" | "window" | "display" | "use_window" | "use_display"
-                )
+                && let Some(kind) = ShareKind::from_word(&a.kind)
             {
                 let key = AllowanceKey {
                     thread: a.thread.clone(),
-                    kind: a.kind.clone(),
+                    kind,
                     target: a.target.clone(),
                 };
                 if !self.has_allowance_holder(&key) {
@@ -78,19 +75,18 @@ impl AgentController {
         let pending_vis = &self.pending_visual_allowance;
         let pending_use = &self.pending_use_allowance;
         self.allowance_holders.retain(|key, holders| {
-            let live_in_fulcrum = allowances
-                .iter()
-                .any(|a| !a.turn_only && a.thread == key.thread && a.kind == key.kind && a.target == key.target);
+            let live_in_fulcrum = allowances.iter().any(|a| {
+                !a.turn_only && a.thread == key.thread && a.kind == key.kind.as_str() && a.target == key.target
+            });
             if !live_in_fulcrum {
-                let composer_pending = match key.kind.as_str() {
-                    "clipboard" => key.target.is_none() && pending_clip.contains(&key.thread),
-                    "window" | "display" => pending_vis
+                let composer_pending = match key.kind {
+                    ShareKind::Clipboard => key.target.is_none() && pending_clip.contains(&key.thread),
+                    ShareKind::Window | ShareKind::Display => pending_vis
                         .get(&key.thread)
                         .is_some_and(|t| t.kind() == key.kind && Some(t.target()) == key.target.as_deref()),
-                    "use_window" | "use_display" => pending_use
+                    ShareKind::UseWindow | ShareKind::UseDisplay => pending_use
                         .get(&key.thread)
                         .is_some_and(|t| t.use_kind() == key.kind && Some(t.target()) == key.target.as_deref()),
-                    _ => false,
                 };
                 holders.retain(|h| match h {
                     AllowanceHolder::Composer => composer_pending,
@@ -102,14 +98,12 @@ impl AgentController {
         debug_assert!(self.allowance_holders.values().all(|holders| !holders.is_empty()));
         debug_assert!(allowances.iter().all(|a| {
             a.turn_only
-                || !matches!(
-                    a.kind.as_str(),
-                    "clipboard" | "window" | "display" | "use_window" | "use_display"
-                )
-                || self.has_allowance_holder(&AllowanceKey {
-                    thread: a.thread.clone(),
-                    kind: a.kind.clone(),
-                    target: a.target.clone(),
+                || ShareKind::from_word(&a.kind).is_none_or(|kind| {
+                    self.has_allowance_holder(&AllowanceKey {
+                        thread: a.thread.clone(),
+                        kind,
+                        target: a.target.clone(),
+                    })
                 })
         }));
         let prev_mark = self.state.mark;
@@ -154,7 +148,7 @@ impl AgentController {
         if was_pending || self.state.has_clipboard_allowance(&tid) {
             effects.push(AgentEffect::RevokeShare {
                 thread: tid,
-                kind: Some("clipboard".to_string()),
+                kind: Some(ShareKind::Clipboard),
                 target: None,
                 token: None,
             });
@@ -197,7 +191,7 @@ impl AgentController {
             self.orphaned_allowances.remove(&key);
             effects.push(AgentEffect::RevokeShare {
                 thread: tid.to_string(),
-                kind: Some(target.kind().to_string()),
+                kind: Some(target.kind()),
                 target: Some(target.target().to_string()),
                 token: None,
             });
@@ -227,7 +221,7 @@ impl AgentController {
             self.orphaned_allowances.remove(&key);
             effects.push(AgentEffect::RevokeShare {
                 thread: tid.to_string(),
-                kind: Some(target.use_kind().to_string()),
+                kind: Some(target.use_kind()),
                 target: Some(target.target().to_string()),
                 token: None,
             });
@@ -252,17 +246,16 @@ impl AgentController {
     }
 
     pub(super) fn is_composer_allowance_pending(&self, key: &AllowanceKey) -> bool {
-        match key.kind.as_str() {
-            "clipboard" => key.target.is_none() && self.pending_clipboard_allowance.contains(&key.thread),
-            "window" | "display" => self
+        match key.kind {
+            ShareKind::Clipboard => key.target.is_none() && self.pending_clipboard_allowance.contains(&key.thread),
+            ShareKind::Window | ShareKind::Display => self
                 .pending_visual_allowance
                 .get(&key.thread)
                 .is_some_and(|t| t.kind() == key.kind && Some(t.target()) == key.target.as_deref()),
-            "use_window" | "use_display" => self
+            ShareKind::UseWindow | ShareKind::UseDisplay => self
                 .pending_use_allowance
                 .get(&key.thread)
                 .is_some_and(|t| t.use_kind() == key.kind && Some(t.target()) == key.target.as_deref()),
-            _ => false,
         }
     }
 
@@ -298,7 +291,7 @@ impl AgentController {
                 self.orphaned_allowances.remove(key);
                 effects.push(AgentEffect::RevokeShare {
                     thread: key.thread.clone(),
-                    kind: Some(key.kind.clone()),
+                    kind: Some(key.kind),
                     target: key.target.clone(),
                     token: None,
                 });
@@ -307,7 +300,7 @@ impl AgentController {
             // Scope revoke by request token so concurrent one-shot or Allowance grants stay untouched.
             effects.push(AgentEffect::RevokeShare {
                 thread: key.thread.clone(),
-                kind: Some(key.kind.clone()),
+                kind: Some(key.kind),
                 target: key.target.clone(),
                 token: Some(request.to_string()),
             });
@@ -320,19 +313,16 @@ impl AgentController {
         {
             effects.push(AgentEffect::LogRequestAnswer(format!("share:{answer}")));
             // Both `clipboard` and `selection` map to Fulcrum `clipboard` grants (ADR 0044, ADR 0046).
-            let (fulcrum_kind, fulcrum_target) = match req_kind.as_str() {
-                "window" => ("window".to_string(), req_target),
-                "display" => ("display".to_string(), req_target),
-                "use_window" => ("use_window".to_string(), req_target),
-                "use_display" => ("use_display".to_string(), req_target),
-                _ => ("clipboard".to_string(), None),
+            let (fulcrum_kind, fulcrum_target) = match ShareKind::from_word(&req_kind) {
+                Some(kind) if kind != ShareKind::Clipboard => (kind, req_target),
+                _ => (ShareKind::Clipboard, None),
             };
-            let grant = match answer.as_str() {
-                "once" | "allowance" => {
-                    let is_allowance = answer == "allowance";
+            let grant = match ShareScope::from_word(&answer) {
+                Some(scope) => {
+                    let is_allowance = scope == ShareScope::Allowance;
                     let key = AllowanceKey {
                         thread: thread.clone(),
-                        kind: fulcrum_kind.clone(),
+                        kind: fulcrum_kind,
                         target: fulcrum_target.clone(),
                     };
                     if is_allowance {
@@ -343,11 +333,11 @@ impl AgentController {
                         thread: thread.clone(),
                         kind: fulcrum_kind,
                         target: fulcrum_target,
-                        scope: answer.clone(),
+                        scope,
                         token: (!is_allowance).then(|| request.clone()),
                     })
                 }
-                _ => None,
+                None => None,
             };
             effects.push(AgentEffect::AnswerShareWithGrant {
                 grant,
@@ -407,7 +397,7 @@ impl AgentController {
         }
         for (key, token) in std::mem::take(&mut self.pending_once_sends) {
             if token.is_some()
-                || (!self.state.has_allowance(&key.thread, &key.kind, key.target.as_deref())
+                || (!self.state.has_allowance(&key.thread, key.kind, key.target.as_deref())
                     && !self.is_composer_allowance_pending(&key)
                     && !self.has_allowance_holder(&key))
             {
@@ -424,18 +414,18 @@ impl AgentController {
     /// Picks the composer again for a send that never reached Lever: a new
     /// thread's share modes and an existing thread's one-shot picks.
     pub(super) fn restore_unsent_picks(&mut self) {
-        fn target_of(kind: &str, target: Option<&String>) -> Option<VisualShareTarget> {
+        fn target_of(kind: ShareKind, target: Option<&String>) -> Option<VisualShareTarget> {
             let target = target?.clone();
             match kind {
-                "window" | "use_window" => Some(VisualShareTarget::Window(target)),
-                "display" | "use_display" => Some(VisualShareTarget::Display(target)),
-                _ => None,
+                ShareKind::Window | ShareKind::UseWindow => Some(VisualShareTarget::Window(target)),
+                ShareKind::Display | ShareKind::UseDisplay => Some(VisualShareTarget::Display(target)),
+                ShareKind::Clipboard => None,
             }
         }
         if let Some(pending) = &self.pending_new_thread_shares {
-            for (kind, target, is_allowance) in &pending.grants {
-                if kind == "clipboard" {
-                    self.new_thread_clipboard = if *is_allowance {
+            for &(kind, ref target, is_allowance) in &pending.grants {
+                if kind == ShareKind::Clipboard {
+                    self.new_thread_clipboard = if is_allowance {
                         ClipboardShareMode::Allowance
                     } else {
                         ClipboardShareMode::Once
@@ -445,12 +435,12 @@ impl AgentController {
                 let Some(target) = target_of(kind, target.as_ref()) else {
                     continue;
                 };
-                let mode = if *is_allowance {
+                let mode = if is_allowance {
                     VisualShareMode::Allowance(target)
                 } else {
                     VisualShareMode::Once(target)
                 };
-                if kind.starts_with("use_") {
+                if kind.is_use() {
                     self.new_thread_use = mode;
                 } else {
                     self.new_thread_visual = mode;
@@ -458,10 +448,10 @@ impl AgentController {
             }
         }
         for (key, _) in &self.pending_once_sends {
-            if key.kind == "clipboard" {
+            if key.kind == ShareKind::Clipboard {
                 self.pending_once_clipboard.insert(key.thread.clone());
-            } else if let Some(target) = target_of(&key.kind, key.target.as_ref()) {
-                if key.kind.starts_with("use_") {
+            } else if let Some(target) = target_of(key.kind, key.target.as_ref()) {
+                if key.kind.is_use() {
                     self.pending_once_use.insert(key.thread.clone(), target);
                 } else {
                     self.pending_once_visual.insert(key.thread.clone(), target);

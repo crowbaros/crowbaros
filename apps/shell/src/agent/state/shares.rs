@@ -3,18 +3,18 @@ use std::collections::BTreeMap;
 
 use super::super::types::{RequestView, RootSign, request_view, share_request_view};
 use super::AgentState;
-use crate::compositor::{ActiveCaptureStream, ActiveWindowUse, ShareAllowance};
+use crate::compositor::{ActiveCaptureStream, ActiveWindowUse, ShareAllowance, ShareKind};
 
 impl AgentState {
-    pub(crate) fn has_allowance(&self, thread: &str, kind: &str, target: Option<&str>) -> bool {
+    pub(crate) fn has_allowance(&self, thread: &str, kind: ShareKind, target: Option<&str>) -> bool {
         self.active_allowances
             .iter()
-            .any(|a| !a.turn_only && a.thread == thread && a.kind == kind && a.target.as_deref() == target)
+            .any(|a| !a.turn_only && a.thread == thread && a.kind == kind.as_str() && a.target.as_deref() == target)
     }
 
     /// Whether `thread` holds an active clipboard Allowance in Fulcrum.
     pub(crate) fn has_clipboard_allowance(&self, thread: &str) -> bool {
-        self.has_allowance(thread, "clipboard", None)
+        self.has_allowance(thread, ShareKind::Clipboard, None)
     }
 
     /// Active visual (`window` or `display`) Allowance held by `thread` in Fulcrum, if any.

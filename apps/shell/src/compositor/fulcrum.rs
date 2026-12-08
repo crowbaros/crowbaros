@@ -7,8 +7,9 @@ use serde::Deserialize;
 use std::{io::Write, os::unix::net::UnixStream, sync::Mutex, time::Duration};
 
 use super::protocol::{
-    Adapter, CONTROL_VERSION, ClipboardHistory, ControlRequest, Event, Frames, SharesGrantRequest, SharesSnapshot,
-    Snapshot, Target, Verdict, deliver_compositor_event, frame, parse_shares_message, snapshot_from,
+    Adapter, CONTROL_VERSION, ClipboardHistory, ControlRequest, Event, Frames, ShareKind, ShareScope,
+    SharesGrantRequest, SharesSnapshot, Snapshot, Target, Verdict, deliver_compositor_event, frame,
+    parse_shares_message, snapshot_from,
 };
 use crate::channel::Sender;
 
@@ -269,9 +270,9 @@ impl Adapter for Compositor {
     fn grant_share(
         &self,
         thread: &str,
-        kind: &str,
+        kind: ShareKind,
         target: Option<&str>,
-        scope: &str,
+        scope: ShareScope,
         token: Option<&str>,
     ) -> Result<()> {
         self.request(&ControlRequest::GrantShare {
@@ -292,7 +293,13 @@ impl Adapter for Compositor {
         .map(drop)
     }
 
-    fn revoke_share(&self, thread: &str, kind: Option<&str>, target: Option<&str>, token: Option<&str>) -> Result<()> {
+    fn revoke_share(
+        &self,
+        thread: &str,
+        kind: Option<ShareKind>,
+        target: Option<&str>,
+        token: Option<&str>,
+    ) -> Result<()> {
         self.request(&ControlRequest::RevokeShare {
             thread,
             kind,

@@ -147,11 +147,93 @@ fn is_false(b: &bool) -> bool {
     !*b
 }
 
+/// What a Share gives a thread: the clipboard, the sight of a window or a
+/// display, or the use of one. Each is written on the control channel as
+/// [`ShareKind::as_str`] gives it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub(crate) enum ShareKind {
+    Clipboard,
+    Window,
+    Display,
+    UseWindow,
+    UseDisplay,
+}
+
+impl ShareKind {
+    pub(crate) fn as_str(self) -> &'static str {
+        match self {
+            ShareKind::Clipboard => "clipboard",
+            ShareKind::Window => "window",
+            ShareKind::Display => "display",
+            ShareKind::UseWindow => "use_window",
+            ShareKind::UseDisplay => "use_display",
+        }
+    }
+
+    /// The kind `word` names, and `None` for a word that names none.
+    pub(crate) fn from_word(word: &str) -> Option<Self> {
+        match word {
+            "clipboard" => Some(ShareKind::Clipboard),
+            "window" => Some(ShareKind::Window),
+            "display" => Some(ShareKind::Display),
+            "use_window" => Some(ShareKind::UseWindow),
+            "use_display" => Some(ShareKind::UseDisplay),
+            _ => None,
+        }
+    }
+
+    /// Whether the Share is of the use of a window or a display.
+    pub(crate) fn is_use(self) -> bool {
+        matches!(self, ShareKind::UseWindow | ShareKind::UseDisplay)
+    }
+}
+
+impl Serialize for ShareKind {
+    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        serializer.serialize_str(self.as_str())
+    }
+}
+
+/// How long a Share lasts: `Once`, for one send or one request, or
+/// `Allowance`, for the thread until the person ends it. Each is written on
+/// the control channel as [`ShareScope::as_str`] gives it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum ShareScope {
+    Once,
+    Allowance,
+}
+
+impl ShareScope {
+    pub(crate) fn as_str(self) -> &'static str {
+        match self {
+            ShareScope::Once => "once",
+            ShareScope::Allowance => "allowance",
+        }
+    }
+
+    /// The scope `word` names, and `None` for a word that names none.
+    pub(crate) fn from_word(word: &str) -> Option<Self> {
+        match word {
+            "once" => Some(ShareScope::Once),
+            "allowance" => Some(ShareScope::Allowance),
+            _ => None,
+        }
+    }
+}
+
+impl Serialize for ShareScope {
+    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        serializer.serialize_str(self.as_str())
+    }
+}
+
 /// One active thread Allowance or live turn-scoped use share held in Fulcrum
 /// memory (`shares_changed` / `list_shares`).
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub(crate) struct ShareAllowance {
     pub(crate) thread: String,
+    /// The Share's kind in the word Fulcrum wrote, which may be one the
+    /// shell does not know.
     pub(crate) kind: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(crate) target: Option<String>,
@@ -246,23 +328,23 @@ pub(crate) struct ShareTake {
 #[derive(Default, Serialize)]
 pub(crate) struct SharesGrantRequest<'a> {
     #[serde(skip_serializing_if = "Option::is_none")]
-    pub(crate) clipboard_scope: Option<&'a str>,
+    pub(crate) clipboard_scope: Option<ShareScope>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub(crate) clipboard_token: Option<&'a str>,
     #[serde(skip_serializing_if = "Option::is_none")]
-    pub(crate) visual_kind: Option<&'a str>,
+    pub(crate) visual_kind: Option<ShareKind>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub(crate) visual_target: Option<&'a str>,
     #[serde(skip_serializing_if = "Option::is_none")]
-    pub(crate) visual_scope: Option<&'a str>,
+    pub(crate) visual_scope: Option<ShareScope>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub(crate) visual_token: Option<&'a str>,
     #[serde(skip_serializing_if = "Option::is_none")]
-    pub(crate) use_kind: Option<&'a str>,
+    pub(crate) use_kind: Option<ShareKind>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub(crate) use_target: Option<&'a str>,
     #[serde(skip_serializing_if = "Option::is_none")]
-    pub(crate) use_scope: Option<&'a str>,
+    pub(crate) use_scope: Option<ShareScope>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub(crate) use_token: Option<&'a str>,
 }
@@ -310,8 +392,8 @@ pub(super) enum ControlRequest<'a> {
     ClipboardClear,
     GrantShare {
         thread: &'a str,
-        kind: &'a str,
-        scope: &'a str,
+        kind: ShareKind,
+        scope: ShareScope,
         #[serde(skip_serializing_if = "Option::is_none")]
         target: Option<&'a str>,
         #[serde(skip_serializing_if = "Option::is_none")]
@@ -325,7 +407,7 @@ pub(super) enum ControlRequest<'a> {
     RevokeShare {
         thread: &'a str,
         #[serde(skip_serializing_if = "Option::is_none")]
-        kind: Option<&'a str>,
+        kind: Option<ShareKind>,
         #[serde(skip_serializing_if = "Option::is_none")]
         target: Option<&'a str>,
         #[serde(skip_serializing_if = "Option::is_none")]
@@ -407,16 +489,22 @@ pub(crate) trait Adapter: Send + Sync {
     fn grant_share(
         &self,
         thread: &str,
-        kind: &str,
+        kind: ShareKind,
         target: Option<&str>,
-        scope: &str,
+        scope: ShareScope,
         token: Option<&str>,
     ) -> Result<()>;
     /// Atomically grants clipboard, visual, and/or use Shares for one thread from a single human press.
     fn grant_shares(&self, thread: &str, request: &SharesGrantRequest<'_>) -> Result<()>;
     /// Revokes one or all Shares/Allowances for a thread in Fulcrum (or only a
     /// single one-shot grant when `token` is provided).
-    fn revoke_share(&self, thread: &str, kind: Option<&str>, target: Option<&str>, token: Option<&str>) -> Result<()>;
+    fn revoke_share(
+        &self,
+        thread: &str,
+        kind: Option<ShareKind>,
+        target: Option<&str>,
+        token: Option<&str>,
+    ) -> Result<()>;
     /// Rebinds a new-thread pending share key to the real thread ID in Fulcrum.
     fn bind_share(&self, from: &str, thread: &str) -> Result<()>;
     /// Lists all active thread Allowances and active window uses held by Fulcrum.

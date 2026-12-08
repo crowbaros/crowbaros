@@ -394,9 +394,9 @@ impl AgentController {
                         self.clipboard_attach_on_next_send.insert(tid.clone());
                         effects.push(AgentEffect::GrantShare(ShareGrant {
                             thread: tid,
-                            kind: "clipboard".to_string(),
+                            kind: ShareKind::Clipboard,
                             target: None,
-                            scope: "allowance".to_string(),
+                            scope: ShareScope::Allowance,
                             token: None,
                         }));
                     }
@@ -467,9 +467,9 @@ impl AgentController {
                             self.visual_attach_on_next_send.insert(tid.clone(), target.clone());
                             effects.push(AgentEffect::GrantShare(ShareGrant {
                                 thread: tid,
-                                kind: target.kind().to_string(),
+                                kind: target.kind(),
                                 target: Some(target.target().to_string()),
-                                scope: "allowance".to_string(),
+                                scope: ShareScope::Allowance,
                                 token: None,
                             }));
                         }
@@ -512,7 +512,7 @@ impl AgentController {
                         }
                         effects.push(AgentEffect::RevokeShare {
                             thread: tid,
-                            kind: Some(target.kind().to_string()),
+                            kind: Some(target.kind()),
                             target: Some(target.target().to_string()),
                             token: None,
                         });
@@ -561,9 +561,9 @@ impl AgentController {
                             self.use_attach_on_next_send.insert(tid.clone(), target.clone());
                             effects.push(AgentEffect::GrantShare(ShareGrant {
                                 thread: tid,
-                                kind: target.use_kind().to_string(),
+                                kind: target.use_kind(),
                                 target: Some(target.target().to_string()),
-                                scope: "allowance".to_string(),
+                                scope: ShareScope::Allowance,
                                 token: None,
                             }));
                         }
@@ -619,11 +619,11 @@ impl AgentController {
                                     .state
                                     .turn_uses(&tid)
                                     .iter()
-                                    .any(|(k, t)| k == target.use_kind() && t == target.target());
+                                    .any(|(k, t)| k == target.use_kind().as_str() && t == target.target());
                         if !was_staged || had_holder || was_pending_allow || is_live_in_fulcrum {
                             effects.push(AgentEffect::RevokeShare {
                                 thread: tid,
-                                kind: Some(target.use_kind().to_string()),
+                                kind: Some(target.use_kind()),
                                 target: Some(target.target().to_string()),
                                 token: None,
                             });

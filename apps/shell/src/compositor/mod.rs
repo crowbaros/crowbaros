@@ -23,7 +23,7 @@ pub(crate) use protocol::Workspace;
 use protocol::shell_event;
 pub(crate) use protocol::{
     AGENT_WORKSPACE, ActiveCaptureStream, ActiveWindowUse, Adapter, Client, Event, Kind, MediaKey, Request, RootState,
-    ShareAllowance, ShareTake, SharesGrantRequest, SharesSnapshot, Snapshot, Summon, Target,
+    ShareAllowance, ShareKind, ShareScope, ShareTake, SharesGrantRequest, SharesSnapshot, Snapshot, Summon, Target,
 };
 
 #[cfg(test)]

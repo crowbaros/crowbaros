@@ -50,7 +50,7 @@ pub(super) enum ShellEffect {
     GrantShare(agent::ShareGrant),
     RevokeShare {
         thread: String,
-        kind: Option<String>,
+        kind: Option<compositor::ShareKind>,
         target: Option<String>,
         token: Option<String>,
     },
@@ -201,11 +201,11 @@ fn enqueue_share_work(work: impl FnOnce() + Send + 'static) {
     let _ = tx.send(Box::new(work));
 }
 
-fn share_kind_noun(kind: &str) -> &'static str {
+fn share_kind_noun(kind: compositor::ShareKind) -> &'static str {
     match kind {
-        "window" | "use_window" => "window",
-        "display" | "use_display" => "display",
-        _ => "clipboard",
+        compositor::ShareKind::Window | compositor::ShareKind::UseWindow => "window",
+        compositor::ShareKind::Display | compositor::ShareKind::UseDisplay => "display",
+        compositor::ShareKind::Clipboard => "clipboard",
     }
 }
 
@@ -218,17 +218,17 @@ fn apply_grants(
         let grant = &grants[0];
         if let Err(err) = compositor.grant_share(
             &grant.thread,
-            &grant.kind,
+            grant.kind,
             grant.target.as_deref(),
-            &grant.scope,
+            grant.scope,
             grant.token.as_deref(),
         ) {
-            let noun = share_kind_noun(&grant.kind);
+            let noun = share_kind_noun(grant.kind);
             log::warn!("Grant share before send failed ({noun}): {err}");
             let _ = tx.send(crate::events::Event::ShareGrantFailed {
                 thread: Some(grant.thread.clone()),
                 request: None,
-                kind: Some(grant.kind.clone()),
+                kind: Some(grant.kind),
                 target: grant.target.clone(),
                 message: format!("Could not share {noun}: {err}"),
             });
@@ -236,23 +236,23 @@ fn apply_grants(
         }
     } else if grants.len() > 1 {
         let thread = grants[0].thread.clone();
-        let clipboard = grants.iter().find(|g| g.kind == "clipboard");
-        let visual = grants.iter().find(|g| matches!(g.kind.as_str(), "window" | "display"));
-        let use_grant = grants
+        let clipboard = grants.iter().find(|g| g.kind == compositor::ShareKind::Clipboard);
+        let visual = grants
             .iter()
-            .find(|g| matches!(g.kind.as_str(), "use_window" | "use_display"));
+            .find(|g| matches!(g.kind, compositor::ShareKind::Window | compositor::ShareKind::Display));
+        let use_grant = grants.iter().find(|g| g.kind.is_use());
         if let Err(err) = compositor.grant_shares(
             &thread,
             &compositor::SharesGrantRequest {
-                clipboard_scope: clipboard.map(|c| c.scope.as_str()),
+                clipboard_scope: clipboard.map(|c| c.scope),
                 clipboard_token: clipboard.and_then(|c| c.token.as_deref()),
-                visual_kind: visual.map(|v| v.kind.as_str()),
+                visual_kind: visual.map(|v| v.kind),
                 visual_target: visual.and_then(|v| v.target.as_deref()),
-                visual_scope: visual.map(|v| v.scope.as_str()),
+                visual_scope: visual.map(|v| v.scope),
                 visual_token: visual.and_then(|v| v.token.as_deref()),
-                use_kind: use_grant.map(|u| u.kind.as_str()),
+                use_kind: use_grant.map(|u| u.kind),
                 use_target: use_grant.and_then(|u| u.target.as_deref()),
-                use_scope: use_grant.map(|u| u.scope.as_str()),
+                use_scope: use_grant.map(|u| u.scope),
                 use_token: use_grant.and_then(|u| u.token.as_deref()),
             },
         ) {
@@ -296,12 +296,12 @@ pub(super) fn execute_shell_effect(model: &Entity<Model>, effect: ShellEffect, c
             enqueue_share_work(move || {
                 if let Err(err) = compositor.grant_share(
                     &grant.thread,
-                    &grant.kind,
+                    grant.kind,
                     grant.target.as_deref(),
-                    &grant.scope,
+                    grant.scope,
                     grant.token.as_deref(),
                 ) {
-                    let noun = share_kind_noun(&grant.kind);
+                    let noun = share_kind_noun(grant.kind);
                     log::warn!("Grant share failed ({noun}): {err}");
                     let _ = tx.send(crate::events::Event::ShareGrantFailed {
                         thread: Some(grant.thread),
@@ -322,8 +322,7 @@ pub(super) fn execute_shell_effect(model: &Entity<Model>, effect: ShellEffect, c
         } => {
             let compositor = model.read(cx).compositor.clone();
             enqueue_share_work(move || {
-                if let Err(err) = compositor.revoke_share(&thread, kind.as_deref(), target.as_deref(), token.as_deref())
-                {
+                if let Err(err) = compositor.revoke_share(&thread, kind, target.as_deref(), token.as_deref()) {
                     log::warn!("Revoke share failed: {err}");
                 }
             });
@@ -478,13 +477,13 @@ pub(super) fn execute_shell_effect(model: &Entity<Model>, effect: ShellEffect, c
                 if let Some(grant) = grant
                     && let Err(err) = compositor.grant_share(
                         &grant.thread,
-                        &grant.kind,
+                        grant.kind,
                         grant.target.as_deref(),
-                        &grant.scope,
+                        grant.scope,
                         grant.token.as_deref(),
                     )
                 {
-                    let noun = share_kind_noun(&grant.kind);
+                    let noun = share_kind_noun(grant.kind);
                     log::warn!("Grant share before answering card failed ({noun}): {err}");
                     let _ = tx.send(crate::events::Event::ShareGrantFailed {
                         thread: Some(grant.thread),

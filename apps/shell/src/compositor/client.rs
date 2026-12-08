@@ -8,7 +8,7 @@ use std::{
 
 use super::{
     fulcrum::Compositor,
-    protocol::{Adapter, Event, Request, SharesGrantRequest, SharesSnapshot, Snapshot},
+    protocol::{Adapter, Event, Request, ShareKind, ShareScope, SharesGrantRequest, SharesSnapshot, Snapshot},
 };
 use crate::channel::Sender;
 
@@ -98,9 +98,9 @@ impl CompositorClient {
     pub(crate) fn grant_share(
         &self,
         thread: &str,
-        kind: &str,
+        kind: ShareKind,
         target: Option<&str>,
-        scope: &str,
+        scope: ShareScope,
         token: Option<&str>,
     ) -> Result<()> {
         self.adapter()?.grant_share(thread, kind, target, scope, token)
@@ -128,7 +128,7 @@ impl CompositorClient {
     pub(crate) fn revoke_share(
         &self,
         thread: &str,
-        kind: Option<&str>,
+        kind: Option<ShareKind>,
         target: Option<&str>,
         token: Option<&str>,
     ) -> Result<()> {

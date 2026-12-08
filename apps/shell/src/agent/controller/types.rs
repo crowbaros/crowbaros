@@ -7,6 +7,7 @@ use super::super::types::{
 };
 use crate::agent::slash::{Menu, Run};
 use crate::compositor::{ActiveCaptureStream, ActiveWindowUse, ShareAllowance, Snapshot};
+pub(crate) use crate::compositor::{ShareKind, ShareScope};
 
 /// Active clipboard Share mode shown in the composer for the current thread (or new thread).
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -25,13 +26,6 @@ pub(crate) enum ShareMenuKind {
     Use,
 }
 
-/// Share scope chosen in a composer Share popover.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum ShareScope {
-    Once,
-    Allowance,
-}
-
 /// A pinned visual Share target: either a specific Fulcrum window ID or a display name.
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub(crate) enum VisualShareTarget {
@@ -40,17 +34,17 @@ pub(crate) enum VisualShareTarget {
 }
 
 impl VisualShareTarget {
-    pub(crate) fn kind(&self) -> &'static str {
+    pub(crate) fn kind(&self) -> ShareKind {
         match self {
-            VisualShareTarget::Window(_) => "window",
-            VisualShareTarget::Display(_) => "display",
+            VisualShareTarget::Window(_) => ShareKind::Window,
+            VisualShareTarget::Display(_) => ShareKind::Display,
         }
     }
 
-    pub(crate) fn use_kind(&self) -> &'static str {
+    pub(crate) fn use_kind(&self) -> ShareKind {
         match self {
-            VisualShareTarget::Window(_) => "use_window",
-            VisualShareTarget::Display(_) => "use_display",
+            VisualShareTarget::Window(_) => ShareKind::UseWindow,
+            VisualShareTarget::Display(_) => ShareKind::UseDisplay,
         }
     }
 
@@ -137,9 +131,9 @@ impl ShareableWindow {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct ShareGrant {
     pub(crate) thread: String,
-    pub(crate) kind: String,
+    pub(crate) kind: ShareKind,
     pub(crate) target: Option<String>,
-    pub(crate) scope: String,
+    pub(crate) scope: ShareScope,
     /// Optional single-use token binding a `"once"` grant to one exact send or
     /// inline Share card request.
     pub(crate) token: Option<String>,
@@ -430,7 +424,7 @@ pub(crate) enum AgentIntent {
     ShareGrantFailed {
         thread: Option<String>,
         request: Option<String>,
-        kind: Option<String>,
+        kind: Option<ShareKind>,
         target: Option<String>,
         message: String,
     },
@@ -463,7 +457,7 @@ pub(crate) enum AgentEffect {
     /// single one-shot grant when `token` is provided).
     RevokeShare {
         thread: String,
-        kind: Option<String>,
+        kind: Option<ShareKind>,
         target: Option<String>,
         token: Option<String>,
     },
@@ -638,7 +632,7 @@ pub(crate) struct AgentRenderSnapshot {
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub(super) struct AllowanceKey {
     pub(super) thread: String,
-    pub(super) kind: String,
+    pub(super) kind: ShareKind,
     pub(super) target: Option<String>,
 }
 
@@ -646,7 +640,7 @@ impl AllowanceKey {
     pub(super) fn clipboard(thread: impl Into<String>) -> Self {
         Self {
             thread: thread.into(),
-            kind: "clipboard".to_string(),
+            kind: ShareKind::Clipboard,
             target: None,
         }
     }
@@ -654,7 +648,7 @@ impl AllowanceKey {
     pub(super) fn visual(thread: impl Into<String>, target: &VisualShareTarget) -> Self {
         Self {
             thread: thread.into(),
-            kind: target.kind().to_string(),
+            kind: target.kind(),
             target: Some(target.target().to_string()),
         }
     }
@@ -662,7 +656,7 @@ impl AllowanceKey {
     pub(super) fn use_target(thread: impl Into<String>, target: &VisualShareTarget) -> Self {
         Self {
             thread: thread.into(),
-            kind: target.use_kind().to_string(),
+            kind: target.use_kind(),
             target: Some(target.target().to_string()),
         }
     }
@@ -683,7 +677,7 @@ pub(super) enum AllowanceHolder {
 pub(super) struct PendingNewThreadShares {
     pub(super) pending_key: String,
     /// `(kind, target, is_allowance)` entries granted under `pending_key`.
-    pub(super) grants: Vec<(String, Option<String>, bool)>,
+    pub(super) grants: Vec<(ShareKind, Option<String>, bool)>,
 }
 
 /// One existing thread's attach-on-next-send flags, kept while its send waits

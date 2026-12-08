@@ -690,31 +690,31 @@ fn each_request_is_written_with_its_op_first_and_its_fields_in_the_contracts_ord
         let _ = compositor.clipboard_history(false);
         let _ = compositor.clipboard_history(true);
         compositor
-            .grant_share("t-1", "clipboard", None, "allowance", None)
+            .grant_share("t-1", ShareKind::Clipboard, None, ShareScope::Allowance, None)
             .unwrap();
         compositor
-            .grant_share("t-1", "use_window", Some("0x1"), "allowance", None)
+            .grant_share("t-1", ShareKind::UseWindow, Some("0x1"), ShareScope::Allowance, None)
             .unwrap();
         compositor
-            .grant_share("t-1", "clipboard", None, "once", Some("tok:1"))
+            .grant_share("t-1", ShareKind::Clipboard, None, ShareScope::Once, Some("tok:1"))
             .unwrap();
         compositor
-            .grant_share("t-1", "display", Some("DP-1"), "once", Some("tok:2"))
+            .grant_share("t-1", ShareKind::Display, Some("DP-1"), ShareScope::Once, Some("tok:2"))
             .unwrap();
         compositor.grant_shares("t-1", &SharesGrantRequest::default()).unwrap();
         compositor
             .grant_shares(
                 "t-1",
                 &SharesGrantRequest {
-                    clipboard_scope: Some("once"),
+                    clipboard_scope: Some(ShareScope::Once),
                     clipboard_token: Some("tok:c"),
-                    visual_kind: Some("display"),
+                    visual_kind: Some(ShareKind::Display),
                     visual_target: Some("DP-1"),
-                    visual_scope: Some("once"),
+                    visual_scope: Some(ShareScope::Once),
                     visual_token: Some("tok:v"),
-                    use_kind: Some("use_display"),
+                    use_kind: Some(ShareKind::UseDisplay),
                     use_target: Some("DP-1"),
-                    use_scope: Some("once"),
+                    use_scope: Some(ShareScope::Once),
                     use_token: Some("tok:u"),
                 },
             )
@@ -723,19 +723,21 @@ fn each_request_is_written_with_its_op_first_and_its_fields_in_the_contracts_ord
             .grant_shares(
                 "t-1",
                 &SharesGrantRequest {
-                    clipboard_scope: Some("allowance"),
-                    use_kind: Some("use_window"),
+                    clipboard_scope: Some(ShareScope::Allowance),
+                    use_kind: Some(ShareKind::UseWindow),
                     use_target: Some("0x1"),
-                    use_scope: Some("allowance"),
+                    use_scope: Some(ShareScope::Allowance),
                     ..SharesGrantRequest::default()
                 },
             )
             .unwrap();
         compositor.revoke_share("t-1", None, None, None).unwrap();
         compositor
-            .revoke_share("t-1", Some("use_display"), Some("DP-1"), Some("tok:u"))
+            .revoke_share("t-1", Some(ShareKind::UseDisplay), Some("DP-1"), Some("tok:u"))
             .unwrap();
-        compositor.revoke_share("t-1", Some("clipboard"), None, None).unwrap();
+        compositor
+            .revoke_share("t-1", Some(ShareKind::Clipboard), None, None)
+            .unwrap();
         compositor.revoke_share("t-1", None, None, Some("tok:c")).unwrap();
         compositor.bind_share("pending:1a2b-1", "t-2").unwrap();
         let _ = compositor.list_shares();

@@ -762,7 +762,7 @@ impl AgentController {
             } else if is_allowance {
                 // Card succeeded with an Allowance: any prior deferred orphan is now owned by this card.
                 self.orphaned_allowances.remove(&key);
-            } else if !matches!(key.kind.as_str(), "use_window" | "use_display") {
+            } else if !key.kind.is_use() {
                 // Revoke one-time card grants on resolution (even if unused); `use_*` grants last the turn.
                 effects.push(AgentEffect::RevokeShare {
                     thread: key.thread,
@@ -791,7 +791,7 @@ impl AgentController {
             }
             for (key, token) in std::mem::take(&mut self.pending_once_sends) {
                 if token.is_some()
-                    || (!self.state.has_allowance(&key.thread, &key.kind, key.target.as_deref())
+                    || (!self.state.has_allowance(&key.thread, key.kind, key.target.as_deref())
                         && !self.has_allowance_holder(&key))
                 {
                     effects.push(AgentEffect::RevokeShare {
@@ -827,28 +827,28 @@ impl AgentController {
             {
                 let mut any_bind = false;
                 for (kind, target, is_allowance) in pending.grants {
-                    if matches!(kind.as_str(), "use_window" | "use_display") {
+                    if kind.is_use() {
                         any_bind = true;
                     }
                     if is_allowance {
                         any_bind = true;
                         let key = AllowanceKey {
                             thread: thread.clone(),
-                            kind: kind.clone(),
+                            kind,
                             target: target.clone(),
                         };
                         self.add_allowance_holder(key, AllowanceHolder::Composer);
-                        if kind == "clipboard" {
+                        if kind == ShareKind::Clipboard {
                             if !self.state.has_clipboard_allowance(&thread) {
                                 self.pending_clipboard_allowance.insert(thread.clone());
                             }
                         } else if let Some(t) = target.clone()
-                            && let Some(parsed) = VisualShareTarget::from_kind_target(&kind, t)
+                            && let Some(parsed) = VisualShareTarget::from_kind_target(kind.as_str(), t)
                             && !self.state.has_allowance(&thread, parsed.kind(), Some(parsed.target()))
                         {
                             self.pending_visual_allowance.insert(thread.clone(), parsed);
                         } else if let Some(t) = target
-                            && let Some(parsed) = VisualShareTarget::from_use_kind_target(&kind, t)
+                            && let Some(parsed) = VisualShareTarget::from_use_kind_target(kind.as_str(), t)
                             && !self
                                 .state
                                 .has_allowance(&thread, parsed.use_kind(), Some(parsed.target()))
@@ -1250,7 +1250,7 @@ impl AgentController {
                     let card_key = removed.map(|(k, _)| k).or_else(|| {
                         thread.as_ref().map(|tid| AllowanceKey {
                             thread: tid.clone(),
-                            kind: kind.clone().unwrap_or_else(|| "clipboard".to_string()),
+                            kind: kind.unwrap_or(ShareKind::Clipboard),
                             target: target.clone(),
                         })
                     });
@@ -1276,10 +1276,10 @@ impl AgentController {
                     }
                     let failed_tid = thread.as_deref().or(self.state.thread.as_deref()).map(str::to_string);
                     if let Some(tid) = failed_tid {
-                        let affects_clip = kind.is_none() || kind.as_deref() == Some("clipboard");
-                        let affects_vis = kind.is_none() || matches!(kind.as_deref(), Some("window" | "display"));
-                        let affects_use =
-                            kind.is_none() || matches!(kind.as_deref(), Some("use_window" | "use_display"));
+                        let affects_clip = kind.is_none() || kind == Some(ShareKind::Clipboard);
+                        let affects_vis =
+                            kind.is_none() || matches!(kind, Some(ShareKind::Window | ShareKind::Display));
+                        let affects_use = kind.is_none() || kind.is_some_and(ShareKind::is_use);
                         if affects_clip {
                             let was_pending = self.pending_clipboard_allowance.remove(&tid);
                             self.clipboard_attach_on_next_send.remove(&tid);
@@ -1298,7 +1298,7 @@ impl AgentController {
                         }
                         if affects_vis {
                             let matches_pending = self.pending_visual_allowance.get(&tid).is_some_and(|pending| {
-                                kind.as_deref().is_none_or(|k| k == pending.kind())
+                                kind.is_none_or(|k| k == pending.kind())
                                     && target.as_deref().is_none_or(|t| t == pending.target())
                             });
                             if matches_pending && let Some(pending_target) = self.pending_visual_allowance.remove(&tid)
@@ -1318,7 +1318,7 @@ impl AgentController {
                         }
                         if affects_use {
                             let matches_pending = self.pending_use_allowance.get(&tid).is_some_and(|pending| {
-                                kind.as_deref().is_none_or(|k| k == pending.use_kind())
+                                kind.is_none_or(|k| k == pending.use_kind())
                                     && target.as_deref().is_none_or(|t| t == pending.target())
                             });
                             if matches_pending && let Some(pending_target) = self.pending_use_allowance.remove(&tid) {
@@ -1337,7 +1337,7 @@ impl AgentController {
                         }
                         self.pending_once_sends.retain(|(k, _)| {
                             !(k.thread == tid
-                                && kind.as_deref().is_none_or(|kd| kd == k.kind)
+                                && kind.is_none_or(|kd| kd == k.kind)
                                 && target.as_deref().is_none_or(|t| Some(t) == k.target.as_deref()))
                         });
                     } else {
