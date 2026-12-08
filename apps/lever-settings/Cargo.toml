@@ -18,11 +18,9 @@ gpui_platform = { package = "gpui-pre-platform", version = "=0.3.15", default-fe
 crowbar-actions = { path = "../../libs/crowbar-actions" }
 crowbar-fs = { path = "../../libs/crowbar-fs" }
 crowbar-ipc = { path = "../../libs/crowbar-ipc" }
-crowbar-theme = { path = "../../libs/crowbar-theme" }
 crowbar-ui = { path = "../../libs/crowbar-ui" }
 env_logger = "0.11"
 libc = "0.2"
-log = "0.4"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 

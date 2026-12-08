@@ -101,9 +101,9 @@ pub fn render_image_from_rgba(width: u32, height: u32, mut rgba: Vec<u8>) -> Opt
     for px in rgba.as_chunks_mut::<4>().0 {
         px.swap(0, 2);
     }
-    let image = crowbar_theme::image::RgbaImage::from_raw(width, height, rgba)?;
+    let image = image::RgbaImage::from_raw(width, height, rgba)?;
     Some(std::sync::Arc::new(gpui::RenderImage::new(vec![
-        crowbar_theme::image::Frame::new(image),
+        image::Frame::new(image),
     ])))
 }
 

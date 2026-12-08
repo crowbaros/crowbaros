@@ -11,14 +11,14 @@ name = "crowbar-helpers"
 path = "src/main.rs"
 
 [dependencies]
-base64 = "0.22"
+base64 = "0.23"
 crowbar-actions = { path = "../../libs/crowbar-actions" }
 crowbar-fs = { path = "../../libs/crowbar-fs" }
 crowbar-ipc = { path = "../../libs/crowbar-ipc" }
 crowbar-theme = { path = "../../libs/crowbar-theme", features = ["images"] }
 image = { version = "=0.25.10", default-features = false, features = ["png"] }
 libc = "0.2"
-resvg = { version = "=0.45.1", default-features = false }
+resvg = { version = "=0.49.0", default-features = false }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 

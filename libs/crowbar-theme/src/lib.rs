@@ -19,9 +19,6 @@ pub use color::{
     relative_luminance, rgb_components, rgb_to_hsl,
 };
 pub use generators::{render_foot_ini, render_gtk_css};
-#[cfg(feature = "rgba")]
-#[doc(hidden)]
-pub use image;
 pub use store::ThemeStore;
 
 use serde::{Deserialize, Serialize};
