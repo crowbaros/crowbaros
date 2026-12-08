@@ -188,7 +188,7 @@ fn main() -> std::process::ExitCode {
         }
     };
 
-    let active_theme = theme::load_active_theme();
+    let active_theme = crowbar_ui::load_user_active_theme();
     let saved = SavedState::load();
 
     let app = gpui_platform::application();

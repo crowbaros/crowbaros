@@ -6,11 +6,6 @@ pub(crate) use crowbar_ui::{
     FONT_MONO, FONT_UI, TEXT_BODY, TEXT_LABEL, TEXT_SECTION, TEXT_SUPPORTING, TEXT_TECHNICAL, UiPalette as Palette,
 };
 
-/// Load the currently active theme from the person's [`ThemeStore`], falling back to Nullkeel Dark.
-pub(crate) fn load_active_theme() -> ActiveTheme {
-    crowbar_ui::load_user_active_theme()
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
