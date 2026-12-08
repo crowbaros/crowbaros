@@ -309,7 +309,7 @@ impl Service {
             return (Vec::new(), Vec::new());
         }
         // Fail closed for archived/deleted threads so queued images are never written or audited.
-        if self.store.is_thread_archived(thread_id).unwrap_or(true) {
+        if self.recorded().archived(thread_id).unwrap_or(true) {
             audits.retain(|a| !a.mime.starts_with("image/"));
             return (Vec::new(), Vec::new());
         }

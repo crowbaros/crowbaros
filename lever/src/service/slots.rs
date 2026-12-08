@@ -94,8 +94,8 @@ impl Service {
         if let Some(id) = self.slot_instance_id(&HarnessKey::Thread(thread_id.to_string())) {
             return Some(id);
         }
-        self.store
-            .thread_meta(thread_id)
+        self.recorded()
+            .meta(thread_id)
             .ok()
             .flatten()
             .and_then(|meta| self.resolve_thread_instance(&meta))
@@ -489,7 +489,14 @@ impl Service {
             } else {
                 SubagentState::Interrupted
             };
-            broadcasts.extend(self.end_subagent(&sub.thread_id, sub.turn, &sub.subagent_id, state.clone(), None, log));
+            broadcasts.extend(self.record().subagent_ended(
+                &sub.thread_id,
+                sub.turn,
+                &sub.subagent_id,
+                state.clone(),
+                None,
+                log,
+            ));
             let record = SubagentRecord {
                 id: sub.subagent_id,
                 title: sub.title,

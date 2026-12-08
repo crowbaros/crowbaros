@@ -646,10 +646,10 @@ impl Service {
     /// The answer to a parked act goes to its thread as the thread's next
     /// message, which begins a turn once nothing else holds the thread.
     fn queue_root_answer(&mut self, thread_id: &str, text: &str, log: &mut Log) -> Effects {
-        if self.store.thread_meta(thread_id).ok().flatten().is_none() {
+        if self.recorded().meta(thread_id).ok().flatten().is_none() {
             return Effects::default();
         }
-        let turn = match self.store.latest_turn(thread_id) {
+        let turn = match self.recorded().latest_turn(thread_id) {
             Ok(Some((turn, _, _))) => turn,
             _ => 0,
         };

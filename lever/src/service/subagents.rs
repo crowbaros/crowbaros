@@ -1,9 +1,7 @@
 //! Subagent lifecycle, nested launcher tracking, and turn attribution.
 
 use super::turns::WorkingSubagent;
-use super::wire::{
-    Broadcast, Effects, UNFOLLOWED_MESSAGE, store_failed, subagent_event, subagent_text_event, unix_now,
-};
+use super::wire::{Broadcast, Effects, UNFOLLOWED_MESSAGE, subagent_event, unix_now};
 use super::{HarnessKey, Service};
 use crate::log::Log;
 use crate::store::{SubagentPatch, SubagentRecord};
@@ -79,7 +77,7 @@ impl Service {
         if let Some(active) = self.turns.working_turn(thread_id) {
             return active.stop_asked.filter(|_| active.turn == recorded_turn);
         }
-        match self.store.latest_turn(thread_id) {
+        match self.recorded().latest_turn(thread_id) {
             Ok(Some((turn, TurnState::Stopped, _))) if turn == recorded_turn => Some(Instant::now()),
             _ => None,
         }
@@ -274,7 +272,10 @@ impl Service {
             if was_working {
                 self.turns.heard_from(thread_id);
             }
-            broadcasts.extend(self.flush_subagent_redactors(thread_id, recorded_turn, &record.id, None, log));
+            broadcasts.extend(
+                self.record()
+                    .flush_subagent_text(thread_id, recorded_turn, &record.id, None, log),
+            );
             broadcasts.extend(self.withdraw_requests(
                 |w| w.thread_id == thread_id && w.record.subagent.as_deref() == Some(record.id.as_str()),
                 log,
@@ -323,72 +324,6 @@ impl Service {
     /// (optionally keeping `exclude_role` open during a role switch), storing
     /// any non-empty tail and returning `subagent-text` broadcasts for live
     /// subscribers.
-    pub(super) fn flush_subagent_redactors(
-        &mut self,
-        thread_id: &str,
-        turn: u64,
-        subagent_id: &str,
-        exclude_role: Option<&str>,
-        log: &mut Log,
-    ) -> Vec<Broadcast> {
-        let prefix = format!("{subagent_id}:");
-        let mut keys: Vec<(String, String)> = self
-            .turns
-            .text_redactor_streams()
-            .filter(|(tid, stream)| {
-                tid == thread_id
-                    && stream
-                        .strip_prefix(&prefix)
-                        .is_some_and(|role| exclude_role != Some(role))
-            })
-            .cloned()
-            .collect();
-        keys.sort();
-        let mut broadcasts = Vec::new();
-        for key in keys {
-            if let Some(mut redactor) = self.turns.take_text_redactor(&key) {
-                let tail = redactor.flush();
-                let role = key.1.strip_prefix(&prefix).unwrap_or("answer");
-                if !tail.is_empty() {
-                    match self
-                        .store
-                        .append_subagent_message(thread_id, subagent_id, role, &tail, unix_now())
-                    {
-                        Ok(Some(lead)) => {
-                            broadcasts.push(Broadcast {
-                                thread_id: thread_id.to_string(),
-                                message: subagent_text_event(
-                                    thread_id,
-                                    turn,
-                                    subagent_id,
-                                    role,
-                                    format!("{lead}{tail}"),
-                                ),
-                            });
-                        }
-                        Ok(None) => {}
-                        Err(err) => store_failed(log, &err),
-                    }
-                }
-            }
-        }
-        broadcasts
-    }
-
-    pub(super) fn end_subagent(
-        &mut self,
-        thread_id: &str,
-        turn: u64,
-        subagent_id: &str,
-        state: SubagentState,
-        error: Option<&str>,
-        log: &mut Log,
-    ) -> Vec<Broadcast> {
-        let broadcasts = self.flush_subagent_redactors(thread_id, turn, subagent_id, None, log);
-        self.record().subagent_ended(thread_id, subagent_id, state, error, log);
-        broadcasts
-    }
-
     /// The working subagent of a thread that launched a nested one.
     pub(super) fn launcher(&self, thread_id: &str, harness_subagent_id: &str) -> Option<&WorkingSubagent> {
         let launcher_sid = self.thread_harness(thread_id)?.launcher_of(harness_subagent_id)?;

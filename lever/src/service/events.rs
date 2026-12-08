@@ -911,7 +911,10 @@ impl Service {
             return Effects::default();
         };
         // Flush any prior role's buffered tail first so message ordering stays exact.
-        broadcasts.extend(self.flush_subagent_redactors(thread_id, turn, &sub.id, Some(role), log));
+        broadcasts.extend(
+            self.record()
+                .flush_subagent_text(thread_id, turn, &sub.id, Some(role), log),
+        );
         let safe_text = self
             .turns
             .text_redactor((thread_id.to_string(), format!("{}:{role}", sub.id)))

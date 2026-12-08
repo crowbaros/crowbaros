@@ -31,7 +31,7 @@ impl Service {
         end: ThreadEnd<'_>,
         log: &mut Log,
     ) -> RequestOutcome {
-        let meta = match self.store.thread_meta(thread) {
+        let meta = match self.recorded().meta(thread) {
             Ok(Some(meta)) => meta,
             Ok(None) => return error_outcome(ErrorCode::NoThread, "This thread no longer exists."),
             Err(e) => return error_outcome(ErrorCode::StorageError, &e),

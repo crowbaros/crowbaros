@@ -860,8 +860,8 @@ impl Service {
         log: &mut Log,
     ) -> Result<(), (ErrorCode, String)> {
         let meta = self
-            .store
-            .thread_meta(thread_id)
+            .recorded()
+            .meta(thread_id)
             .map_err(|e| (ErrorCode::StorageError, e))?
             .ok_or_else(|| (ErrorCode::NoThread, format!("There is no thread {thread_id}.")))?;
         let Some(instance_id) = self.resolve_thread_instance(&meta) else {
@@ -975,8 +975,8 @@ impl Service {
             .map(|t| initial_title(&t.message))
             .filter(|s| !s.is_empty());
         let chosen_effort = self
-            .store
-            .thread_meta(thread_id)
+            .recorded()
+            .meta(thread_id)
             .ok()
             .flatten()
             .and_then(|meta| meta.effort);

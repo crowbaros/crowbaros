@@ -243,7 +243,7 @@ impl Service {
                 "Lever is still saving how this thread's last turn ended.",
             );
         }
-        let meta = match self.store.thread_meta(thread_id) {
+        let meta = match self.recorded().meta(thread_id) {
             Ok(Some(meta)) => meta,
             Ok(None) => return error_outcome(ErrorCode::NoThread, &format!("There is no thread {thread_id}.")),
             Err(err) => {
@@ -385,7 +385,7 @@ impl Service {
                     Ok(p) => p,
                     Err(err) => return mcp_error(err.message()),
                 };
-                let meta = match self.store.thread_meta(&thread_id) {
+                let meta = match self.recorded().meta(&thread_id) {
                     Ok(Some(meta)) => meta,
                     Ok(None) => return mcp_error("The calling thread no longer exists."),
                     Err(err) => {

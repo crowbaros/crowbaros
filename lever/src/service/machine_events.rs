@@ -401,8 +401,8 @@ impl Service {
     /// The project folder of `thread_id`, as Lever watches it.
     pub(super) fn thread_project_root(&self, thread_id: &str) -> Result<PathBuf, String> {
         let meta = self
-            .store
-            .thread_meta(thread_id)
+            .recorded()
+            .meta(thread_id)
             .map_err(|e| format!("Lever could not read the thread: {e}"))?
             .ok_or_else(|| "Lever has no record of this thread.".to_string())?;
         project_root(&meta.cwd)

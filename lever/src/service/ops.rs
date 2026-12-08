@@ -434,7 +434,7 @@ impl Service {
     }
 
     fn handle_resume(&mut self, peer_id: u64, thread_id: &str, log: &mut Log) -> RequestOutcome {
-        let meta = match self.store.thread_meta(thread_id) {
+        let meta = match self.recorded().meta(thread_id) {
             Ok(Some(meta)) => meta,
             Ok(None) => return error_outcome(ErrorCode::NoThread, &format!("There is no thread {thread_id}.")),
             Err(err) => return error_outcome(ErrorCode::StorageError, &err),
@@ -575,7 +575,7 @@ impl Service {
             });
         };
 
-        let meta = match self.store.thread_meta(tid) {
+        let meta = match self.recorded().meta(tid) {
             Ok(Some(meta)) => meta,
             Ok(None) => {
                 return Err(error_outcome(
@@ -636,7 +636,7 @@ impl Service {
             effort: parsed.requested_effort,
         };
         let steer_pending = !self.turns.has_working_turn(tid) && self.turns.has_pending_steer(tid);
-        if !from_queue && (self.has_queued(tid) || steer_pending) {
+        if !from_queue && (self.recorded().has_queued(tid) || steer_pending) {
             return Err(self.queue_message(
                 peer_id,
                 is_person,

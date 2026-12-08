@@ -41,7 +41,7 @@ impl Service {
             .waiting_request(request_id)
             .filter(|w| w.thread_id == thread_id)
         else {
-            return match self.store.thread_meta(thread_id) {
+            return match self.recorded().meta(thread_id) {
                 Ok(Some(_)) => no_request(),
                 Ok(None) => error_outcome(ErrorCode::NoThread, &format!("There is no thread {thread_id}.")),
                 Err(err) => error_outcome(ErrorCode::StorageError, &err),

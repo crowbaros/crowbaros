@@ -181,11 +181,6 @@ impl Service {
         }
     }
 
-    /// Whether a thread has messages that wait behind a turn.
-    pub(super) fn has_queued(&self, thread_id: &str) -> bool {
-        self.store.queued_of(thread_id, false).is_ok_and(|q| !q.is_empty())
-    }
-
     /// Whether a message sent now can wait behind the thread's turn: one of
     /// the person's works, they have not asked to stop it, and Lever is
     /// changing nothing of its session.
@@ -257,7 +252,7 @@ impl Service {
         } else {
             None
         };
-        let turn = match self.store.latest_turn(thread_id) {
+        let turn = match self.recorded().latest_turn(thread_id) {
             Ok(Some((turn, _, _))) => turn,
             Ok(None) => 0,
             Err(err) => return error_outcome(ErrorCode::StorageError, &err),
@@ -323,7 +318,7 @@ impl Service {
                     .collect(),
             };
         }
-        let is_archived = self.store.is_thread_archived(&thread_id).unwrap_or(true);
+        let is_archived = self.recorded().archived(&thread_id).unwrap_or(true);
         if !stopped
             && !is_archived
             && (share_prompt.is_some() || !share_images.is_empty() || !pre_strip_shares.is_empty())
@@ -462,7 +457,7 @@ impl Service {
             Err(err) => return error_outcome(ErrorCode::StorageError, &err),
         };
         let Some((turn, mut queued)) = waiting.into_iter().find(|(_, q)| q.id == id) else {
-            return match self.store.thread_meta(thread_id) {
+            return match self.recorded().meta(thread_id) {
                 Ok(None) => error_outcome(ErrorCode::NoThread, &format!("There is no thread {thread_id}.")),
                 Err(err) => error_outcome(ErrorCode::StorageError, &err),
                 Ok(Some(_)) => error_outcome(ErrorCode::NoQueued, "That message no longer waits."),
@@ -507,7 +502,7 @@ impl Service {
                 continue;
             }
             // Stop draining archived threads so we never respawn their ended harness.
-            if self.store.is_thread_archived(&thread_id).unwrap_or(false) {
+            if self.recorded().archived(&thread_id).unwrap_or(false) {
                 self.turns.drain_done(&thread_id);
                 continue;
             }

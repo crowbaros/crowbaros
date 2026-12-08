@@ -462,7 +462,7 @@ impl Service {
         log: &mut Log,
     ) -> RequestOutcome {
         let instance_id = if let Some(tid) = thread_id {
-            match self.store.thread_meta(tid) {
+            match self.recorded().meta(tid) {
                 Ok(Some(meta)) => {
                     let Some(id) = self.resolve_thread_instance(&meta) else {
                         return error_outcome(ErrorCode::NoHarness, "No harness is available.");
@@ -592,7 +592,7 @@ impl Service {
 
     pub(super) fn handle_set_effort(&mut self, thread_id: &str, effort: Option<&str>, log: &mut Log) -> RequestOutcome {
         self.record().save_endings();
-        let meta = match self.store.thread_meta(thread_id) {
+        let meta = match self.recorded().meta(thread_id) {
             Ok(Some(meta)) => {
                 if meta.working_turn.is_some() || self.thread_busy(thread_id) {
                     return error_outcome(ErrorCode::Working, "This thread is already working on a turn.");
@@ -636,7 +636,7 @@ impl Service {
     /// The event that tells who watches a thread its Model, when the record
     /// has another. Asked before the Model is saved.
     pub(super) fn model_changes(&self, thread_id: &str, model: &str) -> Option<Broadcast> {
-        match self.store.thread_meta(thread_id) {
+        match self.recorded().meta(thread_id) {
             Ok(Some(meta)) if meta.model.as_deref() != Some(model) => Some(thread_updated(
                 thread_id,
                 ThreadChange {
@@ -651,7 +651,7 @@ impl Service {
     /// Saves a thread's effort where the record has another, and tells who
     /// watches the thread.
     pub(super) fn save_effort(&mut self, thread_id: &str, effort: Option<&str>, log: &mut Log) -> Vec<Broadcast> {
-        match self.store.thread_meta(thread_id) {
+        match self.recorded().meta(thread_id) {
             Ok(Some(meta)) if meta.effort.as_deref() != effort => {}
             _ => return Vec::new(),
         }
@@ -815,7 +815,7 @@ impl Service {
         model: &str,
         log: &mut Log,
     ) -> RequestOutcome {
-        let meta = match self.store.thread_meta(thread_id) {
+        let meta = match self.recorded().meta(thread_id) {
             Ok(Some(meta)) => {
                 if meta.working_turn.is_some() || self.thread_busy(thread_id) {
                     return error_outcome(ErrorCode::Working, "This thread is already working on a turn.");
@@ -995,7 +995,7 @@ impl Service {
         log: &mut Log,
     ) -> RequestOutcome {
         self.record().save_endings();
-        let meta = match self.store.thread_meta(thread_id) {
+        let meta = match self.recorded().meta(thread_id) {
             Ok(Some(meta)) => {
                 if meta.working_turn.is_some() || self.thread_busy(thread_id) {
                     return error_outcome(ErrorCode::Working, "This thread is already working on a turn.");

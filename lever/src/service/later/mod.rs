@@ -475,7 +475,7 @@ impl Service {
 
     fn thread_free_for_wait(&self, thread_id: &str) -> bool {
         !self.thread_busy(thread_id)
-            && !self.has_queued(thread_id)
+            && !self.recorded().has_queued(thread_id)
             && !self.turns.has_pending_steer(thread_id)
             && !self.turns.has_waiting_request(thread_id)
             && !self.turns.has_working_subagent(thread_id)
@@ -513,7 +513,7 @@ impl Service {
                 continue;
             }
             // End waits for archived threads (e.g. archived while Lever was stopped) instead of starting a turn.
-            match self.store.is_thread_archived(&record.thread_id) {
+            match self.recorded().archived(&record.thread_id) {
                 Ok(true) => {
                     broadcasts.extend(self.end_thread_waits(&record.thread_id, log));
                     continue;

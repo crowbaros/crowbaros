@@ -5,10 +5,14 @@
 use super::journal::WriteBehindJournal;
 use super::own_act::OwnAct;
 use super::turns::TurnTracker;
-use super::wire::{Broadcast, act_event, request_event, store_failed, subagent_act_event, unix_now};
+use super::wire::{
+    Broadcast, act_event, request_event, store_failed, subagent_act_event, subagent_text_event, text_event, unix_now,
+};
 use crate::log::Log;
-use crate::store::{ActPatch, Store, SubagentActPatch, SubagentPatch, SubagentRecord, ThreadRecord, ThreadSummary};
-use crowbar_protocol::lever::{RequestState, SubagentState, TurnState};
+use crate::store::{
+    ActPatch, Store, SubagentActPatch, SubagentPatch, SubagentRecord, ThreadMeta, ThreadRecord, ThreadSummary,
+};
+use crowbar_protocol::lever::{Event as WireEvent, NoteWire, RequestState, SubagentState, TurnState};
 use std::time::Duration;
 
 /// A thread's record as it is to be read: what the store holds, with the
@@ -46,6 +50,27 @@ impl<'a> Recorded<'a> {
     /// thread ended.
     pub(super) fn end_unsaved(&self, thread_id: &str) -> bool {
         self.journal.has_unsaved_for_thread(thread_id)
+    }
+
+    /// What the store holds about a thread apart from its turns.
+    pub(super) fn meta(&self, thread_id: &str) -> Result<Option<ThreadMeta>, String> {
+        self.store.thread_meta(thread_id)
+    }
+
+    /// Whether a thread is archived.
+    pub(super) fn archived(&self, thread_id: &str) -> Result<bool, String> {
+        self.store.is_thread_archived(thread_id)
+    }
+
+    /// A thread's newest turn: its number, how it stands, and whether the
+    /// harness began it.
+    pub(super) fn latest_turn(&self, thread_id: &str) -> Result<Option<(u64, TurnState, bool)>, String> {
+        self.store.latest_turn(thread_id)
+    }
+
+    /// Whether a thread has messages that wait behind a turn.
+    pub(super) fn has_queued(&self, thread_id: &str) -> bool {
+        self.store.queued_of(thread_id, false).is_ok_and(|q| !q.is_empty())
     }
 
     /// Every thread as the list shows it, each with the ends the store has
@@ -91,8 +116,44 @@ impl<'a> Recorder<'a> {
         self.journal.flush(self.store);
     }
 
-    /// Records how a turn ended. An end the store does not take is kept and
-    /// tried again on each wake.
+    /// Writes what is left of a turn's answer once the turn is over, and of
+    /// what each of its subagents that no longer works said, and tells who
+    /// watches the thread.
+    pub(super) fn flush_turn_text(&mut self, thread_id: &str, turn: u64, log: &mut Log) -> Vec<Broadcast> {
+        let mut broadcasts = Vec::new();
+        if let Some(mut redactor) = self.turns.take_text_redactor(&(thread_id.to_string(), String::new())) {
+            let tail = redactor.flush();
+            if !tail.is_empty() {
+                match self.store.append_answer(thread_id, turn, &tail, unix_now()) {
+                    Err(err) => store_failed(log, &err),
+                    Ok(lead) => broadcasts.push(Broadcast {
+                        thread_id: thread_id.to_string(),
+                        message: text_event(thread_id, turn, format!("{lead}{tail}")),
+                    }),
+                }
+            }
+        }
+        // Flush redactors for non-working subagents so finished entries do not linger in memory.
+        let orphan_subs: Vec<String> = self
+            .turns
+            .text_redactor_streams()
+            .filter_map(|(tid, stream)| {
+                if tid != thread_id || stream.is_empty() {
+                    return None;
+                }
+                let (sub_id, _) = stream.split_once(':')?;
+                (!self.turns.is_working_subagent(sub_id)).then(|| sub_id.to_string())
+            })
+            .collect();
+        for sub_id in orphan_subs {
+            broadcasts.extend(self.flush_subagent_text(thread_id, turn, &sub_id, None, log));
+        }
+        broadcasts
+    }
+
+    /// Records how a turn ended, and has the thread's queued messages sent
+    /// next when it ended done or failed. An end the store does not take is
+    /// kept and tried again on each wake.
     pub(super) fn turn_ended(
         &mut self,
         thread_id: &str,
@@ -101,22 +162,85 @@ impl<'a> Recorder<'a> {
         error: Option<&str>,
         log: &mut Log,
     ) {
+        // Drain queued messages only after done/failed turns; stopped/interrupted turns wait for the user.
+        if matches!(state, TurnState::Done | TurnState::Failed)
+            && self.store.queued_of(thread_id, false).is_ok_and(|q| !q.is_empty())
+        {
+            self.turns.want_drain(thread_id.to_string());
+        }
         if let Err(err) = self.store.finish_turn(thread_id, turn, &state, error, unix_now()) {
             store_failed(log, &err);
             self.journal.push_turn_ending(thread_id, turn, state, error);
         }
     }
 
-    /// Records how a subagent ended. An end the store does not take is kept
-    /// and tried again on each wake.
+    /// Writes what is left of what a subagent said, but for `exclude_role`,
+    /// and tells who watches the thread.
+    pub(super) fn flush_subagent_text(
+        &mut self,
+        thread_id: &str,
+        turn: u64,
+        subagent_id: &str,
+        exclude_role: Option<&str>,
+        log: &mut Log,
+    ) -> Vec<Broadcast> {
+        let prefix = format!("{subagent_id}:");
+        let mut keys: Vec<(String, String)> = self
+            .turns
+            .text_redactor_streams()
+            .filter(|(tid, stream)| {
+                tid == thread_id
+                    && stream
+                        .strip_prefix(&prefix)
+                        .is_some_and(|role| exclude_role != Some(role))
+            })
+            .cloned()
+            .collect();
+        keys.sort();
+        let mut broadcasts = Vec::new();
+        for key in keys {
+            if let Some(mut redactor) = self.turns.take_text_redactor(&key) {
+                let tail = redactor.flush();
+                let role = key.1.strip_prefix(&prefix).unwrap_or("answer");
+                if !tail.is_empty() {
+                    match self
+                        .store
+                        .append_subagent_message(thread_id, subagent_id, role, &tail, unix_now())
+                    {
+                        Ok(Some(lead)) => {
+                            broadcasts.push(Broadcast {
+                                thread_id: thread_id.to_string(),
+                                message: subagent_text_event(
+                                    thread_id,
+                                    turn,
+                                    subagent_id,
+                                    role,
+                                    format!("{lead}{tail}"),
+                                ),
+                            });
+                        }
+                        Ok(None) => {}
+                        Err(err) => store_failed(log, &err),
+                    }
+                }
+            }
+        }
+        broadcasts
+    }
+
+    /// Writes what is left of what a subagent said and records how it
+    /// ended. An end the store does not take is kept and tried again on
+    /// each wake.
     pub(super) fn subagent_ended(
         &mut self,
         thread_id: &str,
+        turn: u64,
         subagent_id: &str,
         state: SubagentState,
         error: Option<&str>,
         log: &mut Log,
-    ) {
+    ) -> Vec<Broadcast> {
+        let broadcasts = self.flush_subagent_text(thread_id, turn, subagent_id, None, log);
         if let Err(err) = self
             .store
             .finish_subagent(thread_id, subagent_id, &state, error, unix_now())
@@ -125,6 +249,41 @@ impl<'a> Recorder<'a> {
             self.journal
                 .push_subagent_ending(thread_id, subagent_id, state, error.map(str::to_string));
         }
+        broadcasts
+    }
+
+    /// Keeps a note on a turn of a thread and tells who is watching.
+    pub(super) fn note(
+        &mut self,
+        thread_id: &str,
+        turn: u64,
+        raw_json: &str,
+        plain_text: &str,
+        after_turn: bool,
+        log: &mut Log,
+    ) -> Vec<Broadcast> {
+        let note = match self
+            .store
+            .insert_note(thread_id, turn, raw_json, plain_text, after_turn, unix_now())
+        {
+            Ok(note) => note,
+            Err(err) => {
+                self.could_not_save(thread_id, &err, log);
+                return Vec::new();
+            }
+        };
+        vec![Broadcast {
+            thread_id: thread_id.to_string(),
+            message: WireEvent::Note {
+                thread: thread_id.to_string(),
+                turn,
+                note: NoteWire {
+                    id: note.id,
+                    text: note.text,
+                },
+            }
+            .into(),
+        }]
     }
 
     /// Keeps how a subagent ended for the next wake to save, when the store

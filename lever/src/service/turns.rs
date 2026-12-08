@@ -7,16 +7,13 @@ use super::share_audit_state::{PendingShareAudit, ShareActState};
 use super::shares::{AttachedShareImage, AttachedSharePayload, WaitingShare};
 use super::wire::{
     ACTIVITY, Broadcast, Effects, NOT_SENT_MESSAGE, PeerReply, RequestOutcome, TurnEnd, UNSAVED_MESSAGE, error_outcome,
-    error_reply, ok_reply, refusal_about, store_failed, text_event, to_wire, turn_ended, turn_failed,
-    turn_shares_event, unix_now,
+    error_reply, ok_reply, refusal_about, store_failed, to_wire, turn_ended, turn_failed, turn_shares_event, unix_now,
 };
 use super::{HarnessKey, Service};
 use crate::fulcrum::DesktopContext;
 use crate::log::Log;
 use crate::store::{QueuedRecord, RequestRecord, StreamingPngRedactor, ThreadMeta};
-use crowbar_protocol::lever::{
-    ActState, ErrorCode, Event as WireEvent, NoteWire, ShareAudit, StoppedAll, TurnOrigin, TurnState,
-};
+use crowbar_protocol::lever::{ActState, ErrorCode, Event as WireEvent, ShareAudit, StoppedAll, TurnOrigin, TurnState};
 use std::collections::{HashMap, HashSet, VecDeque, hash_map, hash_set};
 use std::time::{Duration, Instant};
 
@@ -1230,7 +1227,7 @@ impl Service {
             || self.has_root_ask(thread_id)
             || self.pending_actions.has_work_for_thread(thread_id);
         if !live {
-            match self.store.thread_meta(thread_id) {
+            match self.recorded().meta(thread_id) {
                 Ok(None) => return error_outcome(ErrorCode::NoThread, &format!("There is no thread {thread_id}.")),
                 Err(err) => return error_outcome(ErrorCode::StorageError, &err),
                 Ok(Some(_)) => {}
@@ -1665,41 +1662,10 @@ impl Service {
         error: Option<&str>,
         log: &mut Log,
     ) -> Vec<Broadcast> {
-        let mut broadcasts = Vec::new();
-        if let Some(mut redactor) = self.turns.take_text_redactor(&(thread_id.to_string(), String::new())) {
-            let tail = redactor.flush();
-            if !tail.is_empty() {
-                match self.store.append_answer(thread_id, turn, &tail, unix_now()) {
-                    Err(err) => store_failed(log, &err),
-                    Ok(lead) => broadcasts.push(Broadcast {
-                        thread_id: thread_id.to_string(),
-                        message: text_event(thread_id, turn, format!("{lead}{tail}")),
-                    }),
-                }
-            }
-        }
-        // Flush redactors for non-working subagents so finished entries do not linger in memory.
-        let orphan_subs: Vec<String> = self
-            .turns
-            .text_redactor_streams()
-            .filter_map(|(tid, stream)| {
-                if tid != thread_id || stream.is_empty() {
-                    return None;
-                }
-                let (sub_id, _) = stream.split_once(':')?;
-                (!self.turns.is_working_subagent(sub_id)).then(|| sub_id.to_string())
-            })
-            .collect();
-        for sub_id in orphan_subs {
-            broadcasts.extend(self.flush_subagent_redactors(thread_id, turn, &sub_id, None, log));
-        }
+        let broadcasts = self.record().flush_turn_text(thread_id, turn, log);
         // Clear unconsumed share audits at turn end (keeping share_act_calls for late updates) so future turns do not leak withholding.
         self.turns.clear_pending_share_audits_for_thread(thread_id);
         self.end_turn_in_fulcrum(thread_id);
-        // Drain queued messages only after done/failed turns; stopped/interrupted turns wait for the user.
-        if matches!(state, TurnState::Done | TurnState::Failed) && self.has_queued(thread_id) {
-            self.turns.want_drain(thread_id.to_string());
-        }
         self.record().turn_ended(thread_id, turn, state, error, log);
         broadcasts
     }
@@ -1736,28 +1702,8 @@ impl Service {
         let Some(turn) = self.turn_for_update(thread_id) else {
             return Vec::new();
         };
-        let note = match self
-            .store
-            .insert_note(thread_id, turn, raw_json, plain_text, after_turn, unix_now())
-        {
-            Ok(note) => note,
-            Err(err) => {
-                self.record().could_not_save(thread_id, &err, log);
-                return Vec::new();
-            }
-        };
-        vec![Broadcast {
-            thread_id: thread_id.to_string(),
-            message: WireEvent::Note {
-                thread: thread_id.to_string(),
-                turn,
-                note: NoteWire {
-                    id: note.id,
-                    text: note.text,
-                },
-            }
-            .into(),
-        }]
+        self.record()
+            .note(thread_id, turn, raw_json, plain_text, after_turn, log)
     }
 
     /// The turn that what a thread's own session says goes to. A thread whose
@@ -1848,7 +1794,7 @@ impl Service {
         let (true, Some(session_id)) = (opens && settled && self.turns.had_subagent(thread_id), session_id) else {
             return self.turn_for_update(thread_id);
         };
-        let meta = match self.store.thread_meta(thread_id) {
+        let meta = match self.recorded().meta(thread_id) {
             Ok(Some(meta)) => meta,
             Ok(None) => return None,
             Err(err) => {
@@ -1866,7 +1812,7 @@ impl Service {
         let now = unix_now();
         // Do not reopen a prior done turn when a held Stop catches new harness work; start a separate turn.
         let held = self.turns.stop_held(thread_id);
-        let reopened = match self.store.latest_turn(thread_id) {
+        let reopened = match self.recorded().latest_turn(thread_id) {
             Ok(Some((turn, TurnState::Done, true))) if !held => {
                 match self.store.reopen_harness_turn(thread_id, turn, now) {
                     Ok(true) => Some(turn),
@@ -1949,8 +1895,8 @@ impl Service {
         if let Some(active) = self.turns.working_turn(thread_id) {
             return Some(active.turn);
         }
-        self.store
-            .thread_meta(thread_id)
+        self.recorded()
+            .meta(thread_id)
             .ok()
             .flatten()
             .and_then(|m| m.latest_turn)

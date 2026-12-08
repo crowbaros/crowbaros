@@ -618,7 +618,7 @@ impl Service {
             );
         }
         let snapshot = self.fetch_capture_snapshot();
-        let thread_exists = self.store.thread_meta(&thread_id).ok().flatten().is_some();
+        let thread_exists = self.recorded().meta(&thread_id).ok().flatten().is_some();
         let mut specs = Vec::with_capacity(visual_shares.len());
         let mut ephemeral = Vec::new();
         for share in &visual_shares {

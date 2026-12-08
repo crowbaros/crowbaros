@@ -337,7 +337,7 @@ impl Service {
     }
 
     fn thread_meta_or_refuse(&self, thread: &str) -> Result<ThreadMeta, RequestOutcome> {
-        match self.store.thread_meta(thread) {
+        match self.recorded().meta(thread) {
             Ok(Some(meta)) => Ok(meta),
             Ok(None) => Err(error_outcome(ErrorCode::NoThread, "This thread no longer exists.")),
             Err(e) => Err(error_outcome(ErrorCode::StorageError, &e)),
@@ -511,8 +511,8 @@ impl Service {
             return Vec::new();
         }
         let kind = self
-            .store
-            .thread_meta(thread)
+            .recorded()
+            .meta(thread)
             .ok()
             .flatten()
             .and_then(|meta| self.resolve_thread_instance(&meta))
@@ -651,7 +651,7 @@ impl Service {
                 .to_string()
         };
         let gone = || "This thread no longer exists.".to_string();
-        let meta = self.store.thread_meta(&ask.thread_id)?.ok_or_else(gone)?;
+        let meta = self.recorded().meta(&ask.thread_id)?.ok_or_else(gone)?;
         let (instance_id, model) = self.title_writer(&meta).map_err(message_of)?;
         let record = self.store.get_thread(&ask.thread_id)?.ok_or_else(gone)?;
         let prompt = title_prompt(&record, ask.asked);
