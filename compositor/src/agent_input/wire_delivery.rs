@@ -9,78 +9,12 @@ use crate::{
     State,
     model::{
         agent_input::FocusHolder,
-        ids::{ClientId, SurfaceId, parse_window_id},
+        ids::{ClientId, SurfaceId},
         shares::UseAuthorization,
     },
 };
 
 impl State {
-    /// Validates authorization, lock state, visibility, display-use rules,
-    /// protected surfaces, and single-thread exclusivity for one Agent input op.
-    /// Does not claim `window_owner` until `claim_window_owner` is called so a
-    /// later validation failure (such as a bad drag endpoint or unknown key)
-    /// never leaks window ownership.
-    pub(super) fn validate_authorized_window(
-        &mut self,
-        thread: &str,
-        id_str: &str,
-        points: &[(i32, i32)],
-        check_human_hold: bool,
-    ) -> Result<AuthorizedWindow, (&'static str, String)> {
-        if id_str.is_empty() {
-            return Err(("invalid_request", "id must be a non-empty window ID string".into()));
-        }
-        let Some(surface) = parse_window_id(id_str) else {
-            return Err(("invalid_request", "invalid window ID".into()));
-        };
-        if self.locked_for(thread, surface) {
-            return Err(("locked", "the desktop is locked".into()));
-        }
-        if self.agent_input.global_stop {
-            return Err(("stopped", "the person stopped the Agent's hands".into()));
-        }
-        let Some(window_idx) = self
-            .windows
-            .iter()
-            .position(|w| w.surface == surface && !self.is_agent_window(w.surface))
-        else {
-            return Err(("not_found", "no such window".into()));
-        };
-        let rect = self.window_rect(&self.windows[window_idx]);
-        if rect.width <= 0 || rect.height <= 0 {
-            return Err(("not_visible", "window has no visible area".into()));
-        }
-        let auth = self.authorize_window_use(thread, surface);
-        if auth == UseAuthorization::Denied {
-            return Err(("not_shared", "window is not shared for use with this thread".into()));
-        }
-        let Some(client_id) = self.surface(surface).map(|s| s.client) else {
-            return Err(("not_found", "window client is gone".into()));
-        };
-        let pkey = self.process_key_for_client(client_id);
-        if check_human_hold && self.is_process_held_by_human(pkey) {
-            return Err(("stepped_in", "the person stepped in to this window".into()));
-        }
-        if let Some(owner) = self.agent_input.window_owner.get(&surface).cloned()
-            && owner != thread
-        {
-            let owner_still_authorized = !self.locked_for(&owner, surface)
-                && !matches!(self.authorize_window_use(&owner, surface), UseAuthorization::Denied);
-            if owner_still_authorized {
-                return Err(("in_use", "another thread is currently using this window".into()));
-            }
-            self.release_window_ownership(surface);
-        }
-        for &pt in points {
-            self.validate_authorized_point(surface, rect, &auth, pt)?;
-        }
-        Ok(AuthorizedWindow {
-            surface,
-            client_id,
-            rect,
-        })
-    }
-
     /// Validates that window-local point `(x, y)` lies within `rect`, stays on
     /// the shared display (for `use_display`), never hits a protected shell
     /// surface (bar, Agent's surface, ask, lock screen), and (for `use_display`)

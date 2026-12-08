@@ -28,6 +28,7 @@ use crate::{
 mod focus_selection;
 mod lifecycle;
 mod ops;
+mod ownership;
 mod pacing;
 mod wire_delivery;
 
