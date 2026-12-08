@@ -21,6 +21,7 @@ pub(crate) mod output;
 pub(crate) mod primary_selection;
 pub(crate) mod redraw;
 pub(crate) mod scene;
+pub(crate) mod screencopy;
 pub(crate) mod shm;
 pub(crate) mod surface;
 pub(crate) mod thread_sockets;

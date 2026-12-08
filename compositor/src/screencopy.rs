@@ -13,19 +13,9 @@ use crate::{
     geometry::Rect,
     image::format,
     limits::{CLIENT_PIXEL_BYTES, CLIENT_SCREENCOPY_FRAMES},
-    model::{ids::ClientId, output::Output, scene::Element},
+    model::{ids::ClientId, output::Output, scene::Element, screencopy::Frame},
     scene::scale_rect,
 };
-
-/// The offer holds geometry only. Pixels are rendered when the client supplies its buffer.
-#[derive(Clone, Copy, Debug)]
-pub(crate) struct Frame {
-    output: u64,
-    output_size: (i32, i32),
-    scale: u32,
-    pixels: Rect,
-    cursor: bool,
-}
 
 fn capture_rect(output: &Output, region: Option<Rect>) -> Option<Rect> {
     let bounds = Rect::new(0, 0, output.size.0, output.size.1);

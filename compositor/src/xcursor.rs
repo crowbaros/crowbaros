@@ -19,10 +19,13 @@ use std::{
     rc::Rc,
 };
 
-use crate::{
-    backend::{POINTER_COLOUR, POINTER_SIZE},
-    image::Image,
-};
+use crate::image::Image;
+
+/// The side of the square drawn where the pointer is, when no client has
+/// set an image for it (see `cursor.rs`).
+pub const POINTER_SIZE: i32 = 12;
+/// The fallback pointer square colour: CrowbarOS Nullkeel Frost (`#D8E5EC`).
+pub const POINTER_COLOUR: u32 = 0xffd8_e5ec;
 
 /// The largest cursor file read.
 const MAX_FILE: u64 = 16 * 1024 * 1024;

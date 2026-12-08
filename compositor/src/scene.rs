@@ -878,7 +878,7 @@ fn push_surround(inner: Rect, bounds: Rect, fill: u32, line: u32, elements: &mut
 #[cfg(test)]
 mod tests {
     use super::{FRAME_FOCUSED, FRAME_UNFOCUSED};
-    use crate::{backend::POINTER_COLOUR, lock::LOCKED_BACKGROUND, model::windows::BACKGROUND};
+    use crate::{lock::LOCKED_BACKGROUND, model::windows::BACKGROUND, xcursor::POINTER_COLOUR};
 
     #[test]
     fn nullkeel_palette_colours() {

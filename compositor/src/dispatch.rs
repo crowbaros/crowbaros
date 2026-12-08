@@ -589,7 +589,10 @@ enum Request {
     XdgOutputManager(zxdg_output_manager_v1::Request),
     XdgOutput(zxdg_output_v1::Request),
     ScreencopyManager(zwlr_screencopy_manager_v1::Request),
-    ScreencopyFrame(Option<crate::screencopy::Frame>, zwlr_screencopy_frame_v1::Request),
+    ScreencopyFrame(
+        Option<crate::model::screencopy::Frame>,
+        zwlr_screencopy_frame_v1::Request,
+    ),
     CopyCaptureManager(ext_image_copy_capture_manager_v1::Request),
     CaptureSession(
         crate::model::ids::CaptureSessionId,

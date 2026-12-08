@@ -14,13 +14,13 @@
 
 use crate::{
     State,
-    backend::{POINTER_COLOUR, POINTER_SIZE},
     geometry::Rect,
     model::{
         ids::SurfaceId,
         scene::{Element, Scene},
     },
     windows::intersects,
+    xcursor::{POINTER_COLOUR, POINTER_SIZE},
 };
 
 /// The pointer on one output, for a backend that shows it on a plane of its

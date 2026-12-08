@@ -135,7 +135,7 @@ pub(crate) enum ObjectKind {
     XdgOutputManager,
     XdgOutput(u64),
     ScreencopyManager,
-    ScreencopyFrame(Option<crate::screencopy::Frame>),
+    ScreencopyFrame(Option<crate::model::screencopy::Frame>),
     /// `ext_image_copy_capture_manager_v1`.
     CopyCaptureManager,
     /// `ext_image_copy_capture_session_v1`.
