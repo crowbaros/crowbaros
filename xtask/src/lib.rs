@@ -65,8 +65,7 @@ pub struct CrateGraph {
 /// A table made from the code, which a check then lets only shrink.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Ratchet {
-    /// The modules on a cycle of calls between the `impl` blocks of a type
-    /// they share.
+    /// The modules on a cycle of calls of the methods of a type they share.
     StructKnots,
     /// The modules that reach into each field of a struct they share.
     FieldUsers,
@@ -81,8 +80,8 @@ pub fn ratchet_source(repo_root: &Path, ratchet: Ratchet, pruned: bool) -> Resul
 
 /// One line for each type that the modules directly inside one directory of
 /// a workspace crate share: the directory, the type, how many of the modules
-/// hold `impl` blocks of it, and how many of those are on a cycle of calls
-/// between the blocks.
+/// hold `impl` blocks of it, and how many modules are on a cycle of calls
+/// of its methods.
 pub fn shared_types(repo_root: &Path) -> Result<Vec<String>, String> {
     structs::shared_type_lines(repo_root, &member_manifests(repo_root)?)
 }

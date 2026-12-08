@@ -3,10 +3,12 @@
 //! `cargo run -p xtask -- fields` prints this file from the code.
 
 /// A directory and a struct `FIELD_REACH` names, a field of the struct, and
-/// a module directly inside the directory whose `impl` blocks of the struct
-/// name the field as `self.<field>` outside tests. A module not here for a
-/// field may not start naming it, and one that no longer names it must
-/// leave, which `cargo run -p xtask -- fields --prune` does.
+/// a module directly inside the directory that names the field outside
+/// tests: as `self.<field>` in an `impl` block of the struct, or as
+/// `<name>.<field>` where the name is a parameter or a `let` written with
+/// the struct's type. A module not here for a field may not start naming
+/// it, and one that no longer names it must leave, which
+/// `cargo run -p xtask -- fields --prune` does.
 pub(crate) const FIELD_USERS: &[(&str, &str, &str, &str)] = &[
     ("compositor/src", "State", "agent", "agent"),
     ("compositor/src", "State", "agent", "seat"),
@@ -44,6 +46,7 @@ pub(crate) const FIELD_USERS: &[(&str, &str, &str, &str)] = &[
     ("compositor/src", "State", "captures", "capture"),
     ("compositor/src", "State", "captures", "connections"),
     ("compositor/src", "State", "captures", "state"),
+    ("compositor/src", "State", "clients", "capture"),
     ("compositor/src", "State", "clients", "connections"),
     ("compositor/src", "State", "clients", "dispatch"),
     ("compositor/src", "State", "clients", "globals"),
@@ -59,6 +62,7 @@ pub(crate) const FIELD_USERS: &[(&str, &str, &str, &str)] = &[
     ("compositor/src", "State", "controls", "state"),
     ("compositor/src", "State", "cursor_theme", "cursor"),
     ("compositor/src", "State", "cursor_theme", "cursor_shape"),
+    ("compositor/src", "State", "cursor_theme", "render"),
     ("compositor/src", "State", "cursor_theme", "scene"),
     ("compositor/src", "State", "data", "agent_ops"),
     ("compositor/src", "State", "data", "clipboard"),
@@ -79,6 +83,7 @@ pub(crate) const FIELD_USERS: &[(&str, &str, &str, &str)] = &[
     ("compositor/src", "State", "draws_due", "draws"),
     ("compositor/src", "State", "draws_due", "state"),
     ("compositor/src", "State", "event_loop", "ask"),
+    ("compositor/src", "State", "event_loop", "capture"),
     ("compositor/src", "State", "event_loop", "clipboard"),
     ("compositor/src", "State", "event_loop", "control"),
     ("compositor/src", "State", "event_loop", "dispatch"),
@@ -189,10 +194,12 @@ pub(crate) const FIELD_USERS: &[(&str, &str, &str, &str)] = &[
     ("compositor/src", "State", "start_time", "draws"),
     ("compositor/src", "State", "start_time", "input"),
     ("compositor/src", "State", "start_time", "seat"),
+    ("compositor/src", "State", "surfaces", "damage"),
     ("compositor/src", "State", "surfaces", "drag"),
     ("compositor/src", "State", "surfaces", "evidence"),
     ("compositor/src", "State", "surfaces", "fractional_scale"),
     ("compositor/src", "State", "surfaces", "layer"),
+    ("compositor/src", "State", "surfaces", "render"),
     ("compositor/src", "State", "surfaces", "state"),
     ("compositor/src", "State", "surfaces", "surface"),
     ("compositor/src", "State", "surfaces", "windows"),

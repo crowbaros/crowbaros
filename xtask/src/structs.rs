@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: MIT
 //! Types that the modules of one directory extend with `impl` blocks: the
-//! calls between those blocks, which no path shows, and how many modules
-//! reach into each field of a struct built that way.
+//! calls of the methods those blocks define, which no path shows, and how
+//! many modules reach into each field of a struct built that way.
 
 use std::{
     collections::{BTreeMap, BTreeSet},
@@ -51,8 +51,8 @@ pub(crate) fn check_shared_structs(repo_root: &Path, member_manifests: &[PathBuf
 }
 
 /// One line for each type the modules of a directory share: where it is, how
-/// many modules hold `impl` blocks of it, and how many of those are on a
-/// cycle of calls.
+/// many modules hold `impl` blocks of it, and how many modules are on a
+/// cycle of calls of its methods.
 pub(crate) fn shared_type_lines(repo_root: &Path, member_manifests: &[PathBuf]) -> Result<Vec<String>, String> {
     let mut lines = Vec::new();
     for (src_dir, files) in crate_sources(repo_root, member_manifests)? {
@@ -65,7 +65,7 @@ pub(crate) fn shared_type_lines(repo_root: &Path, member_manifests: &[PathBuf]) 
                 "{} {}: {} modules, {} on a cycle",
                 found.dir,
                 found.type_name,
-                found.modules.len(),
+                found.extended_by(),
                 on_a_cycle.len()
             ));
         }
@@ -111,15 +111,17 @@ pub(crate) fn ratchet_source(
 fn knots_source(rows: &KnotRows) -> String {
     let mut source = concat!(
         "// SPDX-License-Identifier: MIT\n",
-        "//! The modules on a cycle of calls between the `impl` blocks of a type they\n",
-        "//! share. `cargo run -p xtask -- knots` prints this file from the code.\n",
+        "//! The modules on a cycle of calls of the methods of a type they share.\n",
+        "//! `cargo run -p xtask -- knots` prints this file from the code.\n",
         "\n",
         "/// A module directory of a workspace crate, a type with `impl` blocks in two\n",
-        "/// or more of the modules directly inside it, and one of those modules\n",
-        "/// whose `impl` blocks of the type are on a cycle of calls with another\n",
-        "/// module's, each spelled `self.method(…)`, `Self::method(…)`, or\n",
-        "/// `Type::method(…)`. A module not here may not join such a cycle, and one\n",
-        "/// that has left every cycle must leave, which\n",
+        "/// or more of the modules directly inside it, and one of those modules that\n",
+        "/// is on a cycle of calls with another: each calls, outside tests, a method\n",
+        "/// the next defines in an `impl` block of the type. A call is spelled\n",
+        "/// `value.method(…)`, `Self::method(…)`, or `Type::method(…)`, where the\n",
+        "/// value is `self` in an `impl` block of the type, or a parameter or a\n",
+        "/// `let` written with the type. A module not here may not join such a\n",
+        "/// cycle, and one that has left every cycle must leave, which\n",
         "/// `cargo run -p xtask -- knots --prune` does.\n",
         "pub(crate) const SHARED_STRUCT_KNOTS: &[(&str, &str, &str)] = ",
     )
@@ -143,10 +145,12 @@ fn fields_source(rows: &FieldRows) -> String {
         "//! `cargo run -p xtask -- fields` prints this file from the code.\n",
         "\n",
         "/// A directory and a struct `FIELD_REACH` names, a field of the struct, and\n",
-        "/// a module directly inside the directory whose `impl` blocks of the struct\n",
-        "/// name the field as `self.<field>` outside tests. A module not here for a\n",
-        "/// field may not start naming it, and one that no longer names it must\n",
-        "/// leave, which `cargo run -p xtask -- fields --prune` does.\n",
+        "/// a module directly inside the directory that names the field outside\n",
+        "/// tests: as `self.<field>` in an `impl` block of the struct, or as\n",
+        "/// `<name>.<field>` where the name is a parameter or a `let` written with\n",
+        "/// the struct's type. A module not here for a field may not start naming\n",
+        "/// it, and one that no longer names it must leave, which\n",
+        "/// `cargo run -p xtask -- fields --prune` does.\n",
         "pub(crate) const FIELD_USERS: &[(&str, &str, &str, &str)] = ",
     )
     .to_owned();
@@ -219,12 +223,23 @@ fn directories_above<'a>(dir: &'a str, path: &'a str) -> Vec<&'a str> {
         .collect()
 }
 
-/// What the `impl` blocks of one type hold in one module, outside tests.
+/// What the code of one module holds of one type, outside tests.
 #[derive(Debug, Default)]
-struct ImplBlocks {
+struct ModuleUse {
+    /// Whether the module holds an `impl` block of the type.
+    extends: bool,
     defines: BTreeSet<String>,
     calls: BTreeSet<String>,
     names: BTreeSet<String>,
+}
+
+impl ModuleUse {
+    fn take(&mut self, other: &Self) {
+        self.extends |= other.extends;
+        self.defines.extend(other.defines.iter().cloned());
+        self.calls.extend(other.calls.iter().cloned());
+        self.names.extend(other.names.iter().cloned());
+    }
 }
 
 /// Whether the `impl` at `index` opens an item, and is not a type written
@@ -268,66 +283,450 @@ fn implemented_type(header: &[Token]) -> Option<&str> {
     named.filter(|name| !parameters.contains(name))
 }
 
-/// Each `impl` block among `tokens`, its own or a trait's, as the name of
-/// the type it is of and its body.
-fn impl_bodies(tokens: &[Token]) -> Vec<(&str, &[Token])> {
-    let mut bodies = Vec::new();
-    let mut i = 0;
-    while i < tokens.len() {
-        if !spells(&tokens[i..], &["impl"]) || !opens_an_item(tokens, i) {
-            i += 1;
-            continue;
-        }
-        let Some(open) = tokens[i..]
-            .iter()
-            .position(|token| matches!(token, Token::Punct('{' | ';')))
-            .map(|offset| i + offset)
-        else {
-            break;
-        };
-        if tokens[open] == Token::Punct('{')
-            && let Some(type_name) = implemented_type(&tokens[i + 1..open])
-        {
-            let end = group_end(tokens, open);
-            bodies.push((type_name, &tokens[open + 1..end.saturating_sub(1).max(open + 1)]));
-            i = end;
-        } else {
-            i = open + 1;
-        }
-    }
-    bodies
-}
-
-/// What one `impl` block of `type_name` defines, calls, and names on `self`.
-/// A call is spelled `self.method(…)`, `Self::method(…)`, or
-/// `type_name::method(…)`.
-fn read_impl_body(type_name: &str, body: &[Token], found: &mut ImplBlocks) {
-    let mut depth = 0_usize;
-    for (index, token) in body.iter().enumerate() {
+/// For each token that opens a group, the index after the token that closes
+/// it.
+fn group_ends(tokens: &[Token]) -> Vec<usize> {
+    let mut ends = vec![tokens.len(); tokens.len()];
+    let mut open = Vec::new();
+    for (index, token) in tokens.iter().enumerate() {
         match token {
-            Token::Punct('{') => depth += 1,
-            Token::Punct('}') => depth = depth.saturating_sub(1),
-            Token::Ident(word) if word == "fn" && depth == 0 => {
-                if let Some(Token::Ident(name)) = body.get(index + 1) {
-                    found.defines.insert(name.clone());
-                }
-            }
-            Token::Ident(word) if word == "self" => {
-                if let [Token::Punct('.'), Token::Ident(name), after, ..] = &body[index + 1..] {
-                    if *after == Token::Punct('(') {
-                        found.calls.insert(name.clone());
-                    } else {
-                        found.names.insert(name.clone());
-                    }
-                }
-            }
-            Token::Ident(word) if word == "Self" || word == type_name => {
-                if let [Token::PathSep, Token::Ident(name), Token::Punct('('), ..] = &body[index + 1..] {
-                    found.calls.insert(name.clone());
+            Token::Punct('(' | '[' | '{') => open.push(index),
+            Token::Punct(')' | ']' | '}') => {
+                if let Some(opened) = open.pop() {
+                    ends[opened] = index + 1;
                 }
             }
             _ => {}
         }
+    }
+    ends
+}
+
+/// The index after the generics that open at `at`, or `at` where none do.
+fn after_generics(tokens: &[Token], ends: &[usize], at: usize) -> usize {
+    if tokens.get(at) != Some(&Token::Punct('<')) {
+        return at;
+    }
+    let mut depth = 0_usize;
+    let mut index = at;
+    while let Some(token) = tokens.get(index) {
+        match token {
+            Token::Punct('<') => depth += 1,
+            Token::Punct('>') if tokens[index - 1] == Token::Punct('-') => {}
+            Token::Punct('>') => {
+                depth = depth.saturating_sub(1);
+                if depth == 0 {
+                    return index + 1;
+                }
+            }
+            Token::Punct('(' | '[' | '{') => {
+                index = ends[index];
+                continue;
+            }
+            _ => {}
+        }
+        index += 1;
+    }
+    tokens.len()
+}
+
+/// The parts of `tokens` between the commas that are in no group and no
+/// generics.
+fn comma_separated(tokens: &[Token]) -> Vec<&[Token]> {
+    let mut parts = Vec::new();
+    let mut start = 0;
+    let mut depth = 0_usize;
+    for (index, token) in tokens.iter().enumerate() {
+        match token {
+            Token::Punct('(' | '[' | '{' | '<') => depth += 1,
+            Token::Punct('>') if index > 0 && tokens[index - 1] == Token::Punct('-') => {}
+            Token::Punct(')' | ']' | '}' | '>') => depth = depth.saturating_sub(1),
+            Token::Punct(',') if depth == 0 => {
+                parts.push(&tokens[start..index]);
+                start = index + 1;
+            }
+            _ => {}
+        }
+    }
+    parts.push(&tokens[start..]);
+    parts
+}
+
+/// Whether the `|` at `index` opens a closure's parameters, and is not an
+/// operator between two values or two patterns.
+fn opens_a_closure(tokens: &[Token], index: usize) -> bool {
+    match index.checked_sub(1).and_then(|before| tokens.get(before)) {
+        None | Some(Token::Punct('(' | ',' | '=' | '{' | ';' | '[' | ':')) => true,
+        Some(Token::Punct('>')) => index >= 2 && tokens[index - 2] == Token::Punct('='),
+        Some(Token::Ident(word)) => {
+            matches!(
+                word.as_str(),
+                "move" | "return" | "break" | "in" | "else" | "static" | "async"
+            )
+        }
+        Some(_) => false,
+    }
+}
+
+/// Whether what follows a name makes it a call: its arguments, or the types
+/// it is called with.
+fn is_called(after: &[Token]) -> bool {
+    matches!(after, [Token::Punct('('), ..] | [Token::PathSep, Token::Punct('<'), ..])
+}
+
+/// The name a `let` gives another name to: what is written after its `=` is
+/// that name alone, borrowed or borrowed again or not.
+fn aliased(mut value: &[Token]) -> Option<&str> {
+    if let [Token::Punct('&'), rest @ ..] = value {
+        value = rest;
+        if let [Token::Ident(word), rest @ ..] = value
+            && word == "mut"
+        {
+            value = rest;
+        }
+    }
+    while let [Token::Punct('*'), rest @ ..] = value {
+        value = rest;
+    }
+    match value {
+        [Token::Ident(name)] => Some(name),
+        _ => None,
+    }
+}
+
+/// A type as a file names it: its name and the file that declares it.
+type Named<'a> = (&'a str, &'a str);
+
+/// A name the code that follows may write, to `end`, and the type its value
+/// is of where that is a type the crate declares and the name was bound to
+/// it in so many words.
+struct Bound<'a> {
+    name: &'a str,
+    of: Option<Named<'a>>,
+    end: usize,
+}
+
+/// The type the name bound last as `name` is of.
+fn bound_type<'a>(bound: &[Bound<'a>], name: &str) -> Option<Named<'a>> {
+    bound.iter().rev().find(|entry| entry.name == name)?.of
+}
+
+/// One file's code outside tests, read for what it holds of each type its
+/// crate declares.
+struct FileReader<'a> {
+    path: &'a str,
+    here: Vec<String>,
+    tokens: &'a [Token],
+    ends: Vec<usize>,
+    imports: Vec<(Vec<String>, String)>,
+    declarations: &'a BTreeMap<&'a str, Vec<Declaration<'a>>>,
+}
+
+impl<'a> FileReader<'a> {
+    fn new(
+        src_dir: &str,
+        path: &'a str,
+        tokens: &'a [Token],
+        declarations: &'a BTreeMap<&'a str, Vec<Declaration<'a>>>,
+    ) -> Self {
+        Self {
+            path,
+            here: module_path(src_dir, path),
+            tokens,
+            ends: group_ends(tokens),
+            imports: file_imports(tokens),
+            declarations,
+        }
+    }
+
+    /// The type the file means by `name`, written after the path
+    /// `qualifier`: a type of that name the file declares, or the one
+    /// [`declaring_file`] or the path leads to. A type from another crate,
+    /// or one no file can be found for, is none.
+    fn named(&self, qualifier: &[&str], name: &str) -> Option<Named<'a>> {
+        let (&type_name, declared) = self.declarations.get_key_value(name)?;
+        let declared_in = if qualifier.is_empty() {
+            declared
+                .iter()
+                .find(|(_, path)| *path == self.path)
+                .map(|&(_, path)| path)
+                .or_else(|| declaring_file(&self.here, &self.imports, type_name, declared))
+        } else {
+            file_at_path(&self.here, &self.imports, qualifier, declared)
+        }?;
+        Some((type_name, declared_in))
+    }
+
+    /// The path written before the name at `at`, without that name.
+    fn qualifier(&self, at: usize) -> Vec<&'a str> {
+        let mut path = Vec::new();
+        let mut index = at;
+        while index >= 2
+            && self.tokens[index - 1] == Token::PathSep
+            && let Token::Ident(word) = &self.tokens[index - 2]
+        {
+            path.push(word.as_str());
+            index -= 2;
+        }
+        path.reverse();
+        path
+    }
+
+    /// The type a parameter or a `let` is written with, where that is a
+    /// type the crate declares: `Type`, `&Type`, or `&mut Type`, with or
+    /// without a path, a lifetime, and generics. `Self` is `self_type`.
+    fn written_type(&self, written: &[Token], self_type: Option<Named<'a>>) -> Option<Named<'a>> {
+        let mut rest = written;
+        while let [Token::Punct('&'), after @ ..] = rest {
+            rest = after;
+            if let [Token::Ident(lifetime), Token::Ident(_), ..] = rest
+                && !matches!(lifetime.as_str(), "mut" | "dyn" | "impl")
+            {
+                rest = &rest[1..];
+            }
+            if let [Token::Ident(word), after @ ..] = rest
+                && word == "mut"
+            {
+                rest = after;
+            }
+        }
+        let mut path = Vec::new();
+        let mut index = 0;
+        loop {
+            let Some(Token::Ident(word)) = rest.get(index) else {
+                return None;
+            };
+            path.push(word.as_str());
+            index += 1;
+            if rest.get(index) != Some(&Token::PathSep) {
+                break;
+            }
+            index += 1;
+        }
+        let (name, qualifier) = path.split_last()?;
+        if *name == "Self" && qualifier.is_empty() {
+            return self_type;
+        }
+        self.named(qualifier, name)
+    }
+
+    /// The index of the first token from `index` that is one of `stops`, or
+    /// that closes a group `index` is inside, with every group and every
+    /// list of types a call is given stepped over.
+    fn until(&self, mut index: usize, stops: &[char]) -> usize {
+        while let Some(token) = self.tokens.get(index) {
+            match token {
+                Token::Punct('(' | '[' | '{') => index = self.ends[index],
+                Token::Punct(')' | ']' | '}') => return index,
+                Token::Punct(stop) if stops.contains(stop) => return index,
+                Token::PathSep if self.tokens.get(index + 1) == Some(&Token::Punct('<')) => {
+                    index = after_generics(self.tokens, &self.ends, index + 1);
+                }
+                _ => index += 1,
+            }
+        }
+        self.tokens.len()
+    }
+
+    /// The `{` of the block that follows a signature from `index`, where a
+    /// block does.
+    fn block_after(&self, mut index: usize) -> Option<usize> {
+        while let Some(token) = self.tokens.get(index) {
+            match token {
+                Token::Punct('{') => return Some(index),
+                Token::Punct('(' | '[') => index = self.ends[index],
+                Token::Punct(';' | ')' | ']' | '}') => return None,
+                _ => index += 1,
+            }
+        }
+        None
+    }
+
+    /// The parameters and the `{` of the body of the function whose name
+    /// ends before `at`. One declared with no body has none.
+    fn signature(&self, at: usize) -> Option<(&'a [Token], usize)> {
+        let open = after_generics(self.tokens, &self.ends, at);
+        if self.tokens.get(open) != Some(&Token::Punct('(')) {
+            return None;
+        }
+        let close = self.ends[open];
+        let body = self.block_after(close)?;
+        Some((&self.tokens[open + 1..close.saturating_sub(1).max(open + 1)], body))
+    }
+
+    /// The `|` that closes the closure parameters that start at `from`.
+    fn closing_pipe(&self, from: usize) -> Option<usize> {
+        let close = self.until(from, &['|', ';', '=']);
+        (self.tokens.get(close) == Some(&Token::Punct('|'))).then_some(close)
+    }
+
+    /// The index the body of the closure whose parameters end before `at`
+    /// ends at: after the block of one written with what it returns, and
+    /// for any other at what ends the expression it is.
+    fn closure_end(&self, at: usize) -> usize {
+        let tokens = self.tokens;
+        if tokens.get(at..).is_some_and(|rest| spells(rest, &["-", ">"])) {
+            return self.block_after(at + 2).map_or(tokens.len(), |body| self.ends[body]);
+        }
+        self.until(at, &[',', ';'])
+    }
+
+    /// The names the parameters of a function or a closure bind, to `end`.
+    /// A parameter that is one name is of the type it is written with; a
+    /// name inside a pattern is of none. `self` is never bound to none,
+    /// since a receiver written any way still reaches the type's fields.
+    fn parameters(&self, tokens: &'a [Token], self_type: Option<Named<'a>>, end: usize) -> Vec<Bound<'a>> {
+        let mut bound = Vec::new();
+        for parameter in comma_separated(tokens) {
+            let colon = parameter
+                .iter()
+                .position(|token| *token == Token::Punct(':'))
+                .unwrap_or(parameter.len());
+            let pattern = &parameter[..colon];
+            let written = parameter.get(colon + 1..).unwrap_or_default();
+            let one_name = pattern.iter().all(|token| matches!(token, Token::Ident(_)));
+            let of = self.written_type(written, self_type).filter(|_| one_name);
+            for token in pattern {
+                if let Token::Ident(name) = token
+                    && name != "mut"
+                    && name != "ref"
+                    && (of.is_some() || name != "self")
+                {
+                    bound.push(Bound { name, of, end });
+                }
+            }
+        }
+        bound
+    }
+
+    /// What the file holds of each type: the `impl` blocks of it, the
+    /// methods they define, and every method called and field named on a
+    /// value of it. A value of a type is `self` in an `impl` block of the
+    /// type; a parameter of a function, a method, or a closure, or a `let`,
+    /// written with the type; and a `let` that gives such a name another
+    /// name. It is that from where it is bound to where its function, its
+    /// closure, or its block ends, or until a `let` binds the name again. A
+    /// call is spelled `value.method(…)`, `Self::method(…)`, or
+    /// `Type::method(…)`, with or without the types it is called with.
+    fn read(&self) -> BTreeMap<Named<'a>, ModuleUse> {
+        let tokens = self.tokens;
+        let mut found: BTreeMap<Named<'a>, ModuleUse> = BTreeMap::new();
+        let mut bound: Vec<Bound<'a>> = Vec::new();
+        let mut later: Vec<(usize, Bound<'a>)> = Vec::new();
+        let mut impls: Vec<(Option<Named<'a>>, usize, usize)> = Vec::new();
+        let mut blocks: Vec<usize> = Vec::new();
+        let mut i = 0;
+        while let Some(token) = tokens.get(i) {
+            bound.retain(|name| name.end > i);
+            impls.retain(|&(_, _, end)| end > i);
+            blocks.retain(|&end| end > i);
+            while let Some(due) = later.iter().position(|(from, _)| *from <= i) {
+                let (_, name) = later.remove(due);
+                if name.end > i {
+                    bound.push(name);
+                }
+            }
+            let self_type = impls.last().and_then(|&(of, _, _)| of);
+            let before = i.checked_sub(1).and_then(|before| tokens.get(before));
+            match token {
+                Token::Punct('{') => blocks.push(self.ends[i]),
+                Token::Punct('|') if opens_a_closure(tokens, i) => {
+                    if let Some(close) = self.closing_pipe(i + 1) {
+                        let end = self.closure_end(close + 1);
+                        bound.extend(self.parameters(&tokens[i + 1..close], self_type, end));
+                        i = close + 1;
+                        continue;
+                    }
+                }
+                Token::Ident(word) if word == "impl" && opens_an_item(tokens, i) => {
+                    let open = tokens[i..]
+                        .iter()
+                        .position(|token| matches!(token, Token::Punct('{' | ';')))
+                        .map(|offset| i + offset);
+                    if let Some(open) = open
+                        && tokens[open] == Token::Punct('{')
+                    {
+                        let of = implemented_type(&tokens[i + 1..open]).and_then(|name| self.named(&[], name));
+                        if let Some(of) = of {
+                            found.entry(of).or_default().extends = true;
+                        }
+                        impls.push((of, blocks.len() + 1, self.ends[open]));
+                        bound.push(Bound {
+                            name: "self",
+                            of,
+                            end: self.ends[open],
+                        });
+                        i = open;
+                        continue;
+                    }
+                }
+                Token::Ident(word) if word == "fn" => {
+                    if let Some(Token::Ident(name)) = tokens.get(i + 1) {
+                        if let Some(&(Some(of), depth, _)) = impls.last()
+                            && depth == blocks.len()
+                        {
+                            found.entry(of).or_default().defines.insert(name.clone());
+                        }
+                        if let Some((parameters, body)) = self.signature(i + 2) {
+                            bound.extend(self.parameters(parameters, self_type, self.ends[body]));
+                        }
+                    }
+                }
+                Token::Ident(word) if word == "let" => {
+                    let at = if spells(&tokens[i + 1..], &["mut"]) {
+                        i + 2
+                    } else {
+                        i + 1
+                    };
+                    if let Some([Token::Ident(name), Token::Punct(then @ (':' | '=')), ..]) = tokens.get(at..) {
+                        let of = if *then == ':' {
+                            self.written_type(&tokens[at + 2..self.until(at + 2, &['=', ';'])], self_type)
+                        } else {
+                            aliased(&tokens[at + 2..self.until(at + 2, &[';'])])
+                                .and_then(|aliased| bound_type(&bound, aliased))
+                        };
+                        later.push((
+                            self.until(at + 2, &[';']) + 1,
+                            Bound {
+                                name,
+                                of,
+                                end: blocks.last().copied().unwrap_or(tokens.len()),
+                            },
+                        ));
+                    }
+                }
+                Token::Ident(word) => {
+                    let after_a_dot =
+                        before == Some(&Token::Punct('.')) && (i < 2 || tokens[i - 2] != Token::Punct('.'));
+                    match &tokens[i + 1..] {
+                        [Token::Punct('.'), Token::Ident(member), after @ ..] if !after_a_dot => {
+                            if let Some(of) = bound_type(&bound, word) {
+                                let used = found.entry(of).or_default();
+                                if is_called(after) {
+                                    used.calls.insert(member.clone());
+                                } else {
+                                    used.names.insert(member.clone());
+                                }
+                            }
+                        }
+                        [Token::PathSep, Token::Ident(member), after @ ..] if is_called(after) => {
+                            let of = if word == "Self" {
+                                self_type
+                            } else {
+                                self.named(&self.qualifier(i), word)
+                            };
+                            if let Some(of) = of {
+                                found.entry(of).or_default().calls.insert(member.clone());
+                            }
+                        }
+                        _ => {}
+                    }
+                }
+                _ => {}
+            }
+            i += 1;
+        }
+        found
     }
 }
 
@@ -361,17 +760,9 @@ fn module_path(src_dir: &str, path: &str) -> Vec<String> {
 /// A file that declares a type, as the path of its module and its own path.
 type Declaration<'a> = (Vec<String>, &'a str);
 
-/// The file that declares the type a file names as `type_name` and declares
-/// none of that name itself, among the files of its crate that declare one:
-/// the one its `use` of the name leads to, or, where it has none, the only
-/// one there is. `here` is the path of the file's module, and `code` its
-/// tokens.
-fn declaring_file<'a>(
-    here: &[String],
-    code: &[Token],
-    type_name: &str,
-    declarations: &[Declaration<'a>],
-) -> Option<&'a str> {
+/// Every name the `use` items among `code` bring into scope, each with the
+/// full path it stands for.
+fn file_imports(code: &[Token]) -> Vec<(Vec<String>, String)> {
     let mut imports = Vec::new();
     for (index, _) in code
         .iter()
@@ -384,6 +775,20 @@ fn declaring_file<'a>(
             .map_or(code.len(), |offset| index + offset);
         use_tree_imports(&code[index + 1..end], &[], &mut imports);
     }
+    imports
+}
+
+/// The file that declares the type a file names as `type_name` and declares
+/// none of that name itself, among the files of its crate that declare one:
+/// the one its `use` of the name leads to, or, where it has none, the only
+/// one there is. `here` is the path of the file's module, and `imports`
+/// what its `use` items bring into scope.
+fn declaring_file<'a>(
+    here: &[String],
+    imports: &[(Vec<String>, String)],
+    type_name: &str,
+    declarations: &[Declaration<'a>],
+) -> Option<&'a str> {
     let Some((path, _)) = imports.iter().find(|(_, name)| name == type_name) else {
         return match declarations {
             [(_, only)] => Some(only),
@@ -394,6 +799,41 @@ fn declaring_file<'a>(
     if named != type_name {
         return None;
     }
+    declared_under(here, module, declarations)
+}
+
+/// The file that declares the type a file names after the path `qualifier`,
+/// among the files of its crate that declare one of that name. A path that
+/// starts with a name the file imports goes on from what that name stands
+/// for. A path inside the crate that leads to no declaration is of the
+/// only one there is.
+fn file_at_path<'a>(
+    here: &[String],
+    imports: &[(Vec<String>, String)],
+    qualifier: &[&str],
+    declarations: &[Declaration<'a>],
+) -> Option<&'a str> {
+    let in_this_crate = |module: &[String]| {
+        module
+            .first()
+            .is_some_and(|first| matches!(first.as_str(), "crate" | "self" | "super"))
+    };
+    let mut module: Vec<String> = qualifier.iter().map(|&part| part.to_owned()).collect();
+    if !in_this_crate(&module)
+        && let Some((path, _)) = imports.iter().find(|(_, name)| module.first() == Some(name))
+    {
+        module.splice(..1, path.iter().cloned());
+    }
+    declared_under(here, &module, declarations).or_else(|| match declarations {
+        [(_, only)] if in_this_crate(&module) => Some(only),
+        _ => None,
+    })
+}
+
+/// The file among `declarations` that declares its type in the module the
+/// path `module` leads to from the module `here`, or the only one that
+/// declares it in a module under that one.
+fn declared_under<'a>(here: &[String], module: &[String], declarations: &[Declaration<'a>]) -> Option<&'a str> {
     let supers = module.iter().take_while(|part| *part == "super").count();
     let module: Vec<String> = match module.first().map(String::as_str) {
         Some("crate") => module[1..].to_vec(),
@@ -418,16 +858,16 @@ fn declaring_file<'a>(
 type TypeInDirectory = (String, String, String);
 
 /// For `src_dir` and each directory under it, and for each type the crate
-/// declares, what the type's `impl` blocks hold in each module directly
-/// inside the directory. Two types of one name are told apart by the file
-/// that declares each: a block in a file that declares the name is of that
-/// file's type, and any other is of the type [`declaring_file`] finds. A
-/// block of a type from another crate, or of one no file can be found for,
-/// is left out.
-fn impls_by_directory(
+/// declares, what each module directly inside the directory holds of the
+/// type, as [`FileReader::read`] finds it. Two types of one name are told
+/// apart by the file that declares each: a name in a file that declares it
+/// is of that file's type, and any other is of the type [`declaring_file`]
+/// finds. A type from another crate, or one no file can be found for, is
+/// left out.
+fn uses_by_directory(
     src_dir: &str,
     files: &[(String, String)],
-) -> BTreeMap<TypeInDirectory, BTreeMap<String, ImplBlocks>> {
+) -> BTreeMap<TypeInDirectory, BTreeMap<String, ModuleUse>> {
     let files = read_code(files);
     let mut declarations: BTreeMap<&str, Vec<Declaration<'_>>> = BTreeMap::new();
     for file in files.iter().filter(|file| !file.test_only) {
@@ -438,30 +878,20 @@ fn impls_by_directory(
                 .push((module_path(src_dir, file.path), file.path.as_str()));
         }
     }
-    let mut found: BTreeMap<TypeInDirectory, BTreeMap<String, ImplBlocks>> = BTreeMap::new();
+    let mut found: BTreeMap<TypeInDirectory, BTreeMap<String, ModuleUse>> = BTreeMap::new();
     for file in files.iter().filter(|file| !file.test_only) {
-        let here = module_path(src_dir, file.path);
-        for (type_name, body) in impl_bodies(&file.code) {
-            let Some(declared) = declarations.get(type_name) else {
-                continue;
-            };
-            let own = declared.iter().find(|(_, path)| *path == file.path.as_str());
-            let Some(declared_in) = own
-                .map(|&(_, path)| path)
-                .or_else(|| declaring_file(&here, &file.code, type_name, declared))
-            else {
-                continue;
-            };
+        let used = FileReader::new(src_dir, file.path, &file.code, &declarations).read();
+        for ((type_name, declared_in), used) in &used {
             for dir in directories_above(src_dir, file.path) {
                 let Some(module) = module_inside(dir, file.path) else {
                     continue;
                 };
-                let blocks = found
-                    .entry((dir.to_owned(), type_name.to_owned(), declared_in.to_owned()))
+                found
+                    .entry((dir.to_owned(), (*type_name).to_owned(), (*declared_in).to_owned()))
                     .or_default()
                     .entry(module.to_owned())
-                    .or_default();
-                read_impl_body(type_name, body, blocks);
+                    .or_default()
+                    .take(used);
             }
         }
     }
@@ -469,32 +899,39 @@ fn impls_by_directory(
 }
 
 /// A type with `impl` blocks, its own or a trait's, in two or more of the
-/// modules directly inside one directory. A method one module defines in
-/// such a block and another calls on the type is a dependency between the
-/// two that the check of module cycles cannot see, so it is found here.
+/// modules directly inside one directory, with every module there that
+/// holds something of it. A method one module defines in such a block and
+/// another calls on the type is a dependency between the two that the check
+/// of module cycles cannot see, so it is found here.
 struct SharedType {
     dir: String,
     type_name: String,
-    modules: BTreeMap<String, ImplBlocks>,
+    modules: BTreeMap<String, ModuleUse>,
+}
+
+impl SharedType {
+    fn extended_by(&self) -> usize {
+        self.modules.values().filter(|used| used.extends).count()
+    }
 }
 
 /// Every type the modules of one crate share, at each directory of its
 /// sources.
 fn shared_types(src_dir: &str, files: &[(String, String)]) -> Vec<SharedType> {
-    impls_by_directory(src_dir, files)
+    uses_by_directory(src_dir, files)
         .into_iter()
-        .filter(|(_, modules)| modules.len() > 1)
         .map(|((dir, type_name, _), modules)| SharedType {
             dir,
             type_name,
             modules,
         })
+        .filter(|found| found.extended_by() > 1)
         .collect()
 }
 
 /// An edge from a module to another whose method it calls. A name two
 /// modules define is no edge.
-fn struct_call_graph(blocks: &BTreeMap<String, ImplBlocks>) -> ModuleGraph {
+fn struct_call_graph(blocks: &BTreeMap<String, ModuleUse>) -> ModuleGraph {
     let mut definers: BTreeMap<&str, BTreeSet<&str>> = BTreeMap::new();
     for (module, found) in blocks {
         for name in &found.defines {
@@ -553,7 +990,7 @@ fn struct_knot_errors(shared: &[SharedType], knots: &[(&str, &str, &str)]) -> Ve
                 more => format!(", and {more} more cycles"),
             };
             errors.push(format!(
-                "{dir}: `{module}` may not join a cycle of calls between `impl {type_name}` blocks: {}{more}",
+                "{dir}: `{module}` may not join a cycle of calls of `{type_name}`'s methods: {}{more}",
                 cycle_text(shortest)
             ));
         }
@@ -566,7 +1003,7 @@ fn struct_knot_errors(shared: &[SharedType], knots: &[(&str, &str, &str)]) -> Ve
         .collect();
     for (dir, type_name, module) in &gone {
         errors.push(format!(
-            "{KNOTS_FILE}: remove `(\"{dir}\", \"{type_name}\", \"{module}\"),`: the `impl {type_name}` blocks of `{dir}/{module}` are on no cycle of calls now"
+            "{KNOTS_FILE}: remove `(\"{dir}\", \"{type_name}\", \"{module}\"),`: `{dir}/{module}` is on no cycle of calls of `{type_name}`'s methods now"
         ));
     }
     if !gone.is_empty() {
@@ -587,9 +1024,10 @@ fn rows_text(count: usize) -> String {
 }
 
 /// For each directory and struct in `reach`, each field the struct declares
-/// with each module directly inside the directory whose `impl` blocks of the
-/// struct name the field as `self.<field>`; and an error for each entry of
-/// `reach` that no module directly inside its directory extends.
+/// with each module directly inside the directory that names the field on a
+/// value of the struct, as [`FileReader::read`] finds it; and an error for
+/// each entry of `reach` no module directly inside its directory names a
+/// field of.
 fn field_users(crates: &[(String, Sources)], reach: &[(&str, &str)]) -> (FieldRows, Vec<String>) {
     let mut users = FieldRows::new();
     let mut missing = Vec::new();
@@ -599,7 +1037,7 @@ fn field_users(crates: &[(String, Sources)], reach: &[(&str, &str)]) -> (FieldRo
             |src_dir: &str| dir == src_dir || dir.strip_prefix(src_dir).is_some_and(|rest| rest.starts_with('/'));
         for (src_dir, files) in crates.iter().filter(|(src_dir, _)| inside(src_dir)) {
             let code = read_code(files);
-            for ((in_dir, named, declared_in), blocks) in impls_by_directory(src_dir, files) {
+            for ((in_dir, named, declared_in), blocks) in uses_by_directory(src_dir, files) {
                 if in_dir != dir || named != type_name {
                     continue;
                 }
@@ -653,13 +1091,13 @@ fn field_reach_errors(users: &FieldRows, listed: &[(&str, &str, &str, &str)]) ->
     let mut errors = Vec::new();
     for (dir, type_name, field, module) in users.difference(&listed) {
         errors.push(format!(
-            "{dir}/{module}: names `self.{field}`, and FIELD_USERS has no `(\"{dir}\", \"{type_name}\", \"{field}\", \"{module}\")`: a module may not start reaching into a field of `{type_name}`; call a method of a module that keeps `{field}`"
+            "{dir}/{module}: names `{field}` of `{type_name}`, and FIELD_USERS has no `(\"{dir}\", \"{type_name}\", \"{field}\", \"{module}\")`: a module may not start reaching into a field of `{type_name}`; call a method of a module that keeps `{field}`"
         ));
     }
     let gone: Vec<_> = listed.difference(&users).collect();
     for (dir, type_name, field, module) in &gone {
         errors.push(format!(
-            "{FIELDS_FILE}: remove `(\"{dir}\", \"{type_name}\", \"{field}\", \"{module}\"),`: `{dir}/{module}` no longer names `self.{field}`"
+            "{FIELDS_FILE}: remove `(\"{dir}\", \"{type_name}\", \"{field}\", \"{module}\"),`: `{dir}/{module}` no longer names `{field}` of `{type_name}`"
         ));
     }
     if !gone.is_empty() {
@@ -694,7 +1132,12 @@ mod tests {
         shared_types("lever/src", &sources(files))
             .iter()
             .map(|found| {
-                let modules: Vec<&str> = found.modules.keys().map(String::as_str).collect();
+                let modules: Vec<&str> = found
+                    .modules
+                    .iter()
+                    .filter(|(_, used)| used.extends)
+                    .map(|(module, _)| module.as_str())
+                    .collect();
                 format!("{} {}: {}", found.dir, found.type_name, modules.join(" "))
             })
             .collect()
@@ -738,21 +1181,21 @@ mod tests {
         assert_eq!(
             knots(&files, &[]),
             [
-                "lever/src/service: `queue` may not join a cycle of calls between `impl Service` blocks: queue -> turns -> queue",
-                "lever/src/service: `turns` may not join a cycle of calls between `impl Service` blocks: queue -> turns -> queue",
+                "lever/src/service: `queue` may not join a cycle of calls of `Service`'s methods: queue -> turns -> queue",
+                "lever/src/service: `turns` may not join a cycle of calls of `Service`'s methods: queue -> turns -> queue",
             ]
         );
         assert_eq!(
             knots(&files, &["queue"]),
             [
-                "lever/src/service: `turns` may not join a cycle of calls between `impl Service` blocks: queue -> turns -> queue"
+                "lever/src/service: `turns` may not join a cycle of calls of `Service`'s methods: queue -> turns -> queue"
             ]
         );
         assert_eq!(knots(&files, &["queue", "turns"]), Vec::<String>::new());
         assert_eq!(
             knots(&files, &["queue", "titles", "turns"]),
             [
-                "xtask/src/struct_knots.rs: remove `(\"lever/src/service\", \"Service\", \"titles\"),`: the `impl Service` blocks of `lever/src/service/titles` are on no cycle of calls now",
+                "xtask/src/struct_knots.rs: remove `(\"lever/src/service\", \"Service\", \"titles\"),`: `lever/src/service/titles` is on no cycle of calls of `Service`'s methods now",
                 "xtask/src/struct_knots.rs: `cargo run -p xtask -- knots --prune` removes the row it no longer needs",
             ]
         );
@@ -790,8 +1233,8 @@ mod tests {
         assert_eq!(
             struct_knot_errors(&shared_types("lever/src", &sources(&files)), &[]),
             [
-                "lever/src/store: `threads` may not join a cycle of calls between `impl Store` blocks: threads -> turns -> threads",
-                "lever/src/store: `turns` may not join a cycle of calls between `impl Store` blocks: threads -> turns -> threads",
+                "lever/src/store: `threads` may not join a cycle of calls of `Store`'s methods: threads -> turns -> threads",
+                "lever/src/store: `turns` may not join a cycle of calls of `Store`'s methods: threads -> turns -> threads",
             ]
         );
     }
@@ -872,8 +1315,8 @@ mod tests {
         assert_eq!(
             struct_knot_errors(&shared_types("lever/src", &sources(&files)), &[]),
             [
-                "lever/src: `channel` may not join a cycle of calls between `impl Effects` blocks: channel -> service -> channel",
-                "lever/src: `service` may not join a cycle of calls between `impl Effects` blocks: channel -> service -> channel",
+                "lever/src: `channel` may not join a cycle of calls of `Effects`'s methods: channel -> service -> channel",
+                "lever/src: `service` may not join a cycle of calls of `Effects`'s methods: channel -> service -> channel",
             ]
         );
     }
@@ -909,8 +1352,8 @@ mod tests {
         assert_eq!(
             struct_knot_errors(&found, &[("lever/src", "Queue", "a"), ("lever/src", "Store", "a")]),
             [
-                "lever/src: `c` may not join a cycle of calls between `impl Queue` blocks: a -> c -> a",
-                "xtask/src/struct_knots.rs: remove `(\"lever/src\", \"Store\", \"a\"),`: the `impl Store` blocks of `lever/src/a` are on no cycle of calls now",
+                "lever/src: `c` may not join a cycle of calls of `Queue`'s methods: a -> c -> a",
+                "xtask/src/struct_knots.rs: remove `(\"lever/src\", \"Store\", \"a\"),`: `lever/src/a` is on no cycle of calls of `Store`'s methods now",
                 "xtask/src/struct_knots.rs: `cargo run -p xtask -- knots --prune` removes the row it no longer needs",
             ]
         );
@@ -960,42 +1403,155 @@ mod tests {
         assert_eq!(
             knots(&files, &[]),
             [
-                "lever/src/service: `queue` may not join a cycle of calls between `impl Service` blocks: queue -> turns -> queue",
-                "lever/src/service: `shares` may not join a cycle of calls between `impl Service` blocks: shares -> titles -> shares",
-                "lever/src/service: `titles` may not join a cycle of calls between `impl Service` blocks: shares -> titles -> shares",
-                "lever/src/service: `turns` may not join a cycle of calls between `impl Service` blocks: queue -> turns -> queue",
+                "lever/src/service: `queue` may not join a cycle of calls of `Service`'s methods: queue -> turns -> queue",
+                "lever/src/service: `shares` may not join a cycle of calls of `Service`'s methods: shares -> titles -> shares",
+                "lever/src/service: `titles` may not join a cycle of calls of `Service`'s methods: shares -> titles -> shares",
+                "lever/src/service: `turns` may not join a cycle of calls of `Service`'s methods: queue -> turns -> queue",
             ]
         );
     }
 
     #[test]
     fn a_call_spelled_with_the_name_of_the_type_is_a_call() {
+        const NEXT_TURN: &str = "impl Service {\n    fn next_turn(&mut self) { super::Service::enqueue(self); }\n}\n";
+        let files = |turns: &'static str| {
+            [
+                DECLARED,
+                (
+                    "lever/src/service/queue.rs",
+                    "impl Service {\n    fn enqueue(&mut self) { self.next_turn(); }\n}\n",
+                ),
+                ("lever/src/service/turns.rs", turns),
+                (
+                    "lever/src/service/titles.rs",
+                    "impl Service {\n    fn retitle(&mut self) { Service::next_turn(self); Turn::end(self); }\n}\n",
+                ),
+            ]
+        };
+        let titles_on_no_cycle = [
+            "lever/src/service: `queue` may not join a cycle of calls of `Service`'s methods: queue -> turns -> queue",
+            "lever/src/service: `turns` may not join a cycle of calls of `Service`'s methods: queue -> turns -> queue",
+            "xtask/src/struct_knots.rs: remove `(\"lever/src/service\", \"Service\", \"titles\"),`: `lever/src/service/titles` is on no cycle of calls of `Service`'s methods now",
+            "xtask/src/struct_knots.rs: `cargo run -p xtask -- knots --prune` removes the row it no longer needs",
+        ];
+        assert_eq!(knots(&files(NEXT_TURN), &["titles"]), titles_on_no_cycle);
+
+        let of_another_type = concat!(
+            "impl Service {\n    fn next_turn(&mut self) { super::Service::enqueue(self); }\n}\n",
+            "fn free() { wire::Service::retitle(); Other::retitle(); let _ = \"Service::retitle()\"; }\n",
+        );
+        assert_eq!(knots(&files(of_another_type), &["titles"]), titles_on_no_cycle);
+
+        for outside_the_types_blocks in [
+            concat!(
+                "impl Service {\n    fn next_turn(&mut self) { super::Service::enqueue(self); }\n}\n",
+                "impl Turn {\n    fn end(&mut self, service: &mut Service) { Service::retitle(service); }\n}\n",
+            ),
+            concat!(
+                "impl Service {\n    fn next_turn(&mut self) { super::Service::enqueue(self); }\n}\n",
+                "fn free(service: &mut Service) { crate::service::Service::retitle::<u8>(service); }\n",
+            ),
+        ] {
+            assert_eq!(
+                knots(&files(outside_the_types_blocks), &["titles"]),
+                [
+                    "lever/src/service: `queue` may not join a cycle of calls of `Service`'s methods: queue -> turns -> queue",
+                    "lever/src/service: `turns` may not join a cycle of calls of `Service`'s methods: queue -> turns -> queue, and 1 more cycle",
+                ],
+                "{outside_the_types_blocks}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_call_through_a_parameter_written_with_the_type_is_a_call() {
         let files = [
             DECLARED,
             (
                 "lever/src/service/queue.rs",
-                "impl Service {\n    fn enqueue(&mut self) { self.next_turn(); }\n}\n",
+                concat!(
+                    "impl Service {\n    fn enqueue(&mut self) { wake(self); }\n    fn drain(&mut self) {}\n}\n",
+                    "fn wake(service: &mut Service) { service.next_turn(); }\n",
+                ),
             ),
             (
                 "lever/src/service/turns.rs",
                 concat!(
-                    "impl Service {\n    fn next_turn(&mut self) { super::Service::enqueue(self); }\n}\n",
-                    "impl Turn {\n    fn end(&mut self, service: &mut Service) { Service::retitle(service); }\n}\n",
-                    "fn free(service: &mut Service) { Service::retitle(service); }\n",
+                    "impl Service {\n",
+                    "    fn next_turn(&mut self) {\n",
+                    "        let finish = move |service: &mut Service, reason: u32| { service.drain(); };\n",
+                    "        finish(self, 1);\n",
+                    "    }\n",
+                    "}\n",
                 ),
             ),
             (
                 "lever/src/service/titles.rs",
-                "impl Service {\n    fn retitle(&mut self) { Service::next_turn(self); Turn::end(self); }\n}\n",
+                "pub(super) fn retitle(service: &mut Service) { service.enqueue(); service.next_turn(); }\n",
+            ),
+        ];
+        assert_eq!(shared(&files), ["lever/src/service Service: queue turns"]);
+        assert_eq!(shared(&[files[0], files[1], files[3]]), Vec::<String>::new());
+        assert_eq!(
+            knots(&files, &[]),
+            [
+                "lever/src/service: `queue` may not join a cycle of calls of `Service`'s methods: queue -> turns -> queue",
+                "lever/src/service: `turns` may not join a cycle of calls of `Service`'s methods: queue -> turns -> queue",
+            ]
+        );
+
+        let through_another_types_method = [
+            DECLARED,
+            (
+                "lever/src/service/queue.rs",
+                concat!(
+                    "impl Service {\n    fn enqueue(&mut self) {}\n    fn drain(&mut self) { self.next_turn(); }\n}\n",
+                    "struct Queue;\n",
+                    "impl Queue {\n    fn push(&mut self, service: &mut Service) { self.next_turn(); service.retitle(); }\n}\n",
+                ),
+            ),
+            (
+                "lever/src/service/turns.rs",
+                "impl Service {\n    fn next_turn(&mut self) {}\n}\n",
+            ),
+            (
+                "lever/src/service/titles.rs",
+                "impl Service {\n    fn retitle(&mut self) { let refuse = |this: &mut Self| this.enqueue(); refuse(self); }\n}\n",
             ),
         ];
         assert_eq!(
-            knots(&files, &["titles"]),
+            knots(&through_another_types_method, &[]),
             [
-                "lever/src/service: `queue` may not join a cycle of calls between `impl Service` blocks: queue -> turns -> queue",
-                "lever/src/service: `turns` may not join a cycle of calls between `impl Service` blocks: queue -> turns -> queue",
-                "xtask/src/struct_knots.rs: remove `(\"lever/src/service\", \"Service\", \"titles\"),`: the `impl Service` blocks of `lever/src/service/titles` are on no cycle of calls now",
-                "xtask/src/struct_knots.rs: `cargo run -p xtask -- knots --prune` removes the row it no longer needs",
+                "lever/src/service: `queue` may not join a cycle of calls of `Service`'s methods: queue -> titles -> queue",
+                "lever/src/service: `titles` may not join a cycle of calls of `Service`'s methods: queue -> titles -> queue",
+            ]
+        );
+    }
+
+    #[test]
+    fn a_call_given_its_types_is_a_call_and_no_field() {
+        let files = [
+            DECLARED,
+            (
+                "lever/src/service/queue.rs",
+                concat!(
+                    "impl Service {\n",
+                    "    fn enqueue(&mut self) { self.turns::<u8>(); self.store.get::<Turn>(); self.next_turn::<Vec<u8>>(1); }\n",
+                    "    fn turns<T>(&self) {}\n",
+                    "}\n",
+                ),
+            ),
+            (
+                "lever/src/service/turns.rs",
+                "impl Service {\n    fn next_turn<T>(&mut self, turn: T) { Self::enqueue::<T>(self); }\n}\n",
+            ),
+        ];
+        assert_eq!(named(&files), ["store in queue"]);
+        assert_eq!(
+            knots(&files, &[]),
+            [
+                "lever/src/service: `queue` may not join a cycle of calls of `Service`'s methods: queue -> turns -> queue",
+                "lever/src/service: `turns` may not join a cycle of calls of `Service`'s methods: queue -> turns -> queue",
             ]
         );
     }
@@ -1068,7 +1624,7 @@ mod tests {
         assert_eq!(
             knots(&files, &["queue"]),
             [
-                "lever/src/service: `shares` may not join a cycle of calls between `impl Service` blocks: queue -> shares -> queue"
+                "lever/src/service: `shares` may not join a cycle of calls of `Service`'s methods: queue -> shares -> queue"
             ]
         );
     }
@@ -1101,7 +1657,7 @@ mod tests {
         assert_eq!(
             knots(&files, &["queue", "titles", "turns"]),
             [
-                "lever/src/service: `shares` may not join a cycle of calls between `impl Service` blocks: shares -> titles -> shares, and 1 more cycle"
+                "lever/src/service: `shares` may not join a cycle of calls of `Service`'s methods: shares -> titles -> shares, and 1 more cycle"
             ]
         );
     }
@@ -1149,7 +1705,185 @@ mod tests {
         assert_eq!(
             reach(&files, &listed[..2]),
             [
-                "lever/src/service/queue: names `self.wake`, and FIELD_USERS has no `(\"lever/src/service\", \"Service\", \"wake\", \"queue\")`: a module may not start reaching into a field of `Service`; call a method of a module that keeps `wake`"
+                "lever/src/service/queue: names `wake` of `Service`, and FIELD_USERS has no `(\"lever/src/service\", \"Service\", \"wake\", \"queue\")`: a module may not start reaching into a field of `Service`; call a method of a module that keeps `wake`"
+            ]
+        );
+    }
+
+    fn named(files: &[(&str, &str)]) -> Vec<String> {
+        let crates = [("lever/src".to_owned(), sources(files))];
+        let (users, _) = field_users(&crates, &[("lever/src/service", "Service")]);
+        users
+            .into_iter()
+            .map(|(_, _, field, module)| format!("{field} in {module}"))
+            .collect()
+    }
+
+    #[test]
+    fn a_parameter_written_with_the_struct_names_its_fields_as_self_does() {
+        let files = [
+            DECLARED,
+            (
+                "lever/src/service/queue.rs",
+                concat!(
+                    "use super::Service;\n",
+                    "pub(super) fn drain(service: &mut Service, limit: usize) { service.turns.clear(); other.store.open(); other.service.wake.call(); }\n",
+                    "fn owned<'a, T: Into<u8>>(mut service: Service, extra: &'a T) -> Store { service.store }\n",
+                ),
+            ),
+            (
+                "lever/src/service/turns.rs",
+                concat!(
+                    "struct Turn;\n",
+                    "impl Turn {\n",
+                    "    fn end(&mut self, service: &mut super::Service) { self.store.close(); service.titles.clear(); }\n",
+                    "}\n",
+                    "trait Draw {\n",
+                    "    fn draw<'a>(&self, service: &'a crate::service::Service) -> bool { service.wake.is_some() }\n",
+                    "    fn drawn(&self, service: &Service) -> bool;\n",
+                    "}\n",
+                    "fn stray(found: Option<&Other>) { if let Some(service) = found { service.turns.len(); } }\n",
+                ),
+            ),
+            (
+                "lever/src/service/titles.rs",
+                concat!(
+                    "fn later(run: impl FnOnce(Box<dyn Fn(&mut Service, u32)>)) {\n",
+                    "    run(Box::new(move |service: &mut Service, reason: u32| {\n",
+                    "        service.store.close(reason);\n",
+                    "        if let Some(turn) = service.turns.get(&reason) { turn.titles.len(); }\n",
+                    "    }));\n",
+                    "}\n",
+                ),
+            ),
+            ("lever/src/service/shares/mod.rs", "mod attach;\n"),
+            (
+                "lever/src/service/shares/attach.rs",
+                concat!(
+                    "use crate::service;\n",
+                    "pub(super) fn attach(known: &service::Service) -> usize { each(|turn| turn.store); known.titles.len() }\n",
+                ),
+            ),
+            (
+                "lever/src/service/waits.rs",
+                concat!(
+                    "impl Service {\n",
+                    "    fn refuse(&mut self) { let refuse = |this: &mut Self, why: &str| this.wake.call(why); refuse(self, \"no\"); }\n",
+                    "}\n",
+                ),
+            ),
+            (
+                "lever/src/service/checks.rs",
+                "fn seeded(service: &mut Service) { service.store.seed(); service.titles.clear(); }\n",
+            ),
+            (
+                "lever/src/service/slots.rs",
+                concat!(
+                    "struct Holder {\n    service: Service,\n}\n",
+                    "impl Holder {\n",
+                    "    fn hold(&self, service: &Other, turns: &serde_json::Service) { service.store; self.service.wake; turns.turns; }\n",
+                    "}\n",
+                    "fn loose(service: &dyn Any, store: impl Fn(&Service), titles: Option<&Service>) { service.store; titles.titles; }\n",
+                    "fn each_one() { each(|service| service.titles); let _ = \"service: &Service| service.wake\"; }\n",
+                    "fn split(Service { store, turns, .. }: &Service) -> usize { store.titles.len() + turns.wake }\n",
+                    "#[cfg(test)]\nmod tests {\n    fn seeded(service: &Service) { service.wake.call(); }\n}\n",
+                ),
+            ),
+        ];
+        assert_eq!(
+            named(&files),
+            [
+                "store in queue",
+                "store in titles",
+                "titles in shares",
+                "titles in turns",
+                "turns in queue",
+                "turns in titles",
+                "wake in turns",
+                "wake in waits",
+            ]
+        );
+    }
+
+    #[test]
+    fn a_name_is_the_struct_from_where_it_is_bound_to_the_end_of_what_binds_it() {
+        let files = [
+            DECLARED,
+            (
+                "lever/src/service/queue.rs",
+                concat!(
+                    "impl Service {\n",
+                    "    fn enqueue(&mut self) {\n",
+                    "        let service = self;\n",
+                    "        service.store.open();\n",
+                    "        let mut again = &mut *service;\n",
+                    "        again.turns.clear();\n",
+                    "        let service = Other::new();\n",
+                    "        service.titles.clear();\n",
+                    "    }\n",
+                    "    fn typed(&self) { let known: &Service = pick(); known.wake.call(); }\n",
+                    "}\n",
+                ),
+            ),
+            (
+                "lever/src/service/turns.rs",
+                concat!(
+                    "fn first(service: &Service) { for at in 0..service.turns.len() { skip(at); } }\n",
+                    "fn second(service: &Other) -> usize { service.store.len() }\n",
+                    "fn third(service: &Service) -> usize {\n",
+                    "    let service = service.titles.len();\n",
+                    "    service.wake + each(|service| service.store)\n",
+                    "}\n",
+                    "fn fourth(service: &Service) -> usize {\n",
+                    "    let count = each(|service: &Other| service.store, service.wake.len());\n",
+                    "    { let service = count; service.store; }\n",
+                    "    if let Some(found) = find(|turn| service.store.is(turn)) { found.titles; }\n",
+                    "    count\n",
+                    "}\n",
+                ),
+            ),
+            (
+                "lever/src/service/slots.rs",
+                concat!(
+                    "fn fifth(matched: char, service: &Service) -> bool {\n",
+                    "    matches!(matched, 'a' | 'b')\n",
+                    "        || match matched { 'c' | 'd' => service.wake.is(), 'e' | 'f' => service.store.is_empty(), _ => false }\n",
+                    "}\n",
+                    "fn sized() -> usize { each(|service: &Service| -> usize { service.titles.len() }) }\n",
+                    "fn paired() { each(|service: &Service| pair::<u8, u16>(service.turns.len()), 1); }\n",
+                ),
+            ),
+            (
+                "lever/src/service/titles.rs",
+                concat!(
+                    "fn bits(service: &Service) -> u8 { service.store.bits() | service.turns.bits() | service.wake.bits() }\n",
+                    "fn loose(found: Option<&Other>) { if let Some(service) = found { service.titles.len(); } }\n",
+                ),
+            ),
+            (
+                "lever/src/service/shares.rs",
+                "fn more(service: &Service, mask: u8) -> u8 { mask | service.titles | service.wake }\n",
+            ),
+        ];
+        assert_eq!(
+            named(&files),
+            [
+                "store in queue",
+                "store in slots",
+                "store in titles",
+                "store in turns",
+                "titles in shares",
+                "titles in slots",
+                "titles in turns",
+                "turns in queue",
+                "turns in slots",
+                "turns in titles",
+                "turns in turns",
+                "wake in queue",
+                "wake in shares",
+                "wake in slots",
+                "wake in titles",
+                "wake in turns",
             ]
         );
     }
@@ -1166,7 +1900,7 @@ mod tests {
         assert_eq!(
             reach(&files, &[("store", "queue"), ("turns", "queue")]),
             [
-                "xtask/src/field_users.rs: remove `(\"lever/src/service\", \"Service\", \"store\", \"queue\"),`: `lever/src/service/queue` no longer names `self.store`",
+                "xtask/src/field_users.rs: remove `(\"lever/src/service\", \"Service\", \"store\", \"queue\"),`: `lever/src/service/queue` no longer names `store` of `Service`",
                 "xtask/src/field_users.rs: `cargo run -p xtask -- fields --prune` removes the row it no longer needs",
             ]
         );
@@ -1230,6 +1964,7 @@ mod tests {
         let (users, missing) = field_users(&crates, &reach);
         assert_eq!(missing, Vec::<String>::new());
         let rows = [
+            ("compositor/src", "State", "clients", "queue"),
             ("compositor/src", "State", "clients", "state"),
             ("compositor/src", "State", "turns", "seat"),
             ("lever/src/service", "Service", "turns", "queue"),
@@ -1241,15 +1976,16 @@ mod tests {
                 &users,
                 &[
                     rows[0],
-                    rows[2],
+                    rows[1],
+                    rows[3],
                     ("compositor/src", "State", "turns", "queue"),
                     ("lever/src/store", "Store", "turns", "store")
                 ]
             ),
             [
-                "compositor/src/seat: names `self.turns`, and FIELD_USERS has no `(\"compositor/src\", \"State\", \"turns\", \"seat\")`: a module may not start reaching into a field of `State`; call a method of a module that keeps `turns`",
-                "xtask/src/field_users.rs: remove `(\"compositor/src\", \"State\", \"turns\", \"queue\"),`: `compositor/src/queue` no longer names `self.turns`",
-                "xtask/src/field_users.rs: remove `(\"lever/src/store\", \"Store\", \"turns\", \"store\"),`: `lever/src/store/store` no longer names `self.turns`",
+                "compositor/src/seat: names `turns` of `State`, and FIELD_USERS has no `(\"compositor/src\", \"State\", \"turns\", \"seat\")`: a module may not start reaching into a field of `State`; call a method of a module that keeps `turns`",
+                "xtask/src/field_users.rs: remove `(\"compositor/src\", \"State\", \"turns\", \"queue\"),`: `compositor/src/queue` no longer names `turns` of `State`",
+                "xtask/src/field_users.rs: remove `(\"lever/src/store\", \"Store\", \"turns\", \"store\"),`: `lever/src/store/store` no longer names `turns` of `Store`",
                 "xtask/src/field_users.rs: `cargo run -p xtask -- fields --prune` removes the 2 rows it no longer needs",
             ]
         );
