@@ -130,6 +130,20 @@ const EXCEPTIONS: &[Exception] = &[
         token: "wallpaper::FILE_NAME",
         bypasses: "It reads the custom wallpaper for the shell, and writes nothing.",
     },
+    Exception {
+        surface: "Base's launcher",
+        rule: "Launcher entries",
+        file: "base/launcher/src/entries/mod.rs",
+        token: "[Desktop Entry]",
+        bypasses: "It decides which of the person's entries it lists for the shell, and finds the icon each of the system's names, with a reader of its own. `parse_desktop_entry_with` answers otherwise: it leaves out an entry whose `OnlyShowIn` lacks CrowbarOS or whose `NotShowIn` names it, takes the entry's name from `Name` in the reader's locale, which the launcher is not told, and gives no `Icon` for an entry it leaves out.",
+    },
+    Exception {
+        surface: "Studio Settings",
+        rule: "Launcher entries",
+        file: "apps/studio-settings/src/default_apps.rs",
+        token: "[Desktop Entry]",
+        bypasses: "Its Default Apps page finds the apps that may open a kind of file with a reader of its own. `parse_desktop_entry_with` answers otherwise: it leaves out an entry by its `Type`, `TryExec`, `Exec`, `OnlyShowIn`, and `NotShowIn`, which the page does not read, gives no `Categories`, and counts the last of a repeated key where the page keeps the first `Name` and every `MimeType`. The page takes `Hidden` and `NoDisplay` in any case and from any line, names an entry with no `Name` by its ID, and stays in the main group past a line that opens a bracket and never closes it.",
+    },
 ];
 
 /// A forbidden token found in the production source of a file a rule scans.
@@ -270,6 +284,13 @@ const COVERED_SURFACES: &[ParityRule] = &[
             Scan::Only(&["apps/shell/src"]),
             &["[Desktop Entry]", "TryExec", "\"op\": \"launch\"", "\"op\":\"launch\""],
         )],
+        forbidden_files: &[],
+    },
+    ParityRule {
+        surface: "Launcher entries",
+        actions: &[],
+        required_calls: &[],
+        forbidden_writes: &[(Scan::EveryDesktopSurface, &["[Desktop Entry]"])],
         forbidden_files: &[],
     },
     ParityRule {
@@ -809,6 +830,50 @@ fn parity_checker_fails_when_a_surface_speaks_the_windows_protocol_itself() {
                 .any(|v| v.contains("apps/shell/src/main.rs") && v.contains(token)),
             "the windows rule must fail when the shell says {token}: {violations:?}"
         );
+    }
+
+    let _ = fs::remove_dir_all(&fake_root);
+}
+
+#[test]
+fn parity_checker_fails_when_an_app_or_the_launcher_reads_a_launcher_entry_itself() {
+    use std::sync::atomic::{AtomicU64, Ordering};
+    use std::time::{SystemTime, UNIX_EPOCH};
+
+    static SEQ: AtomicU64 = AtomicU64::new(0);
+    let stamp = SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_nanos();
+    let id = SEQ.fetch_add(1, Ordering::Relaxed);
+    let fake_root = std::env::temp_dir().join(format!("cb-parity-entries-{}-{stamp}-{id}", std::process::id()));
+    write_fake_workspace(&fake_root);
+    let sources: Vec<PathBuf> = FAKE_APPS
+        .iter()
+        .map(|app| fake_root.join(app).join("src/main.rs"))
+        .chain([fake_root.join(LAUNCHER_SOURCE).join("entries.rs")])
+        .collect();
+    let delegating = "pub fn listed(text: &str) -> bool { crowbar_actions::apps::parse_desktop_entry(String::new(), \"/a\".into(), text, \"en_US\").is_some() }\n\
+                      #[cfg(test)]\nmod tests { const ENTRY: &str = \"[Desktop Entry]\\nName=A\\n\"; }\n";
+    for source in &sources {
+        fs::write(source, delegating).unwrap();
+    }
+    let reader = "pub fn in_main_group(line: &str) -> bool { line == \"[Desktop Entry]\" }\n";
+    fs::create_dir_all(fake_root.join("libs/crowbar-actions/src")).unwrap();
+    fs::write(fake_root.join("libs/crowbar-actions/src/apps.rs"), reader).unwrap();
+    let rule = COVERED_SURFACES
+        .iter()
+        .find(|r| r.surface == "Launcher entries")
+        .unwrap();
+    assert_eq!(check_rule_against(&fake_root, rule), Vec::<String>::new());
+
+    for source in &sources {
+        fs::write(source, reader).unwrap();
+        let file = source.strip_prefix(&fake_root).unwrap().display().to_string();
+        let violations = check_rule_against(&fake_root, rule);
+        assert_eq!(violations.len(), 1, "{violations:?}");
+        assert!(
+            violations[0].contains(&file) && violations[0].contains("[Desktop Entry]"),
+            "the launcher entries rule must fail when {file} reads an entry itself: {violations:?}"
+        );
+        fs::write(source, delegating).unwrap();
     }
 
     let _ = fs::remove_dir_all(&fake_root);
