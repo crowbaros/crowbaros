@@ -1,7 +1,10 @@
 // SPDX-License-Identifier: MIT
 
 use super::types::AppearancePaths;
-use crowbar_theme::{ActiveTheme, images};
+use crowbar_theme::{ActiveTheme, images, wallpaper};
+use std::fs::File;
+use std::io::Read;
+use std::path::Path;
 
 /// Applies the theme `id` from the person's catalog, a built-in one or one of
 /// their own, and publishes its background's pixels as the desktop's wallpaper.
@@ -9,34 +12,95 @@ use crowbar_theme::{ActiveTheme, images};
 /// `background` names one of the theme's backgrounds. With none, the theme
 /// keeps the background it already shows, or takes its first.
 ///
-/// This is the one way a program applies a theme. It does for `paths` exactly
-/// what `crowbar_theme::images::apply` does for their store, and checks
-/// nothing of its own: an `id` no theme has is refused as a theme not found,
-/// and a `background` the theme does not hold as one that is not the theme's,
-/// before anything is written. A caller that takes `id` or `background` from
+/// This is the one way a program applies a theme. An `id` no theme has is
+/// refused as a theme not found, and a `background` the theme does not hold
+/// as one that is not the theme's, before anything is written. Neither is
+/// checked for its form: a caller that takes `id` or `background` from
 /// another program and owes it a reply about their form checks that itself.
+///
+/// The background is decoded to bounded pixels before anything is written, so
+/// one that cannot be read leaves the active theme as it was. Then the theme
+/// store activates the theme, and last the pixels replace `wallpaper.rgba`
+/// under a fresh revision. A theme with no background removes that file.
 ///
 /// `appearance set` names only the three built-in themes and wallpapers, so
 /// this takes what it cannot say. It leaves Studio Mode and reduced motion as
 /// they are. It does not hold `appearance.lock`, so it neither waits for a
 /// settings save in progress nor keeps one out.
-#[expect(
-    clippy::disallowed_methods,
-    reason = "the one entry point, which every other crate must call instead"
-)]
 pub fn apply_theme(paths: &AppearancePaths, id: &str, background: Option<&str>) -> Result<ActiveTheme, String> {
-    images::apply(&paths.theme_store(), id, background)
+    let store = paths.theme_store();
+    let theme = store.get_theme(id).ok_or("Theme not found.")?;
+    let previous = store.load_active();
+    let selected = background
+        .map(str::to_owned)
+        .or_else(|| {
+            (previous.theme_id == id)
+                .then_some(previous.background)
+                .flatten()
+                .filter(|bg| theme.backgrounds.contains(bg))
+        })
+        .or_else(|| theme.backgrounds.first().cloned());
+    if selected.as_ref().is_some_and(|bg| !theme.backgrounds.contains(bg)) {
+        return Err("This background does not belong to the theme.".into());
+    }
+    let pixels = if let Some(bg) = selected.as_deref() {
+        let path = store
+            .resolve_background_path(&theme, Some(bg))
+            .ok_or("Theme background is missing.")?;
+        Some(images::load(&path)?)
+    } else {
+        None
+    };
+    let payload = pixels
+        .map(|pixels| {
+            let mut revision = [0; 16];
+            File::open("/dev/urandom")
+                .and_then(|mut f| f.read_exact(&mut revision))
+                .map_err(|e| e.to_string())?;
+            wallpaper::encode(pixels.width(), pixels.height(), revision, pixels.as_raw())
+        })
+        .transpose()?;
+    let active = store.apply_theme(id, selected.as_deref(), None)?;
+    let path = paths.custom_wallpaper_path();
+    if let Some(bytes) = payload {
+        replace_wallpaper(&path, &bytes)?;
+    } else {
+        match std::fs::remove_file(path) {
+            Ok(()) => (),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => (),
+            Err(e) => return Err(e.to_string()),
+        }
+    }
+    Ok(active)
+}
+
+fn replace_wallpaper(path: &Path, bytes: &[u8]) -> Result<(), String> {
+    crowbar_fs::write_atomic(
+        path,
+        bytes,
+        crowbar_fs::WriteOptions::private().with_refuse_symlink_ancestors(true),
+    )
+    .map_err(|e| format!("Failed to write '{}': {e}", path.display()))
 }
 
 /// Moves the active theme on to its next background, and from its last back
 /// to its first, publishing the pixels as [`apply_theme`] does.
 ///
-/// This is the one way a program cycles the background. It does for `paths`
-/// exactly what `crowbar_theme::images::cycle` does for their store.
-#[expect(
-    clippy::disallowed_methods,
-    reason = "the one entry point, which every other crate must call instead"
-)]
+/// This is the one way a program cycles the background. An active theme the
+/// catalog no longer holds, and one with no backgrounds, are refused before
+/// anything is written.
 pub fn cycle_background(paths: &AppearancePaths) -> Result<ActiveTheme, String> {
-    images::cycle(&paths.theme_store())
+    let store = paths.theme_store();
+    let active = store.load_active();
+    let theme = store.get_theme(&active.theme_id).ok_or("Active theme is missing.")?;
+    if theme.backgrounds.is_empty() {
+        return Err("This theme has no backgrounds.".into());
+    }
+    let next = active
+        .background
+        .as_ref()
+        .and_then(|bg| theme.backgrounds.iter().position(|b| b == bg))
+        .map(|i| (i + 1) % theme.backgrounds.len())
+        .unwrap_or(0);
+    apply_theme(paths, &theme.id, Some(&theme.backgrounds[next]))
 }

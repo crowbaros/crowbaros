@@ -326,7 +326,7 @@ pub(super) fn read_bounded(path: &Path, max_bytes: u64) -> Result<Vec<u8>, Strin
     })
 }
 
-pub(crate) fn atomic_write(path: &Path, data: &[u8]) -> Result<(), String> {
+pub(super) fn atomic_write(path: &Path, data: &[u8]) -> Result<(), String> {
     crowbar_fs::write_atomic(
         path,
         data,

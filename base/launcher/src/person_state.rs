@@ -434,8 +434,10 @@ mod tests {
         crowbar_theme::ThemeStore::new(home.folder(), PathBuf::from("/usr/share/crowbaros/themes"))
     }
 
+    const BACKGROUNDS: [(&str, [u8; 4]); 2] = [("first.png", [10, 100, 200, 255]), ("second.png", [200, 100, 10, 255])];
+
     fn save_themes(home: &Home, images: &Path) {
-        let backgrounds: Vec<PathBuf> = [("first.png", [10, 100, 200, 255]), ("second.png", [200, 100, 10, 255])]
+        let backgrounds: Vec<PathBuf> = BACKGROUNDS
             .into_iter()
             .map(|(name, color)| {
                 let path = images.join(name);
@@ -482,48 +484,72 @@ mod tests {
         found
     }
 
-    #[test]
-    #[expect(
-        clippy::disallowed_methods,
-        reason = "compares the launcher with what crowbar-theme does on its own"
-    )]
-    fn a_theme_the_shell_asks_for_is_applied_as_crowbar_theme_applies_it() {
-        let images = TempDir::new();
-        let (asked, reference) = (Home::new(), Home::new());
-        save_themes(&asked, &images.0);
-        save_themes(&reference, &images.0);
-        let person = person(&asked);
-        assert_eq!(files(&asked), files(&reference));
+    fn holds(home: &Home, id: &str, background: Option<&str>) {
+        catalog(home).apply_theme(id, background, None).unwrap();
+        let file = home.folder().join(wallpaper::FILE_NAME);
+        if let Some(background) = background {
+            let (_, color) = BACKGROUNDS.into_iter().find(|(name, _)| *name == background).unwrap();
+            std::fs::write(file, wallpaper::encode(4, 3, [0; 16], &color.repeat(12)).unwrap()).unwrap();
+        } else {
+            let _ = std::fs::remove_file(file);
+        }
+    }
 
-        for (id, background, background_after) in [
-            (Some("fixture"), None, Some("first.png")),
-            (None, None, Some("second.png")),
-            (None, None, Some("first.png")),
-            (Some("fixture"), Some("second.png"), Some("second.png")),
-            (Some("fixture"), None, Some("second.png")),
-            (Some("fixture"), Some("third.png"), Some("second.png")),
-            (Some("missing"), None, Some("second.png")),
-            (Some("plain"), None, None),
-            (None, None, None),
-            (Some("fixture"), Some("first.png"), Some("first.png")),
+    #[test]
+    fn a_theme_the_shell_asks_for_is_applied_with_its_background_as_the_wallpaper() {
+        let images = TempDir::new();
+        let (asked, expected) = (Home::new(), Home::new());
+        save_themes(&asked, &images.0);
+        save_themes(&expected, &images.0);
+        let person = person(&asked);
+        assert_eq!(files(&asked), files(&expected));
+
+        for (id, background, reply, theme_after, background_after) in [
+            (Some("fixture"), None, Ok(()), "fixture", Some("first.png")),
+            (None, None, Ok(()), "fixture", Some("second.png")),
+            (None, None, Ok(()), "fixture", Some("first.png")),
+            (
+                Some("fixture"),
+                Some("second.png"),
+                Ok(()),
+                "fixture",
+                Some("second.png"),
+            ),
+            (Some("fixture"), None, Ok(()), "fixture", Some("second.png")),
+            (
+                Some("fixture"),
+                Some("third.png"),
+                Err("This background does not belong to the theme."),
+                "fixture",
+                Some("second.png"),
+            ),
+            (
+                Some("missing"),
+                None,
+                Err("Theme not found."),
+                "fixture",
+                Some("second.png"),
+            ),
+            (Some("plain"), None, Ok(()), "plain", None),
+            (None, None, Err("This theme has no backgrounds."), "plain", None),
+            (Some("fixture"), Some("first.png"), Ok(()), "fixture", Some("first.png")),
         ] {
-            let (reply, expected) = match id {
-                Some(id) => (
-                    apply_theme(&person, id, background),
-                    crowbar_theme::images::apply(&catalog(&reference), id, background),
-                ),
-                None => (
-                    cycle_background(&person),
-                    crowbar_theme::images::cycle(&catalog(&reference)),
-                ),
+            let got = match id {
+                Some(id) => apply_theme(&person, id, background),
+                None => cycle_background(&person),
             };
-            assert_eq!(reply, expected.map(|_| json!({"ok": true})), "{id:?} {background:?}");
-            assert_eq!(files(&asked), files(&reference), "{id:?} {background:?}");
+            if reply.is_ok() {
+                holds(&expected, theme_after, background_after);
+            }
             assert_eq!(
-                catalog(&asked).load_active().background.as_deref(),
-                background_after,
+                got,
+                reply.map(|()| json!({"ok": true})).map_err(str::to_owned),
                 "{id:?} {background:?}"
             );
+            assert_eq!(files(&asked), files(&expected), "{id:?} {background:?}");
+            let active = catalog(&asked).load_active();
+            assert_eq!(active.theme_id, theme_after, "{id:?} {background:?}");
+            assert_eq!(active.background.as_deref(), background_after, "{id:?} {background:?}");
             assert_eq!(
                 asked.folder().join(wallpaper::FILE_NAME).exists(),
                 background_after.is_some()

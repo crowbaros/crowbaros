@@ -483,12 +483,18 @@ const ONE_BLUE_PIXEL_PNG: [u8; 70] = [
     0, 73, 69, 78, 68, 174, 66, 96, 130,
 ];
 
+const ONE_ORANGE_PIXEL_PNG: [u8; 70] = [
+    137, 80, 78, 71, 13, 10, 26, 10, 0, 0, 0, 13, 73, 72, 68, 82, 0, 0, 0, 1, 0, 0, 0, 1, 8, 6, 0, 0, 0, 31, 21, 196,
+    137, 0, 0, 0, 13, 73, 68, 65, 84, 120, 156, 99, 56, 145, 194, 245, 31, 0, 5, 100, 2, 54, 221, 224, 203, 169, 0, 0,
+    0, 0, 73, 69, 78, 68, 174, 66, 96, 130,
+];
+
 fn save_own_themes(fx: &Fixture) {
-    let backgrounds: Vec<PathBuf> = ["first.png", "second.png"]
+    let backgrounds: Vec<PathBuf> = [("first.png", ONE_BLUE_PIXEL_PNG), ("second.png", ONE_ORANGE_PIXEL_PNG)]
         .into_iter()
-        .map(|name| {
+        .map(|(name, image)| {
             let path = fx.root.join(name);
-            fs::write(&path, ONE_BLUE_PIXEL_PNG).unwrap();
+            fs::write(&path, image).unwrap();
             path
         })
         .collect();
@@ -567,7 +573,7 @@ fn apply_theme_leaves_studio_mode_and_reduced_motion_as_they_are() {
 }
 
 #[test]
-fn apply_theme_refuses_a_path_or_a_stranger_as_crowbar_theme_does_and_writes_nothing() {
+fn apply_theme_refuses_a_path_or_a_stranger_and_writes_nothing() {
     let fx = Fixture::new("apply-refuses");
     save_own_themes(&fx);
     let config_dir = fx.paths.config_dir();
@@ -600,6 +606,34 @@ fn apply_theme_refuses_a_path_or_a_stranger_as_crowbar_theme_does_and_writes_not
         }
         assert_eq!(wallpaper_pixels(&fx), None);
     }
+}
+
+#[test]
+fn apply_and_cycle_publish_the_pixels_of_the_background_they_chose_and_a_broken_one_changes_nothing() {
+    let fx = Fixture::new("apply-pixels");
+    save_own_themes(&fx);
+
+    let first = apply_theme(&fx.paths, "fixture", None).unwrap();
+    assert_eq!(first.background.as_deref(), Some("first.png"));
+    assert_eq!(wallpaper_pixels(&fx).unwrap()[..4], [10, 100, 200, 255]);
+    let second = cycle_background(&fx.paths).unwrap();
+    assert_eq!(second.background.as_deref(), Some("second.png"));
+    assert!(apply_theme(&fx.paths, "fixture", Some("../first.png")).is_err());
+    assert_eq!(wallpaper_pixels(&fx).unwrap()[..4], [200, 100, 10, 255]);
+
+    let broken = fx.root.join("broken.png");
+    fs::write(&broken, b"not an image").unwrap();
+    fx.paths
+        .theme_store()
+        .save_custom_theme(
+            "Broken",
+            crowbar_theme::builtin::nord().colors,
+            crowbar_theme::Appearance::Dark,
+            &[broken],
+        )
+        .unwrap();
+    assert!(apply_theme(&fx.paths, "broken", None).is_err());
+    assert_eq!(fx.paths.theme_store().load_active().theme_id, "fixture");
 }
 
 #[test]

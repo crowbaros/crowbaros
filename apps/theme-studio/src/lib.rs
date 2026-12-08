@@ -198,6 +198,19 @@ mod tests {
         fn told(&self, result: Result<ActiveTheme, String>) -> Result<String, String> {
             result.map(|active| self.without_its_own_path(&serde_json::to_string(&active).unwrap()))
         }
+
+        fn holds(&self, id: &str, background: Option<&str>) -> ActiveTheme {
+            let active = self.store.apply_theme(id, background, None).unwrap();
+            let wallpaper = self.store.config_dir().join(crowbar_theme::wallpaper::FILE_NAME);
+            if let Some(path) = &active.background_path {
+                let pixels = images::load(path).unwrap();
+                let bytes = crowbar_theme::wallpaper::encode(pixels.width(), pixels.height(), [0; 16], pixels.as_raw());
+                std::fs::write(wallpaper, bytes.unwrap()).unwrap();
+            } else {
+                let _ = std::fs::remove_file(wallpaper);
+            }
+            active
+        }
     }
 
     impl Drop for Home {
@@ -252,41 +265,40 @@ mod tests {
         (Step::Apply("fixture", None), Ok(Some("first.bmp"))),
     ];
 
-    fn each_step(xdg_apart: bool, mut check: impl FnMut(Step, &Home, &Home) -> Result<(), String>) {
-        let (asked, reference) = (Home::new(xdg_apart), Home::new(xdg_apart));
-        assert_eq!(asked.differs_from(&reference), [""; 0]);
+    type Told = Result<ActiveTheme, String>;
+
+    fn each_step(xdg_apart: bool, mut check: impl FnMut(Step, &Home, &Home, Told)) {
+        let (asked, expected) = (Home::new(xdg_apart), Home::new(xdg_apart));
+        assert_eq!(asked.differs_from(&expected), [""; 0]);
         for (step, after) in STEPS {
             if let Step::RemoveFromDisk(id) = step {
-                for home in [&asked, &reference] {
+                for home in [&asked, &expected] {
                     std::fs::remove_dir_all(home.store.user_themes_dir().join(id)).unwrap();
                 }
                 continue;
             }
             let before = asked.files();
-            let result = check(*step, &asked, &reference);
-            assert_eq!(asked.differs_from(&reference), [""; 0], "{step:?}");
+            let told = match (after, step) {
+                (Ok(background), Step::Apply(id, _)) => Ok(expected.holds(id, *background)),
+                (Ok(background), _) => Ok(expected.holds(&expected.store.load_active().theme_id, *background)),
+                (Err(refusal), _) => Err(refusal.to_string()),
+            };
+            check(*step, &asked, &expected, told);
+            assert_eq!(asked.differs_from(&expected), [""; 0], "{step:?}");
             match after {
                 Ok(background) => {
-                    assert_eq!(result, Ok(()), "{step:?}");
                     assert_eq!(asked.store.load_active().background.as_deref(), *background, "{step:?}");
                     assert_eq!(asked.publishes_a_wallpaper(), background.is_some(), "{step:?}");
                 }
-                Err(refusal) => {
-                    assert_eq!(result, Err(refusal.to_string()), "{step:?}");
-                    assert!(asked.files() == before, "{step:?} changed a file");
-                }
+                Err(_) => assert!(asked.files() == before, "{step:?} changed a file"),
             }
         }
     }
 
     #[test]
-    #[expect(
-        clippy::disallowed_methods,
-        reason = "compares Theme Studio with what crowbar-theme does on its own"
-    )]
-    fn the_commands_apply_and_cycle_through_the_actions_as_crowbar_theme_does_itself() {
+    fn the_commands_apply_a_theme_and_cycle_its_background_and_say_what_they_did() {
         for xdg_apart in [false, true] {
-            each_step(xdg_apart, |step, asked, reference| {
+            each_step(xdg_apart, |step, asked, _, told| {
                 let (args, expected) = match step {
                     Step::Apply(id, background) => (
                         std::iter::once("--apply-theme")
@@ -294,81 +306,65 @@ mod tests {
                             .chain(background)
                             .map(str::to_owned)
                             .collect::<Vec<_>>(),
-                        images::apply(&reference.store, id, background)
-                            .map(|active| format!("Applied {}", active.theme_name)),
+                        told.map(|active| format!("Applied {}", active.theme_name)),
                     ),
                     Step::Cycle => (
                         vec!["--cycle-background".to_owned()],
-                        images::cycle(&reference.store)
-                            .map(|active| format!("Background: {}", active.background.unwrap_or_default())),
+                        told.map(|active| format!("Background: {}", active.background.unwrap_or_default())),
                     ),
                     Step::RemoveFromDisk(_) => unreachable!(),
                 };
-                let said = command(&args, &asked.store);
-                assert_eq!(said, expected, "{step:?}");
-                said.map(drop)
+                assert_eq!(command(&args, &asked.store), expected, "{step:?}");
             });
         }
     }
 
     #[test]
-    #[expect(
-        clippy::disallowed_methods,
-        reason = "compares Theme Studio with what crowbar-theme does on its own"
-    )]
-    fn the_window_applies_through_the_actions_as_crowbar_theme_does_itself() {
+    fn the_window_applies_a_theme_and_cycles_its_background_and_is_told_the_active_theme() {
         for xdg_apart in [false, true] {
-            each_step(xdg_apart, |step, asked, reference| {
-                let (got, expected) = match step {
-                    Step::Apply(id, background) => (
-                        apply_theme(&asked.store, id, background),
-                        images::apply(&reference.store, id, background),
-                    ),
-                    Step::Cycle => (cycle_background(&asked.store), images::cycle(&reference.store)),
+            each_step(xdg_apart, |step, asked, expected, told| {
+                let got = match step {
+                    Step::Apply(id, background) => apply_theme(&asked.store, id, background),
+                    Step::Cycle => cycle_background(&asked.store),
                     Step::RemoveFromDisk(_) => unreachable!(),
                 };
-                let (got, expected) = (asked.told(got), reference.told(expected));
-                assert_eq!(got, expected, "{step:?}");
-                got.map(drop)
+                assert_eq!(asked.told(got), expected.told(told), "{step:?}");
             });
         }
     }
 
     #[test]
-    #[expect(
-        clippy::disallowed_methods,
-        reason = "compares Theme Studio with what crowbar-theme does on its own"
-    )]
-    fn the_window_deletes_the_theme_in_use_and_saves_a_new_one_as_it_did_with_crowbar_theme() {
-        type Apply = fn(&ThemeStore, &str, Option<&str>) -> Result<ActiveTheme, String>;
-        let (asked, reference) = (Home::new(false), Home::new(false));
-        let homes: [(&Home, Apply); 2] = [(&asked, apply_theme), (&reference, images::apply)];
+    fn the_window_deletes_the_theme_in_use_and_saves_a_new_one() {
+        let (asked, expected) = (Home::new(false), Home::new(false));
         let colors = crowbar_theme::builtin::nord().colors;
 
-        for (home, apply) in homes {
-            apply(&home.store, "fixture", None).unwrap();
-            assert_eq!(home.store.load_active().theme_id, "fixture");
-        }
-        assert_eq!(asked.differs_from(&reference), [""; 0]);
+        apply_theme(&asked.store, "fixture", None).unwrap();
+        expected.holds("fixture", Some("first.bmp"));
+        assert_eq!(asked.store.load_active().theme_id, "fixture");
+        assert_eq!(asked.differs_from(&expected), [""; 0]);
 
-        let [through_actions, through_crowbar_theme] =
-            homes.map(|(home, apply)| home.told(apply(&home.store, "nullkeel-dark", None)));
+        let through_actions = asked.told(apply_theme(&asked.store, "nullkeel-dark", None));
         assert!(through_actions.is_ok());
-        assert_eq!(through_actions, through_crowbar_theme);
-        assert_eq!(asked.differs_from(&reference), [""; 0]);
+        assert_eq!(
+            through_actions,
+            expected.told(Ok(expected.holds("nullkeel-dark", Some("signal-feather.png"))))
+        );
+        assert_eq!(asked.differs_from(&expected), [""; 0]);
 
-        for (home, apply) in homes {
+        for home in [&asked, &expected] {
             home.store.delete_custom_theme("fixture").unwrap();
             let background = home.image("third.bmp", [1, 2, 3]);
             let theme = home
                 .store
                 .save_custom_theme("Saved Here", colors.clone(), Appearance::Light, &[background])
                 .unwrap();
-            let active = apply(&home.store, &theme.id, None).unwrap();
-            assert_eq!(active.theme_name, "Saved Here");
-            assert_eq!(active.background.as_deref(), Some("third.bmp"));
+            assert_eq!(theme.id, "saved-here");
         }
-        assert_eq!(asked.differs_from(&reference), [""; 0]);
+        let active = apply_theme(&asked.store, "saved-here", None).unwrap();
+        assert_eq!(active.theme_name, "Saved Here");
+        assert_eq!(active.background.as_deref(), Some("third.bmp"));
+        expected.holds("saved-here", Some("third.bmp"));
+        assert_eq!(asked.differs_from(&expected), [""; 0]);
         assert!(asked.publishes_a_wallpaper());
         assert!(!asked.files().keys().any(|name| name.contains("themes/fixture/")));
     }

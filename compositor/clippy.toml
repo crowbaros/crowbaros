@@ -8,8 +8,6 @@ disallowed-methods = [
     { path = "libc::inotify_init1", reason = "watch files through crowbar_fs::inotify, the one inotify wrapper" },
     { path = "libc::inotify_add_watch", reason = "watch files through crowbar_fs::inotify, the one inotify wrapper" },
     { path = "libc::inotify_rm_watch", reason = "watch files through crowbar_fs::inotify, the one inotify wrapper" },
-    { path = "crowbar_theme::images::apply", reason = "apply a theme through crowbar_actions::appearance::apply_theme, the one entry point" },
-    { path = "crowbar_theme::images::cycle", reason = "cycle a background through crowbar_actions::appearance::cycle_background, the one entry point" },
 ]
 
 disallowed-types = [

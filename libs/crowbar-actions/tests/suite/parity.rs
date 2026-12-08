@@ -415,7 +415,7 @@ const COVERED_SURFACES: &[ParityRule] = &[
                 "crowbar_actions::appearance::cycle_background(",
             ],
         )],
-        forbidden_writes: &[(Scan::EveryDesktopSurface, THEME_APPLY_TOKENS)],
+        forbidden_writes: &[],
         forbidden_files: &[],
     },
     ParityRule {
@@ -442,10 +442,6 @@ const WINDOWS_PROTOCOL_TOKENS: &[&str] = &[
     "/run/crowbar-apps/actions",
     "CROWBAR_ACTIONS_SOCKET",
 ];
-
-/// What only `crowbar_actions::appearance` may call: `crowbar-theme`'s own
-/// functions that apply a theme and publish its background.
-const THEME_APPLY_TOKENS: &[&str] = &["images::apply", "images::cycle"];
 
 fn repo_root() -> PathBuf {
     PathBuf::from(env!("CARGO_MANIFEST_DIR"))
@@ -796,7 +792,7 @@ fn parity_checker_fails_when_a_surface_speaks_the_windows_protocol_itself() {
 }
 
 #[test]
-fn parity_checker_fails_when_the_launcher_applies_a_theme_with_code_of_its_own() {
+fn parity_checker_fails_when_the_launcher_stops_applying_a_theme_through_crowbar_actions() {
     use std::sync::atomic::{AtomicU64, Ordering};
     use std::time::{SystemTime, UNIX_EPOCH};
 
@@ -805,9 +801,6 @@ fn parity_checker_fails_when_the_launcher_applies_a_theme_with_code_of_its_own()
     let id = SEQ.fetch_add(1, Ordering::Relaxed);
     let fake_root = std::env::temp_dir().join(format!("cb-parity-theme-{}-{stamp}-{id}", std::process::id()));
     write_fake_workspace(&fake_root);
-    for app in FAKE_APPS {
-        fs::write(fake_root.join(app).join("src/main.rs"), "fn main() {}\n").unwrap();
-    }
     let launcher = fake_root.join(LAUNCHER_SOURCE);
     let delegating = "pub fn apply(p: &P) { let _ = crowbar_actions::appearance::apply_theme(p, \"nord\", None); }\n\
                       pub fn cycle(p: &P) { let _ = crowbar_actions::appearance::cycle_background(p); }\n";
@@ -817,37 +810,6 @@ fn parity_checker_fails_when_the_launcher_applies_a_theme_with_code_of_its_own()
         .find(|r| r.surface == "The shell's theme switcher")
         .unwrap();
     assert_eq!(check_rule_against(&fake_root, rule), Vec::<String>::new());
-
-    for (rogue, token) in [
-        (
-            "pub fn rogue(s: &S) { let _ = crowbar_theme::images::apply(s, \"nord\", None); }\n",
-            "images::apply",
-        ),
-        (
-            "use crowbar_theme::images;\npub fn rogue(s: &S) { let _ = images::cycle(s); }\n",
-            "images::cycle",
-        ),
-    ] {
-        fs::write(launcher.join("person_state.rs"), format!("{delegating}{rogue}")).unwrap();
-        let violations = check_rule_against(&fake_root, rule);
-        assert!(
-            violations
-                .iter()
-                .any(|v| v.contains("base/launcher/src/person_state.rs") && v.contains(token)),
-            "the theme rule must fail when the launcher says {token}: {violations:?}"
-        );
-
-        fs::write(launcher.join("person_state.rs"), delegating).unwrap();
-        fs::write(fake_root.join("apps/shell/src/main.rs"), rogue).unwrap();
-        let violations = check_rule_against(&fake_root, rule);
-        assert!(
-            violations
-                .iter()
-                .any(|v| v.contains("apps/shell/src/main.rs") && v.contains(token)),
-            "the theme rule must fail when the shell says {token}: {violations:?}"
-        );
-        fs::write(fake_root.join("apps/shell/src/main.rs"), "fn main() {}\n").unwrap();
-    }
 
     fs::write(launcher.join("person_state.rs"), "pub fn apply() {}\n").unwrap();
     let violations = check_rule_against(&fake_root, rule);
@@ -967,29 +929,29 @@ fn every_app_the_workspace_lists_is_scanned_and_nothing_else() {
     for app in FAKE_APPS {
         fs::write(fake_root.join(app).join("src/main.rs"), "fn main() {}\n").unwrap();
     }
-    let rogue = "pub fn rogue(s: &S) { let _ = crowbar_theme::images::apply(s, \"nord\", None); }\n";
+    let rogue = "pub fn rogue(d: &D) { let _ = std::fs::write(d.join(crowbar_theme::wallpaper::FILE_NAME), []); }\n";
     for unlisted in ["apps/new-app/src", "libs/crowbar-actions/src"] {
         fs::create_dir_all(fake_root.join(unlisted)).unwrap();
         fs::write(fake_root.join(unlisted).join("lib.rs"), rogue).unwrap();
     }
-    let theme_rule = ParityRule {
+    let wallpaper_rule = ParityRule {
         surface: "A rule over every desktop surface",
         actions: &[],
         required_calls: &[],
-        forbidden_writes: &[(Scan::EveryDesktopSurface, THEME_APPLY_TOKENS)],
+        forbidden_writes: &[(Scan::EveryDesktopSurface, &["wallpaper::FILE_NAME"])],
         forbidden_files: &[],
     };
-    assert_eq!(check_rule_against(&fake_root, &theme_rule), Vec::<String>::new());
+    assert_eq!(check_rule_against(&fake_root, &wallpaper_rule), Vec::<String>::new());
 
     fs::write(
         fake_root.join("Cargo.toml"),
         "[workspace]\nmembers = [\"apps/shell\", \"apps/new-app\", \"libs/crowbar-actions\"]\n",
     )
     .unwrap();
-    let violations = check_rule_against(&fake_root, &theme_rule);
+    let violations = check_rule_against(&fake_root, &wallpaper_rule);
     assert_eq!(violations.len(), 1, "{violations:?}");
     assert!(
-        violations[0].contains("apps/new-app/src/lib.rs") && violations[0].contains("images::apply"),
+        violations[0].contains("apps/new-app/src/lib.rs") && violations[0].contains("wallpaper::FILE_NAME"),
         "{violations:?}"
     );
 
