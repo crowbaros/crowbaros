@@ -19,15 +19,15 @@ use crate::events::{Event, Sender};
 use crate::launcher_client::{LauncherClient, PersonEntry};
 
 #[derive(Clone, Debug, Serialize, PartialEq)]
-pub struct AppEntry {
-    pub id: String,
-    pub name: String,
-    pub description: String,
-    pub path: PathBuf,
-    pub wm_class: String,
-    pub keywords: String,
+pub(crate) struct AppEntry {
+    pub(crate) id: String,
+    pub(crate) name: String,
+    pub(crate) description: String,
+    pub(crate) path: PathBuf,
+    pub(crate) wm_class: String,
+    pub(crate) keywords: String,
     /// What the entry's `Icon=` names, or nothing.
-    pub icon_name: String,
+    pub(crate) icon_name: String,
 }
 
 impl From<actions_apps::DesktopEntry> for AppEntry {
@@ -47,7 +47,7 @@ impl From<actions_apps::DesktopEntry> for AppEntry {
 impl AppEntry {
     /// The shell's own icon for one of Base's apps, which keeps it whatever
     /// its entry names, or none.
-    pub fn builtin_icon(&self) -> Option<&'static str> {
+    pub(crate) fn builtin_icon(&self) -> Option<&'static str> {
         // Match exact Base desktop IDs so third-party entries cannot claim built-in icons by name.
         Some(match self.id.as_str() {
             "com.crowbaros.StudioSettings.desktop" | "com.crowbaros.LeverSettings.desktop" => "settings",
@@ -57,7 +57,7 @@ impl AppEntry {
             _ => return None,
         })
     }
-    pub fn matches_class(&self, class: &str) -> bool {
+    pub(crate) fn matches_class(&self, class: &str) -> bool {
         !class.is_empty()
             && ((!self.wm_class.is_empty() && self.wm_class.eq_ignore_ascii_case(class))
                 || self.id.trim_end_matches(".desktop").eq_ignore_ascii_case(class)
@@ -77,7 +77,7 @@ fn locale() -> String {
 /// The system's entries and this account's own. On Base the shell's account
 /// has none, and the person's come from the launcher service ([`merge`]). In
 /// a same-user session with no launcher service these are the person's.
-pub fn discover() -> Vec<AppEntry> {
+pub(crate) fn discover() -> Vec<AppEntry> {
     discover_in(
         actions_apps::personal_application_dir().as_deref(),
         &actions_apps::system_application_dirs(),
@@ -95,7 +95,7 @@ fn discover_in(personal: Option<&Path>, system: &[PathBuf], locale: &str) -> Vec
 /// The person's entries, then the system's whose ID none of the person's
 /// has, by name. A person's entry the launcher service says is hidden still
 /// hides the system's of its ID.
-pub fn merge(person: &[PersonEntry], system: Vec<AppEntry>, locale: &str) -> Vec<AppEntry> {
+pub(crate) fn merge(person: &[PersonEntry], system: Vec<AppEntry>, locale: &str) -> Vec<AppEntry> {
     let person_entries: Vec<actions_apps::PersonDesktopEntry> = person
         .iter()
         .map(|e| actions_apps::PersonDesktopEntry {
@@ -127,10 +127,10 @@ pub fn merge(person: &[PersonEntry], system: Vec<AppEntry>, locale: &str) -> Vec
 /// The launcher's entries and the icons they name, read away from the
 /// interface.
 #[derive(Clone, Debug, Default)]
-pub struct Catalog {
-    pub apps: Vec<AppEntry>,
+pub(crate) struct Catalog {
+    pub(crate) apps: Vec<AppEntry>,
     /// Each icon's straight RGBA pixels, by the `Icon=` value that names it.
-    pub icons: HashMap<String, Arc<Vec<u8>>>,
+    pub(crate) icons: HashMap<String, Arc<Vec<u8>>>,
 }
 
 /// Whether a read of the launcher's entries runs, and whether another was
@@ -168,7 +168,7 @@ static READS: Mutex<Reads> = Mutex::new(Reads {
 });
 
 fn reads() -> std::sync::MutexGuard<'static, Reads> {
-    READS.lock().unwrap_or_else(|poisoned| poisoned.into_inner())
+    READS.lock().unwrap_or_else(std::sync::PoisonError::into_inner)
 }
 
 /// Reads the system's entries and asks the launcher service for the
@@ -177,7 +177,7 @@ fn reads() -> std::sync::MutexGuard<'static, Reads> {
 /// when it is done, so what is sent last is never older than the last call.
 /// When the launcher service cannot answer, nothing is sent, and the shell
 /// keeps the list it has.
-pub fn refresh(client: LauncherClient, tx: Sender) {
+pub(crate) fn refresh(client: LauncherClient, tx: Sender) {
     if !reads().ask() {
         return;
     }
@@ -219,7 +219,7 @@ pub fn refresh(client: LauncherClient, tx: Sender) {
     });
 }
 
-pub fn ranked(apps: &[AppEntry], query: &str) -> Vec<usize> {
+pub(crate) fn ranked(apps: &[AppEntry], query: &str) -> Vec<usize> {
     let q = query.trim().to_lowercase();
     let terms: Vec<_> = q.split_whitespace().collect();
     let mut matches: Vec<_> = apps
@@ -547,8 +547,7 @@ mod tests {
 
         let path = format!("{}:/usr/bin", bin.display());
         let try_exec = |p: &str| actions_apps::try_exec_runs(p, OsStr::new(&path), Some(&home));
-        // SAFETY: `geteuid` has no preconditions and returns the effective UID.
-        let uid = unsafe { libc::geteuid() };
+        let uid = crowbar_ipc::peer::current_euid();
 
         let shell_system: Vec<AppEntry> =
             actions_apps::discover_system_in(std::slice::from_ref(&system_dir), "en_US", try_exec)

@@ -7,21 +7,23 @@
 use crate::Settings;
 use crate::async_state::{AsyncData, AsyncState};
 use crate::pages::SettingsPage;
-use crate::pages::common::{message_card, page_header, tab_focus, toggle_pill, toggled};
+use crate::pages::common::{PageHeader, message_card, page_header, tab_focus, toggled};
 use crate::theme::Palette;
 use crowbar_actions::fulcrum::FulcrumBridge;
 use crowbar_actions::input::{
     self, Input, InputPaths, InputSetArgs, InputSettings, LAYOUTS, POINTER_SPEEDS, REPEAT_DELAYS, REPEAT_RATES,
 };
 use crowbar_actions::watch::InputSnapshot;
-use crowbar_ui::{FONT_MONO, TEXT_LABEL, TEXT_SUPPORTING, TEXT_TECHNICAL, action_chip, card, divider, section_header};
+use crowbar_ui::{
+    FONT_MONO, TEXT_LABEL, TEXT_SUPPORTING, TEXT_TECHNICAL, action_chip, card, divider, section_header, toggle_pill,
+};
 use gpui::{Context, Div, FocusHandle, FontWeight, Role, Window, div, prelude::*, px, rgb};
 use std::sync::Arc;
 
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
-pub struct InputData {
-    pub settings: InputSettings,
-    pub live: bool,
+pub(crate) struct InputData {
+    pub(crate) settings: InputSettings,
+    pub(crate) live: bool,
 }
 
 impl From<Input> for InputData {
@@ -34,32 +36,32 @@ impl From<Input> for InputData {
 }
 
 /// Pure, GPUI-independent state machine for the Input page.
-pub struct InputState {
-    pub async_state: AsyncState<InputData>,
+pub(crate) struct InputState {
+    pub(crate) async_state: AsyncState<InputData>,
     pending_external_snapshot: Option<InputSnapshot>,
 }
 
 impl InputState {
-    pub fn new() -> Self {
+    pub(crate) fn new() -> Self {
         Self {
             async_state: AsyncState::new(),
             pending_external_snapshot: None,
         }
     }
 
-    pub fn current(&self) -> InputSettings {
+    pub(crate) fn current(&self) -> InputSettings {
         self.async_state.value().map(|d| d.settings.clone()).unwrap_or_default()
     }
 
-    pub fn is_live(&self) -> bool {
+    pub(crate) fn is_live(&self) -> bool {
         self.async_state.value().is_some_and(|d| d.live)
     }
 
-    pub fn begin_refresh(&mut self) -> bool {
+    pub(crate) fn begin_refresh(&mut self) -> bool {
         self.async_state.begin_refresh()
     }
 
-    pub fn finish_refresh(&mut self, result: Result<Input, String>) {
+    pub(crate) fn finish_refresh(&mut self, result: Result<Input, String>) {
         match result {
             Ok(loaded) => {
                 self.async_state.finish_ready(InputData::from(loaded));
@@ -71,11 +73,11 @@ impl InputState {
         }
     }
 
-    pub fn begin_apply(&mut self) -> bool {
+    pub(crate) fn begin_apply(&mut self) -> bool {
         self.async_state.begin_mutation("Applying input settings…")
     }
 
-    pub fn finish_apply(&mut self, result: Result<Input, String>) -> Result<Input, String> {
+    pub(crate) fn finish_apply(&mut self, result: Result<Input, String>) -> Result<Input, String> {
         match result {
             Ok(applied) => {
                 let status = if applied.live {
@@ -108,7 +110,7 @@ impl InputState {
     /// - If a refresh or apply is currently in flight, remembers the latest
     ///   snapshot so [`Self::take_needs_external_refresh`] can trigger a
     ///   follow-up `input get` once the in-flight operation finishes.
-    pub fn should_refresh_for_external_snapshot(&mut self, snapshot: InputSnapshot) -> bool {
+    pub(crate) fn should_refresh_for_external_snapshot(&mut self, snapshot: InputSnapshot) -> bool {
         if self.async_state.is_idle() {
             return false;
         }
@@ -122,7 +124,7 @@ impl InputState {
     /// Returns `true` when a watcher snapshot arrived while a refresh or apply
     /// was in flight and disagrees with the now-committed state (or failed to
     /// parse), indicating the page should re-read `input get`.
-    pub fn take_needs_external_refresh(&mut self) -> bool {
+    pub(crate) fn take_needs_external_refresh(&mut self) -> bool {
         let Some(snapshot) = self.pending_external_snapshot.take() else {
             return false;
         };
@@ -146,7 +148,7 @@ impl InputState {
         }
     }
 
-    pub fn footer_status(&self) -> String {
+    pub(crate) fn footer_status(&self) -> String {
         if !self.async_state.status.is_empty() {
             self.async_state.status.clone()
         } else if self.async_state.is_loading() {
@@ -163,8 +165,8 @@ impl InputState {
     }
 }
 
-pub struct InputPage {
-    pub state: InputState,
+pub(crate) struct InputPage {
+    pub(crate) state: InputState,
     paths: InputPaths,
     bridge: Arc<dyn FulcrumBridge>,
     refresh_focus: FocusHandle,
@@ -172,7 +174,7 @@ pub struct InputPage {
 }
 
 impl InputPage {
-    pub fn new(paths: InputPaths, bridge: Arc<dyn FulcrumBridge>, cx: &mut Context<Settings>) -> Self {
+    pub(crate) fn new(paths: InputPaths, bridge: Arc<dyn FulcrumBridge>, cx: &mut Context<Settings>) -> Self {
         Self {
             state: InputState::new(),
             paths,
@@ -283,19 +285,21 @@ impl SettingsPage for InputPage {
     fn render(&self, p: Palette, window: &Window, cx: &Context<Settings>) -> Div {
         let live = self.state.is_live();
         let page = div().flex().flex_col().gap_4().child(page_header(
-            "Input",
-            "Keyboard layout, key repeat, and pointer feel.",
-            "input-refresh",
-            &self.refresh_focus,
-            self.state.async_state.is_loading(),
-            self.state.async_state.busy,
-            Some((if live { "Live via Fulcrum" } else { "Saved locally" }, live)),
-            p,
+            PageHeader {
+                title: "Input",
+                subtitle: "Keyboard layout, key repeat, and pointer feel.",
+                refresh_id: "input-refresh",
+                refresh_focus: &self.refresh_focus,
+                loading: self.state.async_state.is_loading(),
+                disabled: self.state.async_state.busy,
+                status_badge: Some((if live { "Live via Fulcrum" } else { "Saved locally" }, live)),
+                p,
+            },
             window,
+            cx,
             |this, _, cx| {
                 this.pages.input.refresh(cx);
             },
-            cx,
         ));
 
         if self.state.async_state.is_initial_loading() {

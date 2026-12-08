@@ -1,0 +1,859 @@
+// SPDX-License-Identifier: MIT
+use crate::agent::{
+    AgentEvent,
+    types::{
+        Act, ActState, CommandInfo, DesktopContext, DesktopWindow, DirEntry, DirListing, EffortInfo, ModeInfo,
+        ModelInfo, Note, Offer, Queued, Request, RequestAnswer, RequestState, ResumedThread, StatusInfo, Steer,
+        Subagent, SubagentMessage, SubagentState, ThreadSummary, Turn, TurnState, WaitWire, unix_now,
+    },
+};
+
+pub(super) const HOME: &str = "/home/crowbar";
+
+pub(super) fn status(models_chosen: bool) -> StatusInfo {
+    StatusInfo {
+        lever_version: "0.2.0".into(),
+        harness_started: true,
+        harnesses: vec!["OpenCode".into()],
+        harness_ids: vec!["opencode".into()],
+        free_hosted_models: models_chosen,
+        models_chosen,
+        default_mode: Some("ask-first".into()),
+        new_thread: Default::default(),
+        last_pick: Default::default(),
+        settings_error: None,
+    }
+}
+
+pub(super) fn connected(resumed: Option<ResumedThread>) -> AgentEvent {
+    AgentEvent::Connected {
+        status: status(true),
+        resumed,
+        preserved_thread: None,
+        resume_error: None,
+    }
+}
+
+pub(super) fn model(id: &str, name: &str, provider: &str, provider_name: &str) -> ModelInfo {
+    ModelInfo {
+        id: id.into(),
+        name: name.into(),
+        provider: Some(provider.into()),
+        provider_name: Some(provider_name.into()),
+        starred: false,
+        added: false,
+    }
+}
+
+pub(super) fn offer() -> AgentEvent {
+    AgentEvent::Offer(Offer {
+        instance: None,
+        supported: true,
+        models: vec![
+            model("zen/big-pickle", "Big Pickle", "zen", "OpenCode Zen"),
+            model("zen/grok-code", "Grok Code Fast", "zen", "OpenCode Zen"),
+            model("anthropic/claude-opus-5-5", "Claude Opus 5.5", "anthropic", "Anthropic"),
+            model(
+                "anthropic/claude-sonnet-5-5",
+                "Claude Sonnet 5.5",
+                "anthropic",
+                "Anthropic",
+            ),
+            model(
+                "anthropic/claude-haiku-5-5",
+                "Claude Haiku 5.5",
+                "anthropic",
+                "Anthropic",
+            ),
+            model("ollama/qwen3-coder:30b", "qwen3-coder:30b", "ollama", "Ollama"),
+            model("ollama/llama4:8b", "llama4:8b", "ollama", "Ollama"),
+        ],
+        default_model: Some("zen/big-pickle".into()),
+        free_hosted_models: true,
+        modes: ["ask-first", "full-access", "plan"]
+            .into_iter()
+            .map(|id| ModeInfo {
+                id: id.into(),
+                name: String::new(),
+            })
+            .collect(),
+        steering: true,
+    })
+}
+
+pub(super) fn efforts() -> AgentEvent {
+    AgentEvent::Efforts {
+        instance: None,
+        model: "anthropic/claude-sonnet-5-5".into(),
+        efforts: [("low", "Low"), ("medium", "Medium"), ("high", "High")]
+            .into_iter()
+            .map(|(id, name)| EffortInfo {
+                id: id.into(),
+                name: name.into(),
+            })
+            .collect(),
+    }
+}
+
+pub(super) fn commands(thread: &str) -> AgentEvent {
+    let command = |name: &str, description: &str| CommandInfo {
+        name: name.into(),
+        description: description.into(),
+        hint: None,
+    };
+    AgentEvent::Commands {
+        thread: Some(thread.into()),
+        instance: None,
+        commands: vec![
+            command("init", "Write an AGENTS.md for this folder"),
+            command("review", "Review the changes on this branch"),
+            command("compact", "Summarise the thread so far to free up room"),
+        ],
+        known: true,
+    }
+}
+
+pub(super) fn window(id: &str, app_id: &str, title: &str, workspace: i32) -> DesktopWindow {
+    DesktopWindow {
+        id: id.into(),
+        app_id: app_id.into(),
+        title: title.into(),
+        workspace,
+        display: None,
+        mode: None,
+        rect: None,
+        attention: false,
+        thread: None,
+    }
+}
+
+pub(super) fn context() -> DesktopContext {
+    let windows = vec![
+        window("0x1", "google-chrome", "Void Linux packages", 1),
+        window("0x2", "foot", "~/Code/crowbaros", 1),
+        window("0x3", "com.crowbaros.StudioSettings", "Studio Settings", 2),
+    ];
+    DesktopContext {
+        workspace: 1,
+        active: windows.first().cloned(),
+        locked: false,
+        pointer_display: None,
+        windows,
+        displays: Vec::new(),
+        delta: None,
+    }
+}
+
+pub(super) fn desktop_context_tool_detail() -> String {
+    serde_json::json!({
+        "workspace": 1,
+        "active": {
+            "id": "0x1",
+            "app_id": "google-chrome",
+            "title": "Void Linux packages",
+            "workspace": 1,
+            "display": "DP-1",
+            "mode": "maximized",
+            "rect": { "x": 0, "y": 24, "width": 2560, "height": 1368 },
+            "attention": false
+        },
+        "locked": false,
+        "pointer_display": "DP-1",
+        "windows": [
+            {
+                "id": "0x1",
+                "app_id": "google-chrome",
+                "title": "Void Linux packages",
+                "workspace": 1,
+                "display": "DP-1",
+                "mode": "maximized",
+                "rect": { "x": 0, "y": 24, "width": 2560, "height": 1368 },
+                "attention": false
+            },
+            {
+                "id": "0x2",
+                "app_id": "foot",
+                "title": "~/Code/crowbaros",
+                "workspace": 1,
+                "display": "DP-1",
+                "mode": "floating",
+                "rect": { "x": 48, "y": 72, "width": 960, "height": 640 },
+                "attention": false
+            }
+        ],
+        "displays": [
+            { "name": "DP-1", "width": 2560, "height": 1440, "x": 0, "y": 0, "scale": 120 }
+        ]
+    })
+    .to_string()
+}
+
+pub(super) fn act(id: &str, kind: &str, title: &str, state: ActState, detail: Option<&str>) -> Act {
+    Act {
+        id: id.into(),
+        kind: kind.into(),
+        title: title.into(),
+        state,
+        detail: detail.map(Into::into),
+        at: None,
+    }
+}
+
+pub(super) fn turn(number: u64, message: &str, answer: &str, state: TurnState, ago: (i64, i64)) -> Turn {
+    let now = unix_now();
+    let working = matches!(state, TurnState::Working);
+    Turn {
+        turn: number,
+        message: message.into(),
+        context: Some(context()),
+        shares: Vec::new(),
+        acts: Vec::new(),
+        notes: Vec::new(),
+        requests: Vec::new(),
+        share_requests: Vec::new(),
+        subagents: Vec::new(),
+        mode: Some("ask-first".into()),
+        answer: answer.into(),
+        state,
+        started: Some(now - ago.0),
+        ended: (!working).then_some(now - ago.1),
+        from_harness: false,
+        from_wait: false,
+        steered: Vec::new(),
+        queued: Vec::new(),
+    }
+}
+
+pub(super) fn answers() -> Vec<RequestAnswer> {
+    [("once", "Allow once"), ("always", "Always allow"), ("no", "Reject")]
+        .into_iter()
+        .map(|(answer, name)| RequestAnswer {
+            answer: answer.into(),
+            name: name.into(),
+        })
+        .collect()
+}
+
+pub(super) fn resumed(thread: &str, title: &str, cwd: &str, turns: Vec<Turn>) -> ResumedThread {
+    let working = turns.last().is_some_and(|t| matches!(t.state, TurnState::Working));
+    ResumedThread {
+        thread: thread.into(),
+        title: title.into(),
+        cwd: cwd.into(),
+        instance: Some("opencode".into()),
+        harness_name: Some("OpenCode".into()),
+        model: Some("anthropic/claude-sonnet-5-5".into()),
+        effort: Some("medium".into()),
+        mode: Some("ask-first".into()),
+        working,
+        turns,
+    }
+}
+
+pub(super) const CHROME_ANSWER: &str = "\
+Chromium is the default browser on Base, because the image ships it in `/etc/xdg/mimeapps.list`. \
+A choice in your own `~/.config/mimeapps.list` wins over that file, so you can set Chrome in either of two ways.
+
+## Settings
+
+Open **Settings → Default Apps → Web Browser** and pick **Google Chrome**.
+
+## Terminal
+
+Base includes `xdg-utils`, so this does the same thing:
+
+```sh
+xdg-mime default google-chrome.desktop \\
+  x-scheme-handler/http x-scheme-handler/https \\
+  text/html application/xhtml+xml
+```
+
+To check it worked:
+
+1. Run `xdg-mime query default x-scheme-handler/https`.
+2. It should print `google-chrome.desktop`.
+
+> This changes the default for your account only.";
+
+pub(super) const SUBAGENT_LOOKING: &str = "The log has the cron runs. I'll search it for the backup job.";
+pub(super) const SUBAGENT_FOUND: &str = "The last run was Tuesday at 02:00 and ended with exit status 1.";
+
+/// Puts each act where the turn's answer stands after `said`, as Lever
+/// marks an act that began once those words had come.
+pub(super) fn after(said: &str, acts: Vec<Act>) -> Vec<Act> {
+    acts.into_iter()
+        .map(|act| Act {
+            at: Some(said.len()),
+            ..act
+        })
+        .collect()
+}
+
+pub(super) fn chrome_thread() -> ResumedThread {
+    let looking = "I'll check which browser is the default now, and where that is set.";
+    let mut first = turn(
+        1,
+        "I installed Chrome. How do I make it the default browser?",
+        &format!("{looking}\n\n{CHROME_ANSWER}"),
+        TurnState::Done,
+        (640, 617),
+    );
+    first.acts = after(
+        looking,
+        vec![
+            act("a1", "read", "/etc/xdg/mimeapps.list", ActState::Done, None),
+            act(
+                "a2",
+                "search",
+                "x-scheme-handler in ~/.config",
+                ActState::Done,
+                Some("No matches."),
+            ),
+            act(
+                "a3",
+                "command",
+                "xdg-mime query default x-scheme-handler/https",
+                ActState::Done,
+                Some("chromium.desktop"),
+            ),
+        ],
+    );
+    let mut second = turn(
+        2,
+        "Do it for me, and check that it worked.",
+        "Chrome now handles `http` and `https`. Checking what the desktop reports.",
+        TurnState::Working,
+        (42, 0),
+    );
+    second.context = None;
+    let ctx_detail = desktop_context_tool_detail();
+    second.acts = vec![
+        act(
+            "a4",
+            "other",
+            "crowbar_desktop_context",
+            ActState::Done,
+            Some(&ctx_detail),
+        ),
+        act(
+            "a5",
+            "command",
+            "xdg-mime default google-chrome.desktop x-scheme-handler/http x-scheme-handler/https",
+            ActState::Done,
+            None,
+        ),
+        act(
+            "a6",
+            "command",
+            "xdg-mime query default x-scheme-handler/https",
+            ActState::Working,
+            None,
+        ),
+    ];
+    resumed(
+        "t-chrome",
+        "Set Chrome as the default browser",
+        HOME,
+        vec![first, second],
+    )
+}
+
+/// A thread in Ask first whose Agent asks to start an app with a link.
+pub(super) fn request_act_thread() -> ResumedThread {
+    let mut first = turn(
+        1,
+        "Open the CrowbarOS site in the browser.",
+        "I'll open it in Chromium.",
+        TurnState::Working,
+        (6, 0),
+    );
+    first.acts = vec![act("a1", "other", "crowbar_apps_start", ActState::Pending, None)];
+    first.requests = vec![Request {
+        id: "r1".into(),
+        act: Some("a1".into()),
+        subagent: None,
+        kind: "other".into(),
+        title: "crowbar_apps_start".into(),
+        detail: r#"{"id":"chromium.desktop","link":"https://example.org"}"#.into(),
+        path: None,
+        answers: answers(),
+        questions: Vec::new(),
+        state: RequestState::Waiting,
+        answer: None,
+        sending: None,
+    }];
+    resumed("t-open", "Open the CrowbarOS site", HOME, vec![first])
+}
+
+pub(super) fn request_thread() -> ResumedThread {
+    let looking = "I'll look at how your prompt is set.";
+    let found = "The prompt comes from bash, not from the terminal, and Base uses Void's default. \
+                 I'll set a shorter one in your `~/.bashrc`.";
+    let said = format!("{looking}\n\n{found}");
+    let mut first = turn(
+        1,
+        "Make the terminal prompt show only the folder, not my user name.",
+        &said,
+        TurnState::Working,
+        (18, 0),
+    );
+    first.acts = after(
+        looking,
+        vec![
+            act("a1", "read", "~/.bashrc", ActState::Done, None),
+            act(
+                "a2",
+                "command",
+                "grep -n PS1 /etc/bash/bashrc",
+                ActState::Done,
+                Some("12:PS1='[\\u@\\h \\W]\\$ '"),
+            ),
+        ],
+    );
+    first.acts.extend(after(
+        &said,
+        vec![act("a3", "edit", "~/.bashrc", ActState::Pending, None)],
+    ));
+    first.requests = vec![
+        Request {
+            id: "r1".into(),
+            act: Some("a2".into()),
+            subagent: None,
+            kind: "command".into(),
+            title: "grep -n PS1 /etc/bash/bashrc".into(),
+            detail: "grep -n PS1 /etc/bash/bashrc".into(),
+            path: None,
+            answers: answers(),
+            questions: Vec::new(),
+            state: RequestState::Answered,
+            answer: Some("once".into()),
+            sending: None,
+        },
+        Request {
+            id: "r2".into(),
+            act: Some("a3".into()),
+            subagent: None,
+            kind: "edit".into(),
+            title: "Edit ~/.bashrc".into(),
+            detail: " # Prompt\n-PS1='[\\u@\\h \\W]\\$ '\n+PS1='\\w \\$ '\n export EDITOR=nvim".into(),
+            path: Some("/home/crowbar/.bashrc".into()),
+            answers: answers(),
+            questions: Vec::new(),
+            state: RequestState::Waiting,
+            answer: None,
+            sending: None,
+        },
+    ];
+    resumed("t-prompt", "Shorten the terminal prompt", HOME, vec![first])
+}
+
+pub(super) fn trouble_thread() -> ResumedThread {
+    let mut first = turn(
+        1,
+        "Find out why the nightly backup has not run since Tuesday.",
+        "",
+        TurnState::Failed(
+            "The Model stopped answering: the provider returned 529 (overloaded). Send the message again to retry."
+                .into(),
+        ),
+        (4000, 3970),
+    );
+    first.acts = vec![act(
+        "a1",
+        "command",
+        "sv status backup",
+        ActState::Failed,
+        Some("fail: backup: unable to change to service directory: file does not exist"),
+    )];
+    let mut second = turn(
+        2,
+        "Try again, and look at the logs too.",
+        "The service directory is missing, so runit never starts the backup. I've asked a subagent to read the logs while I check the package.",
+        TurnState::Working,
+        (95, 0),
+    );
+    second.notes = vec![Note {
+        id: "n1".into(),
+        text: "The harness could not load this thread's session, so the Agent has none of the earlier turns.".into(),
+    }];
+    second.acts = vec![act(
+        "a2",
+        "command",
+        "xbps-query -f restic | grep sv",
+        ActState::Working,
+        None,
+    )];
+    second.subagents = vec![Subagent {
+        id: "sub-1".into(),
+        title: "Read the backup logs".into(),
+        state: SubagentState::Working,
+        started: Some(unix_now() - 60),
+        ended: None,
+        messages: vec![
+            SubagentMessage {
+                role: "prompt".into(),
+                text: "Read /var/log/socklog/cron and say when the backup job last ran, and how it ended.".into(),
+            },
+            SubagentMessage {
+                role: "answer".into(),
+                text: format!("{SUBAGENT_LOOKING}\n\n{SUBAGENT_FOUND}"),
+            },
+        ],
+        acts: vec![
+            act("s1", "read", "/var/log/socklog/cron/current", ActState::Done, None),
+            act("s2", "search", "restic in /var/log/socklog", ActState::Working, None),
+        ]
+        .into_iter()
+        .zip([0, SUBAGENT_LOOKING.len()])
+        .map(|(act, at)| Act { at: Some(at), ..act })
+        .collect(),
+    }];
+    second.queued = vec![Queued {
+        id: "q1".into(),
+        text: "Also tell me how much room the backups take.".into(),
+        state: "queued".into(),
+    }];
+    second.steered = vec![Steer {
+        text: "It runs from cron, not as a service.".into(),
+        at: 68,
+        context: None,
+        shares: Vec::new(),
+    }];
+    resumed("t-backup", "Nightly backup stopped running", HOME, vec![first, second])
+}
+
+pub(super) const LONG_ANSWER: &str = "\
+The build fails in `compositor/src/backend/session.rs` because `libseat_open_seat` is called before the runtime directory exists.
+
+```text
+error[E0308]: mismatched types --> compositor/src/backend/session.rs:214:37 expected `&mut SeatListener`, found `SeatListener`
+```
+
+| Step | Result |
+| --- | --- |
+| cargo fmt --check | passed |
+| cargo clippy | 1 error |
+
+See [the session notes](https://example.org/a/very/long/path/that/keeps/going/and/going/session-notes.html) for the order the helpers start in.
+
+- A deeply nested point
+  - with a second level that wraps over more than one line of the drawer when it is as narrow as a third of a small display
+    - and a third";
+
+pub(super) fn long_thread() -> ResumedThread {
+    let mut first = turn(
+        1,
+        "Why does `cargo build --release --locked --features nested --manifest-path compositor/Cargo.toml` fail on my desktop but pass in CI? Supercalifragilisticexpialidocious_no_break_token_that_goes_on.",
+        LONG_ANSWER,
+        TurnState::Stopped,
+        (7300, 3600),
+    );
+    first.acts = (1..=14)
+        .map(|n| {
+            act(
+                &format!("a{n}"),
+                if n % 3 == 0 { "command" } else { "read" },
+                &format!("compositor/src/backend/a_rather_long_module_name_number_{n}_that_will_not_fit.rs"),
+                ActState::Done,
+                None,
+            )
+        })
+        .collect();
+    resumed(
+        "t-long",
+        "Why the nested compositor build fails on my desktop but passes in CI and what to change so both agree",
+        "/home/crowbar/Code/crowbaros/compositor/src/backend/a-folder-with-a-long-name",
+        vec![first],
+    )
+}
+
+pub(super) fn summary(
+    thread: &str,
+    title: &str,
+    cwd: &str,
+    state: &str,
+    updated_ago: i64,
+    subagents: u64,
+) -> ThreadSummary {
+    ThreadSummary {
+        archived: false,
+        thread: thread.into(),
+        title: title.into(),
+        cwd: cwd.into(),
+        instance: Some("opencode".into()),
+        harness_name: Some("OpenCode".into()),
+        model: Some("anthropic/claude-sonnet-5-5".into()),
+        effort: None,
+        started: unix_now() - updated_ago - 600,
+        updated: unix_now() - updated_ago,
+        turns: 2,
+        state: if matches!(state, "working" | "waiting") {
+            "working".into()
+        } else {
+            state.into()
+        },
+        working: state == "working",
+        waiting: state == "waiting",
+        subagents,
+        mode: Some("ask-first".into()),
+        unread: false,
+        titling: false,
+    }
+}
+
+/// Puts a listed thread on a harness instance and one of its Models.
+pub(super) fn on(mut thread: ThreadSummary, instance: &str, harness: &str, model: &str) -> ThreadSummary {
+    thread.instance = Some(instance.into());
+    thread.harness_name = Some(harness.into());
+    thread.model = Some(model.into());
+    thread
+}
+
+/// The harness instances Lever has: OpenCode, a Claude Code, and a second
+/// Claude Code for work that is switched off.
+pub(super) fn instances() -> AgentEvent {
+    use crowbar_ipc::protocol::{
+        HarnessInstanceConfig, HarnessInstanceStatus, HarnessKind, InstanceModelsConfig, InstanceState,
+        InstancesSnapshot,
+    };
+    let instance = |id: &str, kind, name: &str, accent: &str, enabled: bool| HarnessInstanceStatus {
+        config: HarnessInstanceConfig {
+            id: id.into(),
+            kind,
+            name: name.into(),
+            accent: accent.into(),
+            enabled,
+            program: id.into(),
+            config_dir: None,
+            args: Vec::new(),
+            env: Default::default(),
+            sensitive_env: Vec::new(),
+            free_hosted_models: false,
+            models: InstanceModelsConfig::default(),
+            watch_paths: Vec::new(),
+        },
+        builtin: id != "claude-work",
+        installed: true,
+        state: if enabled {
+            InstanceState::SignedIn
+        } else {
+            InstanceState::Off
+        },
+        version: None,
+        signed_in_as: None,
+        state_detail: None,
+        sensitive_env_set: Vec::new(),
+        keyring_locked: false,
+    };
+    AgentEvent::Instances(InstancesSnapshot {
+        instances: vec![
+            instance("opencode", HarnessKind::OpenCode, "OpenCode", "#49D7E8", true),
+            instance("claude-code", HarnessKind::ClaudeCode, "Claude Code", "#D97757", true),
+            instance("claude-work", HarnessKind::ClaudeCode, "Claude Work", "#8B7CF6", false),
+        ],
+        new_thread: Default::default(),
+        last_pick: Default::default(),
+        titles: Default::default(),
+        settings_path: None,
+        settings_error: None,
+    })
+}
+
+/// The threads Lever lists. `front` says how the thread in front stands.
+/// Among them are one with no project, one with a long title, one a turn of
+/// which ended unread, one whose instance is off, and one whose instance is
+/// gone.
+pub(super) fn threads(front: &str) -> AgentEvent {
+    let mut image = on(
+        summary(
+            "t-image",
+            "Build and boot the latest image on the test machine",
+            "/home/crowbar/Code/crowbaros",
+            "done",
+            3600 * 3,
+            2,
+        ),
+        "claude-code",
+        "Claude Code",
+        "claude-opus-5-5",
+    );
+    image.unread = true;
+    let mut untitled = summary("t-untitled", "", "/tmp", "interrupted", 3600 * 24 * 40, 0);
+    untitled.model = None;
+    AgentEvent::Threads {
+        threads: vec![
+            summary("t-chrome", "Set Chrome as the default browser", HOME, front, 20, 0),
+            on(
+                summary("t-prompt", "Shorten the terminal prompt", HOME, "waiting", 240, 0),
+                "claude-code",
+                "Claude Code",
+                "claude-sonnet-5-5",
+            ),
+            summary("t-backup", "Nightly backup stopped running", HOME, "failed", 4000, 1),
+            image,
+            on(
+                summary(
+                    "t-long",
+                    "Why the nested compositor build fails on my desktop but passes in CI and what to change so both agree",
+                    "/home/crowbar/Code/crowbaros",
+                    "stopped",
+                    3600 * 26,
+                    0,
+                ),
+                "claude-work",
+                "Claude Work",
+                "claude-opus-5-5",
+            ),
+            on(
+                summary(
+                    "t-trip",
+                    "Plan the October trip",
+                    "/home/crowbar/Projects/trip-planner",
+                    "done",
+                    3600 * 24 * 9,
+                    0,
+                ),
+                "gemini",
+                "Gemini CLI",
+                "gemini-4-neon",
+            ),
+            untitled,
+        ],
+        finished: false,
+    }
+}
+
+pub(super) const SITE: &str = "/home/crowbar/Projects/site";
+
+/// A thread that set itself to work later: a build in the background, a
+/// window to look at when it opens, and a check every morning.
+pub(super) fn waits_thread() -> ResumedThread {
+    let mut first = turn(
+        1,
+        "Build the site in the background. When the build ends, check its log, and look at last night's backup every morning.",
+        "The build runs in the background as process 4182. I set three waits: one for the build to end, one for the release notes to open in Editor, and one for each morning, to look at the backup.",
+        TurnState::Done,
+        (5400, 5380),
+    );
+    first.acts = vec![
+        act("b1", "execute", "npm run build &", ActState::Done, Some("[1] 4182")),
+        act("w1", "other", "crowbar_set_wait", ActState::Done, None),
+        act("w2", "other", "crowbar_set_wait", ActState::Done, None),
+        act("w3", "other", "crowbar_set_wait", ActState::Done, None),
+    ];
+    let mut second = turn(
+        2,
+        "[A wait you set came: Process 4182 (npm) ends.]\n{\"matched\":true,\"event\":\"process_exited\",\"process\":{\"pid\":4182,\"command\":\"npm\",\"exit_code\":0,\"signal\":null}}\nThe wait w-b0a1c2d3e4f5 has ended.",
+        "The build ended with exit code 0. Its log shows 214 pages built and no warnings.",
+        TurnState::Done,
+        (2400, 2390),
+    );
+    second.from_wait = true;
+    second.context = None;
+    second.acts = vec![act("l1", "read", "build.log", ActState::Done, None)];
+    resumed(
+        "t-site",
+        "Build the site and keep an eye on the backup",
+        SITE,
+        vec![first, second],
+    )
+}
+
+pub(super) fn wait(
+    id: &str,
+    on: &str,
+    what: &str,
+    repeat: bool,
+    held: Option<&str>,
+    next: Option<i64>,
+    turns: u64,
+) -> WaitWire {
+    WaitWire {
+        wait: id.into(),
+        thread: "t-site".into(),
+        on: on.into(),
+        what: what.into(),
+        repeat,
+        held: held.map(Into::into),
+        next,
+        set: unix_now() - 5390,
+        turns,
+        came: false,
+    }
+}
+
+/// The waits Lever lists: the site thread's three, one of them held for
+/// coming too often.
+pub(super) fn waits() -> AgentEvent {
+    use chrono::TimeZone;
+    let morning = chrono::Local::now()
+        .date_naive()
+        .succ_opt()
+        .and_then(|day| day.and_hms_opt(7, 0, 0))
+        .and_then(|at| chrono::Local.from_local_datetime(&at).single())
+        .map(|at| at.timestamp());
+    AgentEvent::Waits(vec![
+        wait("w-c1d2e3f4a5b6", "time", "Every day", true, None, morning, 3),
+        wait(
+            "w-d2e3f4a5b6c7",
+            "window_opened",
+            "A window opens (app com.crowbaros.Editor, title with \"release notes\")",
+            false,
+            None,
+            None,
+            0,
+        ),
+        wait(
+            "w-e3f4a5b6c7d8",
+            "window_closed",
+            "A window closes (app foot)",
+            true,
+            Some("too-often"),
+            None,
+            12,
+        ),
+    ])
+}
+
+/// The threads Lever lists, with the site thread first.
+pub(super) fn threads_with_site(front: &str) -> AgentEvent {
+    let AgentEvent::Threads { mut threads, finished } = threads(front) else {
+        unreachable!("threads lists threads");
+    };
+    threads.insert(
+        0,
+        summary(
+            "t-site",
+            "Build the site and keep an eye on the backup",
+            SITE,
+            "done",
+            40,
+            0,
+        ),
+    );
+    AgentEvent::Threads { threads, finished }
+}
+
+/// What Lever says of the person's home when the drawer asks, as it does
+/// on each connection.
+pub(super) fn home() -> AgentEvent {
+    AgentEvent::Dirs(DirListing {
+        path: HOME.into(),
+        home: HOME.into(),
+        parent: Some("/home".into()),
+        entries: Vec::new(),
+    })
+}
+
+pub(super) fn dirs() -> AgentEvent {
+    let entry = |name: &str| DirEntry {
+        name: name.into(),
+        path: format!("{HOME}/Projects/{name}"),
+    };
+    AgentEvent::Dirs(DirListing {
+        path: format!("{HOME}/Projects"),
+        home: HOME.into(),
+        parent: Some(HOME.into()),
+        entries: ["field-notes", "site", "trip-planner"].into_iter().map(entry).collect(),
+    })
+}

@@ -49,18 +49,18 @@ pub(crate) enum Dimmed {
 pub(crate) struct HarnessMark {
     /// The kind of harness, where its instance is among the person's. A
     /// kind with a mark of its own is drawn as that mark.
-    pub kind: Option<HarnessKind>,
+    pub(crate) kind: Option<HarnessKind>,
     /// The letters of a harness with no mark of its own, as Lever Settings
     /// shows the instance.
-    pub letters: String,
+    pub(crate) letters: String,
     /// The instance's name, or the harness's where the instance is gone.
-    pub name: String,
+    pub(crate) name: String,
     /// The instance's accent colour, where it has one that can be read.
-    pub accent: Option<u32>,
+    pub(crate) accent: Option<u32>,
     /// Another of the person's harnesses is of the same kind, so a mark
     /// carries the accent to tell the two apart.
-    pub twin: bool,
-    pub dimmed: Option<Dimmed>,
+    pub(crate) twin: bool,
+    pub(crate) dimmed: Option<Dimmed>,
 }
 
 impl HarnessMark {
@@ -93,38 +93,22 @@ impl HarnessMark {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct ThreadRow {
     /// The project's name, or that the thread has none.
-    pub project: String,
-    pub has_project: bool,
-    pub title: String,
-    pub stand: Stand,
+    pub(crate) project: String,
+    pub(crate) has_project: bool,
+    pub(crate) title: String,
+    pub(crate) stand: Stand,
     /// The thread's Model, or its harness where it has yet to take one.
-    pub model: String,
+    pub(crate) model: String,
     /// How many subagents and waits the thread has.
-    pub notes: Option<String>,
-    pub harness: HarnessMark,
+    pub(crate) notes: Option<String>,
+    pub(crate) harness: HarnessMark,
     /// A turn ended that the person has not looked at.
-    pub unread: bool,
+    pub(crate) unread: bool,
     /// A Model is writing the thread's title.
-    pub titling: bool,
+    pub(crate) titling: bool,
 }
 
-/// `#rrggbb` as a colour.
-pub(crate) fn parse_hex_accent(raw: &str) -> Option<u32> {
-    let hex = raw.trim().strip_prefix('#')?;
-    if hex.len() != 6 {
-        return None;
-    }
-    u32::from_str_radix(hex, 16).ok()
-}
-
-/// The letters Lever Settings shows for a kind of harness.
-fn kind_letters(kind: HarnessKind) -> &'static str {
-    match kind {
-        HarnessKind::OpenCode => "OC",
-        HarnessKind::ClaudeCode => "CC",
-        HarnessKind::Acp => "ACP",
-    }
-}
+pub(crate) use crowbar_ui::harness_marks::parse_hex_accent;
 
 /// The first letters of a harness's name, for one whose instance is gone.
 fn name_letters(name: &str) -> String {
@@ -178,12 +162,16 @@ fn is_home(cwd: &str, home: Option<&str>) -> bool {
 pub(crate) fn instance_mark(inst: &HarnessInstanceStatus, instances: &[HarnessInstanceStatus]) -> HarnessMark {
     HarnessMark {
         kind: Some(inst.config.kind),
-        letters: kind_letters(inst.config.kind).into(),
+        letters: crowbar_ui::harness_marks::monogram(inst.config.kind.as_str()).into(),
         name: inst.config.name.clone(),
         accent: parse_hex_accent(&inst.config.accent),
-        twin: instances
-            .iter()
-            .any(|other| other.config.id != inst.config.id && other.config.kind == inst.config.kind),
+        twin: crowbar_ui::harness_marks::has_twin(
+            &inst.config.id,
+            inst.config.kind.as_str(),
+            instances
+                .iter()
+                .map(|other| (other.config.id.as_str(), other.config.kind.as_str())),
+        ),
         dimmed: (!inst.config.enabled || inst.state == InstanceState::Off).then_some(Dimmed::Off),
     }
 }
@@ -353,11 +341,11 @@ impl MenuItem {
 /// One line of a row's menu.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct MenuEntry {
-    pub item: MenuItem,
-    pub label: &'static str,
-    pub enabled: bool,
+    pub(crate) item: MenuItem,
+    pub(crate) label: &'static str,
+    pub(crate) enabled: bool,
     /// The item cannot be undone, and is drawn so.
-    pub danger: bool,
+    pub(crate) danger: bool,
 }
 
 fn entry(item: MenuItem, label: &'static str, enabled: bool) -> MenuEntry {

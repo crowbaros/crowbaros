@@ -4,7 +4,7 @@
 use crate::Settings;
 use crate::async_state::AsyncState;
 use crate::pages::SettingsPage;
-use crate::pages::common::{message_card, page_header, tab_focus, toggled, unavailable_card};
+use crate::pages::common::{PageHeader, message_card, page_header, tab_focus, toggled, unavailable_card};
 use crate::sound::{AudioBackend, AudioEndpoint, SoundError, SoundSnapshot};
 use crate::theme::Palette;
 use crowbar_ui::{
@@ -14,7 +14,7 @@ use gpui::{Context, Div, FocusHandle, FontWeight, Role, Window, div, prelude::*,
 use std::sync::{Arc, mpsc};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum AudioOp {
+pub(crate) enum AudioOp {
     Default,
     Mute,
     Volume,
@@ -82,24 +82,24 @@ impl EndpointKind {
 }
 
 /// Pure, GPUI-independent state machine for the Sound page.
-pub struct SoundState {
-    pub async_state: AsyncState<SoundSnapshot>,
-    pub watcher_started: bool,
+pub(crate) struct SoundState {
+    pub(crate) async_state: AsyncState<SoundSnapshot>,
+    pub(crate) watcher_started: bool,
 }
 
 impl SoundState {
-    pub fn new() -> Self {
+    pub(crate) fn new() -> Self {
         Self {
             async_state: AsyncState::new(),
             watcher_started: false,
         }
     }
 
-    pub fn begin_refresh(&mut self) -> bool {
+    pub(crate) fn begin_refresh(&mut self) -> bool {
         self.async_state.begin_refresh()
     }
 
-    pub fn finish_refresh(&mut self, result: Result<SoundSnapshot, SoundError>) {
+    pub(crate) fn finish_refresh(&mut self, result: Result<SoundSnapshot, SoundError>) {
         match result {
             Ok(snapshot) => self.async_state.finish_ready(snapshot),
             Err(SoundError::Unavailable(reason)) => self.async_state.finish_unavailable(reason),
@@ -109,7 +109,7 @@ impl SoundState {
 
     /// Applies an external PipeWire watcher snapshot only when it actually changed,
     /// preserving any in-flight mutation busy-lock or inline error.
-    pub fn apply_synced_snapshot(&mut self, snapshot: SoundSnapshot) -> bool {
+    pub(crate) fn apply_synced_snapshot(&mut self, snapshot: SoundSnapshot) -> bool {
         if self.async_state.value() == Some(&snapshot) {
             return false;
         }
@@ -117,11 +117,15 @@ impl SoundState {
         true
     }
 
-    pub fn begin_mutation(&mut self) -> bool {
+    pub(crate) fn begin_mutation(&mut self) -> bool {
         self.async_state.begin_mutation(self.async_state.status.clone())
     }
 
-    pub fn finish_mutation(&mut self, op: AudioOp, result: Result<SoundSnapshot, SoundError>) -> Result<(), String> {
+    pub(crate) fn finish_mutation(
+        &mut self,
+        op: AudioOp,
+        result: Result<SoundSnapshot, SoundError>,
+    ) -> Result<(), String> {
         match result {
             Ok(snapshot) => {
                 self.async_state.finish_mutation_ok(snapshot, op.done_status());
@@ -136,7 +140,7 @@ impl SoundState {
         }
     }
 
-    pub fn footer_status(&self) -> String {
+    pub(crate) fn footer_status(&self) -> String {
         if !self.async_state.status.is_empty() {
             self.async_state.status.clone()
         } else if self.async_state.is_loading() {
@@ -159,8 +163,8 @@ impl SoundState {
     }
 }
 
-pub struct SoundPage {
-    pub state: SoundState,
+pub(crate) struct SoundPage {
+    pub(crate) state: SoundState,
     backend: Arc<dyn AudioBackend>,
     refresh_focus: FocusHandle,
 }
@@ -174,7 +178,7 @@ fn run_audio_mutation(
 }
 
 impl SoundPage {
-    pub fn new(backend: Arc<dyn AudioBackend>, cx: &mut Context<Settings>) -> Self {
+    pub(crate) fn new(backend: Arc<dyn AudioBackend>, cx: &mut Context<Settings>) -> Self {
         Self {
             state: SoundState::new(),
             backend,
@@ -461,19 +465,21 @@ impl SettingsPage for SoundPage {
 
     fn render(&self, p: Palette, window: &Window, cx: &Context<Settings>) -> Div {
         let mut page = div().flex().flex_col().gap_5().child(page_header(
-            "Sound",
-            "PipeWire output devices, microphones, and volume levels.",
-            "sound-refresh",
-            &self.refresh_focus,
-            self.state.async_state.is_loading(),
-            self.state.async_state.busy,
-            None,
-            p,
+            PageHeader {
+                title: "Sound",
+                subtitle: "PipeWire output devices, microphones, and volume levels.",
+                refresh_id: "sound-refresh",
+                refresh_focus: &self.refresh_focus,
+                loading: self.state.async_state.is_loading(),
+                disabled: self.state.async_state.busy,
+                status_badge: None,
+                p,
+            },
             window,
+            cx,
             |this, _, cx| {
                 this.pages.sound.refresh(cx);
             },
-            cx,
         ));
 
         if self.state.async_state.is_initial_loading() {

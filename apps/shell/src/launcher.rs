@@ -12,14 +12,14 @@ use crate::{
     },
 };
 
-pub struct Launcher {
+pub(crate) struct Launcher {
     model: Entity<Model>,
     input: Entity<TextInput>,
     apps: Vec<AppEntry>,
     query: String,
     selected: usize,
-    pub error: Option<String>,
-    pub busy: bool,
+    pub(crate) error: Option<String>,
+    pub(crate) busy: bool,
     /// The app whose menu is open, and where in the launcher it opened.
     menu: Option<(String, Point<Pixels>)>,
     _subscription: Subscription,
@@ -50,7 +50,7 @@ impl Launcher {
     }
 
     /// Lists the apps read again, keeping the selection in range.
-    pub fn set_apps(&mut self, apps: Vec<AppEntry>, cx: &mut Context<Self>) {
+    pub(crate) fn set_apps(&mut self, apps: Vec<AppEntry>, cx: &mut Context<Self>) {
         let apps = with_screenshot(apps);
         if apps != self.apps {
             self.apps = apps;
@@ -59,7 +59,7 @@ impl Launcher {
         }
     }
 
-    pub fn close(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    pub(crate) fn close(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         clear_active_popover_if(&self.model, |p| matches!(p, ActivePopover::Launcher(_)), cx);
         window.remove_window();
     }
@@ -156,14 +156,14 @@ impl Render for Launcher {
             .on_action(cx.listener(|this, _: &Open, w, cx| this.open(w, cx)))
             .on_action(cx.listener(|this, _: &Close, w, cx| {
                 if !this.close_menu(cx) {
-                    this.close(w, cx)
+                    this.close(w, cx);
                 }
             }))
             .on_mouse_down(
                 MouseButton::Left,
                 cx.listener(|this, _, w, cx| {
                     if !this.close_menu(cx) {
-                        this.close(w, cx)
+                        this.close(w, cx);
                     }
                 }),
             )
@@ -183,7 +183,7 @@ impl Render for Launcher {
                         MouseButton::Left,
                         cx.listener(|this, _, _, cx| {
                             this.close_menu(cx);
-                            cx.stop_propagation()
+                            cx.stop_propagation();
                         }),
                     )
                     .child(
@@ -349,7 +349,7 @@ impl Render for Launcher {
                                             }))
                                             .on_click(cx.listener(move |this, _, w, cx| {
                                                 this.selected = index;
-                                                this.open(w, cx)
+                                                this.open(w, cx);
                                             }))
                                             .when_some(menu_id, |d, id| {
                                                 d.on_aux_click(cx.listener(move |this, event: &ClickEvent, _, cx| {
@@ -537,7 +537,7 @@ impl Launcher {
     }
 }
 
-pub fn toggle(model: Entity<Model>, cx: &mut App) {
+pub(crate) fn toggle(model: Entity<Model>, cx: &mut App) {
     if model.read(cx).is_launcher_open() {
         log::info!("SHELL launcher open=false");
         close_active_popover(&model, cx);

@@ -8,11 +8,11 @@
 use gpui::{layer_shell::Anchor, layer_shell::*, prelude::*, *};
 
 use super::{Card, Hide};
-use crate::ui::{BAR_HEIGHT, Model, layer_with_margin};
+use crate::ui::{BAR_HEIGHT, Model, layer, with_margin};
 use crowbar_ipc::notifications::{CloseReason, MAX_APP_NAME, ToShell, clean_text};
 
 /// The cards' width, and the gaps around and between them.
-pub const WIDTH: f32 = 320.;
+pub(crate) const WIDTH: f32 = 320.;
 const EDGE: f32 = 12.;
 const GAP: f32 = 8.;
 
@@ -34,7 +34,7 @@ const BODY_CHARS: usize = 46;
 
 /// How many lines `text` takes at about `per_line` characters a line, at
 /// most `max`: none for no text.
-pub fn lines(text: &str, per_line: usize, max: usize) -> usize {
+pub(crate) fn lines(text: &str, per_line: usize, max: usize) -> usize {
     if text.is_empty() {
         return 0;
     }
@@ -54,7 +54,7 @@ fn card_lines(card: &Card) -> (usize, usize) {
 }
 
 /// A card's height.
-pub fn card_height(card: &Card) -> f32 {
+pub(crate) fn card_height(card: &Card) -> f32 {
     let (summary, body) = card_lines(card);
     let mut height = 2. * (PAD_Y + BORDER) + APP_LINE;
     if summary > 0 {
@@ -68,23 +68,23 @@ pub fn card_height(card: &Card) -> f32 {
 
 /// Where the layer is: its height and its distance from the right edge.
 #[derive(Clone, Copy, Debug, PartialEq)]
-pub struct Place {
-    pub height: f32,
-    pub right: f32,
+pub(crate) struct Place {
+    pub(crate) height: f32,
+    pub(crate) right: f32,
 }
 
 /// How wide the drawer is and how wide its display, while the drawer is up.
 #[derive(Clone, Copy, Debug, PartialEq)]
-pub struct Beside {
-    pub drawer: f32,
-    pub display: f32,
+pub(crate) struct Beside {
+    pub(crate) drawer: f32,
+    pub(crate) display: f32,
 }
 
 /// Where cards sit, or `None` with none: under the bar, and left of the
 /// drawer while it is up. A drawer dragged so wide that a card would not
 /// fit beside it has the cards over it, at the display's edge, so a card is
 /// never off the display.
-pub fn place(cards: &[Card], agent: Option<Beside>) -> Option<Place> {
+pub(crate) fn place(cards: &[Card], agent: Option<Beside>) -> Option<Place> {
     if cards.is_empty() {
         return None;
     }
@@ -98,7 +98,7 @@ pub fn place(cards: &[Card], agent: Option<Beside>) -> Option<Place> {
     })
 }
 
-pub struct CardsView {
+pub(crate) struct CardsView {
     model: Entity<Model>,
 }
 
@@ -197,7 +197,7 @@ fn dropped(model: &Entity<Model>, id: u32, why: &str, cx: &App) {
 }
 
 /// Takes one message from connection `number` of the notification service.
-pub fn receive(model: &Entity<Model>, number: u64, message: ToShell, cx: &mut App) {
+pub(crate) fn receive(model: &Entity<Model>, number: u64, message: ToShell, cx: &mut App) {
     let Some(link) = model.read(cx).notify_link.clone() else {
         return;
     };
@@ -276,7 +276,7 @@ fn word_for_lever(app: &str) -> Option<crate::agent::types::AgentCommand> {
 }
 
 /// The person clicked a card.
-pub fn dismiss(model: &Entity<Model>, id: u32, cx: &mut App) {
+pub(crate) fn dismiss(model: &Entity<Model>, id: u32, cx: &mut App) {
     if model.update(cx, |m, _| m.notifications.close(id)) {
         hidden(model, id, Hide::Dismissed, cx);
         sync(model, cx);
@@ -284,7 +284,7 @@ pub fn dismiss(model: &Entity<Model>, id: u32, cx: &mut App) {
 }
 
 /// Takes every card down, as locking does.
-pub fn close_all(model: &Entity<Model>, cx: &mut App) {
+pub(crate) fn close_all(model: &Entity<Model>, cx: &mut App) {
     let ids = model.update(cx, |m, _| m.notifications.clear());
     for id in ids {
         hidden(model, id, Hide::Locked, cx);
@@ -294,7 +294,7 @@ pub fn close_all(model: &Entity<Model>, cx: &mut App) {
 
 /// The service went, or another took its place: its cards go, with no one
 /// to tell.
-pub fn connection_ended(model: &Entity<Model>, cx: &mut App) {
+pub(crate) fn connection_ended(model: &Entity<Model>, cx: &mut App) {
     if let Some(link) = &model.read(cx).notify_link {
         link.end_taken();
     }
@@ -322,13 +322,13 @@ fn agent_width(model: &Entity<Model>, cx: &mut App) -> Option<Beside> {
 
 /// Opens, moves, sizes, or closes the cards' layer to fit the cards, and
 /// draws them again.
-pub fn sync(model: &Entity<Model>, cx: &mut App) {
+pub(crate) fn sync(model: &Entity<Model>, cx: &mut App) {
     sync_with(model, true, cx);
 }
 
 /// Moves the cards' layer if the Agent's surface came up or went, and
 /// otherwise draws nothing.
-pub fn follow_agent(model: &Entity<Model>, cx: &mut App) {
+pub(crate) fn follow_agent(model: &Entity<Model>, cx: &mut App) {
     if model.read(cx).notify_window.is_some() {
         sync_with(model, false, cx);
     }
@@ -352,15 +352,17 @@ fn sync_with(model: &Entity<Model>, redraw: bool, cx: &mut App) {
     };
     let view_model = model.clone();
     match cx.open_window(
-        layer_with_margin(
-            "notifications",
-            Layer::Overlay,
-            Anchor::TOP | Anchor::RIGHT,
-            WIDTH,
-            place.height,
-            Some(-1.),
-            Some((px(BAR_HEIGHT + EDGE), px(place.right), px(0.), px(0.))),
-            KeyboardInteractivity::None,
+        with_margin(
+            layer(
+                "notifications",
+                Layer::Overlay,
+                Anchor::TOP | Anchor::RIGHT,
+                WIDTH,
+                place.height,
+                Some(-1.),
+                KeyboardInteractivity::None,
+            ),
+            (px(BAR_HEIGHT + EDGE), px(place.right), px(0.), px(0.)),
         ),
         move |_, cx| cx.new(|_| CardsView { model: view_model }),
     ) {

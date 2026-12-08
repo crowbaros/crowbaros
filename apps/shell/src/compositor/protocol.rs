@@ -1,0 +1,545 @@
+// SPDX-License-Identifier: MIT
+use anyhow::{Result, bail};
+use serde::{Deserialize, Serialize};
+use std::{io::Read, os::unix::net::UnixStream, time::Duration};
+
+use crate::events::{Event, MediaKey, Sender};
+
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub(crate) struct Workspace {
+    pub(crate) id: i32,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub(crate) struct Client {
+    pub(crate) address: String,
+    pub(crate) class: String,
+    pub(crate) title: String,
+    pub(crate) workspace: Workspace,
+    /// It opened without the keyboard and has not had it since: the bar
+    /// shows it wants attention. Only the CrowbarOS compositor says so.
+    pub(crate) attention: bool,
+    /// Whether the window is fullscreen (covering the bar).
+    pub(crate) fullscreen: bool,
+    /// The display this window is on, as Fulcrum names it.
+    pub(crate) output: String,
+    /// The thread whose program opened this window, which makes it that
+    /// thread's: it opens in the thread's Agent's workspace (`workspace` 0)
+    /// and stays the thread's wherever the person moves it. `None` for the
+    /// person's own window.
+    pub(crate) thread: Option<String>,
+}
+
+/// A window that is in its thread's Agent's workspace is said to be on this
+/// workspace, which is none of the person's.
+pub(crate) const AGENT_WORKSPACE: i32 = 0;
+
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize)]
+pub(crate) struct Snapshot {
+    pub(crate) workspace: i32,
+    pub(crate) clients: Vec<Client>,
+    pub(crate) active: Client,
+    pub(crate) connected: bool,
+    /// The compositor locked the session: the lock screen shows.
+    pub(crate) locked: bool,
+    /// The thread whose Agent's workspace the person is looking at, in place
+    /// of their own workspace, which `workspace` still names.
+    pub(crate) visiting: Option<String>,
+}
+
+/// The summon gesture, Super+Space, as the compositor tells of it.
+#[derive(Clone, Debug, PartialEq, Deserialize)]
+pub(crate) struct Summon {
+    /// The display the pointer was on.
+    pub(crate) output: String,
+    /// That display's width on the desktop, in logical pixels.
+    pub(crate) width: f32,
+    /// The keyboard is in the Agent's surface.
+    pub(crate) keyboard: bool,
+}
+
+fn is_false(b: &bool) -> bool {
+    !*b
+}
+
+/// One active thread Allowance or live turn-scoped use share held in Fulcrum
+/// memory (`shares_changed` / `list_shares`).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub(crate) struct ShareAllowance {
+    pub(crate) thread: String,
+    pub(crate) kind: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) target: Option<String>,
+    /// True when this entry came from Fulcrum's `turn_uses` array (a live
+    /// turn-scoped `once` use share that ends when the turn finishes).
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub(crate) turn_only: bool,
+}
+
+/// One window whose use an Agent thread's pointer currently holds in Fulcrum
+/// (`shares_changed` / `list_shares` `active_uses`).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub(crate) struct ActiveWindowUse {
+    pub(crate) thread: String,
+    pub(crate) window: String,
+}
+
+/// One window or display currently watched by an open capture stream in Fulcrum
+/// (`shares_changed` / `list_shares` `active_streams`, ADR 0047).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub(crate) struct ActiveCaptureStream {
+    pub(crate) thread: String,
+    pub(crate) kind: String,
+    pub(crate) target: String,
+}
+
+/// Complete share, active-window-use, and active-capture-stream state reported
+/// by Fulcrum (`shares_changed` / `list_shares`).
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub(crate) struct SharesSnapshot {
+    pub(crate) allowances: Vec<ShareAllowance>,
+    #[serde(default)]
+    pub(crate) active_uses: Vec<ActiveWindowUse>,
+    #[serde(default)]
+    pub(crate) active_streams: Vec<ActiveCaptureStream>,
+    #[serde(default)]
+    pub(crate) stopped: bool,
+}
+
+/// YOLO mode and the threads that hold a root allowance, as Fulcrum holds
+/// them in its memory (`root`, ADR 0054).
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub(crate) struct RootState {
+    pub(crate) yolo: bool,
+    #[serde(default)]
+    pub(crate) allowances: Vec<String>,
+}
+
+pub(super) fn parse_shares_message(message: &serde_json::Value) -> Result<SharesSnapshot, serde_json::Error> {
+    let mut shares: Vec<ShareAllowance> = serde_json::from_value(message["allowances"].clone())?;
+    for s in &mut shares {
+        s.turn_only = false;
+    }
+    if let Some(turn_uses_val) = message.get("turn_uses")
+        && !turn_uses_val.is_null()
+    {
+        let mut turn_uses: Vec<ShareAllowance> = serde_json::from_value(turn_uses_val.clone())?;
+        for u in &mut turn_uses {
+            u.turn_only = true;
+        }
+        shares.extend(turn_uses);
+    }
+    let active_uses: Vec<ActiveWindowUse> = match message.get("active_uses") {
+        Some(val) if !val.is_null() => serde_json::from_value(val.clone())?,
+        _ => Vec::new(),
+    };
+    let active_streams: Vec<ActiveCaptureStream> = match message.get("active_streams") {
+        Some(val) if !val.is_null() => serde_json::from_value(val.clone())?,
+        _ => Vec::new(),
+    };
+    let stopped = message
+        .get("stopped")
+        .and_then(serde_json::Value::as_bool)
+        .unwrap_or(false);
+    Ok(SharesSnapshot {
+        allowances: shares,
+        active_uses,
+        active_streams,
+        stopped,
+    })
+}
+
+/// One live share read served by Fulcrum (`share_take` event).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub(crate) struct ShareTake {
+    pub(crate) thread: String,
+    pub(crate) kind: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) target: Option<String>,
+}
+
+#[derive(Default)]
+pub(crate) struct SharesGrantRequest<'a> {
+    pub(crate) clipboard_scope: Option<&'a str>,
+    pub(crate) clipboard_token: Option<&'a str>,
+    pub(crate) visual_kind: Option<&'a str>,
+    pub(crate) visual_target: Option<&'a str>,
+    pub(crate) visual_scope: Option<&'a str>,
+    pub(crate) visual_token: Option<&'a str>,
+    pub(crate) use_kind: Option<&'a str>,
+    pub(crate) use_target: Option<&'a str>,
+    pub(crate) use_scope: Option<&'a str>,
+    pub(crate) use_token: Option<&'a str>,
+}
+
+/// What the shell asks of the compositor it runs under: the windows and
+/// workspaces, focus, lock, clipboard history, outputs, and settings.
+pub(crate) trait Adapter: Send + Sync {
+    fn prepare_screenshot(&self) -> Result<crate::screenshot::Target> {
+        bail!("Screenshot needs Fulcrum")
+    }
+    fn clipboard_start(&self) -> Result<()> {
+        Ok(())
+    }
+    fn clipboard_history(&self, _clear: bool) -> Result<Vec<String>> {
+        bail!("Clipboard history needs Fulcrum")
+    }
+    fn set_theme(&self, _colors: &crowbar_theme::ThemeColors) -> Result<()> {
+        Ok(())
+    }
+    fn snapshot(&self) -> Result<Snapshot>;
+    fn focus_workspace(&self, id: i32) -> Result<()>;
+    fn focus_window(&self, address: &str) -> Result<()>;
+    /// Shows a thread's Agent's workspace in place of the person's, on the
+    /// display the pointer is on.
+    fn show_agent_workspace(&self, _thread: &str) -> Result<()> {
+        bail!("This compositor has no Agent's workspaces")
+    }
+    /// Moves a window to one of the person's workspaces, 1 to 9, without
+    /// giving it the keyboard or changing the workspace that shows.
+    fn move_window(&self, _address: &str, _workspace: i32) -> Result<()> {
+        bail!("This compositor does not move windows for the shell")
+    }
+    /// Asks a window to close, as its own close button would.
+    fn close_window(&self, _address: &str) -> Result<()> {
+        bail!("This compositor does not close windows for the shell")
+    }
+    /// Sends a thread's window back to its thread's Agent's workspace.
+    fn return_window(&self, _address: &str) -> Result<()> {
+        bail!("This compositor has no Agent's workspaces")
+    }
+    /// Says the person is launching an app, whose first window then takes
+    /// the keyboard. A compositor that does not ask for it is not told.
+    fn launching(&self) -> Result<()> {
+        Ok(())
+    }
+    /// Reads the events the compositor sent while no request was waiting.
+    fn pump(&self) {}
+    /// Waits up to `timeout` for the compositor to send something.
+    fn wait(&self, timeout: Duration) {
+        std::thread::sleep(timeout);
+    }
+    /// The channel to the compositor is gone for good, and only a new
+    /// connection, from a shell started again, would talk to it.
+    fn closed(&self) -> bool {
+        false
+    }
+    /// Asks the compositor to lock the session, or to unlock it.
+    fn lock(&self, _locked: bool) -> Result<()> {
+        bail!("This compositor does not lock")
+    }
+    /// Asks the compositor to give the Agent's surface the keyboard, or to
+    /// give it back to the window that had it.
+    fn agent_keyboard(&self, _to_surface: bool) -> Result<()> {
+        bail!("This compositor has no Agent's surface")
+    }
+    /// Whether `outputs` answers. A compositor that does not is taken to
+    /// have a display.
+    fn reports_outputs(&self) -> bool {
+        false
+    }
+    /// Lists connected displays and their modes, positions, and scales.
+    fn outputs(&self) -> Result<serde_json::Value> {
+        bail!("This compositor does not report display outputs")
+    }
+    /// Applies a display's mode, position, or scale.
+    fn configure_output(&self, _request: serde_json::Value) -> Result<()> {
+        bail!("This compositor does not configure display outputs")
+    }
+    /// Reads live input settings from the compositor.
+    fn input_config(&self) -> Result<serde_json::Value> {
+        bail!("This compositor does not report input settings")
+    }
+    /// Applies keyboard/pointer input settings live to the compositor.
+    fn configure_input(&self, _request: serde_json::Value) -> Result<()> {
+        bail!("This compositor does not configure input settings")
+    }
+    /// Reads live idle lock/suspend timeouts from the compositor.
+    fn power_config(&self) -> Result<serde_json::Value> {
+        bail!("This compositor does not report power settings")
+    }
+    /// Applies idle lock/suspend timeouts live to the compositor.
+    fn configure_power(&self, _request: serde_json::Value) -> Result<()> {
+        bail!("This compositor does not configure power settings")
+    }
+    /// Grants a human-verified Share (`once` or `allowance`) for a thread in Fulcrum.
+    fn grant_share(
+        &self,
+        _thread: &str,
+        _kind: &str,
+        _target: Option<&str>,
+        _scope: &str,
+        _token: Option<&str>,
+    ) -> Result<()> {
+        bail!("This compositor does not manage thread shares")
+    }
+    /// Atomically grants clipboard, visual, and/or use Shares for one thread from a single human press.
+    fn grant_shares(&self, _thread: &str, _request: &SharesGrantRequest<'_>) -> Result<()> {
+        bail!("This compositor does not manage thread shares")
+    }
+    /// Revokes one or all Shares/Allowances for a thread in Fulcrum (or only a
+    /// single one-shot grant when `token` is provided).
+    fn revoke_share(
+        &self,
+        _thread: &str,
+        _kind: Option<&str>,
+        _target: Option<&str>,
+        _token: Option<&str>,
+    ) -> Result<()> {
+        Ok(())
+    }
+    /// Rebinds a new-thread pending share key to the real thread ID in Fulcrum.
+    fn bind_share(&self, _from: &str, _thread: &str) -> Result<()> {
+        Ok(())
+    }
+    /// Lists all active thread Allowances and active window uses held by Fulcrum.
+    fn list_shares(&self) -> Result<SharesSnapshot> {
+        Ok(SharesSnapshot::default())
+    }
+    fn stop_agent(&self) -> Result<()> {
+        Ok(())
+    }
+    fn resume_agent(&self) -> Result<()> {
+        Ok(())
+    }
+    /// Asks Fulcrum to raise its own ask to turn YOLO mode on, after the
+    /// person's press on the Agent's surface.
+    fn ask_yolo_mode(&self) -> Result<()> {
+        bail!("This compositor has no YOLO mode")
+    }
+    /// Turns YOLO mode off, with no ask.
+    fn yolo_mode_off(&self) -> Result<()> {
+        Ok(())
+    }
+    /// Asks Fulcrum to raise its own ask to give `thread` a root allowance.
+    fn ask_root_allowance(&self, _thread: &str) -> Result<()> {
+        bail!("This compositor gives no root allowance")
+    }
+    /// Ends `thread`'s root allowance, with no ask.
+    fn end_root_allowance(&self, _thread: &str) -> Result<()> {
+        Ok(())
+    }
+}
+
+/// One event the compositor sent, passed on to the interface.
+pub(super) fn deliver_compositor_event(events: Option<&Sender>, message: &serde_json::Value) {
+    let event = &message["event"];
+    if event.as_str() != Some("snapshot") {
+        log::info!("SHELL event=compositor-event name={event}");
+    }
+    if let (Some(tx), Some(event)) = (events, shell_event(message)) {
+        let _ = tx.send(event);
+    }
+}
+
+/// What an event of the compositor's is to the shell: `launcher` opens or
+/// closes the launcher, as Super tapped alone asks (ADR 0032); `summon` is
+/// the summon gesture, for the Agent's surface (ADR 0035); and `snapshot`
+/// says what the windows and workspaces are now, so the bar shows a change
+/// at once. None for an event the shell does not know, or cannot read.
+pub(crate) fn shell_event(message: &serde_json::Value) -> Option<Event> {
+    let unread = |what: &str, error: &dyn std::fmt::Display| {
+        log::warn!("Compositor: a {what} event: {error}");
+        None
+    };
+    match message["event"].as_str()? {
+        "screenshot" => Some(Event::Screenshot),
+        "clipboard_changed" => Some(Event::ClipboardChanged),
+        "clipboard" => Some(Event::Picker(crate::clipboard_picker::Kind::History)),
+        "characters" => Some(Event::Picker(crate::clipboard_picker::Kind::Characters)),
+        "launcher" => Some(Event::Toggle),
+        "locked" => Some(Event::Lock(true)),
+        "unlocked" => Some(Event::Lock(false)),
+        "volume_up" => Some(Event::MediaKey(MediaKey::VolumeUp)),
+        "volume_down" => Some(Event::MediaKey(MediaKey::VolumeDown)),
+        "volume_mute" => Some(Event::MediaKey(MediaKey::VolumeMute)),
+        "mic_mute" => Some(Event::MediaKey(MediaKey::MicMute)),
+        "brightness_up" => Some(Event::MediaKey(MediaKey::BrightnessUp)),
+        "brightness_down" => Some(Event::MediaKey(MediaKey::BrightnessDown)),
+        "summon" => match serde_json::from_value(message.clone()) {
+            Ok(summon) => Some(Event::Summon(summon)),
+            Err(e) => unread("summon", &e),
+        },
+        "stop_agent" => Some(Event::StopAgent),
+        "put_agent_away" => Some(Event::PutAgentAway),
+        "snapshot" => match snapshot_from(message.clone()) {
+            Ok(snapshot) => Some(Event::Snapshot(snapshot)),
+            Err(e) => unread("snapshot", &e),
+        },
+        "shares_changed" => match parse_shares_message(message) {
+            Ok(allowances) => Some(Event::SharesChanged(allowances)),
+            Err(e) => unread("shares_changed", &e),
+        },
+        "root" => match serde_json::from_value::<RootState>(message.clone()) {
+            Ok(root) => Some(Event::RootState(root)),
+            Err(e) => unread("root", &e),
+        },
+        "asks" => match serde_json::from_value::<Vec<String>>(message["threads"].clone()) {
+            Ok(threads) => Some(Event::AsksWaiting(threads)),
+            Err(e) => unread("asks", &e),
+        },
+        "share_take" => match serde_json::from_value::<ShareTake>(message.clone()) {
+            Ok(take) => Some(Event::ShareTake(take)),
+            Err(e) => unread("share_take", &e),
+        },
+        "outputs" => match serde_json::from_value::<Vec<String>>(message["outputs"].clone()) {
+            Ok(outputs) => Some(Event::Displays(outputs)),
+            Err(e) => unread("outputs", &e),
+        },
+        _ => None,
+    }
+}
+
+/// A snapshot, from the compositor's snapshot reply or event.
+pub(super) fn snapshot_from(message: serde_json::Value) -> Result<Snapshot> {
+    #[derive(Deserialize)]
+    struct Window {
+        id: String,
+        app_id: String,
+        title: String,
+        workspace: i32,
+        #[serde(default)]
+        attention: bool,
+        #[serde(default)]
+        fullscreen: bool,
+        #[serde(default)]
+        output: String,
+        #[serde(default)]
+        thread: Option<String>,
+    }
+    #[derive(Deserialize)]
+    struct Reply {
+        workspace: i32,
+        active: Option<String>,
+        #[serde(default)]
+        locked: bool,
+        #[serde(default)]
+        visiting: Option<String>,
+        windows: Vec<Window>,
+    }
+    let reply: Reply = serde_json::from_value(message)?;
+    let clients: Vec<Client> = reply
+        .windows
+        .into_iter()
+        .map(|w| Client {
+            address: w.id,
+            class: w.app_id,
+            title: w.title,
+            workspace: Workspace { id: w.workspace },
+            attention: w.attention,
+            fullscreen: w.fullscreen,
+            output: w.output,
+            thread: w.thread,
+        })
+        .collect();
+    let active = clients
+        .iter()
+        .find(|c| Some(&c.address) == reply.active.as_ref())
+        .cloned()
+        .unwrap_or_default();
+    Ok(Snapshot {
+        workspace: reply.workspace,
+        clients,
+        active,
+        connected: true,
+        locked: reply.locked,
+        visiting: reply.visiting,
+    })
+}
+
+/// The protocol version of the compositor's control channel that the shell
+/// speaks. Each end states it in its first frame.
+pub(super) const CONTROL_VERSION: u32 = crowbar_ipc::frames::VERSION_1;
+
+/// One message as the compositor's control channel frames it: its length in
+/// four bytes, the most significant first, and then the JSON
+/// (`compositor/README.md`, "The control channel").
+pub(super) fn frame(message: &serde_json::Value) -> Vec<u8> {
+    crowbar_ipc::frames::encode_frame(message)
+}
+
+/// The frames the compositor sends, read whole: what has arrived of a frame
+/// waits here for the rest, whichever of a request or the pump reads next.
+pub(super) struct Frames {
+    pub(super) stream: UnixStream,
+    decoder: crowbar_ipc::frames::FrameDecoder,
+    /// The compositor stated the version: its first frame, which is not
+    /// handed on.
+    versioned: bool,
+}
+
+impl Frames {
+    /// The longest message read.
+    const MAX: usize = crowbar_ipc::frames::DEFAULT_MAX_FRAME;
+
+    pub(super) fn new(stream: UnixStream) -> Self {
+        Self {
+            stream,
+            decoder: crowbar_ipc::frames::FrameDecoder::new(Self::MAX),
+            versioned: false,
+        }
+    }
+
+    /// The next whole message that waits, if one does. An error for a frame
+    /// longer than [`Self::MAX`], as soon as its length has come, and for a
+    /// first frame that does not state the shell's version.
+    fn take(&mut self) -> Result<Option<String>> {
+        loop {
+            let Some(payload) = self
+                .decoder
+                .next_frame()
+                .map_err(|_| anyhow::anyhow!("A frame from the compositor is too long"))?
+            else {
+                return Ok(None);
+            };
+            if self.versioned {
+                return Ok(Some(String::from_utf8_lossy(&payload).into_owned()));
+            }
+            if !crowbar_ipc::frames::states_version(&payload, CONTROL_VERSION) {
+                bail!("The compositor does not speak version {CONTROL_VERSION} of the control channel")
+            }
+            self.versioned = true;
+        }
+    }
+
+    /// The next message, as long as the stream's read timeout waits for it.
+    pub(super) fn next(&mut self) -> Result<String> {
+        loop {
+            if let Some(message) = self.take()? {
+                return Ok(message);
+            }
+            let mut chunk = [0u8; 4096];
+            let read = self.stream.read(&mut chunk)?;
+            if read == 0 {
+                bail!("The compositor closed the control channel")
+            }
+            self.decoder.push(&chunk[..read]);
+        }
+    }
+
+    /// The whole messages that wait now, without waiting for more, and why
+    /// no more can be read after them, if the frames can no longer be told
+    /// apart.
+    pub(super) fn waiting(&mut self) -> (Vec<String>, Option<anyhow::Error>) {
+        if self.stream.set_nonblocking(true).is_ok() {
+            let mut chunk = [0u8; 4096];
+            while self.decoder.pending_len() <= Self::MAX {
+                match self.stream.read(&mut chunk) {
+                    Ok(read) if read > 0 => self.decoder.push(&chunk[..read]),
+                    _ => break,
+                }
+            }
+            let _ = self.stream.set_nonblocking(false);
+        }
+        let mut messages = Vec::new();
+        loop {
+            match self.take() {
+                Ok(Some(message)) => messages.push(message),
+                Ok(None) => return (messages, None),
+                Err(error) => return (messages, Some(error)),
+            }
+        }
+    }
+}

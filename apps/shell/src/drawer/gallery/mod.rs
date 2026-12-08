@@ -1,0 +1,527 @@
+// SPDX-License-Identifier: MIT
+//! The drawer gallery: the Agent's surface in each of its states, from fixed
+//! records and with no Lever, for design work. It draws through the same
+//! `AgentController` and `AgentSurface` as the desktop does, on any compositor
+//! with layer shell. Built only with the `gallery` feature.
+//!
+//! ```sh
+//! crowbaros-shell --drawer-gallery thread [--theme light] [--display-width 1280] \\
+//!     [--width 900] [--place window] [--scroll top]
+//! ```
+//!
+//! The bar gallery shows the real bar, as Base draws it, from a fixed
+//! snapshot of the desktop and fixed threads, with no compositor or Lever:
+//!
+//! ```sh
+//! crowbaros-shell --bar-gallery agent-workspaces [--theme light] [--display-width 1280]
+//! ```
+
+use anyhow::{Context as _, bail};
+use gpui::{layer_shell::Anchor, layer_shell::*, *};
+use std::{
+    sync::{Arc, Mutex},
+    time::Duration,
+};
+
+use super::{DrawerPlace, apply_effects_from_app, handle_agent_event, place, summoned};
+use crate::{
+    agent::{AgentController, AgentEffect, AgentEvent, AgentIntent, AgentViewSnapshot},
+    appearance::{Preferences, Theme},
+    catalog::AppEntry,
+    chrome, composer,
+    compositor::{Client, CompositorClient, Snapshot, Summon, Workspace},
+    events,
+    launcher_client::LauncherClient,
+    ui::{self, Assets, BAR_HEIGHT, Model, ModelInit, layer, with_margin},
+    unlock::UnlockClient,
+};
+
+mod bar;
+mod fixtures;
+mod scenes;
+
+/// A view that draws nothing.
+struct Nothing;
+
+impl Render for Nothing {
+    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+        div()
+    }
+}
+
+pub(crate) use bar::run_bar;
+/// The scenes, by name.
+#[cfg(test)]
+use bar::{BAR_SCENES, bar_options, bar_snapshot, bar_theme_catalog};
+
+pub(crate) const SCENES: [&str; 37] = [
+    "thread",
+    "request",
+    "request-act",
+    "request-question",
+    "request-question-multi",
+    "request-plan",
+    "share",
+    "share-menu",
+    "share-clipboard-menu",
+    "share-both",
+    "share-use",
+    "share-use-menu",
+    "mark-using",
+    "list",
+    "list-menu",
+    "list-menu-copy",
+    "list-rename",
+    "list-delete",
+    "empty",
+    "first-run",
+    "first-run-no-harness",
+    "commands",
+    "models",
+    "picker",
+    "picker-instances",
+    "picker-claude",
+    "trouble",
+    "failed",
+    "offline",
+    "project",
+    "project-name",
+    "project-folder",
+    "delete",
+    "long",
+    "waits",
+    "waits-list",
+    "waits-many",
+];
+
+/// What a scene does once the drawer is up.
+pub(super) enum Then {
+    Event(Box<AgentEvent>),
+    Intent(AgentIntent),
+    Draft(&'static str),
+    /// Bring up the picker of Model, effort, and mode.
+    Picker,
+    /// Bring up the menu of a thread's row at a place, with the menu of
+    /// what to copy open beside it or not.
+    ThreadMenu {
+        thread: &'static str,
+        at: (f32, f32),
+        copy: bool,
+    },
+    /// Turn a thread's title into the field it is named in.
+    Rename(&'static str),
+    /// Take one of the project popup's ways.
+    ProjectSource(&'static str),
+    ProjectName(&'static str),
+}
+
+pub(super) struct Scene {
+    pub(super) events: Vec<AgentEvent>,
+    pub(super) then: Vec<Then>,
+}
+
+struct Options {
+    scene: String,
+    theme: Theme,
+    display_width: f32,
+    /// Show the thread from its first line, not its newest.
+    top: bool,
+    /// The drawer's width, where it is not a third of the display.
+    width: Option<f32>,
+    /// Show the surface as a window of its own.
+    window: bool,
+}
+
+fn options(args: Vec<String>) -> anyhow::Result<Options> {
+    let mut args = args.into_iter();
+    let scene = args
+        .next()
+        .with_context(|| format!("Name a scene: {}", SCENES.join(", ")))?;
+    if !SCENES.contains(&scene.as_str()) {
+        bail!("No scene {scene}. The scenes: {}", SCENES.join(", "));
+    }
+    let mut out = Options {
+        scene,
+        theme: Theme::Dark,
+        display_width: 1280.,
+        top: false,
+        width: None,
+        window: false,
+    };
+    while let Some(flag) = args.next() {
+        let value = args.next().with_context(|| format!("{flag} needs a value"))?;
+        match flag.as_str() {
+            "--theme" => {
+                out.theme = match value.as_str() {
+                    "dark" => Theme::Dark,
+                    "light" => Theme::Light,
+                    "warm-paper" => Theme::WarmPaper,
+                    other => bail!("No theme {other}: dark, light, or warm-paper"),
+                }
+            }
+            "--display-width" => out.display_width = value.parse().context("--display-width takes pixels")?,
+            "--width" => out.width = Some(value.parse().context("--width takes pixels")?),
+            "--place" => {
+                out.window = match value.as_str() {
+                    "window" => true,
+                    "drawer" => false,
+                    other => bail!("No place {other}: drawer or window"),
+                }
+            }
+            "--scroll" => {
+                out.top = match value.as_str() {
+                    "top" => true,
+                    "newest" => false,
+                    other => bail!("No place {other}: top or newest"),
+                }
+            }
+            other => bail!("Unknown flag {other}"),
+        }
+    }
+    Ok(out)
+}
+
+pub(crate) fn run(args: Vec<String>) -> anyhow::Result<()> {
+    let options = options(args)?;
+    let scene = scenes::scene(&options.scene);
+    let (tx, _rx) = events::channel();
+    gpui_platform::application().with_assets(Assets).run(move |cx| {
+        crowbar_ui::load_fonts(cx);
+        crowbar_ui::bind_text_input_keys(cx);
+        composer::bind(cx);
+        ui::bind_keys(cx);
+
+        let controller = AgentController::new(true);
+        let agent_view = Arc::new(Mutex::new(AgentViewSnapshot {
+            state: controller.state().clone(),
+            ..Default::default()
+        }));
+        let preferences = Preferences {
+            theme: options.theme,
+            ..Default::default()
+        };
+        let model = cx.new(|_| {
+            Model::new(ModelInit {
+                preferences,
+                agent: controller,
+                agent_tx: None,
+                agent_view,
+                tx,
+                compositor: CompositorClient::disconnected(),
+                launcher_client: LauncherClient::from_env(),
+                unlock_client: UnlockClient::from_env(),
+                notify_link: None,
+            })
+        });
+        model.update(cx, |m, _| {
+            // The apps Base ships, not the ones on the machine drawing.
+            m.apps = vec![AppEntry {
+                id: "chromium.desktop".into(),
+                name: "Chromium".into(),
+                description: "Access the Internet".into(),
+                path: "/usr/share/applications/chromium.desktop".into(),
+                wm_class: "chromium-browser".into(),
+                keywords: String::new(),
+                icon_name: "chromium".into(),
+            }];
+            m.drawer_place = DrawerPlace {
+                fraction: options
+                    .width
+                    .and_then(|width| place::fraction_for(options.display_width, width)),
+                popped: options.window,
+            };
+        });
+        // Keep a dummy background layer open so GPUI does not exit while switching between drawer and window.
+        let _ = cx.open_window(
+            layer(
+                "gallery",
+                Layer::Background,
+                Anchor::TOP | Anchor::LEFT,
+                1.,
+                1.,
+                Some(-1.),
+                KeyboardInteractivity::None,
+            ),
+            |_, cx| cx.new(|_| Nothing),
+        );
+        for event in scene.events {
+            handle_agent_event(&model, event, cx);
+        }
+        if options.scene == "mark-using" {
+            let foot = Client {
+                address: "0x2".into(),
+                class: "foot".into(),
+                title: "~/Code/crowbaros".into(),
+                workspace: Workspace { id: 1 },
+                attention: false,
+                fullscreen: false,
+                output: "Virtual-1".into(),
+                thread: None,
+            };
+            let snapshot = Snapshot {
+                workspace: 1,
+                clients: vec![foot.clone()],
+                active: foot,
+                connected: true,
+                locked: false,
+                visiting: None,
+            };
+            model.update(cx, |m, _| {
+                m.snapshot = snapshot;
+                m.clock = "09:15".into();
+            });
+            for then in scene.then {
+                match then {
+                    Then::Event(event) => {
+                        handle_agent_event(&model, *event, cx);
+                    }
+                    Then::Intent(intent) => {
+                        let effects = model.update(cx, |m, _| m.agent.handle_intent(intent));
+                        apply_effects_from_app(&model, effects, cx);
+                    }
+                    _ => {}
+                }
+            }
+            let bar_model = model.clone();
+            let _ = cx.open_window(
+                layer(
+                    "bar",
+                    Layer::Top,
+                    Anchor::TOP | Anchor::LEFT | Anchor::RIGHT,
+                    0.,
+                    BAR_HEIGHT,
+                    Some(BAR_HEIGHT),
+                    KeyboardInteractivity::None,
+                ),
+                move |_, cx| cx.new(|_| chrome::Bar { model: bar_model }),
+            );
+            let overlay_model = model.clone();
+            let _ = cx.open_window(
+                with_margin(
+                    layer(
+                        "mark",
+                        Layer::Overlay,
+                        Anchor::TOP | Anchor::RIGHT,
+                        188.,
+                        28.,
+                        Some(-1.),
+                        KeyboardInteractivity::None,
+                    ),
+                    (px(36.), px(12.), px(0.), px(0.)),
+                ),
+                move |_, cx| cx.new(|_| chrome::MarkOverlay { model: overlay_model }),
+            );
+            cx.refresh_windows();
+            return;
+        }
+        summoned(
+            &model,
+            Summon {
+                output: "gallery".into(),
+                width: options.display_width,
+                keyboard: false,
+            },
+            cx,
+        );
+        for then in scene.then {
+            let Some(window) = model.read(cx).agent_window else {
+                break;
+            };
+            match then {
+                Then::Event(event) => {
+                    handle_agent_event(&model, *event, cx);
+                }
+                Then::Intent(intent) => {
+                    let effects = model.update(cx, |m, _| m.agent.handle_intent(intent));
+                    apply_effects_from_app(&model, effects, cx);
+                }
+                Then::Draft(text) => {
+                    let _ = window.update(cx, |view, _, cx| {
+                        view.input.update(cx, |input, cx| input.set_text(text, cx));
+                    });
+                }
+                Then::Picker => {
+                    let _ = window.update(cx, super::AgentSurface::toggle_picker);
+                }
+                Then::ThreadMenu { thread, at, copy } => {
+                    let _ = window.update(cx, |view, window, cx| {
+                        view.open_thread_menu(thread.into(), point(px(at.0), px(at.1)), window, cx);
+                        if copy {
+                            view.take_menu_item(super::rows::MenuItem::Copy, window, cx);
+                        }
+                    });
+                }
+                Then::Rename(thread) => {
+                    let _ = window.update(cx, |view, window, cx| view.start_rename(thread.into(), window, cx));
+                }
+                Then::ProjectSource(source) => {
+                    let _ = window.update(cx, |view, window, cx| view.project_pick(source, window, cx));
+                }
+                Then::ProjectName(text) => {
+                    let _ = window.update(cx, |view, _, cx| {
+                        view.project_name_input.update(cx, |input, cx| input.set_text(text, cx));
+                    });
+                }
+            }
+        }
+        cx.refresh_windows();
+        // Defer scroll placement until initial layout completes.
+        let place = if options.top {
+            AgentEffect::ResetScroll
+        } else {
+            AgentEffect::ScrollToBottom
+        };
+        cx.spawn(async move |cx| {
+            cx.background_executor().timer(Duration::from_millis(400)).await;
+            cx.update(|cx| {
+                apply_effects_from_app(&model, vec![place, AgentEffect::NotifyDrawer], cx);
+            });
+        })
+        .detach();
+    });
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::scenes::scene;
+    use super::{BAR_SCENES, SCENES, Then, bar_options, bar_snapshot, bar_theme_catalog, options};
+    use crate::{
+        agent::{AgentController, AgentIntent, ThreadAction},
+        appearance::Theme,
+    };
+
+    #[test]
+    fn every_scene_reaches_a_state_from_its_records() {
+        for name in SCENES {
+            let scene = scene(name);
+            let mut controller = AgentController::new(true);
+            for event in scene.events {
+                let _ = controller.handle_event(event);
+            }
+            let _ = controller.handle_intent(AgentIntent::DrawerOpened);
+            for then in scene.then {
+                let intent = match then {
+                    Then::Event(event) => {
+                        let _ = controller.handle_event(*event);
+                        continue;
+                    }
+                    Then::Intent(intent) => intent,
+                    Then::Draft(text) => AgentIntent::DraftChanged(text.into()),
+                    Then::Picker => AgentIntent::PickerOpened,
+                    Then::ProjectSource("new") => {
+                        AgentIntent::Action(ThreadAction::PickProjectPlace("~/Projects".into()))
+                    }
+                    Then::ProjectSource(_) => AgentIntent::Action(ThreadAction::ToggleProjectBrowse),
+                    Then::ProjectName(text) => AgentIntent::ProjectNameChanged(text.into()),
+                    // ThreadMenu and Rename are view-local; verify the target thread exists without controller dispatch.
+                    Then::ThreadMenu { thread, .. } | Then::Rename(thread) => {
+                        assert!(
+                            controller.state().threads.iter().any(|t| t.thread == thread),
+                            "{name}: {thread} is listed"
+                        );
+                        continue;
+                    }
+                };
+                let _ = controller.handle_intent(intent);
+            }
+            let state = controller.state();
+            match name {
+                "first-run" => assert!(state.needs_first_run_card() && state.needs_model_choice(), "{name}"),
+                "first-run-no-harness" => assert!(state.needs_first_run_card() && state.no_harness, "{name}"),
+                "list" | "list-menu" | "list-menu-copy" | "list-rename" => assert!(state.list_view, "{name}"),
+                "list-delete" => {
+                    assert!(controller.confirm_delete(), "{name}");
+                    assert_eq!(
+                        controller.render_snapshot().delete_target.as_deref(),
+                        Some("t-long"),
+                        "{name}"
+                    );
+                }
+                "waits" => assert_eq!(state.waits_of("t-site").len(), 3, "{name}"),
+                "waits-many" => assert_eq!(state.waits_of("t-site").len(), 8, "{name}"),
+                "waits-list" => {
+                    assert!(state.list_view, "{name}");
+                    assert_eq!(state.waits_note("t-site").as_deref(), Some("3 waits, 1 held"), "{name}");
+                }
+                "empty" | "share-clipboard-menu" => assert!(state.turns.is_empty() && !state.list_view, "{name}"),
+                "offline" => assert!(!state.connected, "{name}"),
+                "commands" | "models" => assert!(controller.menu().is_some(), "{name}"),
+                "picker" => assert_eq!(state.shown_mode().as_deref(), Some("full-access"), "{name}"),
+                "picker-instances" => assert_eq!(state.enabled_instances().len(), 2, "{name}"),
+                "picker-claude" => {
+                    assert_eq!(state.active_instance(), Some("claude-code"), "{name}");
+                    assert_eq!(state.modes.len(), 5, "{name}");
+                }
+                "request-question" => {
+                    let req = &state.turns[0].requests[0];
+                    assert_eq!(req.kind, "question", "{name}");
+                    assert_eq!(req.questions.len(), 2, "{name}");
+                    let pq = controller.render_snapshot().pending_question.expect("pending question");
+                    assert_eq!(pq.question_index, 0);
+                }
+                "request-question-multi" => {
+                    let pq = controller.render_snapshot().pending_question.expect("pending question");
+                    assert_eq!(pq.question_index, 1);
+                    assert_eq!(pq.selected_options, vec!["Retry backoff"]);
+                    assert!(pq.is_complete);
+                }
+                "request-plan" => {
+                    let req = &state.turns[0].requests[0];
+                    assert_eq!(req.kind, "plan", "{name}");
+                }
+                "request-act" => {
+                    let req = &state.turns[0].requests[0];
+                    let card = crate::agent::action_request(&req.title, &req.detail, |_| None).expect("an action");
+                    assert_eq!(card.fields.len(), 1, "{name}");
+                }
+                "project" | "project-name" | "project-folder" => {
+                    assert!(controller.project_form_open(), "{name}");
+                }
+                "delete" => assert!(controller.confirm_delete(), "{name}"),
+                _ => assert!(!state.turns.is_empty(), "{name}"),
+            }
+        }
+    }
+
+    #[test]
+    fn each_bar_scene_parses_and_an_unknown_one_is_refused() {
+        for name in BAR_SCENES {
+            let ok = bar_options(vec![name.into(), "--theme".into(), "light".into()]).unwrap();
+            assert_eq!(ok.scene, name);
+            assert_eq!(ok.theme, Theme::Light);
+            let snapshot = bar_snapshot(name);
+            assert_eq!(snapshot.active.title, "foot — ~/src", "{name}");
+            let threads = snapshot.clients.iter().filter(|c| c.thread.is_some()).count();
+            assert_eq!(threads == 0, name == "plain", "{name}");
+            assert_eq!(snapshot.visiting.is_some(), name == "visiting", "{name}");
+        }
+        assert!(bar_options(vec![]).is_err());
+        assert!(bar_options(vec!["nowhere".into()]).is_err());
+        assert!(bar_options(vec!["plain".into(), "--width".into(), "900".into()]).is_err());
+        assert!(bar_options(vec!["plain".into(), "--display-width".into(), "1280".into()]).is_ok());
+    }
+
+    #[test]
+    fn the_bar_knows_the_built_in_themes_with_the_chosen_one_active() {
+        for (theme, id) in [
+            (Theme::Dark, "nullkeel-dark"),
+            (Theme::Light, "nullkeel-light"),
+            (Theme::WarmPaper, "warm-paper"),
+        ] {
+            let catalog = bar_theme_catalog(theme).unwrap();
+            assert_eq!(catalog.themes.len(), crowbar_theme::BUILTIN_THEME_IDS.len());
+            assert_eq!(catalog.active.theme_id, id);
+            assert_eq!(catalog.active.background.as_deref(), Some("signal-feather.png"));
+        }
+    }
+
+    #[test]
+    fn an_unknown_scene_or_flag_is_refused() {
+        assert!(options(vec![]).is_err());
+        assert!(options(vec!["nowhere".into()]).is_err());
+        assert!(options(vec!["thread".into(), "--theme".into(), "plaid".into()]).is_err());
+        let ok = options(vec!["thread".into(), "--theme".into(), "light".into()]).unwrap();
+        assert_eq!(ok.theme, Theme::Light);
+    }
+}

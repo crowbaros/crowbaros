@@ -29,16 +29,16 @@ fn dedup_paths(paths: Vec<PathBuf>) -> (Vec<PathBuf>, HashSet<PathBuf>) {
 
 /// Bounded batch of Miller-column directories to read on a background worker.
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub struct ColumnsRequest {
+pub(crate) struct ColumnsRequest {
     generation: u64,
     serial: u64,
-    pub dirs: Vec<PathBuf>,
+    pub(crate) dirs: Vec<PathBuf>,
 }
 
 /// Generation-tagged cache of directory listings used by Miller columns (ancestors and selected
 /// child folder preview). `Render::render()` only reads this cache in memory.
 #[derive(Default)]
-pub struct ColumnsCache {
+pub(crate) struct ColumnsCache {
     generation: u64,
     serial: u64,
     pending: Option<ColumnsRequest>,
@@ -50,14 +50,14 @@ pub struct ColumnsCache {
 impl ColumnsCache {
     /// Drop all cached listings and advance the generation. Any in-flight worker retains its
     /// concurrency slot until it finishes, at which point its results are discarded.
-    pub fn invalidate(&mut self) {
+    pub(crate) fn invalidate(&mut self) {
         self.generation = self.generation.wrapping_add(1);
         self.entries.clear();
         self.failed.clear();
     }
 
     /// Declare the directories currently needed for Miller columns and evict anything else.
-    pub fn set_wanted(&mut self, wanted: Vec<PathBuf>) {
+    pub(crate) fn set_wanted(&mut self, wanted: Vec<PathBuf>) {
         let (deduped, seen) = dedup_paths(wanted);
         self.entries.retain(|dir, _| seen.contains(dir));
         self.failed.retain(|dir| seen.contains(dir));
@@ -65,7 +65,7 @@ impl ColumnsCache {
     }
 
     /// Take the next batch of uncached wanted directories if no worker is already running.
-    pub fn request(&mut self) -> Option<ColumnsRequest> {
+    pub(crate) fn request(&mut self) -> Option<ColumnsRequest> {
         if self.pending.is_some() {
             return None;
         }
@@ -90,7 +90,11 @@ impl ColumnsCache {
 
     /// Complete a worker request. Returns `true` only if the results belonged to the current
     /// generation and were applied; always releases this request's slot when it matches `pending`.
-    pub fn finish(&mut self, request: &ColumnsRequest, results: Vec<(PathBuf, Result<Vec<Entry>, String>)>) -> bool {
+    pub(crate) fn finish(
+        &mut self,
+        request: &ColumnsRequest,
+        results: Vec<(PathBuf, Result<Vec<Entry>, String>)>,
+    ) -> bool {
         if self.pending.as_ref() != Some(request) {
             return false;
         }
@@ -120,7 +124,7 @@ impl ColumnsCache {
     /// Release the concurrency slot if a worker panicked before returning results.
     /// For the current generation, marks the request's directories as failed so scheduling does
     /// not respawn the same panicking request in a tight loop.
-    pub fn abort_pending(&mut self, request: &ColumnsRequest) {
+    pub(crate) fn abort_pending(&mut self, request: &ColumnsRequest) {
         if self.pending.as_ref() != Some(request) {
             return;
         }
@@ -134,28 +138,28 @@ impl ColumnsCache {
     }
 
     /// Pure in-memory lookup of a cached Miller-column directory.
-    pub fn get(&self, dir: &Path) -> Option<&[Entry]> {
+    pub(crate) fn get(&self, dir: &Path) -> Option<&[Entry]> {
         self.entries.get(dir).map(Vec::as_slice)
     }
 
-    pub fn is_failed(&self, dir: &Path) -> bool {
+    pub(crate) fn is_failed(&self, dir: &Path) -> bool {
         self.failed.contains(dir)
     }
 }
 
 /// Bounded batch of image paths to stat and header-probe on a background worker.
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub struct ImageProbeRequest {
+pub(crate) struct ImageProbeRequest {
     generation: u64,
     serial: u64,
-    pub items: Vec<(PathBuf, Option<ImageFingerprint>)>,
+    pub(crate) items: Vec<(PathBuf, Option<ImageFingerprint>)>,
 }
 
 /// Generation-tagged async cache wrapping [`ImageSizes`]. `Render::render()` only calls
 /// [`Self::dims_for_render`] and [`Self::take_stale_images`]; all `fs::metadata` and image header
 /// reads happen on a background worker.
 #[derive(Default)]
-pub struct ImageProbeCache {
+pub(crate) struct ImageProbeCache {
     generation: u64,
     serial: u64,
     pending: Option<ImageProbeRequest>,
@@ -169,7 +173,7 @@ pub struct ImageProbeCache {
 impl ImageProbeCache {
     /// Mark all cached image fingerprints for background re-verification without clearing known
     /// dimensions immediately (so unchanged images do not flicker during a reload).
-    pub fn invalidate(&mut self) {
+    pub(crate) fn invalidate(&mut self) {
         self.generation = self.generation.wrapping_add(1);
         self.verified.clear();
         self.unverified_while_pending.clear();
@@ -178,7 +182,7 @@ impl ImageProbeCache {
     /// Set the ordered list of previewable image paths currently needed by Grid, Inspector, or
     /// Quick Preview. Paths that leave the wanted set are pruned from `verified` so revisiting a
     /// folder re-stats its images (and recovers paths evicted when `ImageSizes` trims at `LIMIT`).
-    pub fn set_wanted(&mut self, wanted: Vec<PathBuf>) {
+    pub(crate) fn set_wanted(&mut self, wanted: Vec<PathBuf>) {
         let (deduped, seen) = dedup_paths(wanted);
         self.verified.retain(|path| seen.contains(path));
         if let Some(pending) = &self.pending {
@@ -192,7 +196,7 @@ impl ImageProbeCache {
     }
 
     /// Request up to `batch_size` unverified wanted images if no probe worker is already running.
-    pub fn request(&mut self, batch_size: usize) -> Option<ImageProbeRequest> {
+    pub(crate) fn request(&mut self, batch_size: usize) -> Option<ImageProbeRequest> {
         if self.pending.is_some() || batch_size == 0 {
             return None;
         }
@@ -218,7 +222,7 @@ impl ImageProbeCache {
 
     /// Apply a completed background probe batch. Returns `true` if applied to the current
     /// generation; rejects stale/duplicate batches without releasing a newer worker.
-    pub fn finish(
+    pub(crate) fn finish(
         &mut self,
         request: &ImageProbeRequest,
         outcomes: Vec<ImageProbeOutcome>,
@@ -280,7 +284,7 @@ impl ImageProbeCache {
     /// For the current generation, drops any previously cached dimensions (releasing any on-screen
     /// decode) and marks the batch's paths verified so scheduling moves on without spin-looping or
     /// reauthorizing stale sizes. Returns `true` when visible state changed and should repaint.
-    pub fn abort_pending(&mut self, request: &ImageProbeRequest) -> bool {
+    pub(crate) fn abort_pending(&mut self, request: &ImageProbeRequest) -> bool {
         if self.pending.as_ref() != Some(request) {
             return false;
         }
@@ -304,7 +308,7 @@ impl ImageProbeCache {
     /// (for example when opening Quick Preview or Inspector on a Grid image that sat outside
     /// the thumbnail budget and was never decoded). If a probe batch containing `path` is already
     /// in flight, records it so that stale batch cannot re-mark `path` verified when it finishes.
-    pub fn unverify(&mut self, path: &Path) {
+    pub(crate) fn unverify(&mut self, path: &Path) {
         self.verified.remove(path);
         if self
             .pending
@@ -316,7 +320,7 @@ impl ImageProbeCache {
     }
 
     /// Whether `path` has been stat-verified in the current wanted/generation epoch.
-    pub fn is_verified(&self, path: &Path) -> bool {
+    pub(crate) fn is_verified(&self, path: &Path) -> bool {
         self.verified.contains(path)
     }
 
@@ -327,7 +331,7 @@ impl ImageProbeCache {
     /// while off-screen) can never begin decoding using stale cached dimensions. Images that are
     /// already decoded on screen (`already_on_screen == true`) may retain their known dimensions
     /// across an in-place reload until background re-probing flags them stale.
-    pub fn dims_for_render(&self, path: &Path, already_on_screen: bool) -> Option<(u32, u32)> {
+    pub(crate) fn dims_for_render(&self, path: &Path, already_on_screen: bool) -> Option<(u32, u32)> {
         if already_on_screen || self.verified.contains(path) {
             self.sizes.cached(path).flatten()
         } else {
@@ -336,22 +340,22 @@ impl ImageProbeCache {
     }
 
     /// Drain images whose on-disk fingerprint changed since GPUI last decoded them.
-    pub fn take_stale_images(&mut self) -> HashSet<PathBuf> {
+    pub(crate) fn take_stale_images(&mut self) -> HashSet<PathBuf> {
         std::mem::take(&mut self.stale_images)
     }
 }
 
 /// Request to read an inspector text preview on a background worker.
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub struct TextPreviewRequest {
+pub(crate) struct TextPreviewRequest {
     generation: u64,
     serial: u64,
-    pub path: PathBuf,
+    pub(crate) path: PathBuf,
 }
 
 /// Generation-tagged, single-slot cache for the inspector's selected text/code file snippet.
 #[derive(Default)]
-pub struct TextPreviewCache {
+pub(crate) struct TextPreviewCache {
     generation: u64,
     serial: u64,
     pending: Option<TextPreviewRequest>,
@@ -361,14 +365,14 @@ pub struct TextPreviewCache {
 }
 
 impl TextPreviewCache {
-    pub fn invalidate(&mut self) {
+    pub(crate) fn invalidate(&mut self) {
         self.generation = self.generation.wrapping_add(1);
         self.loaded_for = None;
         self.text = None;
     }
 
     /// Update the desired preview path without spawning work yet.
-    pub fn set_wanted(&mut self, target: Option<&Path>) {
+    pub(crate) fn set_wanted(&mut self, target: Option<&Path>) {
         if self.wanted.as_deref() == target {
             return;
         }
@@ -380,7 +384,7 @@ impl TextPreviewCache {
 
     /// Take the next preview request if no worker is already running and the wanted file is not
     /// loaded yet.
-    pub fn request(&mut self) -> Option<TextPreviewRequest> {
+    pub(crate) fn request(&mut self) -> Option<TextPreviewRequest> {
         if self.pending.is_some() {
             return None;
         }
@@ -398,7 +402,7 @@ impl TextPreviewCache {
         Some(req)
     }
 
-    pub fn finish(&mut self, request: &TextPreviewRequest, text: Option<String>) -> bool {
+    pub(crate) fn finish(&mut self, request: &TextPreviewRequest, text: Option<String>) -> bool {
         if self.pending.as_ref() != Some(request) {
             return false;
         }
@@ -414,7 +418,7 @@ impl TextPreviewCache {
     /// Release the concurrency slot if a worker panicked before returning a preview.
     /// For the current generation, marks the wanted path as loaded with `None` so scheduling
     /// does not retry the panicking file in a tight loop.
-    pub fn abort_pending(&mut self, request: &TextPreviewRequest) {
+    pub(crate) fn abort_pending(&mut self, request: &TextPreviewRequest) {
         if self.pending.as_ref() != Some(request) {
             return;
         }
@@ -425,7 +429,7 @@ impl TextPreviewCache {
         }
     }
 
-    pub fn text_for(&self, path: &Path) -> Option<&str> {
+    pub(crate) fn text_for(&self, path: &Path) -> Option<&str> {
         (self.loaded_for.as_deref() == Some(path))
             .then_some(self.text.as_deref())
             .flatten()
@@ -457,7 +461,7 @@ impl<J> Default for PaneLoadSlot<J> {
 /// in-flight scans immediately, lets fresh navigations start even if an earlier mount read is
 /// hung (up to [`MAX_CANCELLED_IN_FLIGHT`] cancelled workers queue-wide, including from closed
 /// split panes), and coalesces any excess rapid requests into a single latest waiting job per pane.
-pub struct PaneLoadQueue<J> {
+pub(crate) struct PaneLoadQueue<J> {
     slots: HashMap<u64, PaneLoadSlot<J>>,
     cancelled_in_flight: Vec<(u64, u64)>,
 }
@@ -475,7 +479,7 @@ impl<J> PaneLoadQueue<J> {
     /// Submit a load job for `pane_id`. Cancels any running or previously queued load for that
     /// pane. Returns `Some(job)` when the job may start immediately, or `None` when the global
     /// cancelled-worker cap is full (in which case `job` replaces any waiting job).
-    pub fn enqueue(&mut self, pane_id: u64, generation: u64, cancel: Arc<AtomicBool>, job: J) -> Option<J> {
+    pub(crate) fn enqueue(&mut self, pane_id: u64, generation: u64, cancel: Arc<AtomicBool>, job: J) -> Option<J> {
         let slot = self.slots.entry(pane_id).or_default();
         if let Some((_, old_cancel, _)) = slot.queued.take() {
             old_cancel.store(true, Ordering::Relaxed);
@@ -500,7 +504,7 @@ impl<J> PaneLoadQueue<J> {
 
     /// Mark a finished worker (normally or after a panic). Releases its slot and promotes every
     /// waiting latest job that can now run within [`MAX_CANCELLED_IN_FLIGHT`].
-    pub fn finish(&mut self, pane_id: u64, generation: u64) -> Vec<J> {
+    pub(crate) fn finish(&mut self, pane_id: u64, generation: u64) -> Vec<J> {
         let mut active_freed = false;
         let mut matched = false;
         if let Some(slot) = self.slots.get_mut(&pane_id)
@@ -581,7 +585,7 @@ impl<J> PaneLoadQueue<J> {
     }
 
     /// Cancel any active or queued job for `pane_id` without waiting on a hung worker.
-    pub fn cancel_slot(&mut self, pane_id: u64) {
+    pub(crate) fn cancel_slot(&mut self, pane_id: u64) {
         let Some(slot) = self.slots.get_mut(&pane_id) else {
             return;
         };
@@ -598,7 +602,7 @@ impl<J> PaneLoadQueue<J> {
     /// Cancel and retire slots belonging to panes that were closed (e.g. leaving split-pane mode),
     /// keeping any still-running cancelled workers counted against the queue-wide cap until they
     /// finish.
-    pub fn retain_panes(&mut self, live_pane_ids: &[u64]) {
+    pub(crate) fn retain_panes(&mut self, live_pane_ids: &[u64]) {
         let dead: Vec<u64> = self
             .slots
             .keys()

@@ -1936,8 +1936,8 @@ fn connected_state(drawer_up: bool) -> AgentState {
 
 fn activity(working: &[&str], waiting: &[&str]) -> AgentEvent {
     AgentEvent::Activity {
-        working: working.iter().map(|s| s.to_string()).collect(),
-        waiting: waiting.iter().map(|s| s.to_string()).collect(),
+        working: working.iter().map(ToString::to_string).collect(),
+        waiting: waiting.iter().map(ToString::to_string).collect(),
     }
 }
 
@@ -1993,7 +1993,7 @@ fn parses_requests_modes_and_activity() {
         "title": "ls", "detail": "ls", "answers": [], "state": "withdrawn"
     })) {
         Some(LeverMessage::Request { request, .. }) => {
-            assert_eq!(request.state, RequestState::Withdrawn)
+            assert_eq!(request.state, RequestState::Withdrawn);
         }
         other => panic!("expected Request, got {other:?}"),
     }

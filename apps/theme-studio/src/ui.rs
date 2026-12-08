@@ -42,7 +42,7 @@ enum StudioControl {
 }
 struct Loaded {
     path: PathBuf,
-    pixels: image::RgbaImage,
+    pixels: (u32, u32, Vec<u8>),
     candidates: Vec<u32>,
     append: bool,
 }
@@ -73,9 +73,8 @@ struct Studio {
     _name_subscription: Subscription,
 }
 impl Studio {
-    fn new(w: &mut Window, cx: &mut Context<Self>) -> Self {
+    fn new(store: ThemeStore, w: &mut Window, cx: &mut Context<Self>) -> Self {
         w.set_window_title("Theme Studio");
-        let store = ThemeStore::for_user().expect("person configuration directory");
         let (_, palette) = watch_component_theme(cx, |s, active, palette, cx| {
             s.active = active.theme_id.clone();
             s.palette = palette;
@@ -241,7 +240,7 @@ impl Studio {
                         let candidates = extract::dominant_colors(pixels.as_raw())?;
                         loaded = Some(Loaded {
                             path,
-                            pixels,
+                            pixels: (pixels.width(), pixels.height(), pixels.into_raw()),
                             candidates,
                             append,
                         });
@@ -291,17 +290,15 @@ impl Studio {
                             s.draft.saved(revision);
                         }
                         s.message = out.message;
-                        if let Some(mut loaded) = out.loaded {
+                        if let Some(loaded) = out.loaded {
                             s.draft.changed();
                             if !loaded.append {
                                 s.backgrounds.clear();
                                 s.candidates = loaded.candidates;
                                 s.chosen_accent = s.candidates[0];
                                 s.colors = extract::palette_from_accent(s.chosen_accent, s.appearance);
-                                for p in loaded.pixels.as_chunks_mut::<4>().0 {
-                                    p.swap(0, 2);
-                                }
-                                s.preview = Some(Arc::new(RenderImage::new([image::Frame::new(loaded.pixels)])));
+                                let (width, height, rgba) = loaded.pixels;
+                                s.preview = crowbar_ui::render_image_from_rgba(width, height, rgba);
                             }
                             if !s.backgrounds.contains(&loaded.path) {
                                 s.backgrounds.push(loaded.path);
@@ -318,29 +315,18 @@ impl Studio {
         })
         .detach();
     }
-    // Each argument is one fact about the control; a struct for them would only rename them.
-    #[allow(clippy::too_many_arguments)]
-    fn control(
-        &mut self,
-        id: impl Into<ElementId>,
-        key: StudioControl,
-        label: impl Into<SharedString>,
-        action: Action,
-        enabled: bool,
-        primary: bool,
-        w: &Window,
-        cx: &mut Context<Self>,
-    ) -> Stateful<Div> {
-        let enabled = enabled && (!self.busy || matches!(action, Action::Close));
-        let focus = self.controls.handle(key, cx);
+    fn control(&mut self, spec: ControlSpec, w: &Window, cx: &mut Context<Self>) -> Stateful<Div> {
+        let enabled = spec.enabled && (!self.busy || matches!(spec.action, Action::Close));
+        let focus = self.controls.handle(spec.key, cx);
         let entity = cx.entity().downgrade();
+        let action = spec.action;
         action_button(
-            id,
+            spec.id,
             &focus,
-            label,
+            spec.label,
             self.palette,
             w,
-            if primary {
+            if spec.primary {
                 ButtonVariant::Primary
             } else {
                 ButtonVariant::Secondary
@@ -350,6 +336,34 @@ impl Studio {
                 let _ = entity.update(cx, |s, cx| s.execute(action.clone(), w, cx));
             },
         )
+    }
+}
+struct ControlSpec {
+    id: ElementId,
+    key: StudioControl,
+    label: SharedString,
+    action: Action,
+    enabled: bool,
+    primary: bool,
+}
+impl ControlSpec {
+    fn new(id: impl Into<ElementId>, key: StudioControl, label: impl Into<SharedString>, action: Action) -> Self {
+        Self {
+            id: id.into(),
+            key,
+            label: label.into(),
+            action,
+            enabled: true,
+            primary: false,
+        }
+    }
+    fn enabled(mut self, enabled: bool) -> Self {
+        self.enabled = enabled;
+        self
+    }
+    fn primary(mut self, primary: bool) -> Self {
+        self.primary = primary;
+        self
     }
 }
 impl Render for Studio {
@@ -379,12 +393,13 @@ impl Render for Studio {
         for (i, theme) in themes.iter().enumerate() {
             let active = theme.id == self.active;
             let apply_btn = self.control(
-                ("theme-apply", i),
-                StudioControl::ApplyTheme(theme.id.clone()),
-                theme.name.clone(),
-                Action::Apply(theme.id.clone()),
-                true,
-                active,
+                ControlSpec::new(
+                    ("theme-apply", i),
+                    StudioControl::ApplyTheme(theme.id.clone()),
+                    theme.name.clone(),
+                    Action::Apply(theme.id.clone()),
+                )
+                .primary(active),
                 w,
                 cx,
             );
@@ -409,12 +424,12 @@ impl Render for Studio {
                     "Delete"
                 };
                 row = row.child(self.control(
-                    ("theme-delete", i),
-                    StudioControl::DeleteTheme(theme.id.clone()),
-                    delete_label,
-                    Action::Delete(theme.id.clone()),
-                    true,
-                    false,
+                    ControlSpec::new(
+                        ("theme-delete", i),
+                        StudioControl::DeleteTheme(theme.id.clone()),
+                        delete_label,
+                        Action::Delete(theme.id.clone()),
+                    ),
                     w,
                     cx,
                 ));
@@ -425,12 +440,13 @@ impl Render for Studio {
         for (i, color) in candidates.into_iter().enumerate() {
             accents = accents.child(
                 self.control(
-                    ("accent", i),
-                    StudioControl::Accent(color),
-                    crowbar_theme::hex(color),
-                    Action::Accent(color),
-                    true,
-                    color == self.chosen_accent,
+                    ControlSpec::new(
+                        ("accent", i),
+                        StudioControl::Accent(color),
+                        crowbar_theme::hex(color),
+                        Action::Accent(color),
+                    )
+                    .primary(color == self.chosen_accent),
                     w,
                     cx,
                 )
@@ -442,12 +458,12 @@ impl Render for Studio {
         let mut backgrounds = div().flex().flex_col().gap(px(6.));
         for (i, path) in bg_paths.iter().enumerate() {
             let remove_btn = self.control(
-                ("remove-bg", i),
-                StudioControl::RemoveBackground(i),
-                "Remove",
-                Action::Remove(i),
-                true,
-                false,
+                ControlSpec::new(
+                    ("remove-bg", i),
+                    StudioControl::RemoveBackground(i),
+                    "Remove",
+                    Action::Remove(i),
+                ),
                 w,
                 cx,
             );
@@ -485,42 +501,46 @@ impl Render for Studio {
                     .child("Your image becomes your palette")
             });
         let extract_btn = self.control(
-            "extract-colors",
-            StudioControl::Extract,
-            "Extract colors",
-            Action::Load(false),
-            true,
-            true,
+            ControlSpec::new(
+                "extract-colors",
+                StudioControl::Extract,
+                "Extract colors",
+                Action::Load(false),
+            )
+            .primary(true),
             w,
             cx,
         );
         let add_bg_btn = self.control(
-            "add-background",
-            StudioControl::AddBackground,
-            "Add background",
-            Action::Load(true),
-            self.preview.is_some(),
-            false,
+            ControlSpec::new(
+                "add-background",
+                StudioControl::AddBackground,
+                "Add background",
+                Action::Load(true),
+            )
+            .enabled(self.preview.is_some()),
             w,
             cx,
         );
         let dark_btn = self.control(
-            "mode-dark",
-            StudioControl::Mode(Appearance::Dark),
-            "Dark",
-            Action::Mode(Appearance::Dark),
-            true,
-            self.appearance == Appearance::Dark,
+            ControlSpec::new(
+                "mode-dark",
+                StudioControl::Mode(Appearance::Dark),
+                "Dark",
+                Action::Mode(Appearance::Dark),
+            )
+            .primary(self.appearance == Appearance::Dark),
             w,
             cx,
         );
         let light_btn = self.control(
-            "mode-light",
-            StudioControl::Mode(Appearance::Light),
-            "Light",
-            Action::Mode(Appearance::Light),
-            true,
-            self.appearance == Appearance::Light,
+            ControlSpec::new(
+                "mode-light",
+                StudioControl::Mode(Appearance::Light),
+                "Light",
+                Action::Mode(Appearance::Light),
+            )
+            .primary(self.appearance == Appearance::Light),
             w,
             cx,
         );
@@ -577,55 +597,48 @@ impl Render for Studio {
             .overflow_y_scroll()
             .child(editor_content);
         let refresh_btn = self.control(
-            "refresh-themes",
-            StudioControl::Refresh,
-            "Refresh themes",
-            Action::Refresh,
-            true,
-            false,
+            ControlSpec::new(
+                "refresh-themes",
+                StudioControl::Refresh,
+                "Refresh themes",
+                Action::Refresh,
+            ),
             w,
             cx,
         );
         let close_btn = self.control(
-            "close-studio",
-            StudioControl::Close,
-            "Close",
-            Action::Close,
-            true,
-            false,
+            ControlSpec::new("close-studio", StudioControl::Close, "Close", Action::Close),
             w,
             cx,
         );
         let footer = if self.draft.confirming_close {
             let keep_btn = self.control(
-                "keep-editing",
-                StudioControl::KeepEditing,
-                "Keep editing",
-                Action::KeepEditing,
-                true,
-                true,
+                ControlSpec::new(
+                    "keep-editing",
+                    StudioControl::KeepEditing,
+                    "Keep editing",
+                    Action::KeepEditing,
+                )
+                .primary(true),
                 w,
                 cx,
             );
             let discard_btn = self.control(
-                "discard-close",
-                StudioControl::DiscardClose,
-                "Discard & close",
-                Action::DiscardClose,
-                true,
-                false,
+                ControlSpec::new(
+                    "discard-close",
+                    StudioControl::DiscardClose,
+                    "Discard & close",
+                    Action::DiscardClose,
+                ),
                 w,
                 cx,
             );
             confirm_bar("Discard this unsaved theme?", p, keep_btn, discard_btn)
         } else {
             let save_btn = self.control(
-                "save-apply",
-                StudioControl::Save,
-                "Save & apply",
-                Action::Save,
-                !self.backgrounds.is_empty(),
-                true,
+                ControlSpec::new("save-apply", StudioControl::Save, "Save & apply", Action::Save)
+                    .enabled(!self.backgrounds.is_empty())
+                    .primary(true),
                 w,
                 cx,
             );
@@ -667,10 +680,17 @@ fn swatches(c: &ThemeColors) -> Div {
             .map(|color| div().w(px(24.)).h(px(14.)).rounded(px(3.)).bg(rgb(color))),
     )
 }
-pub fn run() {
+pub(crate) fn run() -> std::process::ExitCode {
+    let store = match ThemeStore::for_user() {
+        Ok(store) => store,
+        Err(error) => {
+            eprintln!("{error}");
+            return std::process::ExitCode::FAILURE;
+        }
+    };
     gpui_platform::application()
         .with_assets(gpui_kit_assets::Assets)
-        .run(|cx| {
+        .run(move |cx| {
             bootstrap_component_app(cx);
             cx.bind_keys([
                 KeyBinding::new("ctrl-q", Quit, Some("ThemeStudio")),
@@ -679,6 +699,7 @@ pub fn run() {
                 KeyBinding::new("shift-tab", BackTab, Some("ThemeStudio")),
             ]);
             let bounds = Bounds::centered(None, size(px(1000.), px(850.)), cx);
+            #[expect(clippy::expect_used, reason = "startup window creation cannot recover on failure")]
             cx.open_window(
                 WindowOptions {
                     window_bounds: Some(WindowBounds::Windowed(bounds)),
@@ -686,11 +707,12 @@ pub fn run() {
                     app_id: Some("com.crowbaros.ThemeStudio".into()),
                     ..Default::default()
                 },
-                |w, cx| {
-                    let studio = cx.new(|cx| Studio::new(w, cx));
+                move |w, cx| {
+                    let studio = cx.new(|cx| Studio::new(store, w, cx));
                     cx.new(|cx| Root::new(studio, w, cx))
                 },
             )
             .expect("open Theme Studio window");
         });
+    std::process::ExitCode::SUCCESS
 }

@@ -8,14 +8,14 @@ use crate::ui::{
     ActivePopover, BAR_HEIGHT, Close, Model, NextMonth, PrevMonth, clear_active_popover_if, close_active_popover, layer,
 };
 
-pub struct CalendarPopover {
+pub(crate) struct CalendarPopover {
     model: Entity<Model>,
     focus: FocusHandle,
     month: CalendarMonth,
 }
 
 impl CalendarPopover {
-    pub fn close(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    pub(crate) fn close(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.model.read(cx).is_calendar_open() {
             log::info!("SHELL calendar open=false");
         }
@@ -279,7 +279,7 @@ impl Render for CalendarPopover {
     }
 }
 
-pub fn toggle(model: Entity<Model>, cx: &mut App) {
+pub(crate) fn toggle(model: Entity<Model>, cx: &mut App) {
     if model.read(cx).is_calendar_open() {
         close_active_popover(&model, cx);
         return;

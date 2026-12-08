@@ -2,17 +2,17 @@
 //! The General page: two quiet grouped lists — Agent's surface (segmented
 //! Docked/Window toggle + width select) and Lever (version + settings file).
 
-use crate::drawer_place::WIDTH_PRESETS;
+use crate::drawer_place::{WIDTH_PRESETS, preset_matches};
 use crate::state::LeverSettingsState;
 use crate::view::widgets::{
-    disconnected_notice, dropdown_box, dropdown_wrap, hairline, mono_value, select_option, select_trigger,
+    WidgetCtx, disconnected_notice, dropdown_box, dropdown_wrap, hairline, mono_value, select_option, select_trigger,
     settings_group, settings_row,
 };
 use crate::view::{Dropdown, LeverSettingsView};
 use crowbar_ui::{TEXT_SECTION, UiPalette};
 use gpui::{Context, FontWeight, IntoElement, Window, div, prelude::*, px, rgb};
 
-pub fn render_general(
+pub(crate) fn render_general(
     view: &LeverSettingsView,
     state: &LeverSettingsState,
     palette: UiPalette,
@@ -26,7 +26,7 @@ pub fn render_general(
 
     let width_label = WIDTH_PRESETS
         .iter()
-        .find(|(_, preset)| place.preset_matches(*preset))
+        .find(|(_, preset)| preset_matches(place, *preset))
         .map(|(label, _)| (*label).to_string())
         .unwrap_or_else(|| format!("Custom ({width_pct}%)"));
 
@@ -47,9 +47,7 @@ pub fn render_general(
             open_as_label,
             open == Some(Dropdown::GeneralSurface),
             enabled,
-            &surface_focus,
-            surface_focused,
-            palette,
+            WidgetCtx::new(&surface_focus, surface_focused, palette),
             view.action_cb(cx, |this, _, cx| {
                 this.toggle_dropdown(Dropdown::GeneralSurface);
                 cx.notify();
@@ -68,9 +66,7 @@ pub fn render_general(
                 "general-surface-docked",
                 "Docked drawer",
                 !place.popped,
-                &docked_focus,
-                docked_focused,
-                palette,
+                WidgetCtx::new(&docked_focus, docked_focused, palette),
                 view.action_cb(cx, |this, _, cx| {
                     this.open_dropdown = None;
                     this.state.set_drawer_popped(false, this.backend.as_ref());
@@ -81,9 +77,7 @@ pub fn render_general(
                 "general-surface-popped",
                 "Popped-out window",
                 place.popped,
-                &popped_focus,
-                popped_focused,
-                palette,
+                WidgetCtx::new(&popped_focus, popped_focused, palette),
                 view.action_cb(cx, |this, _, cx| {
                     this.open_dropdown = None;
                     this.state.set_drawer_popped(true, this.backend.as_ref());
@@ -104,9 +98,7 @@ pub fn render_general(
             width_label,
             open == Some(Dropdown::GeneralWidth),
             enabled,
-            &width_focus,
-            width_focused,
-            palette,
+            WidgetCtx::new(&width_focus, width_focused, palette),
             view.action_cb(cx, |this, _, cx| {
                 this.toggle_dropdown(Dropdown::GeneralWidth);
                 cx.notify();
@@ -125,10 +117,8 @@ pub fn render_general(
             menu = menu.child(select_option(
                 opt_id,
                 *label,
-                place.preset_matches(preset_val),
-                &opt_focus,
-                opt_focused,
-                palette,
+                preset_matches(place, preset_val),
+                WidgetCtx::new(&opt_focus, opt_focused, palette),
                 view.action_cb(cx, move |this, _, cx| {
                     this.open_dropdown = None;
                     this.state.set_drawer_fraction(preset_val, this.backend.as_ref());

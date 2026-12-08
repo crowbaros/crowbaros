@@ -2,23 +2,23 @@
 //! Quick Settings data model, volume/brightness clamping, OSD timeout state,
 //! and co-located popover/OSD views.
 
-pub mod view;
+pub(crate) mod view;
 
-pub use view::{OsdOverlay, QuickSettingsPopover, close_osd, handle_media_key, show_osd, toggle};
+pub(crate) use view::{OsdOverlay, QuickSettingsPopover, close_osd, handle_media_key, show_osd, toggle};
 
 use serde_json::Value;
 use std::time::{Duration, Instant};
 
-pub const OSD_DURATION: Duration = Duration::from_millis(1600);
+pub(crate) const OSD_DURATION: Duration = Duration::from_millis(1600);
 
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub struct AudioQuickState {
-    pub available: bool,
-    pub volume: u32,
-    pub muted: bool,
-    pub sink_name: String,
-    pub mic_available: bool,
-    pub mic_muted: bool,
+pub(crate) struct AudioQuickState {
+    pub(crate) available: bool,
+    pub(crate) volume: u32,
+    pub(crate) muted: bool,
+    pub(crate) sink_name: String,
+    pub(crate) mic_available: bool,
+    pub(crate) mic_muted: bool,
 }
 
 impl Default for AudioQuickState {
@@ -35,41 +35,41 @@ impl Default for AudioQuickState {
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
-pub struct WifiQuickState {
-    pub available: bool,
-    pub powered: bool,
-    pub ssid: Option<String>,
+pub(crate) struct WifiQuickState {
+    pub(crate) available: bool,
+    pub(crate) powered: bool,
+    pub(crate) ssid: Option<String>,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
-pub struct BluetoothQuickState {
-    pub available: bool,
-    pub powered: bool,
+pub(crate) struct BluetoothQuickState {
+    pub(crate) available: bool,
+    pub(crate) powered: bool,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
-pub struct BrightnessState {
-    pub available: bool,
-    pub percent: u32,
+pub(crate) struct BrightnessState {
+    pub(crate) available: bool,
+    pub(crate) percent: u32,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
-pub struct QuickStatus {
-    pub audio: AudioQuickState,
-    pub wifi: WifiQuickState,
-    pub bluetooth: BluetoothQuickState,
-    pub brightness: BrightnessState,
+pub(crate) struct QuickStatus {
+    pub(crate) audio: AudioQuickState,
+    pub(crate) wifi: WifiQuickState,
+    pub(crate) bluetooth: BluetoothQuickState,
+    pub(crate) brightness: BrightnessState,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum OsdKind {
+pub(crate) enum OsdKind {
     Volume,
     Microphone,
     Brightness,
 }
 
 impl OsdKind {
-    pub fn label(self, muted: bool) -> &'static str {
+    pub(crate) fn label(self, muted: bool) -> &'static str {
         match (self, muted) {
             (Self::Volume, true) => "Muted",
             (Self::Volume, false) => "Volume",
@@ -79,7 +79,7 @@ impl OsdKind {
         }
     }
 
-    pub fn log_name(self) -> &'static str {
+    pub(crate) fn log_name(self) -> &'static str {
         match self {
             Self::Volume => "volume",
             Self::Microphone => "microphone",
@@ -89,16 +89,16 @@ impl OsdKind {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub struct OsdState {
-    pub kind: OsdKind,
-    pub percent: u32,
-    pub muted: bool,
-    pub expires_at: Instant,
-    pub sequence: u64,
+pub(crate) struct OsdState {
+    pub(crate) kind: OsdKind,
+    pub(crate) percent: u32,
+    pub(crate) muted: bool,
+    pub(crate) expires_at: Instant,
+    pub(crate) sequence: u64,
 }
 
 impl OsdState {
-    pub fn new(kind: OsdKind, percent: u32, muted: bool, now: Instant, sequence: u64) -> Self {
+    pub(crate) fn new(kind: OsdKind, percent: u32, muted: bool, now: Instant, sequence: u64) -> Self {
         let clamped = match kind {
             OsdKind::Brightness => clamp_brightness_percent(percent),
             OsdKind::Volume | OsdKind::Microphone => clamp_volume_percent(percent),
@@ -112,11 +112,11 @@ impl OsdState {
         }
     }
 
-    pub fn is_expired(&self, now: Instant) -> bool {
+    pub(crate) fn is_expired(&self, now: Instant) -> bool {
         now >= self.expires_at
     }
 
-    pub fn value_text(&self) -> String {
+    pub(crate) fn value_text(&self) -> String {
         match self.kind {
             OsdKind::Microphone => {
                 if self.muted {
@@ -131,25 +131,15 @@ impl OsdState {
     }
 }
 
-pub fn clamp_volume_percent(percent: u32) -> u32 {
+pub(crate) fn clamp_volume_percent(percent: u32) -> u32 {
     percent.min(100)
 }
 
-#[allow(dead_code)]
-pub fn step_volume_percent(current: u32, delta: i32) -> u32 {
-    (current as i32 + delta).clamp(0, 100) as u32
-}
-
-pub fn clamp_brightness_percent(percent: u32) -> u32 {
+pub(crate) fn clamp_brightness_percent(percent: u32) -> u32 {
     percent.clamp(5, 100)
 }
 
-#[allow(dead_code)]
-pub fn step_brightness_percent(current: u32, delta: i32) -> u32 {
-    (current as i32 + delta).clamp(5, 100) as u32
-}
-
-pub fn parse_audio(v: &Value) -> AudioQuickState {
+pub(crate) fn parse_audio(v: &Value) -> AudioQuickState {
     let available = v["available"].as_bool().unwrap_or(false);
     if !available {
         return AudioQuickState::default();
@@ -168,7 +158,7 @@ pub fn parse_audio(v: &Value) -> AudioQuickState {
     }
 }
 
-pub fn parse_wifi(v: &Value) -> WifiQuickState {
+pub(crate) fn parse_wifi(v: &Value) -> WifiQuickState {
     if !v["available"].as_bool().unwrap_or(false) {
         return WifiQuickState::default();
     }
@@ -179,7 +169,7 @@ pub fn parse_wifi(v: &Value) -> WifiQuickState {
     }
 }
 
-pub fn parse_bluetooth(v: &Value) -> BluetoothQuickState {
+pub(crate) fn parse_bluetooth(v: &Value) -> BluetoothQuickState {
     if !v["available"].as_bool().unwrap_or(false) {
         return BluetoothQuickState::default();
     }
@@ -189,7 +179,7 @@ pub fn parse_bluetooth(v: &Value) -> BluetoothQuickState {
     }
 }
 
-pub fn parse_brightness(v: &Value) -> BrightnessState {
+pub(crate) fn parse_brightness(v: &Value) -> BrightnessState {
     if !v["available"].as_bool().unwrap_or(false) {
         return BrightnessState::default();
     }
@@ -199,7 +189,7 @@ pub fn parse_brightness(v: &Value) -> BrightnessState {
     }
 }
 
-pub fn parse_quick_status(reply: &Value) -> QuickStatus {
+pub(crate) fn parse_quick_status(reply: &Value) -> QuickStatus {
     QuickStatus {
         audio: parse_audio(&reply["audio"]),
         wifi: parse_wifi(&reply["wifi"]),
@@ -214,17 +204,12 @@ mod tests {
     use serde_json::json;
 
     #[test]
-    fn volume_and_brightness_clamping_and_stepping() {
+    fn volume_and_brightness_clamping() {
         assert_eq!(clamp_volume_percent(0), 0);
         assert_eq!(clamp_volume_percent(150), 100);
-        assert_eq!(step_volume_percent(50, 5), 55);
-        assert_eq!(step_volume_percent(2, -5), 0);
-        assert_eq!(step_volume_percent(98, 5), 100);
 
         assert_eq!(clamp_brightness_percent(0), 5);
         assert_eq!(clamp_brightness_percent(120), 100);
-        assert_eq!(step_brightness_percent(10, -10), 5);
-        assert_eq!(step_brightness_percent(95, 10), 100);
     }
 
     #[test]

@@ -25,7 +25,7 @@ use std::time::{Duration, Instant};
 
 /// The most notifications waiting for the interface. A flood past this is
 /// dropped before it reaches it.
-pub const MAX_PENDING: usize = 8;
+pub(crate) const MAX_PENDING: usize = 8;
 /// The most answers waiting to be written to the service.
 const MAX_ANSWERS: usize = 64;
 /// How long the service has to state its version, and the shell to write
@@ -78,7 +78,7 @@ type Current = Arc<Mutex<Option<(u64, UnixStream)>>>;
 
 /// What the interface holds of the link.
 #[derive(Clone)]
-pub struct Link {
+pub(crate) struct Link {
     /// Answers, each with the connection it is for.
     answers: SyncSender<(u64, ToService)>,
     budget: Arc<Mutex<ShowBudget>>,
@@ -98,18 +98,18 @@ impl Link {
     /// Tells service `number` a card went away, or was never drawn. A
     /// service that took its place does not hear it: it may have given the
     /// same ID to a card of its own.
-    pub fn closed(&self, number: u64, id: u32, reason: CloseReason) {
+    pub(crate) fn closed(&self, number: u64, id: u32, reason: CloseReason) {
         let _ = self.answers.try_send((number, ToService::Closed { id, reason }));
     }
 
     /// Whether a message read from service `number` is from the one
     /// connected now. One that took its place has the screen.
-    pub fn is_live(&self, number: u64) -> bool {
+    pub(crate) fn is_live(&self, number: u64) -> bool {
         number != 0 && self.live.load(Ordering::SeqCst) == number
     }
 
     /// The interface took the end that waited.
-    pub fn end_taken(&self) {
+    pub(crate) fn end_taken(&self) {
         self.ending.store(false, Ordering::SeqCst);
     }
 
@@ -121,7 +121,7 @@ impl Link {
     }
 
     /// The interface took one notification.
-    pub fn taken(&self) {
+    pub(crate) fn taken(&self) {
         self.pending.fetch_sub(1, Ordering::AcqRel);
     }
 }
@@ -132,7 +132,7 @@ fn allowed(peer: u32, own: u32, person: Option<u32>) -> bool {
 }
 
 /// Starts the link at `CROWBAR_NOTIFY_SOCKET`, if the shell was given one.
-pub fn start_from_env(tx: Sender) -> Option<Link> {
+pub(crate) fn start_from_env(tx: Sender) -> Option<Link> {
     let path = PathBuf::from(std::env::var_os("CROWBAR_NOTIFY_SOCKET")?);
     let person = std::env::var("CROWBAR_NOTIFY_UID")
         .ok()
@@ -150,11 +150,11 @@ pub fn start_from_env(tx: Sender) -> Option<Link> {
 }
 
 /// Listens at `path` for the notification service.
-pub fn start(path: &Path, person: Option<u32>, tx: Sender) -> std::io::Result<Link> {
+pub(crate) fn start(path: &Path, person: Option<u32>, tx: Sender) -> std::io::Result<Link> {
     let _ = fs::remove_file(path);
     let listener = UnixListener::bind(path)?;
     fs::set_permissions(path, fs::Permissions::from_mode(0o660))?;
-    let own = unsafe { libc::geteuid() };
+    let own = crowbar_ipc::peer::current_euid();
     let current: Current = Arc::new(Mutex::new(None));
     let pending = Arc::new(AtomicUsize::new(0));
     let (answers, waiting) = sync_channel(MAX_ANSWERS);

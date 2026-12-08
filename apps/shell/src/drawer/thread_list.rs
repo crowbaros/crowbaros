@@ -108,13 +108,6 @@ pub(crate) fn title_was_typed(opened_with: &str, now: &str) -> bool {
     words(opened_with) != words(now)
 }
 
-/// Dark or light ink, whichever reads on `ground`.
-fn ink_on(ground: u32) -> u32 {
-    let channel = |shift: u32| ((ground >> shift) & 0xff) as f32 / 255.;
-    let luminance = 0.2126 * channel(16) + 0.7152 * channel(8) + 0.0722 * channel(0);
-    if luminance > 0.45 { 0x080d12 } else { 0xf4f7f9 }
-}
-
 /// A harness's icon, `size` high: its kind's mark in the mark's own colour,
 /// with the instance's accent at its corner where the person has two of the
 /// kind; or, for a harness with no mark, its letters on the accent. Dimmed
@@ -130,7 +123,7 @@ pub(crate) fn harness_icon(mark: &HarnessMark, size: f32, ground: u32, p: Palett
             .px(px(3.))
             .rounded(px(5.))
             .bg(rgb(tile))
-            .text_color(rgb(ink_on(tile)))
+            .text_color(rgb(crowbar_theme::contrast_fg(tile)))
             .font_family("IBM Plex Mono")
             .text_size(px((size * 0.56).clamp(8., 10.)))
             .font_weight(FontWeight::BOLD)
@@ -851,7 +844,7 @@ mod tests {
     // Named one by one: GPUI's own `test` would stand in for Rust's.
     use super::{
         COPY_WIDTH, Dimmed, HarnessMark, MENU_EDGE, MenuEntry, MenuItem, copy_menu_beside, copy_open_after_press,
-        harness_tip, ink_on, place_copy_menu, place_menu, step_row, title_was_typed,
+        harness_tip, place_copy_menu, place_menu, step_row, title_was_typed,
     };
 
     fn entries(enabled: &[bool]) -> Vec<MenuEntry> {
@@ -906,8 +899,16 @@ mod tests {
 
     #[test]
     fn a_harness_icons_letters_read_on_its_accent_and_its_tip_says_why_it_is_dim() {
-        assert_eq!(ink_on(0x49d7e8), 0x080d12, "dark ink on a light accent");
-        assert_eq!(ink_on(0x1f3a5f), 0xf4f7f9, "light ink on a dark one");
+        assert_eq!(
+            crowbar_theme::contrast_fg(0x49d7e8),
+            0x080d12,
+            "dark ink on a light accent"
+        );
+        assert_eq!(
+            crowbar_theme::contrast_fg(0x1f3a5f),
+            0xf4f7f9,
+            "light ink on a dark one"
+        );
         let mark = |dimmed| HarnessMark {
             kind: None,
             letters: "CC".into(),

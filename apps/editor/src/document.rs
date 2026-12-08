@@ -1,6 +1,5 @@
 // SPDX-License-Identifier: MIT
-use std::fs::{self, File};
-use std::io::{self, Write};
+use std::io;
 use std::path::Path;
 
 const MAX_BYTES: u64 = 32 * 1024 * 1024;
@@ -23,24 +22,7 @@ pub fn save(path: &Path, text: &str) -> io::Result<()> {
     if text.len() as u64 > MAX_BYTES || text.contains('\0') {
         return Err(io::Error::other("Save UTF-8 text up to 32 MiB without NUL bytes"));
     }
-    let parent = path
-        .parent()
-        .filter(|p| !p.as_os_str().is_empty())
-        .unwrap_or(Path::new("."));
-    let permissions = match fs::symlink_metadata(path) {
-        Ok(meta) if meta.is_file() => Some(meta.permissions()),
-        Ok(_) => return Err(io::Error::other("Save to a regular file")),
-        Err(e) if e.kind() == io::ErrorKind::NotFound => None,
-        Err(e) => return Err(e),
-    };
-    let mut temporary = tempfile::NamedTempFile::new_in(parent)?;
-    temporary.write_all(text.as_bytes())?;
-    if let Some(mode) = permissions {
-        temporary.as_file().set_permissions(mode)?;
-    }
-    temporary.as_file().sync_all()?;
-    temporary.persist(path)?;
-    File::open(parent)?.sync_all()
+    crowbar_fs::write_atomic_preserving_mode(path, text.as_bytes(), crowbar_fs::WriteOptions::private())
 }
 
 pub fn cli_paths(args: impl Iterator<Item = std::ffi::OsString>) -> Vec<std::path::PathBuf> {
@@ -76,6 +58,7 @@ pub fn next_match(text: &str, query: &str, cursor: usize) -> Option<std::ops::Ra
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::fs::{self, File};
     use std::io::Read;
 
     #[test]

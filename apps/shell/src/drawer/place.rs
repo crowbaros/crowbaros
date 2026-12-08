@@ -5,40 +5,33 @@
 //! of the machine. With no launcher service, as in a same-user session, the
 //! shell keeps them beside the active thread in its runtime directory.
 
+pub(crate) use crowbar_ipc::protocol::DrawerPlace;
+
 use std::path::{Path, PathBuf};
 
 use crate::launcher_client::LauncherClient;
 
 /// The narrowest the person can drag the drawer.
-pub const MIN_WIDTH: f32 = 360.;
+pub(crate) const MIN_WIDTH: f32 = 360.;
 /// What the drawer always leaves of the display beside it.
-pub const ROOM_BESIDE: f32 = 120.;
+pub(crate) const ROOM_BESIDE: f32 = 120.;
 /// How far one press of the width keys moves the drawer's edge.
-pub const STEP: f32 = 48.;
+pub(crate) const STEP: f32 = 48.;
 /// The size the Agent's surface asks for as a window, and its least.
-pub const WINDOW_SIZE: (f32, f32) = (1040., 760.);
-pub const WINDOW_MIN: (f32, f32) = (420., 480.);
+pub(crate) const WINDOW_SIZE: (f32, f32) = (1040., 760.);
+pub(crate) const WINDOW_MIN: (f32, f32) = (420., 480.);
 /// The app ID of the Agent's surface as a window. Fulcrum takes a window
 /// with it for the Agent's surface only from the shell.
-pub const WINDOW_APP_ID: &str = "com.crowbaros.Agent";
-
-#[derive(Clone, Copy, Debug, Default, PartialEq)]
-pub struct DrawerPlace {
-    /// The drawer's width as a part of its display's, once the person has
-    /// set one. A third until then.
-    pub fraction: Option<f32>,
-    /// The surface shows as a window of its own, not as the drawer.
-    pub popped: bool,
-}
+pub(crate) const WINDOW_APP_ID: &str = "com.crowbaros.Agent";
 
 /// How wide the Agent's surface is on a display with no width set: about a
 /// third of it.
-pub fn agent_surface_width(display_width: f32) -> f32 {
+pub(crate) fn agent_surface_width(display_width: f32) -> f32 {
     (display_width / 3.).round()
 }
 
 /// The width nearest `width` the drawer may have on a display.
-pub fn clamp_width(display_width: f32, width: f32) -> f32 {
+pub(crate) fn clamp_width(display_width: f32, width: f32) -> f32 {
     let least = MIN_WIDTH.min(display_width);
     let most = (display_width - ROOM_BESIDE).max(least);
     width.round().clamp(least, most)
@@ -46,37 +39,37 @@ pub fn clamp_width(display_width: f32, width: f32) -> f32 {
 
 /// The width the drawer's edge was dragged to: its width at the press, and
 /// wider by as far as the pointer has moved left since.
-pub fn dragged_width(width_at_press: f32, moved_right: f32) -> f32 {
+pub(crate) fn dragged_width(width_at_press: f32, moved_right: f32) -> f32 {
     width_at_press - moved_right
 }
 
 /// How wide the drawer's display is now: what the window system says of it,
 /// or what the summon said where it says nothing a display could be.
-pub fn display_width_now(summoned: f32, reported: Option<f32>) -> f32 {
+pub(crate) fn display_width_now(summoned: f32, reported: Option<f32>) -> f32 {
     reported
         .filter(|width| width.is_finite() && *width >= 1.)
         .map_or(summoned, f32::round)
 }
 
 /// How wide the drawer is on a display.
-pub fn drawer_width(display_width: f32, fraction: Option<f32>) -> f32 {
+pub(crate) fn drawer_width(display_width: f32, fraction: Option<f64>) -> f32 {
     match fraction {
-        Some(fraction) => clamp_width(display_width, display_width * fraction),
+        Some(fraction) => clamp_width(display_width, display_width * fraction as f32),
         None => agent_surface_width(display_width),
     }
 }
 
 /// A width as the part of its display to keep, or none for the third the
 /// drawer starts at.
-pub fn fraction_for(display_width: f32, width: f32) -> Option<f32> {
+pub(crate) fn fraction_for(display_width: f32, width: f32) -> Option<f64> {
     if display_width <= 0. || (width - agent_surface_width(display_width)).abs() < 0.5 {
         return None;
     }
-    Some(clamp_width(display_width, width) / display_width)
+    Some(f64::from(clamp_width(display_width, width) / display_width))
 }
 
 /// Where the shell keeps the place.
-pub fn path() -> Option<PathBuf> {
+pub(crate) fn path() -> Option<PathBuf> {
     std::env::var_os("XDG_RUNTIME_DIR")
         .filter(|v| !v.is_empty())
         .map(|dir| PathBuf::from(dir).join("crowbaros-shell").join("drawer-place"))
@@ -84,7 +77,7 @@ pub fn path() -> Option<PathBuf> {
 
 /// Where the place is kept between one summon and the next.
 #[derive(Clone, Default)]
-pub enum Keeper {
+pub(crate) enum Keeper {
     /// Nowhere: each start is at the default.
     #[default]
     Nowhere,
@@ -99,14 +92,14 @@ pub enum Keeper {
 /// only the newest is saved, so what is kept in the end is always the place
 /// the person left last.
 #[derive(Clone)]
-pub struct Saver {
+pub(crate) struct Saver {
     places: std::sync::mpsc::Sender<DrawerPlace>,
     in_flight: std::sync::Arc<std::sync::atomic::AtomicUsize>,
     generation: std::sync::Arc<std::sync::atomic::AtomicU64>,
 }
 
 impl Saver {
-    pub fn new(mut save: impl FnMut(DrawerPlace) + Send + 'static) -> Self {
+    pub(crate) fn new(mut save: impl FnMut(DrawerPlace) + Send + 'static) -> Self {
         let (places, waiting) = std::sync::mpsc::channel::<DrawerPlace>();
         let in_flight = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
         let generation = std::sync::Arc::new(std::sync::atomic::AtomicU64::new(0));
@@ -129,7 +122,7 @@ impl Saver {
         }
     }
 
-    pub fn save(&self, place: DrawerPlace) {
+    pub(crate) fn save(&self, place: DrawerPlace) {
         self.generation.fetch_add(1, std::sync::atomic::Ordering::AcqRel);
         self.in_flight.fetch_add(1, std::sync::atomic::Ordering::AcqRel);
         if self.places.send(place).is_err() {
@@ -137,11 +130,11 @@ impl Saver {
         }
     }
 
-    pub fn is_saving(&self) -> bool {
+    pub(crate) fn is_saving(&self) -> bool {
         self.in_flight.load(std::sync::atomic::Ordering::Acquire) > 0
     }
 
-    pub fn generation(&self) -> u64 {
+    pub(crate) fn generation(&self) -> u64 {
         self.generation.load(std::sync::atomic::Ordering::Acquire)
     }
 }
@@ -149,7 +142,7 @@ impl Saver {
 impl Keeper {
     /// Where the shell keeps the place: with the launcher service where
     /// there is one, and in its runtime directory otherwise.
-    pub fn for_shell(launcher: &LauncherClient) -> Self {
+    pub(crate) fn for_shell(launcher: &LauncherClient) -> Self {
         if launcher.is_configured() {
             let saving = launcher.clone();
             let saver = Saver::new(move |place| {
@@ -164,14 +157,14 @@ impl Keeper {
     }
 
     /// The place as it was last kept, or the default.
-    pub fn read(&self) -> DrawerPlace {
+    pub(crate) fn read(&self) -> DrawerPlace {
         self.try_read().unwrap_or_default()
     }
 
     /// Re-reads the kept place, returning `None` when there is no backing store
     /// or the launcher service cannot be reached. Unlike [`Self::read`], a
     /// transient launcher error does not masquerade as the default place.
-    pub fn try_read(&self) -> Option<DrawerPlace> {
+    pub(crate) fn try_read(&self) -> Option<DrawerPlace> {
         match self {
             Keeper::Nowhere => None,
             Keeper::File(path) => Some(read(Some(path))),
@@ -180,7 +173,7 @@ impl Keeper {
     }
 
     /// True while a local save is still being written to the launcher service.
-    pub fn is_saving(&self) -> bool {
+    pub(crate) fn is_saving(&self) -> bool {
         match self {
             Keeper::Launcher(_, saver) => saver.is_saving(),
             Keeper::Nowhere | Keeper::File(_) => false,
@@ -189,7 +182,7 @@ impl Keeper {
 
     /// Monotonic counter incremented on every local save so an overlapping
     /// background read never overwrites a newer local place.
-    pub fn save_generation(&self) -> u64 {
+    pub(crate) fn save_generation(&self) -> u64 {
         match self {
             Keeper::Launcher(_, saver) => saver.generation(),
             Keeper::Nowhere | Keeper::File(_) => 0,
@@ -199,7 +192,7 @@ impl Keeper {
     /// Keeps the place. The launcher service is asked on a thread of its
     /// own, so a slow answer holds up nothing the person sees, and in the
     /// order the places were left, so the last one left is the one kept.
-    pub fn keep(&self, place: DrawerPlace) {
+    pub(crate) fn keep(&self, place: DrawerPlace) {
         match self {
             Keeper::Nowhere => {}
             Keeper::File(path) => write(Some(path), place),
@@ -208,37 +201,25 @@ impl Keeper {
     }
 }
 
-pub fn read(path: Option<&Path>) -> DrawerPlace {
-    let Some(value) = path
-        .and_then(|path| crowbar_fs::read_regular_bounded(path, 4096).ok())
-        .and_then(|raw| serde_json::from_slice::<serde_json::Value>(&raw).ok())
-    else {
-        return DrawerPlace::default();
-    };
-    from_value(&value)
+pub(crate) fn read(path: Option<&Path>) -> DrawerPlace {
+    path.and_then(|path| crowbar_fs::read_regular_bounded(path, DrawerPlace::MAX_FILE_BYTES).ok())
+        .and_then(|raw| DrawerPlace::from_slice_lenient(&raw))
+        .unwrap_or_default()
 }
 
 /// The place a saved value says, with anything it says wrongly left at the
 /// default.
-pub fn from_value(value: &serde_json::Value) -> DrawerPlace {
-    DrawerPlace {
-        fraction: value
-            .get("fraction")
-            .and_then(serde_json::Value::as_f64)
-            .map(|f| f as f32)
-            .filter(|f| f.is_finite() && (0.05..=1.).contains(f)),
-        popped: value
-            .get("popped")
-            .and_then(serde_json::Value::as_bool)
-            .unwrap_or(false),
-    }
+pub(crate) fn from_value(value: &serde_json::Value) -> DrawerPlace {
+    DrawerPlace::from_value(value)
 }
 
-pub fn write(path: Option<&Path>, place: DrawerPlace) {
+pub(crate) fn write(path: Option<&Path>, place: DrawerPlace) {
     let Some(path) = path else {
         return;
     };
-    let body = serde_json::json!({ "fraction": place.fraction, "popped": place.popped }).to_string();
+    let Ok(body) = serde_json::to_string(&place.normalized()) else {
+        return;
+    };
     let _ = crowbar_fs::write_private_atomic(path, body.as_bytes());
 }
 
@@ -320,7 +301,7 @@ mod tests {
     #[test]
     fn places_are_saved_in_order_and_the_last_one_left_is_the_one_kept() {
         use std::{sync::mpsc, time::Duration};
-        let wide = |fraction: f32| DrawerPlace {
+        let wide = |fraction: f64| DrawerPlace {
             fraction: Some(fraction),
             popped: false,
         };

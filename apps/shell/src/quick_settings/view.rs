@@ -12,11 +12,11 @@ use crate::{
     launcher_client::LauncherClient,
     ui::{
         ActivePopover, BAR_HEIGHT, Close, DOCK_HEIGHT, Model, clear_active_popover_if, close_active_popover, icon,
-        layer, layer_with_margin,
+        layer, with_margin,
     },
 };
 
-pub struct QuickSettingsPopover {
+pub(crate) struct QuickSettingsPopover {
     model: Entity<Model>,
     focus: FocusHandle,
     busy: bool,
@@ -24,7 +24,7 @@ pub struct QuickSettingsPopover {
 }
 
 impl QuickSettingsPopover {
-    pub fn close(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    pub(crate) fn close(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.model.read(cx).is_quick_settings_open() {
             log::info!("SHELL quick-settings open=false");
         }
@@ -650,7 +650,7 @@ impl Render for QuickSettingsPopover {
     }
 }
 
-pub fn toggle(model: Entity<Model>, cx: &mut App) {
+pub(crate) fn toggle(model: Entity<Model>, cx: &mut App) {
     if model.read(cx).is_quick_settings_open() {
         close_active_popover(&model, cx);
         return;
@@ -698,7 +698,7 @@ pub fn toggle(model: Entity<Model>, cx: &mut App) {
     }
 }
 
-pub struct OsdOverlay {
+pub(crate) struct OsdOverlay {
     model: Entity<Model>,
 }
 
@@ -764,7 +764,7 @@ impl Render for OsdOverlay {
     }
 }
 
-pub fn close_osd(model: &Entity<Model>, cx: &mut App) {
+pub(crate) fn close_osd(model: &Entity<Model>, cx: &mut App) {
     if let Some(w) = model.update(cx, |m, _| {
         m.osd_state = None;
         m.osd.take()
@@ -774,7 +774,7 @@ pub fn close_osd(model: &Entity<Model>, cx: &mut App) {
     }
 }
 
-pub fn show_osd(model: &Entity<Model>, kind: OsdKind, percent: u32, muted: bool, cx: &mut App) {
+pub(crate) fn show_osd(model: &Entity<Model>, kind: OsdKind, percent: u32, muted: bool, cx: &mut App) {
     let seq = model.update(cx, |m, _| {
         m.osd_seq = m.osd_seq.wrapping_add(1);
         m.osd_state = Some(OsdState::new(kind, percent, muted, Instant::now(), m.osd_seq));
@@ -791,15 +791,17 @@ pub fn show_osd(model: &Entity<Model>, kind: OsdKind, percent: u32, muted: bool,
     } else {
         let model2 = model.clone();
         match cx.open_window(
-            layer_with_margin(
-                "osd",
-                Layer::Overlay,
-                Anchor::BOTTOM,
-                248.,
-                44.,
-                Some(-1.),
-                Some((px(0.), px(0.), px(DOCK_HEIGHT + 20.), px(0.))),
-                KeyboardInteractivity::None,
+            with_margin(
+                layer(
+                    "osd",
+                    Layer::Overlay,
+                    Anchor::BOTTOM,
+                    248.,
+                    44.,
+                    Some(-1.),
+                    KeyboardInteractivity::None,
+                ),
+                (px(0.), px(0.), px(DOCK_HEIGHT + 20.), px(0.)),
             ),
             move |_, cx| cx.new(|_| OsdOverlay { model: model2 }),
         ) {
@@ -824,7 +826,7 @@ pub fn show_osd(model: &Entity<Model>, kind: OsdKind, percent: u32, muted: bool,
     .detach();
 }
 
-pub fn handle_media_key(model: &Entity<Model>, key: MediaKey, cx: &mut App) {
+pub(crate) fn handle_media_key(model: &Entity<Model>, key: MediaKey, cx: &mut App) {
     let (tx, launcher) = {
         let m = model.read(cx);
         (m.tx.clone(), m.launcher_client.clone())

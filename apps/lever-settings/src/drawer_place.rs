@@ -3,87 +3,52 @@
 //! service and the shell's Agent surface.
 
 use crowbar_fs::{config, read};
-use serde::{Deserialize, Serialize};
+pub(crate) use crowbar_ipc::protocol::DrawerPlace;
 use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
 use std::time::SystemTime;
 
 const DRAWER_FILE: &str = "drawer.json";
-const MAX_DRAWER_BYTES: u64 = 64 * 1024;
 
-pub const DEFAULT_FRACTION: f64 = 1.0 / 3.0;
-
-pub const WIDTH_PRESETS: &[(&str, Option<f64>)] = &[
+pub(crate) const WIDTH_PRESETS: &[(&str, Option<f64>)] = &[
     ("Default (33%)", None),
     ("Narrow (28%)", Some(0.28)),
     ("Medium (38%)", Some(0.38)),
     ("Wide (48%)", Some(0.48)),
 ];
 
-#[derive(Clone, Copy, Debug, Default, PartialEq, Serialize, Deserialize)]
-pub struct DrawerPlace {
-    #[serde(default)]
-    pub fraction: Option<f64>,
-    #[serde(default)]
-    pub popped: bool,
-}
-
-impl DrawerPlace {
-    pub fn effective_fraction(&self) -> f64 {
-        self.fraction
-            .filter(|f| f.is_finite() && (0.05..=1.0).contains(f))
-            .unwrap_or(DEFAULT_FRACTION)
-    }
-
-    pub fn width_percent(&self) -> u32 {
-        (self.effective_fraction() * 100.0).round() as u32
-    }
-
-    pub fn preset_matches(&self, preset: Option<f64>) -> bool {
-        match (self.fraction, preset) {
-            (None, None) => true,
-            (Some(a), Some(b)) => (a - b).abs() < 0.015,
-            _ => false,
-        }
+pub(crate) fn preset_matches(place: DrawerPlace, preset: Option<f64>) -> bool {
+    match (place.fraction, preset) {
+        (None, None) => true,
+        (Some(a), Some(b)) => (a - b).abs() < 0.015,
+        _ => false,
     }
 }
 
 /// Matches Base's launcher service (`$HOME/.config/crowbaros/drawer.json`) so
 /// Lever Settings and the shell always read and write the same file even when
 /// `XDG_CONFIG_HOME` is overridden.
-pub fn default_drawer_path() -> Option<PathBuf> {
+pub(crate) fn default_drawer_path() -> Option<PathBuf> {
     if let Some(home) = std::env::var_os("HOME").filter(|h| !h.is_empty()) {
         return Some(PathBuf::from(home).join(".config/crowbaros").join(DRAWER_FILE));
     }
     config::crowbar_config_path(DRAWER_FILE).ok()
 }
 
-pub fn read_drawer_place_at(path: &Path) -> DrawerPlace {
-    let Ok(bytes) = read::read_regular_bounded(path, MAX_DRAWER_BYTES) else {
+pub(crate) fn read_drawer_place_at(path: &Path) -> DrawerPlace {
+    let Ok(bytes) = read::read_regular_bounded(path, DrawerPlace::MAX_FILE_BYTES) else {
         return DrawerPlace::default();
     };
-    let Ok(mut parsed) = serde_json::from_slice::<DrawerPlace>(&bytes) else {
-        return DrawerPlace::default();
-    };
-    if let Some(f) = parsed.fraction
-        && (!f.is_finite() || !(0.05..=1.0).contains(&f))
-    {
-        parsed.fraction = None;
-    }
-    parsed
+    DrawerPlace::from_slice_lenient(&bytes).unwrap_or_default()
 }
 
-pub fn write_drawer_place_at(path: &Path, place: DrawerPlace) -> Result<(), String> {
-    if let Some(f) = place.fraction
-        && (!f.is_finite() || !(0.05..=1.0).contains(&f))
-    {
-        return Err("Drawer width fraction must be between 0.05 and 1.0.".into());
-    }
+pub(crate) fn write_drawer_place_at(path: &Path, place: DrawerPlace) -> Result<(), String> {
+    place.validate()?;
     let body = serde_json::to_vec(&place).map_err(|e| format!("Could not encode drawer settings: {e}"))?;
     config::write_private_atomic(path, &body).map_err(|e| format!("Could not save drawer settings: {e}"))
 }
 
-pub fn file_fingerprint(path: &Path) -> Option<(Option<SystemTime>, u64, u64)> {
+pub(crate) fn file_fingerprint(path: &Path) -> Option<(Option<SystemTime>, u64, u64)> {
     let meta = std::fs::metadata(path).ok()?;
     Some((meta.modified().ok(), meta.len(), meta.ino()))
 }

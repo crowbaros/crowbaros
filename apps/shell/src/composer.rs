@@ -46,7 +46,7 @@ actions!(
 const TEXT_SIZE: f32 = 14.;
 const LINE_HEIGHT: f32 = 22.;
 /// The most lines the box grows to before it scrolls.
-pub const MAX_LINES: usize = 8;
+pub(crate) const MAX_LINES: usize = 8;
 
 /// Where the box's text was last laid out: each line the person typed, as
 /// the rows it wrapped to.
@@ -125,12 +125,12 @@ impl Laid {
     }
 }
 
-pub struct Composer {
-    pub palette: crate::appearance::Palette,
+pub(crate) struct Composer {
+    pub(crate) palette: crate::appearance::Palette,
     /// A list is open above the box, and takes Up, Down, Tab, and Escape.
-    pub list_open: bool,
+    pub(crate) list_open: bool,
     /// The list has a rail beside it, which takes Left and Right.
-    pub rail_open: bool,
+    pub(crate) rail_open: bool,
     focus_handle: FocusHandle,
     state: TextBuffer,
     laid: Laid,
@@ -145,7 +145,7 @@ pub struct Composer {
 }
 
 impl Composer {
-    pub fn new(placeholder: impl Into<String>, max_len: usize, cx: &mut Context<Self>) -> Self {
+    pub(crate) fn new(placeholder: impl Into<String>, max_len: usize, cx: &mut Context<Self>) -> Self {
         Self {
             palette: crate::appearance::Palette::default(),
             list_open: false,
@@ -161,12 +161,12 @@ impl Composer {
         }
     }
 
-    pub fn text(&self) -> String {
+    pub(crate) fn text(&self) -> String {
         self.state.text().to_string()
     }
 
     /// Puts `text` in the box, with the caret after it.
-    pub fn set_text(&mut self, text: impl Into<String>, cx: &mut Context<Self>) {
+    pub(crate) fn set_text(&mut self, text: impl Into<String>, cx: &mut Context<Self>) {
         let text = text.into();
         if self.state.text() == text {
             return;
@@ -179,7 +179,7 @@ impl Composer {
     }
 
     /// Updates the placeholder text displayed when the box is empty.
-    pub fn set_placeholder(&mut self, placeholder: impl Into<String>, cx: &mut Context<Self>) {
+    pub(crate) fn set_placeholder(&mut self, placeholder: impl Into<String>, cx: &mut Context<Self>) {
         let placeholder = placeholder.into();
         if self.state.placeholder() == placeholder {
             return;
@@ -794,7 +794,7 @@ impl Focusable for Composer {
     }
 }
 
-pub fn bind(cx: &mut App) {
+pub(crate) fn bind(cx: &mut App) {
     cx.bind_keys([
         KeyBinding::new("backspace", Backspace, Some("Composer")),
         KeyBinding::new("delete", Delete, Some("Composer")),

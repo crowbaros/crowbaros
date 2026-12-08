@@ -403,7 +403,7 @@ impl Monitor {
             .child(
                 canvas(
                     |_, _, _| (),
-                    move |bounds, _, w, _| {
+                    move |bounds, (), w, _| {
                         let width: f32 = bounds.size.width.into();
                         let height: f32 = bounds.size.height.into();
                         let mut path = PathBuilder::stroke(px(1.5));
@@ -560,11 +560,14 @@ impl Monitor {
                 name.into()
             };
             header = header.child(
-                div().when(i == 0, |d| d.flex_1()).when(i > 0, |d| d.w(px(100.))).child(
-                    self.control(("sort", i), label, Control::Sort(sort), true, w, cx)
-                        .w_full()
-                        .px_1(),
-                ),
+                div()
+                    .when(i == 0, gpui::Styled::flex_1)
+                    .when(i > 0, |d| d.w(px(100.)))
+                    .child(
+                        self.control(("sort", i), label, Control::Sort(sort), true, w, cx)
+                            .w_full()
+                            .px_1(),
+                    ),
             );
         }
         let entity = cx.entity();
@@ -676,7 +679,7 @@ impl Monitor {
                     div()
                         .text_color(rgb(p.warning))
                         .child(format!("Service status unavailable: {e}")),
-                )
+                );
             }
             Some(Ok(services)) => {
                 for service in &services {
@@ -944,17 +947,25 @@ fn throughput(value: Option<f64>) -> String {
         .map(|v| format!("{}/s", bytes(v)))
         .unwrap_or_else(|| "Waiting for samples".into())
 }
-fn main() {
+fn main() -> std::process::ExitCode {
     if std::env::args().any(|a| a == "--sample") {
         let mut collector = Collector::new();
-        match collector.sample(true) {
-            Ok(s) => println!("{}", serde_json::to_string(&s).expect("finite metrics")),
+        return match collector.sample(true) {
+            Ok(s) => match serde_json::to_string(&s) {
+                Ok(json) => {
+                    println!("{json}");
+                    std::process::ExitCode::SUCCESS
+                }
+                Err(e) => {
+                    eprintln!("{e}");
+                    std::process::ExitCode::FAILURE
+                }
+            },
             Err(e) => {
                 eprintln!("{e}");
-                std::process::exit(1);
+                std::process::ExitCode::FAILURE
             }
-        }
-        return;
+        };
     }
     gpui_platform::application()
         .with_assets(gpui_kit_assets::Assets)
@@ -976,6 +987,7 @@ fn main() {
                 KeyBinding::new("shift-tab", BackTab, Some("Monitor")),
             ]);
             let bounds = Bounds::centered(None, size(px(1000.), px(760.)), cx);
+            #[expect(clippy::expect_used, reason = "startup window creation cannot recover on failure")]
             cx.open_window(
                 WindowOptions {
                     window_bounds: Some(WindowBounds::Windowed(bounds)),
@@ -990,6 +1002,7 @@ fn main() {
             )
             .expect("open Monitor window");
         });
+    std::process::ExitCode::SUCCESS
 }
 
 #[cfg(test)]

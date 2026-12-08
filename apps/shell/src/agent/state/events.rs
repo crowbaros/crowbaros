@@ -1,0 +1,1015 @@
+// SPDX-License-Identifier: MIT
+use super::super::types::{
+    AgentEvent, LastPick, Mark, RequestState, SubagentMessage, SubagentState, Turn, TurnState, calm_turn_error,
+    unix_now,
+};
+use super::AgentState;
+use crowbar_ipc::protocol::InstanceState;
+
+impl AgentState {
+    /// Says whose a refused archive or delete is. Asked of the thread in
+    /// front, it is that thread's error, as it would be from the thread's
+    /// own Archive or Delete. Asked of any other thread from its row, it
+    /// is the row's, and ends nothing in the thread in front. Any other
+    /// event is given back as it is.
+    pub(crate) fn placed(&self, event: AgentEvent) -> AgentEvent {
+        match event {
+            AgentEvent::EndRefused { thread, code, message } => {
+                if self.thread.as_deref() == Some(thread.as_str()) {
+                    AgentEvent::Error {
+                        code,
+                        message,
+                        request: None,
+                    }
+                } else {
+                    AgentEvent::RowRefused { thread, message }
+                }
+            }
+            other => other,
+        }
+    }
+
+    /// Applies an event from Lever. Returns true if visible state changed.
+    pub(crate) fn apply(&mut self, event: AgentEvent, drawer_up: bool) -> bool {
+        let before = self.mark;
+        let changed = self.apply_event(event, drawer_up);
+        self.refresh_mark();
+        changed || self.mark != before
+    }
+
+    fn apply_event(&mut self, event: AgentEvent, drawer_up: bool) -> bool {
+        match event {
+            AgentEvent::Threads { threads, finished } => {
+                let ended = self
+                    .threads
+                    .iter()
+                    .any(|old| old.working && threads.iter().any(|t| t.thread == old.thread && !t.working));
+                let busy = threads.iter().any(|t| t.working || t.waiting);
+                if let Some(selected) = threads
+                    .iter()
+                    .find(|t| Some(t.thread.as_str()) == self.thread.as_deref())
+                {
+                    self.title = (!selected.title.is_empty()).then(|| selected.title.clone());
+                    if !selected.cwd.is_empty() {
+                        self.cwd = Some(selected.cwd.clone());
+                    }
+                    if selected.model.is_some() {
+                        self.model = selected.model.clone();
+                    }
+                    if selected.instance.is_some() {
+                        self.thread_instance = selected.instance.clone();
+                    }
+                    if selected.harness_name.is_some() {
+                        self.thread_harness_name = selected.harness_name.clone();
+                    }
+                }
+                self.threads = threads;
+                self.list_received = true;
+                if !busy && (finished || ended) && !drawer_up {
+                    self.thread_mark = Mark::Done;
+                }
+                true
+            }
+            // The controller puts it on the clipboard: nothing on screen changes.
+            AgentEvent::Transcript { .. } => false,
+            AgentEvent::Lifecycle {
+                thread,
+                deleted,
+                warning,
+            } => {
+                if self.thread.as_deref() == Some(thread.as_str()) {
+                    self.loading = false;
+                }
+                if warning.is_some() {
+                    self.error = warning;
+                }
+                if deleted {
+                    self.threads.retain(|t| t.thread != thread);
+                } else if let Some(t) = self.threads.iter_mut().find(|t| t.thread == thread) {
+                    t.archived = true;
+                }
+                if self.thread.as_deref() == Some(&thread) {
+                    self.clear_thread();
+                    self.pending_mode = None;
+                    self.list_view = true;
+                }
+                true
+            }
+            AgentEvent::Connected {
+                status,
+                resumed,
+                preserved_thread,
+                resume_error,
+            } => {
+                let mut changed = !self.connected || self.error != resume_error || self.missing_model.is_some();
+                self.connected = true;
+                self.sending = false;
+                self.error = resume_error;
+                self.missing_model = None;
+                self.catalog_epoch = self.catalog_epoch.wrapping_add(1);
+                changed |= self.apply_status(status);
+                if let Some(resumed) = resumed {
+                    if self.thread.is_none() {
+                        self.list_view = false;
+                    }
+                    self.apply_resumed(resumed, drawer_up);
+                    changed = true;
+                } else if let Some(tid) = preserved_thread {
+                    if self.working_before_disconnect.as_deref() != Some(tid.as_str()) {
+                        self.working_before_disconnect = None;
+                    }
+                    if self.thread.as_deref() != Some(tid.as_str()) {
+                        self.clear_thread();
+                        self.thread = Some(tid);
+                        changed = true;
+                    } else {
+                        if self.active_turn.take().is_some() || self.thread_mark != Mark::Idle {
+                            self.thread_mark = Mark::Idle;
+                            changed = true;
+                        }
+                        for turn in &mut self.turns {
+                            if matches!(turn.state, TurnState::Working) {
+                                turn.state = TurnState::Interrupted;
+                                changed = true;
+                            }
+                            let mut gone = Vec::new();
+                            for sub in &mut turn.subagents {
+                                if sub.state.is_working() {
+                                    sub.state = SubagentState::Interrupted;
+                                    gone.push(sub.id.clone());
+                                    changed = true;
+                                }
+                            }
+                            for req in &mut turn.requests {
+                                if req.state == RequestState::Waiting
+                                    && req.subagent.as_ref().is_some_and(|s| gone.contains(s))
+                                {
+                                    req.state = RequestState::Withdrawn;
+                                }
+                            }
+                        }
+                    }
+                } else if self.thread.is_some() {
+                    self.clear_thread();
+                    self.working_before_disconnect = None;
+                    changed = true;
+                } else {
+                    self.working_before_disconnect = None;
+                }
+                changed
+            }
+            AgentEvent::Disconnected => {
+                self.loading = false;
+                let changed = self.connected
+                    || self.sending
+                    || self.lever_version.is_some()
+                    || self.harness_started
+                    || !self.harnesses.is_empty()
+                    || self.no_harness
+                    || self.missing_model.is_some()
+                    || self.modes_loading
+                    || self.thread_mark != Mark::Idle;
+                if self.working()
+                    && let Some(thread) = self.thread.clone()
+                {
+                    self.working_before_disconnect = Some(thread);
+                }
+                self.watching = false;
+                self.working_threads.clear();
+                self.waiting_threads.clear();
+                self.waits.clear();
+                self.modes_loading = false;
+                self.modes_error = None;
+                self.offer_known = false;
+                self.offer_unsupported = false;
+                self.sign_in_launched = false;
+                self.efforts.clear();
+                self.catalog_epoch = self.catalog_epoch.wrapping_add(1);
+                self.connected = false;
+                self.sending = false;
+                self.active_turn = None;
+                self.lever_version = None;
+                self.harness_started = false;
+                self.harnesses.clear();
+                self.enabled_instance_ids.clear();
+                self.instances.clear();
+                self.instance_offers.clear();
+                self.pending_instance = None;
+                self.default_instance = None;
+                self.server_last_pick = LastPick::default();
+                self.offer_instance = None;
+                self.free_hosted_models = false;
+                self.models_chosen = false;
+                self.no_harness = false;
+                self.missing_model = None;
+                self.thread_mark = Mark::Idle;
+                changed
+            }
+            AgentEvent::Status(status) => self.apply_status(status),
+            AgentEvent::Recovered(ref resumed) if self.thread.as_deref() != Some(resumed.thread.as_str()) => false,
+            AgentEvent::Resumed(resumed) | AgentEvent::Recovered(resumed) => {
+                self.error = None;
+                self.apply_resumed(resumed, drawer_up);
+                true
+            }
+            AgentEvent::Sent { thread, turn } => {
+                self.sending = false;
+                self.working_before_disconnect = None;
+                if self.thread.as_deref() != Some(thread.as_str()) {
+                    self.turns.clear();
+                    self.title = None;
+                    self.thread_instance = self.pending_instance.take().or_else(|| self.default_instance.clone());
+                    self.thread_harness_name = self
+                        .thread_instance
+                        .as_deref()
+                        .and_then(|id| self.instances.iter().find(|i| i.config.id == id))
+                        .map(|i| i.config.name.clone());
+                    self.model = self.new_thread_model();
+                    self.effort = self.new_thread_effort();
+                    self.pending_model = None;
+                    self.pending_effort = None;
+                    self.thread_commands = None;
+                    self.mode = self.pending_mode.take().or_else(|| self.default_mode.clone());
+                } else {
+                    self.pending_instance = None;
+                }
+                self.thread = Some(thread);
+                self.active_turn = Some(turn);
+                self.error = None;
+                self.missing_model = None;
+                self.thread_mark = Mark::Working;
+                true
+            }
+            AgentEvent::Message {
+                thread,
+                turn,
+                text,
+                context,
+                from_harness,
+                from_wait,
+            } => {
+                if self.thread.as_deref() != Some(thread.as_str()) {
+                    return false;
+                }
+                if !from_harness && !from_wait {
+                    self.sending = false;
+                }
+                self.active_turn = Some(turn);
+                if let Some(existing) = self.turns.iter_mut().find(|t| t.turn == turn) {
+                    existing.message = text;
+                    existing.context = context;
+                    existing.from_wait = from_wait;
+                    if from_harness {
+                        existing.from_harness = true;
+                        existing.state = TurnState::Working;
+                        existing.ended = None;
+                    }
+                } else {
+                    self.turns.push(Turn {
+                        turn,
+                        message: text,
+                        context,
+                        shares: Vec::new(),
+                        acts: Vec::new(),
+                        notes: Vec::new(),
+                        requests: Vec::new(),
+                        share_requests: Vec::new(),
+                        subagents: Vec::new(),
+                        mode: self.mode.clone(),
+                        answer: String::new(),
+                        state: TurnState::Working,
+                        started: Some(unix_now()),
+                        ended: None,
+                        from_harness,
+                        from_wait,
+                        steered: Vec::new(),
+                        queued: Vec::new(),
+                    });
+                }
+                self.error = None;
+                self.thread_mark = Mark::Working;
+                true
+            }
+            AgentEvent::TurnContext { thread, turn, context } => {
+                if self.thread.as_deref() != Some(thread.as_str()) {
+                    return false;
+                }
+                if let Some(existing) = self.turns.iter_mut().find(|t| t.turn == turn) {
+                    existing.context = Some(context);
+                    true
+                } else {
+                    false
+                }
+            }
+            AgentEvent::TurnShares { thread, turn, shares } => {
+                if self.thread.as_deref() != Some(thread.as_str()) {
+                    return false;
+                }
+                if let Some(existing) = self.turns.iter_mut().find(|t| t.turn == turn) {
+                    existing.shares = shares;
+                    true
+                } else {
+                    false
+                }
+            }
+            AgentEvent::SteerTaken { thread, .. } => {
+                if self.thread.as_deref() != Some(thread.as_str()) {
+                    return false;
+                }
+                self.sending = false;
+                self.error = None;
+                true
+            }
+            AgentEvent::QueueTaken { thread, .. } => {
+                if self.thread.as_deref() != Some(thread.as_str()) {
+                    return false;
+                }
+                self.sending = false;
+                self.error = None;
+                true
+            }
+            AgentEvent::Queued { thread, turn, queued } => {
+                if self.thread.as_deref() != Some(thread.as_str()) {
+                    return false;
+                }
+                let Some(existing) = self.turns.iter_mut().find(|t| t.turn == turn) else {
+                    return false;
+                };
+                let gone = matches!(queued.state.as_str(), "sent" | "removed");
+                match existing.queued.iter().position(|q| q.id == queued.id) {
+                    Some(at) if gone => {
+                        existing.queued.remove(at);
+                    }
+                    Some(at) => existing.queued[at] = queued,
+                    None if gone => {}
+                    None => existing.queued.push(queued),
+                }
+                true
+            }
+            AgentEvent::Steered {
+                thread,
+                turn,
+                mut steer,
+            } => {
+                if self.thread.as_deref() != Some(thread.as_str()) {
+                    return false;
+                }
+                if let Some(existing) = self.turns.iter_mut().find(|t| t.turn == turn) {
+                    steer.at = existing.answer.len();
+                    existing.steered.push(steer);
+                    return true;
+                }
+                false
+            }
+            AgentEvent::Text { thread, turn, text } => {
+                if self.thread.as_deref() != Some(thread.as_str()) {
+                    return false;
+                }
+                if let Some(existing) = self.turns.iter_mut().find(|t| t.turn == turn) {
+                    existing.answer.push_str(&text);
+                    return true;
+                }
+                false
+            }
+            AgentEvent::Act { thread, turn, mut act } => {
+                if self.thread.as_deref() != Some(thread.as_str()) {
+                    return false;
+                }
+                if let Some(existing_turn) = self.turns.iter_mut().find(|t| t.turn == turn) {
+                    // Anchor placeless acts at the current answer offset on first sight so updates stay put.
+                    if let Some(existing_act) = existing_turn.acts.iter_mut().find(|a| a.id == act.id) {
+                        act.at = act.at.or(existing_act.at);
+                        *existing_act = act;
+                    } else {
+                        act.at = act.at.or(Some(existing_turn.answer.len()));
+                        existing_turn.acts.push(act);
+                    }
+                    return true;
+                }
+                false
+            }
+            AgentEvent::Note { thread, turn, note } => {
+                if self.thread.as_deref() != Some(thread.as_str()) {
+                    return false;
+                }
+                if let Some(existing_turn) = self.turns.iter_mut().find(|t| t.turn == turn) {
+                    if let Some(existing_note) = existing_turn.notes.iter_mut().find(|n| n.id == note.id) {
+                        existing_note.text = note.text;
+                    } else {
+                        existing_turn.notes.push(note);
+                    }
+                    return true;
+                }
+                false
+            }
+            AgentEvent::Request { thread, turn, request } => {
+                if self.thread.as_deref() != Some(thread.as_str()) {
+                    return false;
+                }
+                let Some(existing_turn) = self.turns.iter_mut().find(|t| t.turn == turn) else {
+                    return false;
+                };
+                if let Some(existing) = existing_turn.requests.iter_mut().find(|r| r.id == request.id) {
+                    *existing = request;
+                } else {
+                    existing_turn.requests.push(request);
+                }
+                true
+            }
+            AgentEvent::ShareRequest { thread, turn, request } => {
+                if self.thread.as_deref() != Some(thread.as_str()) {
+                    return false;
+                }
+                let Some(existing_turn) = self.turns.iter_mut().find(|t| t.turn == turn) else {
+                    return false;
+                };
+                if let Some(existing) = existing_turn.share_requests.iter_mut().find(|r| r.id == request.id) {
+                    *existing = request;
+                } else {
+                    existing_turn.share_requests.push(request);
+                }
+                true
+            }
+            AgentEvent::Subagent { thread, turn, subagent } => {
+                if self.thread.as_deref() != Some(thread.as_str()) {
+                    return false;
+                }
+                let Some(existing_turn) = self.turns.iter_mut().find(|t| t.turn == turn) else {
+                    return false;
+                };
+                let is_working = subagent.state.is_working();
+                let is_done = matches!(subagent.state, SubagentState::Done);
+                if let Some(existing) = existing_turn.subagents.iter_mut().find(|s| s.id == subagent.id) {
+                    if !subagent.title.trim().is_empty() {
+                        existing.title = subagent.title;
+                    }
+                    existing.state = subagent.state;
+                    if subagent.started.is_some() {
+                        existing.started = subagent.started;
+                    }
+                    if subagent.ended.is_some() {
+                        existing.ended = subagent.ended;
+                    } else if is_working {
+                        existing.ended = None;
+                    }
+                } else {
+                    existing_turn.subagents.push(subagent);
+                }
+                if is_working {
+                    self.thread_mark = Mark::Working;
+                } else if !self.turns.last().is_some_and(|t| matches!(t.state, TurnState::Working))
+                    && !self.subagent_working()
+                {
+                    self.thread_mark = if is_done || !drawer_up { Mark::Done } else { Mark::Idle };
+                }
+                true
+            }
+            AgentEvent::SubagentText {
+                thread,
+                turn,
+                subagent,
+                role,
+                text,
+            } => {
+                let Some(existing_sub) = self.subagent_mut(&thread, turn, &subagent) else {
+                    return false;
+                };
+                if let Some(last) = existing_sub.messages.last_mut()
+                    && last.role == role
+                {
+                    if role == "prompt" && last.text.trim() == text.trim() {
+                        return false;
+                    }
+                    last.text.push_str(&text);
+                } else {
+                    existing_sub.messages.push(SubagentMessage { role, text });
+                }
+                true
+            }
+            AgentEvent::SubagentAct {
+                thread,
+                turn,
+                subagent,
+                mut act,
+            } => {
+                let Some(existing_sub) = self.subagent_mut(&thread, turn, &subagent) else {
+                    return false;
+                };
+                // Anchor placeless subagent acts at the current answered offset so updates stay put.
+                if let Some(existing_act) = existing_sub.acts.iter_mut().find(|a| a.id == act.id) {
+                    act.at = act.at.or(existing_act.at);
+                    *existing_act = act;
+                } else {
+                    act.at = act.at.or(Some(existing_sub.answered_len()));
+                    existing_sub.acts.push(act);
+                }
+                true
+            }
+            AgentEvent::ThreadUpdated {
+                thread,
+                title,
+                cwd,
+                mode,
+                model,
+                effort,
+            } => {
+                let mut changed = false;
+                if let Some(cwd_val) = &cwd
+                    && let Some(summary) = self.threads.iter_mut().find(|t| t.thread == thread)
+                    && summary.cwd != *cwd_val
+                {
+                    summary.cwd = cwd_val.clone();
+                    changed = true;
+                }
+                if self.thread.as_deref() != Some(thread.as_str()) {
+                    return changed;
+                }
+                if let Some(cwd) = cwd
+                    && self.cwd.as_deref() != Some(cwd.as_str())
+                {
+                    self.cwd = Some(cwd);
+                    changed = true;
+                }
+                if let Some(model) = model
+                    && self.model.as_deref() != Some(model.as_str())
+                {
+                    self.model = Some(model);
+                    changed = true;
+                }
+                if let Some(effort) = effort
+                    && self.effort != effort
+                {
+                    self.effort = effort;
+                    changed = true;
+                }
+                if let Some(title) = title {
+                    let next = if title.is_empty() { None } else { Some(title) };
+                    if self.title != next {
+                        self.title = next;
+                        changed = true;
+                    }
+                }
+                if let Some(mode) = mode
+                    && self.mode.as_deref() != Some(mode.as_str())
+                {
+                    self.mode = Some(mode);
+                    changed = true;
+                }
+                changed
+            }
+            AgentEvent::ProjectMade { thread, cwd, .. } => {
+                self.loading = false;
+                self.error = None;
+                if let Some(summary) = self.threads.iter_mut().find(|t| t.thread == thread) {
+                    summary.cwd = cwd.clone();
+                }
+                if self.thread.as_deref() == Some(thread.as_str()) {
+                    self.cwd = Some(cwd);
+                }
+                true
+            }
+            AgentEvent::Dirs(_) => false,
+            AgentEvent::ModeSet { thread, mode } => {
+                if self.thread.as_deref() != Some(thread.as_str()) || self.mode.as_deref() == Some(mode.as_str()) {
+                    return false;
+                }
+                self.mode = Some(mode);
+                true
+            }
+            AgentEvent::DefaultMode(mode) => {
+                if self.default_mode.as_deref() == Some(mode.as_str()) {
+                    return false;
+                }
+                self.default_mode = Some(mode);
+                true
+            }
+            AgentEvent::Offer(offer) => {
+                self.remember_model_names(&offer);
+                if let Some(ref offer_inst) = offer.instance
+                    && let Some(active) = self.active_instance()
+                    && offer_inst != active
+                {
+                    if self
+                        .instances
+                        .iter()
+                        .any(|i| i.config.id == *offer_inst && i.config.enabled)
+                    {
+                        let changed = self.instance_offers.get(offer_inst) != Some(&offer);
+                        self.instance_offers.insert(offer_inst.clone(), offer);
+                        return changed;
+                    }
+                    return false;
+                }
+                if let Some(ref offer_inst) = offer.instance {
+                    self.instance_offers.insert(offer_inst.clone(), offer.clone());
+                }
+                let was_choosing = self.needs_model_choice();
+                self.modes_loading = false;
+                self.modes_error = None;
+                let prev_ids: Vec<String> = self.models.iter().map(|m| m.id.clone()).collect();
+                self.offer_instance = offer.instance;
+                self.modes = offer.modes;
+                if !self.modes.is_empty()
+                    && self
+                        .pending_mode
+                        .as_deref()
+                        .is_some_and(|m| !self.modes.iter().any(|o| o.id == m))
+                {
+                    self.pending_mode = None;
+                }
+                self.models = offer.models;
+                self.default_model = offer.default_model;
+                self.free_hosted_models = offer.free_hosted_models;
+                self.steering = offer.steering;
+                self.offer_known = true;
+                self.offer_unsupported = !offer.supported;
+                let other_instance_ready = self.instances.iter().any(|i| {
+                    i.config.enabled
+                        && Some(i.config.id.as_str()) != self.offer_instance.as_deref()
+                        && matches!(i.state, InstanceState::Ready | InstanceState::SignedIn)
+                }) || self.instance_offers.iter().any(|(id, cached)| {
+                    Some(id.as_str()) != self.offer_instance.as_deref() && !cached.models.is_empty()
+                });
+                self.models_chosen =
+                    !offer.supported || !self.models.is_empty() || self.free_hosted_models || other_instance_ready;
+                let new_ids: Vec<String> = self.models.iter().map(|m| m.id.clone()).collect();
+                if new_ids != prev_ids {
+                    self.efforts.retain(|id, _| self.models.iter().any(|m| &m.id == id));
+                }
+                if !self.models.is_empty() {
+                    self.missing_model = None;
+                    self.error = None;
+                    self.sign_in_launched = false;
+                }
+                if was_choosing && !self.needs_model_choice() && self.threads.is_empty() && self.thread.is_none() {
+                    self.list_view = false;
+                }
+                true
+            }
+            AgentEvent::FreeModels { enabled, models_chosen } => {
+                let was_choosing = self.needs_model_choice();
+                let next_chosen = models_chosen.unwrap_or(enabled || self.models_chosen);
+                let changed = self.free_hosted_models != enabled || self.models_chosen != next_chosen;
+                self.free_hosted_models = enabled;
+                self.models_chosen = next_chosen;
+                if enabled {
+                    self.missing_model = None;
+                    self.error = None;
+                    self.sign_in_launched = false;
+                }
+                if changed {
+                    self.offer_known = false;
+                    self.offer_unsupported = false;
+                    self.models.clear();
+                    self.default_model = None;
+                    self.efforts.clear();
+                    self.modes_loading = false;
+                    self.modes_error = None;
+                    self.catalog_epoch = self.catalog_epoch.wrapping_add(1);
+                }
+                if was_choosing && !self.needs_model_choice() && self.threads.is_empty() && self.thread.is_none() {
+                    self.list_view = false;
+                }
+                changed || was_choosing != self.needs_model_choice()
+            }
+            AgentEvent::Efforts {
+                instance,
+                model,
+                efforts,
+            } => {
+                if let Some(ref eff_inst) = instance
+                    && let Some(active) = self.active_instance()
+                    && eff_inst != active
+                {
+                    return false;
+                }
+                self.efforts.insert(model, efforts);
+                true
+            }
+            AgentEvent::Commands {
+                thread,
+                instance,
+                commands,
+                known,
+            } => {
+                if !known {
+                    return false;
+                }
+                match thread {
+                    Some(thread) if self.thread.as_deref() == Some(thread.as_str()) => {
+                        let changed = self.thread_commands.as_ref() != Some(&commands);
+                        self.thread_commands = Some(commands);
+                        changed
+                    }
+                    Some(_) => false,
+                    None => {
+                        if let Some(ref cmd_inst) = instance
+                            && let Some(active) = self.active_instance()
+                            && cmd_inst != active
+                        {
+                            return false;
+                        }
+                        let changed = self.commands != commands;
+                        self.commands = commands;
+                        changed
+                    }
+                }
+            }
+            AgentEvent::ModelSet { thread, model } => {
+                if self.thread.as_deref() != Some(thread.as_str()) || self.model.as_deref() == Some(model.as_str()) {
+                    return false;
+                }
+                self.model = Some(model);
+                true
+            }
+            AgentEvent::EffortSet { thread, effort } => {
+                if self.thread.as_deref() != Some(thread.as_str()) || self.effort == effort {
+                    return false;
+                }
+                self.effort = effort;
+                true
+            }
+            AgentEvent::Waits(waits) => {
+                let changed = self.waits != waits;
+                self.waits = waits;
+                changed
+            }
+            AgentEvent::WaitChanged { ended, wait } => {
+                let at = self.waits.iter().position(|w| w.wait == wait.wait);
+                match (ended, at) {
+                    (true, Some(at)) => {
+                        self.waits.remove(at);
+                        true
+                    }
+                    (true, None) => false,
+                    (false, Some(at)) => {
+                        let changed = self.waits[at] != wait;
+                        self.waits[at] = wait;
+                        changed
+                    }
+                    (false, None) => {
+                        self.waits.push(wait);
+                        true
+                    }
+                }
+            }
+            AgentEvent::Activity { working, waiting } => {
+                let was_busy = self.watching && (!self.working_threads.is_empty() || !self.waiting_threads.is_empty());
+                let busy = !working.is_empty() || !waiting.is_empty();
+                if was_busy && !busy && !drawer_up {
+                    self.thread_mark = Mark::Done;
+                } else if busy && self.thread_mark != Mark::Working {
+                    self.thread_mark = Mark::Idle;
+                }
+                let changed = !self.watching || self.working_threads != working || self.waiting_threads != waiting;
+                self.watching = true;
+                self.working_threads = working;
+                self.waiting_threads = waiting;
+                changed
+            }
+            AgentEvent::Done { thread, turn } => {
+                if self.thread.as_deref() != Some(thread.as_str()) {
+                    return false;
+                }
+                if let Some(existing) = self.turns.iter_mut().find(|t| t.turn == turn) {
+                    existing.state = TurnState::Done;
+                    existing.ended.get_or_insert_with(unix_now);
+                }
+                if self.active_turn == Some(turn) {
+                    self.active_turn = None;
+                }
+                self.thread_mark = self.mark_after_turn_ends(drawer_up, true);
+                true
+            }
+            AgentEvent::Stopped { thread, turn } => {
+                if self.thread.as_deref() != Some(thread.as_str()) {
+                    return false;
+                }
+                if let Some(existing) = self.turns.iter_mut().find(|t| t.turn == turn) {
+                    existing.state = TurnState::Stopped;
+                    existing.ended.get_or_insert_with(unix_now);
+                }
+                if self.active_turn == Some(turn) {
+                    self.active_turn = None;
+                }
+                self.thread_mark = self.mark_after_turn_ends(drawer_up, false);
+                true
+            }
+            AgentEvent::Failed { thread, turn, message } => {
+                if self.thread.as_deref() != Some(thread.as_str()) {
+                    return false;
+                }
+                self.sending = false;
+                if let Some(existing) = self.turns.iter_mut().find(|t| t.turn == turn) {
+                    existing.state = TurnState::Failed(calm_turn_error(&message));
+                    existing.ended.get_or_insert_with(unix_now);
+                }
+                if self.active_turn == Some(turn) {
+                    self.active_turn = None;
+                }
+                self.thread_mark = self.mark_after_turn_ends(drawer_up, false);
+                true
+            }
+            AgentEvent::Interrupted { thread, turn } => {
+                if self.thread.as_deref() != Some(thread.as_str()) {
+                    return false;
+                }
+                self.sending = false;
+                if let Some(existing) = self.turns.iter_mut().find(|t| t.turn == turn) {
+                    existing.state = TurnState::Interrupted;
+                    existing.ended.get_or_insert_with(unix_now);
+                }
+                if self.active_turn == Some(turn) {
+                    self.active_turn = None;
+                }
+                self.thread_mark = self.mark_after_turn_ends(drawer_up, false);
+                true
+            }
+            AgentEvent::Instances(snapshot) => {
+                let was_first_run = self.needs_first_run_card();
+                let prev_active = self.active_instance().map(str::to_string);
+                let prev_default = self.default_instance.clone();
+                let enabled_ids: Vec<String> = snapshot
+                    .instances
+                    .iter()
+                    .filter(|i| i.config.enabled)
+                    .map(|i| i.config.id.clone())
+                    .collect();
+                let enabled_names: Vec<String> = snapshot
+                    .instances
+                    .iter()
+                    .filter(|i| i.config.enabled)
+                    .map(|i| i.config.name.clone())
+                    .collect();
+                let no_harness = enabled_names.is_empty();
+                let mut changed = self.harnesses != enabled_names
+                    || self.enabled_instance_ids != enabled_ids
+                    || self.instances != snapshot.instances
+                    || self.no_harness != no_harness
+                    || self.new_thread != snapshot.new_thread
+                    || self.settings_error != snapshot.settings_error;
+                let mut catalog_invalidated = false;
+                let mut active_offer_invalidated = false;
+                for next in &snapshot.instances {
+                    let prev = self.instances.iter().find(|p| p.config.id == next.config.id);
+                    let offer_changed = match prev {
+                        Some(old) => {
+                            old.config.models != next.config.models
+                                || old.config.free_hosted_models != next.config.free_hosted_models
+                                || old.config.program != next.config.program
+                                || old.config.config_dir != next.config.config_dir
+                                || old.config.args != next.config.args
+                                || old.config.env != next.config.env
+                                || old.state != next.state
+                                || (!old.config.enabled && next.config.enabled)
+                        }
+                        None => next.config.enabled,
+                    };
+                    if offer_changed {
+                        self.instance_offers.remove(&next.config.id);
+                        catalog_invalidated = true;
+                        if prev_active.as_deref() == Some(next.config.id.as_str()) {
+                            active_offer_invalidated = true;
+                        }
+                    }
+                }
+                self.harnesses = enabled_names;
+                self.enabled_instance_ids = enabled_ids.clone();
+                self.instances = snapshot.instances.clone();
+                if let Some(ref pending) = self.pending_instance
+                    && !enabled_ids.iter().any(|id| id == pending)
+                {
+                    self.pending_instance = None;
+                    self.pending_model = None;
+                    self.pending_effort = None;
+                    changed = true;
+                }
+                self.instance_offers.retain(|id, _| enabled_ids.iter().any(|e| e == id));
+                if let Some(oc_id) = self.opencode_instance_id().map(str::to_string)
+                    && let Some(oc_inst) = self.instances.iter().find(|i| i.config.id == oc_id)
+                    && self.free_hosted_models != oc_inst.config.free_hosted_models
+                {
+                    self.free_hosted_models = oc_inst.config.free_hosted_models;
+                    changed = true;
+                }
+                self.no_harness = no_harness;
+                let next_models_chosen = self.compute_models_chosen_from_instances();
+                if self.models_chosen != next_models_chosen {
+                    self.models_chosen = next_models_chosen;
+                    changed = true;
+                }
+                self.settings_error = snapshot.settings_error;
+                changed |= self.apply_new_thread_defaults(&snapshot.new_thread, &snapshot.last_pick);
+                self.recompute_default_instance();
+                let pinned_fell_back = self.new_thread.instance.is_some()
+                    && self.default_instance.is_some()
+                    && self.new_thread.instance != self.default_instance;
+                if (pinned_fell_back
+                    || (prev_default != self.default_instance
+                        && self.new_thread.model.is_none()
+                        && self.server_last_pick.instance != self.default_instance))
+                    && (self.last_model.is_some() || self.last_effort.is_some())
+                {
+                    self.last_model = None;
+                    self.last_effort = None;
+                    changed = true;
+                }
+                self.reset_catalog_for_instance_switch(prev_active);
+                if active_offer_invalidated {
+                    self.offer_known = false;
+                    self.offer_unsupported = false;
+                    self.modes_error = None;
+                    self.efforts.clear();
+                }
+                if catalog_invalidated {
+                    self.catalog_epoch = self.catalog_epoch.wrapping_add(1);
+                    changed = true;
+                }
+                if was_first_run && !self.needs_first_run_card() && self.threads.is_empty() && self.thread.is_none() {
+                    self.list_view = false;
+                    changed = true;
+                }
+                if let Some(ref tid) = self.thread_instance
+                    && let Some(inst) = snapshot.instances.iter().find(|i| i.config.id == *tid)
+                    && self.thread_harness_name.as_deref() != Some(inst.config.name.as_str())
+                {
+                    self.thread_harness_name = Some(inst.config.name.clone());
+                    changed = true;
+                }
+                changed
+            }
+            // Row/title refusals surface the error without interrupting in-flight state in the open thread.
+            AgentEvent::RowRefused { message, .. } => {
+                self.error = Some(message);
+                true
+            }
+            AgentEvent::EndRefused { .. } => {
+                let placed = self.placed(event);
+                self.apply(placed, drawer_up)
+            }
+            AgentEvent::Error { code, message, request } => {
+                // Request-scoped `answer-share` errors return early so unrelated loading/sending state stays intact.
+                if let Some(req_id) = request.as_deref() {
+                    let card_error = if code == "no-request" {
+                        "That request no longer waits for an answer.".to_string()
+                    } else {
+                        calm_turn_error(&message)
+                    };
+                    let mut matched_card = false;
+                    for turn in &mut self.turns {
+                        for share_req in &mut turn.share_requests {
+                            if share_req.id == req_id {
+                                share_req.sending = None;
+                                share_req.error = Some(card_error.clone());
+                                matched_card = true;
+                            }
+                        }
+                    }
+                    if !matched_card {
+                        self.error = Some(card_error);
+                    }
+                    return true;
+                }
+                self.loading = false;
+                self.sending = false;
+                for turn in &mut self.turns {
+                    for request in &mut turn.requests {
+                        request.sending = None;
+                    }
+                    for request in &mut turn.share_requests {
+                        request.sending = None;
+                    }
+                }
+                if self.modes_loading && !matches!(code.as_str(), "no-model" | "no-thread" | "disconnected") {
+                    self.modes_loading = false;
+                    self.modes_error = Some("Models and modes are not available right now.".into());
+                    return true;
+                }
+                self.modes_loading = false;
+                if code == "no-model" {
+                    self.missing_model = Some(message);
+                    self.error = None;
+                } else if code == "no-thread" {
+                    self.clear_thread();
+                    self.working_before_disconnect = None;
+                    self.error = None;
+                } else if code == "no-queued" {
+                    self.error = Some("That message no longer waits.".into());
+                } else if code == "no-request" {
+                    self.error = Some("That request no longer waits for an answer.".into());
+                } else if code == "invalid-mode" {
+                    self.error = Some("The Agent does not offer that mode.".into());
+                } else if code == "invalid-model" {
+                    self.error = Some("The Agent does not offer that Model.".into());
+                } else if code == "invalid-effort" {
+                    self.error = Some("This thread's Model does not offer that effort.".into());
+                } else if code == "working" {
+                    self.error = Some("The Agent is working on this thread. /stop ends the turn.".into());
+                } else {
+                    self.error = Some(calm_turn_error(&message));
+                }
+                true
+            }
+        }
+    }
+}

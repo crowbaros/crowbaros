@@ -6,42 +6,42 @@ use serde::{Deserialize, Serialize};
 use std::path::Path;
 
 /// Fractional scales Fulcrum accepts, in 120ths (100% through 300% in 25% steps).
-pub const SCALES: [i32; 9] = [120, 150, 180, 210, 240, 270, 300, 330, 360];
+pub(crate) const SCALES: [i32; 9] = [120, 150, 180, 210, 240, 270, 300, 330, 360];
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize, Serialize)]
-pub struct DisplayMode {
-    pub width: i32,
-    pub height: i32,
-    pub refresh: i32,
+pub(crate) struct DisplayMode {
+    pub(crate) width: i32,
+    pub(crate) height: i32,
+    pub(crate) refresh: i32,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
-pub struct OutputInfo {
-    pub name: String,
+pub(crate) struct OutputInfo {
+    pub(crate) name: String,
     #[serde(default)]
-    pub identity: String,
-    pub width: i32,
-    pub height: i32,
-    pub refresh: i32,
-    pub x: i32,
-    pub y: i32,
-    pub scale: i32,
+    pub(crate) identity: String,
+    pub(crate) width: i32,
+    pub(crate) height: i32,
+    pub(crate) refresh: i32,
+    pub(crate) x: i32,
+    pub(crate) y: i32,
+    pub(crate) scale: i32,
     #[serde(default)]
-    pub modes: Vec<DisplayMode>,
+    pub(crate) modes: Vec<DisplayMode>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct OutputDraft {
-    pub width: i32,
-    pub height: i32,
-    pub refresh: i32,
-    pub x: i32,
-    pub y: i32,
-    pub scale: i32,
+pub(crate) struct OutputDraft {
+    pub(crate) width: i32,
+    pub(crate) height: i32,
+    pub(crate) refresh: i32,
+    pub(crate) x: i32,
+    pub(crate) y: i32,
+    pub(crate) scale: i32,
 }
 
 impl OutputDraft {
-    pub fn from_output(output: &OutputInfo) -> Self {
+    pub(crate) fn from_output(output: &OutputInfo) -> Self {
         Self {
             width: output.width,
             height: output.height,
@@ -52,7 +52,7 @@ impl OutputDraft {
         }
     }
 
-    pub fn matches_output(&self, output: &OutputInfo) -> bool {
+    pub(crate) fn matches_output(&self, output: &OutputInfo) -> bool {
         self.width == output.width
             && self.height == output.height
             && self.refresh == output.refresh
@@ -61,7 +61,7 @@ impl OutputDraft {
             && self.scale == output.scale
     }
 
-    pub fn mode(&self) -> DisplayMode {
+    pub(crate) fn mode(&self) -> DisplayMode {
         DisplayMode {
             width: self.width,
             height: self.height,
@@ -69,7 +69,7 @@ impl OutputDraft {
         }
     }
 
-    pub fn to_configure_request(&self, live: &OutputInfo) -> Option<serde_json::Value> {
+    pub(crate) fn to_configure_request(&self, live: &OutputInfo) -> Option<serde_json::Value> {
         if self.matches_output(live) {
             return None;
         }
@@ -93,7 +93,7 @@ impl OutputDraft {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum RelativeSide {
+pub(crate) enum RelativeSide {
     Left,
     Right,
     Above,
@@ -101,9 +101,9 @@ pub enum RelativeSide {
 }
 
 impl RelativeSide {
-    pub const ALL: [Self; 4] = [Self::Left, Self::Right, Self::Above, Self::Below];
+    pub(crate) const ALL: [Self; 4] = [Self::Left, Self::Right, Self::Above, Self::Below];
 
-    pub fn label(self) -> &'static str {
+    pub(crate) fn label(self) -> &'static str {
         match self {
             Self::Left => "Left",
             Self::Right => "Right",
@@ -114,33 +114,33 @@ impl RelativeSide {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq)]
-pub struct DiagramRect {
-    pub x: f32,
-    pub y: f32,
-    pub width: f32,
-    pub height: f32,
+pub(crate) struct DiagramRect {
+    pub(crate) x: f32,
+    pub(crate) y: f32,
+    pub(crate) width: f32,
+    pub(crate) height: f32,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub enum DisplayError {
+pub(crate) enum DisplayError {
     Unavailable(String),
     Failed(String),
 }
 
 impl DisplayError {
-    pub fn message(&self) -> &str {
+    pub(crate) fn message(&self) -> &str {
         match self {
             Self::Unavailable(msg) | Self::Failed(msg) => msg,
         }
     }
 }
 
-pub fn format_scale(scale_120: i32) -> String {
+pub(crate) fn format_scale(scale_120: i32) -> String {
     let pct = ((i64::from(scale_120) * 100) + 60) / 120;
     format!("{pct}%")
 }
 
-pub fn format_refresh(mhz: i32) -> String {
+pub(crate) fn format_refresh(mhz: i32) -> String {
     if mhz <= 0 {
         return "Default".into();
     }
@@ -152,7 +152,7 @@ pub fn format_refresh(mhz: i32) -> String {
     format!("{trimmed} Hz")
 }
 
-pub fn logical_size(width: i32, height: i32, scale_120: i32) -> (i32, i32) {
+pub(crate) fn logical_size(width: i32, height: i32, scale_120: i32) -> (i32, i32) {
     let scale = if scale_120 > 0 { scale_120 } else { 120 };
     (
         ((i64::from(width) * 120) / i64::from(scale)).max(1) as i32,
@@ -160,7 +160,7 @@ pub fn logical_size(width: i32, height: i32, scale_120: i32) -> (i32, i32) {
     )
 }
 
-pub fn dedup_sorted_modes(modes: &[DisplayMode], current: DisplayMode) -> Vec<DisplayMode> {
+pub(crate) fn dedup_sorted_modes(modes: &[DisplayMode], current: DisplayMode) -> Vec<DisplayMode> {
     let mut list: Vec<DisplayMode> = Vec::with_capacity(modes.len() + 1);
     for &mode in modes {
         if mode.width > 0 && mode.height > 0 && !list.contains(&mode) {
@@ -183,7 +183,7 @@ pub fn dedup_sorted_modes(modes: &[DisplayMode], current: DisplayMode) -> Vec<Di
 
 /// Repositions `selected` relative to the anchor output (index 0, or index 1
 /// when index 0 itself is selected) and normalizes the layout origin to (0, 0).
-pub fn arrange_relative(drafts: &mut [OutputDraft], selected: usize, side: RelativeSide) {
+pub(crate) fn arrange_relative(drafts: &mut [OutputDraft], selected: usize, side: RelativeSide) {
     if drafts.len() < 2 || selected >= drafts.len() {
         return;
     }
@@ -211,7 +211,7 @@ pub fn arrange_relative(drafts: &mut [OutputDraft], selected: usize, side: Relat
 }
 
 /// Projects logical display rectangles into a centered preview canvas.
-pub fn project_diagram(drafts: &[OutputDraft], canvas_w: f32, canvas_h: f32, pad: f32) -> Vec<DiagramRect> {
+pub(crate) fn project_diagram(drafts: &[OutputDraft], canvas_w: f32, canvas_h: f32, pad: f32) -> Vec<DiagramRect> {
     if drafts.is_empty() {
         return Vec::new();
     }
@@ -248,12 +248,16 @@ pub fn project_diagram(drafts: &[OutputDraft], canvas_w: f32, canvas_h: f32, pad
 }
 
 #[cfg(test)]
-pub fn fetch_outputs_at(path: &Path) -> Result<Vec<OutputInfo>, DisplayError> {
+pub(crate) fn fetch_outputs_at(path: &Path) -> Result<Vec<OutputInfo>, DisplayError> {
     SocketFulcrumControl::at(path).fetch_outputs()
 }
 
 #[cfg(test)]
-pub fn apply_changes_at(path: &Path, live: &[OutputInfo], drafts: &[OutputDraft]) -> Result<Vec<String>, DisplayError> {
+pub(crate) fn apply_changes_at(
+    path: &Path,
+    live: &[OutputInfo],
+    drafts: &[OutputDraft],
+) -> Result<Vec<String>, DisplayError> {
     SocketFulcrumControl::at(path).apply_outputs(live, drafts)
 }
 

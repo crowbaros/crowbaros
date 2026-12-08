@@ -16,7 +16,7 @@ use gpui::{
     AnyElement, Context, Div, FontWeight, MouseButton, ObjectFit, Stateful, div, img, prelude::*, px, rgb, rgba,
 };
 
-pub fn render_overlay(app: &FilesApp, p: Palette, cx: &mut Context<FilesApp>) -> Option<Stateful<Div>> {
+pub(crate) fn render_overlay(app: &FilesApp, p: Palette, cx: &mut Context<FilesApp>) -> Option<Stateful<Div>> {
     let overlay = app.controller.overlay.as_ref()?;
     match overlay {
         Overlay::ViewMenu => Some(render_view_menu(app, p, cx)),

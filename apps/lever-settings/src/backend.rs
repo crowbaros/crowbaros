@@ -23,14 +23,14 @@ const RECONNECT_DELAY: Duration = Duration::from_secs(1);
 const AGENT_SIGN_IN_DESKTOP: &str = "/usr/share/applications/com.crowbaros.AgentSignIn.desktop";
 
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub enum BackendError {
+pub(crate) enum BackendError {
     Disconnected(String),
     Refused { code: String, message: String },
     Transport(String),
 }
 
 impl BackendError {
-    pub fn message(&self) -> &str {
+    pub(crate) fn message(&self) -> &str {
         match self {
             Self::Disconnected(msg) | Self::Transport(msg) | Self::Refused { message: msg, .. } => msg,
         }
@@ -48,7 +48,7 @@ impl fmt::Display for BackendError {
 }
 
 #[derive(Clone, Debug)]
-pub enum LiveEvent {
+pub(crate) enum LiveEvent {
     Connected {
         status: Box<StatusInfo>,
         snapshot: Box<InstancesSnapshot>,
@@ -59,8 +59,10 @@ pub enum LiveEvent {
     DrawerPlace(DrawerPlace),
 }
 
-pub trait LeverBackend: Send + Sync {
+pub(crate) trait LeverBackend: Send + Sync {
+    #[cfg(any(test, feature = "gallery"))]
     fn status(&self) -> Result<StatusInfo, BackendError>;
+    #[cfg(any(test, feature = "gallery"))]
     fn instances(&self) -> Result<InstancesSnapshot, BackendError>;
     fn check_instances(&self, id: Option<&str>) -> Result<InstancesSnapshot, BackendError>;
     fn add_instance(
@@ -94,20 +96,7 @@ pub trait LeverBackend: Send + Sync {
     fn write_drawer_place(&self, place: DrawerPlace) -> Result<(), BackendError>;
 }
 
-pub fn default_person_socket_path() -> PathBuf {
-    if let Some(raw) = std::env::var_os("CROWBAR_LEVER_SOCKET").filter(|v| !v.is_empty()) {
-        return PathBuf::from(raw);
-    }
-    if let Some(dir) = std::env::var_os("XDG_RUNTIME_DIR").filter(|v| !v.is_empty()) {
-        return PathBuf::from(dir).join("crowbar-lever").join("person");
-    }
-    // SAFETY: `geteuid` has no preconditions and cannot fail.
-    #[allow(unsafe_code)]
-    let uid = unsafe { libc::geteuid() };
-    PathBuf::from(format!("/run/user/{uid}/crowbar-lever/person"))
-}
-
-pub struct LiveLeverBackend {
+pub(crate) struct LiveLeverBackend {
     socket: PathBuf,
     drawer_path: Option<PathBuf>,
     launcher_socket: PathBuf,
@@ -115,7 +104,7 @@ pub struct LiveLeverBackend {
 
 impl LiveLeverBackend {
     #[cfg(test)]
-    pub fn new(socket: PathBuf, drawer_path: Option<PathBuf>, launcher_socket: PathBuf) -> Self {
+    pub(crate) fn new(socket: PathBuf, drawer_path: Option<PathBuf>, launcher_socket: PathBuf) -> Self {
         Self {
             socket,
             drawer_path,
@@ -123,9 +112,9 @@ impl LiveLeverBackend {
         }
     }
 
-    pub fn system(socket_override: Option<PathBuf>) -> Self {
+    pub(crate) fn system(socket_override: Option<PathBuf>) -> Self {
         Self {
-            socket: socket_override.unwrap_or_else(default_person_socket_path),
+            socket: socket_override.unwrap_or_else(crowbar_ipc::protocol::default_person_socket_path),
             drawer_path: default_drawer_path(),
             launcher_socket: crowbar_actions::apps::default_launcher_socket_path(),
         }
@@ -158,7 +147,7 @@ impl LiveLeverBackend {
                     return Err(BackendError::Refused { code, message });
                 }
                 ServerMessage::Reply(reply) => return Ok(reply),
-                ServerMessage::Event(_) => continue,
+                ServerMessage::Event(_) => {}
             }
         }
     }
@@ -166,9 +155,10 @@ impl LiveLeverBackend {
     /// Spawns a background watcher thread that subscribes to Lever's `watch`
     /// stream and tracks changes to `drawer.json`, reconnecting if Lever
     /// restarts. Stops automatically once the receiver is dropped.
-    pub fn spawn_watcher(self: &Arc<Self>, tx: async_channel::Sender<LiveEvent>) {
+    pub(crate) fn spawn_watcher(self: &Arc<Self>, tx: async_channel::Sender<LiveEvent>) {
         let backend = Arc::clone(self);
-        std::thread::Builder::new()
+        let err_tx = tx.clone();
+        if let Err(err) = std::thread::Builder::new()
             .name("lever-settings-watch".into())
             .spawn(move || {
                 let mut last_drawer_fp = backend.drawer_path.as_deref().and_then(file_fingerprint);
@@ -302,7 +292,10 @@ impl LiveLeverBackend {
                     std::thread::sleep(RECONNECT_DELAY);
                 }
             })
-            .expect("spawn lever-settings watcher thread");
+        {
+            eprintln!("Lever Settings: failed to start watcher thread: {err}");
+            let _ = err_tx.send_blocking(LiveEvent::Disconnected(format!("Could not start Lever watcher: {err}")));
+        }
     }
 }
 
@@ -340,12 +333,13 @@ fn read_next_reply(stream: &mut FramedStream, deadline: Instant) -> Result<Reply
                 return Err(BackendError::Refused { code, message });
             }
             ServerMessage::Reply(reply) => return Ok(reply),
-            ServerMessage::Event(_) => continue,
+            ServerMessage::Event(_) => {}
         }
     }
 }
 
 impl LeverBackend for LiveLeverBackend {
+    #[cfg(any(test, feature = "gallery"))]
     fn status(&self) -> Result<StatusInfo, BackendError> {
         match self.request(&ClientRequest::Status)? {
             Reply::Status(s) => Ok(s),
@@ -355,6 +349,7 @@ impl LeverBackend for LiveLeverBackend {
         }
     }
 
+    #[cfg(any(test, feature = "gallery"))]
     fn instances(&self) -> Result<InstancesSnapshot, BackendError> {
         match self.request(&ClientRequest::Instances)? {
             Reply::Instances(s) => Ok(s),

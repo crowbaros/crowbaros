@@ -30,14 +30,18 @@ fn runtime() -> Result<PathBuf> {
     Ok(dir)
 }
 
-pub fn send(command: &str) -> Result<()> {
+pub(crate) fn send(command: &str) -> Result<()> {
     let mut s = UnixStream::connect(runtime()?.join("control.sock")).context("CrowbarOS shell is not running")?;
     s.set_write_timeout(Some(Duration::from_secs(1)))?;
     s.write_all(command.as_bytes())?;
     Ok(())
 }
 
-pub fn server(tx: Sender, compositor: CompositorClient, agent_view: Arc<Mutex<AgentViewSnapshot>>) -> Result<File> {
+pub(crate) fn server(
+    tx: Sender,
+    compositor: CompositorClient,
+    agent_view: Arc<Mutex<AgentViewSnapshot>>,
+) -> Result<File> {
     let dir = runtime()?;
     let lock = OpenOptions::new()
         .create(true)
@@ -47,7 +51,7 @@ pub fn server(tx: Sender, compositor: CompositorClient, agent_view: Arc<Mutex<Ag
     lock.try_lock().context("CrowbarOS shell is already running")?;
     let path = dir.join("control.sock");
     if path.exists() {
-        fs::remove_file(&path)?
+        fs::remove_file(&path)?;
     }
     let listener = UnixListener::bind(&path)?;
     fs::set_permissions(path, fs::Permissions::from_mode(0o600))?;
@@ -87,7 +91,7 @@ pub fn server(tx: Sender, compositor: CompositorClient, agent_view: Arc<Mutex<Ag
 }
 
 fn same_user(stream: &UnixStream) -> bool {
-    let uid = unsafe { libc::geteuid() };
+    let uid = crowbar_ipc::peer::current_euid();
     crowbar_ipc::peer_uid(stream).ok() == Some(uid)
 }
 
@@ -281,14 +285,14 @@ fn restore_saved_preferences(compositor: &CompositorClient, launcher: &LauncherC
 /// Exposes a strictly bounded Unix socket (`CROWBAR_DISPLAY_SOCKET`) that lets
 /// Studio Settings inspect and configure settings via Fulcrum without giving
 /// any app access to the shell's control channel.
-pub fn start_display_bridge(compositor: CompositorClient, launcher: LauncherClient) {
+pub(crate) fn start_display_bridge(compositor: CompositorClient, launcher: LauncherClient) {
     let Some(path) = std::env::var_os("CROWBAR_DISPLAY_SOCKET").map(PathBuf::from) else {
         return;
     };
     let allowed_uid = std::env::var("CROWBAR_DISPLAY_UID")
         .ok()
         .and_then(|s| s.parse::<u32>().ok());
-    let self_uid = unsafe { libc::geteuid() };
+    let self_uid = crowbar_ipc::peer::current_euid();
     let _ = fs::remove_file(&path);
     let listener = match UnixListener::bind(&path) {
         Ok(l) => l,
@@ -335,7 +339,7 @@ pub fn start_display_bridge(compositor: CompositorClient, launcher: LauncherClie
     });
 }
 
-pub fn start_session() -> Result<()> {
+pub(crate) fn start_session() -> Result<()> {
     let status = Command::new("systemctl")
         .args([
             "--user",

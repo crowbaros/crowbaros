@@ -13,12 +13,12 @@ use crate::{
 };
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
-pub enum Kind {
+pub(crate) enum Kind {
     History,
     Characters,
 }
 
-pub struct Picker {
+pub(crate) struct Picker {
     model: Entity<Model>,
     kind: Kind,
     input: Entity<TextInput>,
@@ -66,7 +66,7 @@ impl Picker {
         }
     }
 
-    pub fn close(&mut self, w: &mut Window, cx: &mut Context<Self>) {
+    pub(crate) fn close(&mut self, w: &mut Window, cx: &mut Context<Self>) {
         if self.model.read(cx).is_picker_open() {
             log::info!("SHELL picker open=false");
         }
@@ -104,7 +104,7 @@ impl Picker {
         }
     }
 
-    pub fn load(&mut self, clear: bool, w: &mut Window, cx: &mut Context<Self>) {
+    pub(crate) fn load(&mut self, clear: bool, w: &mut Window, cx: &mut Context<Self>) {
         if self.kind != Kind::History {
             return;
         }
@@ -388,7 +388,7 @@ impl Render for Picker {
     }
 }
 
-pub fn toggle(model: Entity<Model>, kind: Kind, cx: &mut App) {
+pub(crate) fn toggle(model: Entity<Model>, kind: Kind, cx: &mut App) {
     if model.read(cx).snapshot.locked {
         return;
     }

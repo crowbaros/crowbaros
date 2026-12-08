@@ -9,14 +9,14 @@ use std::{
 
 /// CrowbarOS's compositor has no window/workspace animations. Keep the person's
 /// preference for other desktops, without pretending to apply an effect here.
-pub enum Session {
+pub(crate) enum Session {
     NoAnimations,
     Hyprland(Hyprland),
 }
 
 /// The launcher sets `CROWBAR_SESSION=crowbaros` for every app on CrowbarOS's
 /// desktop.
-pub fn on_crowbaros() -> bool {
+pub(crate) fn on_crowbaros() -> bool {
     is_crowbaros(std::env::var("CROWBAR_SESSION").ok().as_deref())
 }
 
@@ -25,7 +25,7 @@ fn is_crowbaros(session: Option<&str>) -> bool {
 }
 
 impl Session {
-    pub fn connect() -> Result<Self, String> {
+    pub(crate) fn connect() -> Result<Self, String> {
         if on_crowbaros() {
             Ok(Self::NoAnimations)
         } else {
@@ -75,13 +75,13 @@ fn command(args: &[&str]) -> Result<String, String> {
     String::from_utf8(output.stdout).map_err(|e| e.to_string())
 }
 
-pub struct Hyprland {
+pub(crate) struct Hyprland {
     instance: String,
 }
 
 /// The compositor's start event can precede its IPC/instance discovery readiness.
 /// Retry only session restoration; interactive saves still fail promptly.
-pub fn restore_motion(reduced: bool) -> Result<(), String> {
+pub(crate) fn restore_motion(reduced: bool) -> Result<(), String> {
     let deadline = Instant::now() + Duration::from_secs(10);
     loop {
         match Session::connect().and_then(|session| session.set_reduced(reduced)) {
@@ -98,7 +98,7 @@ pub fn restore_motion(reduced: bool) -> Result<(), String> {
 }
 
 impl Hyprland {
-    pub fn connect() -> Result<Self, String> {
+    pub(crate) fn connect() -> Result<Self, String> {
         let instances: serde_json::Value =
             serde_json::from_str(&command(&["instances", "-j"])?).map_err(|e| e.to_string())?;
         let display = std::env::var("WAYLAND_DISPLAY").map_err(|_| "No Wayland desktop is available.".to_string())?;

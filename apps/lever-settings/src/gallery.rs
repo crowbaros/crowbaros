@@ -12,7 +12,7 @@ use crowbar_ipc::protocol::{
 };
 use std::collections::BTreeMap;
 
-pub const SCENES: &[&str] = &[
+pub(crate) const SCENES: &[&str] = &[
     "harnesses",
     "sensitive-set",
     "sensitive-locked",
@@ -29,7 +29,7 @@ pub const SCENES: &[&str] = &[
     "installed",
 ];
 
-pub struct GalleryBackend;
+pub(crate) struct GalleryBackend;
 
 impl LeverBackend for GalleryBackend {
     fn status(&self) -> Result<StatusInfo, BackendError> {
@@ -174,7 +174,7 @@ impl LeverBackend for GalleryBackend {
 }
 
 /// What `vendor-apps show` says of the Claude Code recipe CrowbarOS ships.
-pub fn sample_vendor_app(recipe: &str) -> VendorAppDetails {
+pub(crate) fn sample_vendor_app(recipe: &str) -> VendorAppDetails {
     VendorAppDetails {
         name: recipe.to_string(),
         description: "Claude Code, Anthropic's coding agent for the terminal".into(),
@@ -411,7 +411,7 @@ fn sample_efforts() -> Vec<EffortInfo> {
     ]
 }
 
-pub fn state_for_scene(scene: &str) -> Result<LeverSettingsState, String> {
+pub(crate) fn state_for_scene(scene: &str) -> Result<LeverSettingsState, String> {
     let backend = GalleryBackend;
     match scene {
         "harnesses" => {

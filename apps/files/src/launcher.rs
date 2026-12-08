@@ -8,14 +8,14 @@ use std::{
 };
 
 /// Launches an external application or terminal for Files.
-pub trait ExternalLauncher: Send + Sync {
+pub(crate) trait ExternalLauncher: Send + Sync {
     fn open_file(&self, path: &Path) -> Result<(), String>;
     fn open_terminal(&self, dir: &Path) -> Result<(), String>;
 }
 
 /// Production launcher invoking `xdg-open`, `foot`, and `xdg-terminal-exec`.
 #[derive(Default)]
-pub struct SystemLauncher;
+pub(crate) struct SystemLauncher;
 
 impl ExternalLauncher for SystemLauncher {
     fn open_file(&self, path: &Path) -> Result<(), String> {

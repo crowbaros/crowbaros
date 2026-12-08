@@ -1,0 +1,347 @@
+// SPDX-License-Identifier: MIT
+use anyhow::{Context, Result};
+use std::{
+    path::PathBuf,
+    sync::{Arc, mpsc},
+    time::{Duration, Instant},
+};
+
+use super::{
+    fulcrum::Compositor,
+    hyprland::Hyprland,
+    protocol::{Adapter, SharesGrantRequest, SharesSnapshot, Snapshot},
+};
+use crate::events::Sender;
+
+/// Picks the adapter for the compositor the shell runs under.
+///
+/// A control channel means the CrowbarOS compositor started the shell, and
+/// only that channel is used: if it is unusable, the shell does not fall back
+/// to Hyprland. With no control channel, the shell uses the Hyprland socket.
+pub(super) fn adapter_for(
+    control_descriptor: Option<String>,
+    hyprland_socket: Result<PathBuf>,
+    events: Option<Sender>,
+) -> Result<Arc<dyn Adapter>> {
+    match control_descriptor {
+        Some(descriptor) => Ok(Arc::new(Compositor::inherited(&descriptor, events)?)),
+        None => Ok(Arc::new(Hyprland {
+            socket: hyprland_socket.context("No compositor control channel")?,
+        })),
+    }
+}
+
+/// Injected handle to the compositor adapter and its ordered Agent keyboard
+/// request queue. Replaces the former global `CONNECTION`, `EVENTS`, and
+/// `REQUESTS` `OnceLock` singletons.
+#[derive(Clone)]
+pub(crate) struct CompositorClient {
+    adapter: Option<Arc<dyn Adapter>>,
+    keyboard_tx: Option<mpsc::Sender<bool>>,
+}
+
+impl CompositorClient {
+    /// Picks the compositor adapter, adopts `CROWBAR_SHELL_CONTROL_FD` (making
+    /// it close-on-exec before any child process or thread is started), and
+    /// enables clipboard capture.
+    pub(crate) fn connect(events: Sender) -> Self {
+        let adapter = adapter_for(
+            std::env::var("CROWBAR_SHELL_CONTROL_FD").ok(),
+            Hyprland::socket_path(),
+            Some(events),
+        )
+        .inspect_err(|e| log::warn!("Compositor: {e}"))
+        .ok();
+        let client = match adapter {
+            Some(adapter) => Self::from_adapter(adapter),
+            None => Self::disconnected(),
+        };
+        if let Err(error) = client.adapter().and_then(|c| c.clipboard_start()) {
+            log::warn!("Starting clipboard history: {error}");
+        }
+        client
+    }
+
+    /// Wraps an injected compositor adapter (used by both production and tests).
+    pub(crate) fn from_adapter(adapter: Arc<dyn Adapter>) -> Self {
+        let (tx, rx) = mpsc::channel::<bool>();
+        let worker_adapter = adapter.clone();
+        std::thread::spawn(move || {
+            for to_surface in rx {
+                if let Err(e) = worker_adapter.agent_keyboard(to_surface) {
+                    log::warn!("Agent's surface keyboard: {e}");
+                }
+            }
+        });
+        Self {
+            adapter: Some(adapter),
+            keyboard_tx: Some(tx),
+        }
+    }
+
+    pub(crate) fn disconnected() -> Self {
+        Self {
+            adapter: None,
+            keyboard_tx: None,
+        }
+    }
+
+    pub(crate) fn adapter(&self) -> Result<&Arc<dyn Adapter>> {
+        self.adapter.as_ref().context("No compositor to talk to")
+    }
+
+    pub(crate) fn clipboard_history(&self, clear: bool) -> Result<Vec<String>> {
+        self.adapter()?.clipboard_history(clear)
+    }
+
+    pub(crate) fn set_theme(&self, colors: &crowbar_theme::ThemeColors) -> Result<()> {
+        self.adapter()?.set_theme(colors)
+    }
+
+    pub(crate) fn snapshot(&self) -> Result<Snapshot> {
+        self.adapter()?.snapshot()
+    }
+
+    pub(crate) fn launching(&self) -> Result<()> {
+        self.adapter()?.launching()
+    }
+
+    pub(crate) fn grant_share(
+        &self,
+        thread: &str,
+        kind: &str,
+        target: Option<&str>,
+        scope: &str,
+        token: Option<&str>,
+    ) -> Result<()> {
+        self.adapter()?.grant_share(thread, kind, target, scope, token)
+    }
+
+    pub(crate) fn grant_shares(&self, thread: &str, request: &SharesGrantRequest<'_>) -> Result<()> {
+        self.adapter()?.grant_shares(thread, request)
+    }
+
+    /// Connected display names reported by the compositor, when supported.
+    pub(crate) fn display_names(&self) -> Option<Vec<String>> {
+        let adapter = self.adapter().ok()?;
+        if !adapter.reports_outputs() {
+            return None;
+        }
+        let reply = adapter.outputs().ok()?;
+        let outputs = reply["outputs"].as_array()?;
+        let mut names = Vec::new();
+        for output in outputs {
+            if let Some(name) = output["name"].as_str().filter(|n| !n.trim().is_empty())
+                && !names.iter().any(|existing| existing == name)
+            {
+                names.push(name.to_string());
+            }
+        }
+        Some(names)
+    }
+
+    pub(crate) fn revoke_share(
+        &self,
+        thread: &str,
+        kind: Option<&str>,
+        target: Option<&str>,
+        token: Option<&str>,
+    ) -> Result<()> {
+        self.adapter()?.revoke_share(thread, kind, target, token)
+    }
+
+    pub(crate) fn bind_share(&self, from: &str, thread: &str) -> Result<()> {
+        self.adapter()?.bind_share(from, thread)
+    }
+
+    pub(crate) fn ask_yolo_mode(&self) -> Result<()> {
+        self.adapter()?.ask_yolo_mode()
+    }
+
+    pub(crate) fn yolo_mode_off(&self) -> Result<()> {
+        self.adapter()?.yolo_mode_off()
+    }
+
+    pub(crate) fn ask_root_allowance(&self, thread: &str) -> Result<()> {
+        self.adapter()?.ask_root_allowance(thread)
+    }
+
+    pub(crate) fn end_root_allowance(&self, thread: &str) -> Result<()> {
+        self.adapter()?.end_root_allowance(thread)
+    }
+
+    pub(crate) fn list_shares(&self) -> Result<SharesSnapshot> {
+        self.adapter()?.list_shares()
+    }
+
+    /// Holds all Agent input across every window in Fulcrum while preserving active shares.
+    pub(crate) fn stop_agent(&self) -> Result<()> {
+        self.adapter()?.stop_agent()
+    }
+
+    /// Clears Fulcrum's global stop hold when the person sends their next message.
+    pub(crate) fn resume_agent(&self) -> Result<()> {
+        self.adapter()?.resume_agent()
+    }
+
+    /// The compositor's control channel is gone for good.
+    pub(crate) fn closed(&self) -> bool {
+        self.adapter.as_ref().is_some_and(|connection| connection.closed())
+    }
+
+    /// Asks the compositor to lock or unlock the session on a worker thread.
+    pub(crate) fn lock(&self, locked: bool) {
+        let Some(adapter) = self.adapter.clone() else {
+            return;
+        };
+        std::thread::spawn(move || {
+            if let Err(e) = adapter.lock(locked) {
+                log::warn!("Lock: {e}");
+            }
+        });
+    }
+
+    /// Asks the compositor to give the Agent's surface the keyboard or return
+    /// it to the window that had it (ADR 0035), strictly in call order.
+    pub(crate) fn agent_keyboard(&self, to_surface: bool) {
+        if let Some(tx) = &self.keyboard_tx {
+            let _ = tx.send(to_surface);
+        }
+    }
+
+    /// Waits until the compositor has a display to show the shell's layers on.
+    pub(crate) fn wait_for_a_display(&self) -> Result<()> {
+        wait_for_a_display_on(self.adapter()?.as_ref(), || std::thread::sleep(DISPLAY_POLL))
+    }
+
+    /// Reads the compositor's events as they come, for `period`.
+    pub(crate) fn read_events_for(&self, period: Duration) {
+        for_a_while(
+            period,
+            |timeout| match self.adapter.as_ref() {
+                Some(connection) => connection.wait(timeout),
+                None => std::thread::sleep(timeout),
+            },
+            || self.pump(),
+        );
+    }
+
+    /// Reads the compositor's events that wait, as Super tapped alone.
+    pub(crate) fn pump(&self) {
+        if let Some(connection) = self.adapter.as_ref() {
+            connection.pump();
+        }
+    }
+
+    pub(crate) fn focus_workspace(&self, id: i32) {
+        if id > 0 {
+            let Some(adapter) = self.adapter.clone() else {
+                return;
+            };
+            std::thread::spawn(move || {
+                if let Err(e) = adapter.focus_workspace(id) {
+                    log::warn!("Workspace: {e}");
+                }
+            });
+        }
+    }
+
+    /// Shows a thread's Agent's workspace in place of the person's.
+    pub(crate) fn show_agent_workspace(&self, thread: String) {
+        self.agent_workspace_requests(vec![crate::agent_workspaces::Request::Show { thread }]);
+    }
+
+    /// Asks for each of an Agent's workspace's requests in turn, in order,
+    /// off the thread that draws the shell.
+    pub(crate) fn agent_workspace_requests(&self, requests: Vec<crate::agent_workspaces::Request>) {
+        let Some(adapter) = self.adapter.clone() else {
+            return;
+        };
+        if requests.is_empty() {
+            return;
+        }
+        std::thread::spawn(move || {
+            for request in requests {
+                if let Err(e) = request.send(adapter.as_ref()) {
+                    log::warn!("Agent's workspace: {e}");
+                    return;
+                }
+            }
+        });
+    }
+
+    /// Asks each window to close, off the thread that draws the shell.
+    pub(crate) fn close_windows(&self, addresses: Vec<String>) {
+        let Some(adapter) = self.adapter.clone() else {
+            return;
+        };
+        let addresses: Vec<String> = addresses.into_iter().filter(|a| is_window_address(a)).collect();
+        if addresses.is_empty() {
+            return;
+        }
+        std::thread::spawn(move || {
+            for address in addresses {
+                if let Err(e) = adapter.close_window(&address) {
+                    log::warn!("Close: {e}");
+                }
+            }
+        });
+    }
+
+    pub(crate) fn focus_window(&self, address: String) {
+        if is_window_address(&address) {
+            let Some(adapter) = self.adapter.clone() else {
+                return;
+            };
+            std::thread::spawn(move || {
+                if let Err(e) = adapter.focus_window(&address) {
+                    log::warn!("Focus: {e}");
+                }
+            });
+        }
+    }
+}
+
+/// A window's address as the compositor gives it: `0x` and hex digits.
+pub(super) fn is_window_address(address: &str) -> bool {
+    address.len() > 2 && address.starts_with("0x") && address[2..].chars().all(|c| c.is_ascii_hexdigit())
+}
+
+/// How often the shell asks again while there is no display. The compositor
+/// sends no event when a display comes, and this is only while there is none.
+const DISPLAY_POLL: Duration = Duration::from_millis(250);
+
+pub(super) fn wait_for_a_display_on(adapter: &dyn Adapter, mut pause: impl FnMut()) -> Result<()> {
+    if !adapter.reports_outputs() {
+        return Ok(());
+    }
+    let mut said = false;
+    loop {
+        match adapter.outputs() {
+            Ok(reply) if reply["outputs"].as_array().is_some_and(|outputs| !outputs.is_empty()) => {
+                if said {
+                    log::info!("SHELL display connected");
+                }
+                return Ok(());
+            }
+            Ok(_) => {}
+            Err(e) if adapter.closed() => return Err(e),
+            // A late reply: ask again.
+            Err(e) => log::debug!("Outputs: {e}"),
+        }
+        if !said {
+            log::info!("SHELL waits for a display");
+            said = true;
+        }
+        pause();
+    }
+}
+
+/// Waits, then reads, until `period` is over. A wait may end late.
+pub(super) fn for_a_while(period: Duration, mut wait: impl FnMut(Duration), mut read: impl FnMut()) {
+    let start = Instant::now();
+    while start.elapsed() < period {
+        wait(period.saturating_sub(start.elapsed()));
+        read();
+    }
+}

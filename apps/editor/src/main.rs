@@ -163,7 +163,7 @@ impl Editor {
         let saved = buffer.read(cx).text().clone();
         let events = cx.subscribe(&buffer, |_, _, event, cx| {
             if matches!(event, InputEvent::Change) {
-                cx.notify()
+                cx.notify();
             }
         });
         self.tabs.push(Tab {
@@ -216,7 +216,7 @@ impl Editor {
                 tab.path = Some(std::fs::canonicalize(&path).unwrap_or(path));
                 tab.saved = tab.buffer.read(cx).text().clone();
                 tab.buffer.update(cx, |input, cx| {
-                    input.set_highlighter(document::language(tab.path.as_deref()), cx)
+                    input.set_highlighter(document::language(tab.path.as_deref()), cx);
                 });
                 self.message = format!("Saved {}", tab.name());
                 self.prompt = None;
@@ -278,7 +278,7 @@ impl Editor {
                 if let Some(line) = value.parse::<u32>().ok().filter(|&n| n > 0 && n as usize <= count) {
                     self.tabs[self.active].preview = false;
                     self.tab().buffer.update(cx, |input, cx| {
-                        input.set_cursor_position(Position::new(line - 1, 0), w, cx)
+                        input.set_cursor_position(Position::new(line - 1, 0), w, cx);
                     });
                     self.prompt = None;
                 } else {
@@ -350,13 +350,13 @@ impl Render for Editor {
                         .unwrap_or_default(),
                     w,
                     cx,
-                )
+                );
             }))
             .on_action(cx.listener(|s, _: &Save, w, cx| {
                 if let Some(p) = s.tab().path.clone() {
-                    s.write(p, w, cx)
+                    s.write(p, w, cx);
                 } else {
-                    s.ask(Prompt::SaveAs, String::new(), w, cx)
+                    s.ask(Prompt::SaveAs, String::new(), w, cx);
                 }
             }))
             .on_action(cx.listener(|s, _: &Close, w, cx| s.request_close(false, w, cx)))
@@ -370,27 +370,27 @@ impl Render for Editor {
             .on_action(cx.listener(|s, _: &Preview, w, cx| {
                 s.tabs[s.active].preview = !s.tab().preview;
                 s.focus_buffer(w, cx);
-                cx.notify()
+                cx.notify();
             }))
             .on_action(cx.listener(|s, _: &LineNumbers, w, cx| {
                 s.numbers = !s.numbers;
                 for t in &s.tabs {
                     t.buffer.update(cx, |i, cx| i.set_line_number(s.numbers, w, cx));
                 }
-                cx.notify()
+                cx.notify();
             }))
             .on_action(cx.listener(|s, _: &SoftWrap, w, cx| {
                 s.wrap = !s.wrap;
                 for t in &s.tabs {
                     t.buffer.update(cx, |i, cx| i.set_soft_wrap(s.wrap, w, cx));
                 }
-                cx.notify()
+                cx.notify();
             }))
             .on_action(cx.listener(|s, _: &Dismiss, w, cx| {
                 s.prompt = None;
                 s.message.clear();
                 s.focus_buffer(w, cx);
-                cx.notify()
+                cx.notify();
             }))
             .on_action(cx.listener(|s, _: &Confirm, w, cx| s.submit(w, cx)));
         let mut tabs = div()
@@ -415,7 +415,7 @@ impl Render for Editor {
                     })
                     .on_click(cx.listener(move |s, _, w, cx| {
                         if s.prompt.is_none() {
-                            s.select(i, w, cx)
+                            s.select(i, w, cx);
                         }
                     }))
                     .child(label),
@@ -545,6 +545,7 @@ fn main() {
         .run(move |cx| {
             init(cx);
             let bounds = Bounds::centered(None, size(px(900.), px(600.)), cx);
+            #[expect(clippy::expect_used, reason = "startup window creation cannot recover on failure")]
             cx.open_window(
                 WindowOptions {
                     window_bounds: Some(WindowBounds::Windowed(bounds)),

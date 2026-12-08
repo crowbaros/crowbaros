@@ -1,0 +1,337 @@
+// SPDX-License-Identifier: MIT
+use gpui::{prelude::*, *};
+
+use super::mark::{render_mark_pill, render_mark_stop, render_root_sign};
+use crate::{
+    agent, agent_workspaces, appearance, calendar, compositor, drawer, launcher, quick_settings,
+    ui::{Model, icon},
+};
+
+pub(crate) fn bar_mark_asset(preferences: &appearance::Preferences) -> &'static str {
+    if preferences.studio {
+        "mark-frost"
+    } else if matches!(preferences.theme, appearance::Theme::Dark) {
+        "mark-micro"
+    } else {
+        "mark-dark"
+    }
+}
+
+pub(crate) fn occupied_workspaces(clients: &[compositor::Client]) -> Vec<i32> {
+    let mut ids: Vec<i32> = clients.iter().map(|c| c.workspace.id).filter(|id| *id > 0).collect();
+    ids.sort();
+    ids.dedup();
+    ids
+}
+
+pub(crate) fn bar_workspaces(active: i32, clients: &[compositor::Client]) -> Vec<i32> {
+    let mut workspaces = vec![1, 2, 3, 4];
+    for id in std::iter::once(active).chain(clients.iter().map(|c| c.workspace.id)) {
+        if id > 4 && !workspaces.contains(&id) {
+            workspaces.push(id);
+        }
+    }
+    workspaces.sort();
+    workspaces
+}
+
+pub(crate) struct Bar {
+    pub(crate) model: Entity<Model>,
+}
+
+impl Render for Bar {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let m = self.model.read(cx);
+        let bar_w: f32 = window.viewport_size().width.into();
+        if bar_w > 0.
+            && let Ok(mut view) = m.agent_view.lock()
+        {
+            view.bar_width = bar_w;
+        }
+        let p = m.palette();
+        let mark = ImageSource::Resource(Resource::Embedded(bar_mark_asset(&m.preferences).into()));
+        let active = m.snapshot.workspace;
+        let title = if m.snapshot.connected {
+            m.snapshot.active.title.clone()
+        } else {
+            "Connecting to the compositor…".into()
+        };
+        let clock = m.clock.clone();
+        let occupied = occupied_workspaces(&m.snapshot.clients);
+        let wanting: Vec<i32> = m
+            .snapshot
+            .clients
+            .iter()
+            .filter(|c| c.attention)
+            .map(|c| c.workspace.id)
+            .collect();
+        let workspaces = bar_workspaces(active, &m.snapshot.clients);
+        let agent_chips =
+            agent_workspaces::agent_chips(&m.snapshot, &m.agent.state().threads, &m.agent.state().active_uses);
+        let chip_mark = mark.clone();
+        let calendar_open = m.is_calendar_open();
+        let quick_settings_open = m.is_quick_settings_open();
+        let compositor = m.compositor.clone();
+        let lock_compositor = compositor.clone();
+        div()
+            .size_full()
+            .flex()
+            .items_center()
+            .px(px(10.))
+            .gap(px(12.))
+            .font_family("Manrope")
+            .text_size(px(11.5))
+            .text_color(rgb(p.text))
+            .bg(rgb(p.canvas))
+            .border_b_1()
+            .border_color(rgb(p.line))
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .flex()
+                    .items_center()
+                    .gap(px(8.))
+                    .child(
+                        div()
+                            .id("applications")
+                            .w(px(24.))
+                            .h(px(18.))
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .rounded(px(4.))
+                            .cursor_pointer()
+                            .hover(move |s| s.bg(rgb(p.surface)))
+                            .child(img(mark).size(px(15.)).object_fit(ObjectFit::Contain))
+                            .on_click(cx.listener(|this, _, _, cx| launcher::toggle(this.model.clone(), cx))),
+                    )
+                    .child(div().w(px(1.)).h(px(10.)).bg(rgb(p.line)))
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap(px(2.))
+                            .children(workspaces.into_iter().map(|id| {
+                                let has_windows = occupied.contains(&id);
+                                let attention = wanting.contains(&id);
+                                let selected = agent_workspaces::numbered_chip_selected(&m.snapshot, id);
+                                let ws_compositor = compositor.clone();
+                                div()
+                                    .id(("workspace", id as usize))
+                                    .relative()
+                                    .border_b_2()
+                                    .border_color(if attention || selected {
+                                        rgb(p.accent)
+                                    } else {
+                                        rgba(0x00000000)
+                                    })
+                                    .w(px(18.))
+                                    .h(px(17.))
+                                    .flex()
+                                    .items_center()
+                                    .justify_center()
+                                    .rounded(px(4.))
+                                    .cursor_pointer()
+                                    .text_size(px(11.))
+                                    .when(selected, |d| d.font_weight(FontWeight::SEMIBOLD))
+                                    .bg(rgb(if selected { p.accent } else { p.canvas }))
+                                    .text_color(rgb(if selected {
+                                        p.on_accent
+                                    } else if has_windows {
+                                        p.text
+                                    } else {
+                                        p.muted
+                                    }))
+                                    .hover(move |s| s.bg(rgb(if selected { p.accent } else { p.surface })))
+                                    .child(id.to_string())
+                                    .when(has_windows && !selected && !attention, |d| {
+                                        d.child(
+                                            div()
+                                                .absolute()
+                                                .left_0()
+                                                .right_0()
+                                                .bottom(px(0.))
+                                                .flex()
+                                                .justify_center()
+                                                .child(div().size(px(3.)).rounded_full().bg(rgb(p.muted))),
+                                        )
+                                    })
+                                    .on_click(move |_, _, _| ws_compositor.focus_workspace(id))
+                            })),
+                    )
+                    .when(!agent_chips.is_empty(), |d| {
+                        d.child(div().w(px(1.)).h(px(10.)).bg(rgb(p.line))).child(
+                            div()
+                                .flex()
+                                .items_center()
+                                .gap(px(2.))
+                                .children(agent_chips.into_iter().enumerate().map(|(index, chip)| {
+                                    let show_compositor = compositor.clone();
+                                    let show_thread = chip.thread.clone();
+                                    let menu_thread = chip.thread.clone();
+                                    let title: SharedString = chip.title.clone().into();
+                                    div()
+                                        .id(("agent-workspace", index))
+                                        .relative()
+                                        .w(px(22.))
+                                        .h(px(17.))
+                                        .flex()
+                                        .items_center()
+                                        .justify_center()
+                                        .rounded(px(4.))
+                                        .cursor_pointer()
+                                        .bg(rgb(if chip.visiting { p.accent } else { p.canvas }))
+                                        .hover(move |s| s.bg(rgb(if chip.visiting { p.accent } else { p.surface })))
+                                        .child(img(chip_mark.clone()).size(px(11.)).object_fit(ObjectFit::Contain))
+                                        .when(chip.using && !chip.visiting, |d| {
+                                            d.child(
+                                                div()
+                                                    .absolute()
+                                                    .right(px(1.))
+                                                    .top(px(1.))
+                                                    .size(px(4.))
+                                                    .rounded_full()
+                                                    .bg(rgb(p.accent)),
+                                            )
+                                        })
+                                        .tooltip(move |_, cx| {
+                                            cx.new(|_| agent_workspaces::ChipTip {
+                                                label: title.clone(),
+                                                palette: p,
+                                            })
+                                            .into()
+                                        })
+                                        .on_click(move |_, _, _| {
+                                            show_compositor.show_agent_workspace(show_thread.clone());
+                                        })
+                                        .on_mouse_down(
+                                            MouseButton::Right,
+                                            cx.listener(move |this, event: &MouseDownEvent, _, cx| {
+                                                agent_workspaces::toggle_menu(
+                                                    this.model.clone(),
+                                                    menu_thread.clone(),
+                                                    f32::from(event.position.x),
+                                                    cx,
+                                                );
+                                            }),
+                                        )
+                                })),
+                        )
+                    })
+                    .when(!title.is_empty(), |d| {
+                        d.child(div().w(px(1.)).h(px(10.)).bg(rgb(p.line))).child(
+                            div()
+                                .flex_1()
+                                .min_w_0()
+                                .text_size(px(11.5))
+                                .text_color(rgb(p.muted))
+                                .text_ellipsis()
+                                .child(title),
+                        )
+                    }),
+            )
+            .child(
+                div()
+                    .id("clock")
+                    .flex_none()
+                    .h(px(18.))
+                    .px(px(6.))
+                    .rounded(px(4.))
+                    .flex()
+                    .items_center()
+                    .cursor_pointer()
+                    .when(calendar_open, |d| d.bg(rgb(p.surface)))
+                    .hover(move |s| s.bg(rgb(p.surface)))
+                    .text_size(px(11.5))
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .text_color(rgb(p.text))
+                    .child(clock)
+                    .on_click(cx.listener(|this, _, _, cx| calendar::toggle(this.model.clone(), cx))),
+            )
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .flex()
+                    .items_center()
+                    .justify_end()
+                    .gap(px(4.))
+                    .when_some(m.agent.state().root_sign(), |d, sign| {
+                        let track = (m.mark_overlay.is_none()).then(|| (m.agent_view.clone(), 0., 0.));
+                        d.child(
+                            render_root_sign(sign, p, track).on_click(cx.listener(move |this, _, _, cx| {
+                                if sign == agent::RootSign::Yolo {
+                                    drawer::yolo_off_from_mark(&this.model, cx);
+                                }
+                            })),
+                        )
+                    })
+                    .when_some(
+                        render_mark_pill(
+                            m.agent.state().mark,
+                            m.agent.state().take_highlight || m.agent.state().any_capture_stream_active(),
+                            p,
+                        ),
+                        |d, pill| {
+                            let show_stop = m.agent.state().mark_shows_stop();
+                            let track = (m.mark_overlay.is_none()).then(|| (m.agent_view.clone(), 0., 0.));
+                            d.child(pill).when(show_stop, |d| {
+                                d.child(render_mark_stop(p, track).on_click(
+                                    cx.listener(|this, _, _, cx| drawer::stop_all_from_mark(&this.model, cx)),
+                                ))
+                            })
+                        },
+                    )
+                    .child(
+                        div()
+                            .id("theme-switcher")
+                            .w(px(24.))
+                            .h(px(20.))
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .rounded(px(4.))
+                            .cursor_pointer()
+                            .hover(move |s| s.bg(rgb(p.surface)))
+                            .child(icon("palette", p.muted, 15.))
+                            .on_click(
+                                cx.listener(|this, _, _, cx| appearance::toggle_theme_switcher(this.model.clone(), cx)),
+                            ),
+                    )
+                    .child(
+                        div()
+                            .id("lock")
+                            .w(px(22.))
+                            .h(px(18.))
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .rounded(px(4.))
+                            .cursor_pointer()
+                            .hover(move |s| s.bg(rgb(p.surface)))
+                            .child(icon("lock", p.muted, 13.5))
+                            .on_click(move |_, _, _| lock_compositor.lock(true)),
+                    )
+                    .child(
+                        div()
+                            .id("quick-settings")
+                            .w(px(22.))
+                            .h(px(18.))
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .rounded(px(4.))
+                            .cursor_pointer()
+                            .when(quick_settings_open, |d| d.bg(rgb(p.surface)))
+                            .hover(move |s| s.bg(rgb(p.surface)))
+                            .child(icon(
+                                "settings",
+                                if quick_settings_open { p.accent } else { p.muted },
+                                13.5,
+                            ))
+                            .on_click(cx.listener(|this, _, _, cx| quick_settings::toggle(this.model.clone(), cx))),
+                    ),
+            )
+    }
+}

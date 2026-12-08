@@ -1,13 +1,13 @@
 // SPDX-License-Identifier: MIT
 //! CrowbarOS Files typography and palette bindings backed by `crowbar-theme` and `crowbar-ui`.
 
-pub use crowbar_theme::ActiveTheme;
-pub use crowbar_ui::{
+pub(crate) use crowbar_theme::ActiveTheme;
+pub(crate) use crowbar_ui::{
     FONT_MONO, FONT_UI, TEXT_BODY, TEXT_LABEL, TEXT_SECTION, TEXT_SUPPORTING, TEXT_TECHNICAL, UiPalette as Palette,
 };
 
 /// Load the currently active theme from the person's [`ThemeStore`], falling back to Nullkeel Dark.
-pub fn load_active_theme() -> ActiveTheme {
+pub(crate) fn load_active_theme() -> ActiveTheme {
     crowbar_ui::load_user_active_theme()
 }
 

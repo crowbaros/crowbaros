@@ -24,10 +24,10 @@ use crate::quick_settings::{
 };
 
 /// Base's desktop entry that opens OpenCode's sign-in in foot.
-pub const AGENT_SIGN_IN_DESKTOP: &str = "/usr/share/applications/com.crowbaros.AgentSignIn.desktop";
-pub const LEVER_SETTINGS_DESKTOP: &str = "/usr/share/applications/com.crowbaros.LeverSettings.desktop";
+pub(crate) const AGENT_SIGN_IN_DESKTOP: &str = "/usr/share/applications/com.crowbaros.AgentSignIn.desktop";
+pub(crate) const LEVER_SETTINGS_DESKTOP: &str = "/usr/share/applications/com.crowbaros.LeverSettings.desktop";
 /// Base's desktop entry for Theme Studio.
-pub const THEME_STUDIO_DESKTOP: &str = "/usr/share/applications/com.crowbaros.ThemeStudio.desktop";
+pub(crate) const THEME_STUDIO_DESKTOP: &str = "/usr/share/applications/com.crowbaros.ThemeStudio.desktop";
 
 const DEFAULT_MAX_REPLY_BYTES: usize = 65537;
 const THEMES_MAX_REPLY_BYTES: usize = 512 * 1024;
@@ -35,33 +35,33 @@ const THEMES_MAX_REPLY_BYTES: usize = 512 * 1024;
 const ENTRIES_MAX_REPLY_BYTES: usize = 4 << 20;
 /// The launcher service's `launcher_entries::ICON_EDGE`: each icon is a
 /// square this many pixels on a side.
-pub const ICON_EDGE: usize = 48;
+pub(crate) const ICON_EDGE: usize = 48;
 
 /// One of the person's launcher entries, as the launcher service read it.
 #[derive(Clone, Debug, Default, PartialEq, serde::Deserialize)]
-pub struct PersonEntry {
+pub(crate) struct PersonEntry {
     /// Its file name, which is its ID.
-    pub id: String,
+    pub(crate) id: String,
     /// Its full path, by which the launcher service starts it. None for a hidden one.
     #[serde(default)]
-    pub path: PathBuf,
+    pub(crate) path: PathBuf,
     /// Its text. None for a hidden one.
     #[serde(default)]
-    pub text: String,
+    pub(crate) text: String,
     /// Whether the launcher does not list it: it is hidden, kept from display,
     /// or its `TryExec` program is not on the person's `PATH`. It still takes
     /// the place of a system entry of its ID.
     #[serde(default)]
-    pub hidden: bool,
+    pub(crate) hidden: bool,
 }
 
 /// The person's launcher entries, and the icons launcher entries name, drawn.
 #[derive(Clone, Debug, Default)]
-pub struct PersonEntries {
-    pub entries: Vec<PersonEntry>,
+pub(crate) struct PersonEntries {
+    pub(crate) entries: Vec<PersonEntry>,
     /// Each icon's straight RGBA pixels, `ICON_EDGE` on a side, by the
     /// `Icon=` value that names it.
-    pub icons: HashMap<String, Arc<Vec<u8>>>,
+    pub(crate) icons: HashMap<String, Arc<Vec<u8>>>,
 }
 
 #[derive(serde::Deserialize)]
@@ -97,23 +97,23 @@ fn person_entries(reply: Value) -> Result<PersonEntries> {
 /// Typed client for Base's launcher socket. Cheap to clone and injectable in
 /// tests without mutating process environment variables.
 #[derive(Clone, Debug, Default)]
-pub struct LauncherClient {
+pub(crate) struct LauncherClient {
     socket: Option<PathBuf>,
 }
 
 impl LauncherClient {
-    pub fn from_env() -> Self {
+    pub(crate) fn from_env() -> Self {
         Self {
             socket: std::env::var_os("CROWBAR_LAUNCH_SOCKET").map(PathBuf::from),
         }
     }
 
     #[cfg(test)]
-    pub fn with_socket(socket: PathBuf) -> Self {
+    pub(crate) fn with_socket(socket: PathBuf) -> Self {
         Self { socket: Some(socket) }
     }
 
-    pub fn is_configured(&self) -> bool {
+    pub(crate) fn is_configured(&self) -> bool {
         self.socket.is_some()
     }
 
@@ -142,7 +142,7 @@ impl LauncherClient {
         Ok(reply)
     }
 
-    pub fn save_screenshot(&self, png: &[u8]) -> Result<String> {
+    pub(crate) fn save_screenshot(&self, png: &[u8]) -> Result<String> {
         use std::io::{BufRead, BufReader, Read, Write};
         use std::os::unix::net::UnixStream;
         let stamp = chrono::Local::now().format("%Y%m%d-%H%M%S").to_string();
@@ -179,7 +179,7 @@ impl LauncherClient {
             .to_owned())
     }
 
-    pub fn open_screenshot(&self, name: &str) -> Result<()> {
+    pub(crate) fn open_screenshot(&self, name: &str) -> Result<()> {
         if !crowbar_fs::screenshot::valid_filename(name) {
             bail!("Invalid screenshot filename");
         }
@@ -198,7 +198,7 @@ impl LauncherClient {
     /// Reads the person's saved appearance preferences through the launcher
     /// socket on Base, or from `$XDG_CONFIG_HOME/crowbaros/appearance.json`
     /// in same-user development sessions.
-    pub fn appearance(&self) -> Option<Preferences> {
+    pub(crate) fn appearance(&self) -> Option<Preferences> {
         if self.is_configured() {
             let reply = self.request(json!({ "op": "appearance" })).ok()?;
             let prefs: Preferences = serde_json::from_value(reply["preferences"].clone()).ok()?;
@@ -213,7 +213,7 @@ impl LauncherClient {
     /// The person's launcher entries and the icons launcher entries name,
     /// through the launcher socket on Base. A same-user development session
     /// has none here: the catalog reads that account's own entries itself.
-    pub fn launcher_entries(&self) -> Result<PersonEntries> {
+    pub(crate) fn launcher_entries(&self) -> Result<PersonEntries> {
         if !self.is_configured() {
             return Ok(PersonEntries::default());
         }
@@ -221,13 +221,13 @@ impl LauncherClient {
     }
 
     /// Reads the installed theme catalog and active theme through the launcher.
-    pub fn themes(&self) -> Result<ThemeCatalog> {
+    pub(crate) fn themes(&self) -> Result<ThemeCatalog> {
         let reply = self.request_bounded(json!({ "op": "themes" }), THEMES_MAX_REPLY_BYTES)?;
         Ok(serde_json::from_value(reply)?)
     }
 
     /// Reads the person's custom wallpaper header metadata through the launcher.
-    pub fn wallpaper_info(&self) -> Result<Option<crowbar_theme::wallpaper::Info>> {
+    pub(crate) fn wallpaper_info(&self) -> Result<Option<crowbar_theme::wallpaper::Info>> {
         let reply = self.request(json!({ "op": "wallpaper_info" }))?;
         Ok(serde_json::from_value(
             reply.get("wallpaper").context("Missing wallpaper preference")?.clone(),
@@ -235,7 +235,7 @@ impl LauncherClient {
     }
 
     /// Reads the person's base64-encoded custom wallpaper payload for `revision`.
-    pub fn wallpaper_data(&self, revision: &str) -> Result<String> {
+    pub(crate) fn wallpaper_data(&self, revision: &str) -> Result<String> {
         let reply = self.request_bounded(
             json!({ "op": "wallpaper_data", "revision": revision }),
             crowbar_theme::wallpaper::MAX_DATA_REPLY_BYTES,
@@ -244,7 +244,7 @@ impl LauncherClient {
     }
 
     /// Applies an installed theme (and optional named background).
-    pub fn apply_theme(&self, id: &str, background: Option<&str>) -> Result<()> {
+    pub(crate) fn apply_theme(&self, id: &str, background: Option<&str>) -> Result<()> {
         let req = match background {
             Some(bg) => json!({ "op": "apply_theme", "id": id, "background": bg }),
             None => json!({ "op": "apply_theme", "id": id }),
@@ -253,13 +253,13 @@ impl LauncherClient {
     }
 
     /// Cycles to the next background of the active theme.
-    pub fn cycle_background(&self) -> Result<()> {
+    pub(crate) fn cycle_background(&self) -> Result<()> {
         self.request(json!({ "op": "cycle_background" })).map(drop)
     }
 
     /// Launches a `.desktop` entry synchronously through Base's launcher
     /// service via `crowbar-actions` (ADR 0049).
-    pub fn launch_desktop_sync(&self, desktop: &str) -> Result<()> {
+    pub(crate) fn launch_desktop_sync(&self, desktop: &str) -> Result<()> {
         let socket = self.socket.as_deref().context("No launcher service")?;
         crowbar_actions::apps::launch_desktop_at(socket, Path::new(desktop), &[])
             .map_err(|e| anyhow::anyhow!("Launcher service: {}", e.message))
@@ -267,7 +267,7 @@ impl LauncherClient {
 
     /// Where the person left the Agent's surface, as the launcher service
     /// has it saved: null when nothing is.
-    pub fn drawer_place(&self) -> Result<Value> {
+    pub(crate) fn drawer_place(&self) -> Result<Value> {
         let reply = self.request(json!({ "op": "drawer_place" }))?;
         Ok(reply["place"].clone())
     }
@@ -275,38 +275,38 @@ impl LauncherClient {
     /// Saves where the person left the Agent's surface with their other
     /// preferences: the drawer's width as a part of its display's, or none
     /// for a third, and whether the surface is a window.
-    pub fn save_drawer_place(&self, fraction: Option<f32>, popped: bool) -> Result<()> {
+    pub(crate) fn save_drawer_place(&self, fraction: Option<f64>, popped: bool) -> Result<()> {
         self.request(json!({ "op": "save_drawer_place", "fraction": fraction, "popped": popped }))
             .map(drop)
     }
 
     /// The apps the person keeps in the dock, as the launcher service has
     /// them saved: `{"pins": [...]}`, or none when nothing is.
-    pub fn dock_pins(&self) -> Result<Option<Value>> {
+    pub(crate) fn dock_pins(&self) -> Result<Option<Value>> {
         let reply = self.request(json!({ "op": "dock_pins" }))?;
         Ok(Some(reply["pins"].clone()).filter(|pins| !pins.is_null()))
     }
 
     /// Saves the apps the person keeps in the dock, by launcher entry ID.
-    pub fn save_dock_pins(&self, pins: &[String]) -> Result<()> {
+    pub(crate) fn save_dock_pins(&self, pins: &[String]) -> Result<()> {
         self.request(json!({ "op": "save_dock_pins", "pins": pins })).map(drop)
     }
 
     /// Reads a saved preference document (`"input"` or `"power"`).
-    pub fn saved_preferences(&self, kind: &str) -> Result<Value> {
+    pub(crate) fn saved_preferences(&self, kind: &str) -> Result<Value> {
         let reply = self.request(json!({ "op": format!("{kind}_preferences") }))?;
         Ok(reply["preferences"].clone())
     }
 
     /// Fetches Quick Settings hardware status (defaults to unavailable on error).
-    pub fn quick_status(&self) -> QuickStatus {
+    pub(crate) fn quick_status(&self) -> QuickStatus {
         match self.request(json!({ "op": "quick_status" })) {
             Ok(reply) => parse_quick_status(&reply),
             Err(_) => QuickStatus::default(),
         }
     }
 
-    pub fn set_volume(&self, percent: u32) -> Result<AudioQuickState, String> {
+    pub(crate) fn set_volume(&self, percent: u32) -> Result<AudioQuickState, String> {
         let clamped = clamp_volume_percent(percent);
         let reply = self
             .request(json!({ "op": "set_volume", "percent": clamped }))
@@ -314,28 +314,28 @@ impl LauncherClient {
         Ok(parse_audio(&reply["audio"]))
     }
 
-    pub fn step_volume(&self, delta: i32) -> Result<AudioQuickState, String> {
+    pub(crate) fn step_volume(&self, delta: i32) -> Result<AudioQuickState, String> {
         let reply = self
             .request(json!({ "op": "step_volume", "delta": delta }))
             .map_err(|e| e.to_string())?;
         Ok(parse_audio(&reply["audio"]))
     }
 
-    pub fn toggle_mute(&self) -> Result<AudioQuickState, String> {
+    pub(crate) fn toggle_mute(&self) -> Result<AudioQuickState, String> {
         let reply = self
             .request(json!({ "op": "toggle_mute" }))
             .map_err(|e| e.to_string())?;
         Ok(parse_audio(&reply["audio"]))
     }
 
-    pub fn toggle_mic_mute(&self) -> Result<AudioQuickState, String> {
+    pub(crate) fn toggle_mic_mute(&self) -> Result<AudioQuickState, String> {
         let reply = self
             .request(json!({ "op": "toggle_mic_mute" }))
             .map_err(|e| e.to_string())?;
         Ok(parse_audio(&reply["audio"]))
     }
 
-    pub fn set_brightness(&self, percent: u32) -> Result<BrightnessState, String> {
+    pub(crate) fn set_brightness(&self, percent: u32) -> Result<BrightnessState, String> {
         let clamped = clamp_brightness_percent(percent);
         let reply = self
             .request(json!({ "op": "set_brightness", "percent": clamped }))
@@ -343,28 +343,28 @@ impl LauncherClient {
         Ok(parse_brightness(&reply["brightness"]))
     }
 
-    pub fn step_brightness(&self, delta: i32) -> Result<BrightnessState, String> {
+    pub(crate) fn step_brightness(&self, delta: i32) -> Result<BrightnessState, String> {
         let reply = self
             .request(json!({ "op": "step_brightness", "delta": delta }))
             .map_err(|e| e.to_string())?;
         Ok(parse_brightness(&reply["brightness"]))
     }
 
-    pub fn set_wifi_power(&self, powered: bool) -> Result<WifiQuickState, String> {
+    pub(crate) fn set_wifi_power(&self, powered: bool) -> Result<WifiQuickState, String> {
         let reply = self
             .request(json!({ "op": "set_wifi_power", "powered": powered }))
             .map_err(|e| e.to_string())?;
         Ok(parse_wifi(&reply["wifi"]))
     }
 
-    pub fn set_bluetooth_power(&self, powered: bool) -> Result<BluetoothQuickState, String> {
+    pub(crate) fn set_bluetooth_power(&self, powered: bool) -> Result<BluetoothQuickState, String> {
         let reply = self
             .request(json!({ "op": "set_bluetooth_power", "powered": powered }))
             .map_err(|e| e.to_string())?;
         Ok(parse_bluetooth(&reply["bluetooth"]))
     }
 
-    pub fn power_action(&self, action: &str) -> Result<(), String> {
+    pub(crate) fn power_action(&self, action: &str) -> Result<(), String> {
         self.request(json!({ "op": "power", "action": action }))
             .map(drop)
             .map_err(|e| e.to_string())
@@ -416,12 +416,12 @@ impl LauncherClient {
         });
     }
 
-    pub fn launch(&self, path: PathBuf, compositor: CompositorClient, tx: Sender) {
+    pub(crate) fn launch(&self, path: PathBuf, compositor: CompositorClient, tx: Sender) {
         self.launch_desktop_async(path, Vec::new(), compositor, tx, Event::Launch);
     }
 
     /// Opens Base's sign-in desktop entry through the launcher service, as any app.
-    pub fn launch_agent_sign_in(&self, compositor: CompositorClient, tx: Sender) {
+    pub(crate) fn launch_agent_sign_in(&self, compositor: CompositorClient, tx: Sender) {
         self.launch_desktop_async(
             PathBuf::from(AGENT_SIGN_IN_DESKTOP),
             Vec::new(),
@@ -432,7 +432,7 @@ impl LauncherClient {
     }
 
     /// Opens Lever Settings through the launcher service, optionally targeting a page.
-    pub fn launch_lever_settings(&self, page: Option<&str>, compositor: CompositorClient, tx: Sender) {
+    pub(crate) fn launch_lever_settings(&self, page: Option<&str>, compositor: CompositorClient, tx: Sender) {
         let args = page
             .map(|p| vec![format!("crowbar-lever-settings://{p}")])
             .unwrap_or_default();
@@ -607,7 +607,7 @@ mod tests {
 
         assert!(client.cycle_background().is_err());
         let err = client.power_action("reboot").unwrap_err();
-        assert!(err.to_string().contains("Invalid launcher service response"), "{err}");
+        assert!(err.contains("Invalid launcher service response"), "{err}");
 
         peer.join().unwrap();
     }

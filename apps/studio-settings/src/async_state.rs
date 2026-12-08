@@ -5,7 +5,7 @@
 
 /// Core data phase for an asynchronously loaded settings resource.
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
-pub enum AsyncData<T> {
+pub(crate) enum AsyncData<T> {
     #[default]
     Idle,
     Loading,
@@ -17,12 +17,12 @@ pub enum AsyncData<T> {
 /// Complete async page state: data lifecycle, in-flight refresh/mutation locks,
 /// inline error, and footer status message.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct AsyncState<T> {
-    pub data: AsyncData<T>,
-    pub refreshing: bool,
-    pub busy: bool,
-    pub error: Option<String>,
-    pub status: String,
+pub(crate) struct AsyncState<T> {
+    pub(crate) data: AsyncData<T>,
+    pub(crate) refreshing: bool,
+    pub(crate) busy: bool,
+    pub(crate) error: Option<String>,
+    pub(crate) status: String,
 }
 
 impl<T> Default for AsyncState<T> {
@@ -38,55 +38,55 @@ impl<T> Default for AsyncState<T> {
 }
 
 impl<T> AsyncState<T> {
-    pub fn new() -> Self {
+    pub(crate) fn new() -> Self {
         Self::default()
     }
 
-    pub fn is_idle(&self) -> bool {
+    pub(crate) fn is_idle(&self) -> bool {
         matches!(self.data, AsyncData::Idle)
     }
 
     /// True during the very first load (before any data/unavailable/error result arrived).
-    pub fn is_initial_loading(&self) -> bool {
+    pub(crate) fn is_initial_loading(&self) -> bool {
         matches!(self.data, AsyncData::Loading)
     }
 
     /// True whenever a load or refresh is in flight.
-    pub fn is_loading(&self) -> bool {
+    pub(crate) fn is_loading(&self) -> bool {
         matches!(self.data, AsyncData::Loading) || self.refreshing
     }
 
     /// True whenever any load, refresh, or mutation is in flight.
-    pub fn is_in_flight(&self) -> bool {
+    pub(crate) fn is_in_flight(&self) -> bool {
         self.is_loading() || self.busy
     }
 
-    pub fn can_refresh(&self) -> bool {
+    pub(crate) fn can_refresh(&self) -> bool {
         !self.is_in_flight()
     }
 
-    pub fn value(&self) -> Option<&T> {
+    pub(crate) fn value(&self) -> Option<&T> {
         match &self.data {
             AsyncData::Ready(v) => Some(v),
             _ => None,
         }
     }
 
-    pub fn value_mut(&mut self) -> Option<&mut T> {
+    pub(crate) fn value_mut(&mut self) -> Option<&mut T> {
         match &mut self.data {
             AsyncData::Ready(v) => Some(v),
             _ => None,
         }
     }
 
-    pub fn unavailable(&self) -> Option<&str> {
+    pub(crate) fn unavailable(&self) -> Option<&str> {
         match &self.data {
             AsyncData::Unavailable(reason) => Some(reason.as_str()),
             _ => None,
         }
     }
 
-    pub fn error(&self) -> Option<&str> {
+    pub(crate) fn error(&self) -> Option<&str> {
         self.error.as_deref().or(match &self.data {
             AsyncData::Failed(msg) => Some(msg.as_str()),
             _ => None,
@@ -95,7 +95,7 @@ impl<T> AsyncState<T> {
 
     /// Attempts to start a load/refresh. Returns `false` if a load or mutation
     /// is already in flight.
-    pub fn begin_refresh(&mut self) -> bool {
+    pub(crate) fn begin_refresh(&mut self) -> bool {
         if self.is_in_flight() {
             return false;
         }
@@ -110,7 +110,7 @@ impl<T> AsyncState<T> {
     /// Attempts to start a mutation. Strictly mutually exclusive with any
     /// in-flight load, refresh, or other mutation so a stale refresh can never
     /// overwrite a newer mutation result or erase a mutation error.
-    pub fn begin_mutation(&mut self, pending_status: impl Into<String>) -> bool {
+    pub(crate) fn begin_mutation(&mut self, pending_status: impl Into<String>) -> bool {
         if self.is_in_flight() {
             return false;
         }
@@ -121,7 +121,7 @@ impl<T> AsyncState<T> {
     }
 
     /// Completes an in-flight refresh with fresh data.
-    pub fn finish_ready(&mut self, value: T) {
+    pub(crate) fn finish_ready(&mut self, value: T) {
         self.refreshing = false;
         self.data = AsyncData::Ready(value);
         self.error = None;
@@ -129,11 +129,11 @@ impl<T> AsyncState<T> {
 
     /// Updates ready data from an out-of-band watcher without clearing
     /// in-flight `busy`, `refreshing`, or inline errors.
-    pub fn sync_value(&mut self, value: T) {
+    pub(crate) fn sync_value(&mut self, value: T) {
         self.data = AsyncData::Ready(value);
     }
 
-    pub fn finish_unavailable(&mut self, reason: impl Into<String>) {
+    pub(crate) fn finish_unavailable(&mut self, reason: impl Into<String>) {
         self.refreshing = false;
         self.data = AsyncData::Unavailable(reason.into());
         self.error = None;
@@ -141,7 +141,7 @@ impl<T> AsyncState<T> {
 
     /// Records a load/refresh failure. Keeps previously loaded `Ready` data on
     /// screen while surfacing the inline error banner.
-    pub fn finish_load_failed(&mut self, error: impl Into<String>) {
+    pub(crate) fn finish_load_failed(&mut self, error: impl Into<String>) {
         let msg = error.into();
         self.refreshing = false;
         if !matches!(self.data, AsyncData::Ready(_)) {
@@ -150,14 +150,14 @@ impl<T> AsyncState<T> {
         self.error = Some(msg);
     }
 
-    pub fn finish_mutation_ok(&mut self, value: T, status: impl Into<String>) {
+    pub(crate) fn finish_mutation_ok(&mut self, value: T, status: impl Into<String>) {
         self.busy = false;
         self.data = AsyncData::Ready(value);
         self.error = None;
         self.status = status.into();
     }
 
-    pub fn finish_mutation_err(&mut self, error: impl Into<String>, status: impl Into<String>) {
+    pub(crate) fn finish_mutation_err(&mut self, error: impl Into<String>, status: impl Into<String>) {
         self.busy = false;
         self.error = Some(error.into());
         self.status = status.into();

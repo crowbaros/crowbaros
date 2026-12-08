@@ -1,0 +1,1839 @@
+// SPDX-License-Identifier: MIT
+use super::*;
+use crowbar_ipc::protocol::ModelInfo;
+use std::sync::Mutex;
+
+struct FakeBackend {
+    inner: Mutex<FakeInner>,
+}
+
+fn look(slot: &mut HarnessInstanceStatus) {
+    slot.state = if !slot.config.enabled {
+        InstanceState::Off
+    } else if !slot.installed {
+        InstanceState::NotInstalled
+    } else if matches!(slot.state, InstanceState::Off | InstanceState::NotInstalled) {
+        InstanceState::NotSignedIn
+    } else {
+        slot.state
+    };
+}
+
+fn recipe_details(recipe: &str) -> VendorAppDetails {
+    VendorAppDetails {
+        name: recipe.to_string(),
+        description: "Claude Code, Anthropic's coding agent for the terminal".into(),
+        format: Some("binary".into()),
+        updates_itself: Some(true),
+        needs_root: false,
+        source: "shipped".into(),
+        replaces_shipped: false,
+        recipe_path: Some(format!("/usr/share/crowbaros/recipes/{recipe}.toml")),
+        toml: None,
+        origin: Some("https://downloads.claude.ai/claude-code-releases".into()),
+        installed: false,
+        version: None,
+        version_error: None,
+        installed_path: None,
+        links: BTreeMap::new(),
+        creates: vec![],
+        root_packages: vec![],
+        root_install: vec![],
+        root_remove: vec![],
+    }
+}
+
+struct FakeInner {
+    connected: bool,
+    lever_version: String,
+    snapshot: InstancesSnapshot,
+    offers: BTreeMap<String, Offer>,
+    efforts: BTreeMap<(String, String), Vec<EffortInfo>>,
+    drawer: DrawerPlace,
+    sign_ins: Vec<String>,
+    checks: usize,
+    writes: usize,
+    titles_sent: Vec<TitleModel>,
+    next_refusal: Option<(String, String)>,
+    details_asked: Vec<String>,
+    installs: Vec<String>,
+    install_output: Vec<String>,
+    keyring_locked: bool,
+    secrets: BTreeMap<(String, String), String>,
+    install_failure: Option<String>,
+}
+
+impl FakeBackend {
+    fn with_defaults() -> Self {
+        let mut offers = BTreeMap::new();
+        offers.insert(
+            "opencode".into(),
+            Offer {
+                instance: Some("opencode".into()),
+                supported: true,
+                models: vec![
+                    ModelInfo {
+                        id: "openai/gpt-5".into(),
+                        name: "GPT-5".into(),
+                        provider: Some("openai".into()),
+                        provider_name: Some("OpenAI".into()),
+                        starred: false,
+                        added: false,
+                    },
+                    ModelInfo {
+                        id: "anthropic/claude-sonnet".into(),
+                        name: "Claude Sonnet".into(),
+                        provider: Some("anthropic".into()),
+                        provider_name: Some("Anthropic".into()),
+                        starred: false,
+                        added: false,
+                    },
+                ],
+                default_model: Some("openai/gpt-5".into()),
+                free_hosted_models: false,
+                modes: vec![],
+                steering: true,
+            },
+        );
+        let mut efforts = BTreeMap::new();
+        efforts.insert(
+            ("opencode".into(), "openai/gpt-5".into()),
+            vec![
+                EffortInfo {
+                    id: "low".into(),
+                    name: "Low".into(),
+                },
+                EffortInfo {
+                    id: "high".into(),
+                    name: "High".into(),
+                },
+            ],
+        );
+        Self {
+            inner: Mutex::new(FakeInner {
+                connected: true,
+                lever_version: "0.4.2".into(),
+                snapshot: InstancesSnapshot {
+                    instances: vec![
+                        HarnessInstanceStatus {
+                            config: HarnessInstanceConfig {
+                                id: "opencode".into(),
+                                kind: HarnessKind::OpenCode,
+                                name: "OpenCode".into(),
+                                accent: "#49D7E8".into(),
+                                enabled: true,
+                                program: "/usr/local/bin/opencode".into(),
+                                config_dir: None,
+                                args: vec!["acp".into()],
+                                env: BTreeMap::new(),
+                                sensitive_env: vec![],
+                                free_hosted_models: false,
+                                models: InstanceModelsConfig::default(),
+                                watch_paths: vec![],
+                            },
+                            builtin: true,
+                            installed: true,
+                            state: InstanceState::SignedIn,
+                            version: Some("2.1.0".into()),
+                            signed_in_as: Some("person@example.org".into()),
+                            state_detail: None,
+                            sensitive_env_set: vec![],
+                            keyring_locked: false,
+                        },
+                        HarnessInstanceStatus {
+                            config: HarnessInstanceConfig {
+                                id: "claude-code".into(),
+                                kind: HarnessKind::ClaudeCode,
+                                name: "Claude Code".into(),
+                                accent: "#D97757".into(),
+                                enabled: false,
+                                program: "~/.local/bin/claude".into(),
+                                config_dir: None,
+                                args: vec![],
+                                env: BTreeMap::new(),
+                                sensitive_env: vec![],
+                                free_hosted_models: false,
+                                models: InstanceModelsConfig::default(),
+                                watch_paths: vec![],
+                            },
+                            builtin: true,
+                            installed: false,
+                            state: InstanceState::Off,
+                            version: None,
+                            signed_in_as: None,
+                            state_detail: None,
+                            sensitive_env_set: vec![],
+                            keyring_locked: false,
+                        },
+                    ],
+                    new_thread: NewThreadStart::default(),
+                    last_pick: LastPick::default(),
+                    titles: TitleModel::default(),
+                    settings_path: Some("/home/person/.config/crowbaros/lever.json".into()),
+                    settings_error: None,
+                },
+                offers,
+                efforts,
+                drawer: DrawerPlace::default(),
+                sign_ins: vec![],
+                checks: 0,
+                writes: 0,
+                titles_sent: vec![],
+                next_refusal: None,
+                details_asked: vec![],
+                installs: vec![],
+                install_output: vec![],
+                keyring_locked: false,
+                secrets: BTreeMap::new(),
+                install_failure: None,
+            }),
+        }
+    }
+
+    fn refuse_next(&self, code: &str, message: &str) {
+        self.inner.lock().unwrap().next_refusal = Some((code.into(), message.into()));
+    }
+
+    fn set_connected(&self, connected: bool) {
+        self.inner.lock().unwrap().connected = connected;
+    }
+
+    fn take_refusal(inner: &mut FakeInner) -> Result<(), BackendError> {
+        if !inner.connected {
+            return Err(BackendError::Disconnected("Lever is not running.".into()));
+        }
+        if let Some((code, message)) = inner.next_refusal.take() {
+            return Err(BackendError::Refused { code, message });
+        }
+        Ok(())
+    }
+}
+
+impl LeverBackend for FakeBackend {
+    fn status(&self) -> Result<StatusInfo, BackendError> {
+        let mut inner = self.inner.lock().unwrap();
+        Self::take_refusal(&mut inner)?;
+        Ok(StatusInfo {
+            lever_version: inner.lever_version.clone(),
+            harness_started: false,
+            harnesses: vec![],
+            free_hosted_models: false,
+            models_chosen: true,
+            default_mode: Some("ask-first".into()),
+            new_thread: inner.snapshot.new_thread.clone(),
+            last_pick: inner.snapshot.last_pick.clone(),
+            settings_path: None,
+            settings_error: inner.snapshot.settings_error.clone(),
+        })
+    }
+
+    fn instances(&self) -> Result<InstancesSnapshot, BackendError> {
+        let mut inner = self.inner.lock().unwrap();
+        Self::take_refusal(&mut inner)?;
+        Ok(inner.snapshot.clone())
+    }
+
+    fn check_instances(&self, _id: Option<&str>) -> Result<InstancesSnapshot, BackendError> {
+        let mut inner = self.inner.lock().unwrap();
+        Self::take_refusal(&mut inner)?;
+        inner.checks += 1;
+        for slot in &mut inner.snapshot.instances {
+            look(slot);
+        }
+        Ok(inner.snapshot.clone())
+    }
+
+    fn add_instance(
+        &self,
+        instance: HarnessInstanceConfig,
+        secrets: BTreeMap<String, SecretValue>,
+    ) -> Result<HarnessInstanceStatus, BackendError> {
+        let mut inner = self.inner.lock().unwrap();
+        Self::take_refusal(&mut inner)?;
+        if !secrets.is_empty() && inner.keyring_locked {
+            return Err(BackendError::Refused {
+                code: "locked".into(),
+                message: "Keyring is locked. Unlock the desktop to use this harness.".into(),
+            });
+        }
+        if inner.snapshot.instances.iter().any(|i| i.config.id == instance.id) {
+            return Err(BackendError::Refused {
+                code: "already-exists".into(),
+                message: format!("A harness instance with ID '{}' already exists.", instance.id),
+            });
+        }
+        inner.writes += 1;
+        let mut sensitive_env_set = Vec::new();
+        for (k, v) in secrets {
+            inner
+                .secrets
+                .insert((instance.id.clone(), k.clone()), v.as_str().to_string());
+            sensitive_env_set.push(k);
+        }
+        let status = HarnessInstanceStatus {
+            state: match instance.kind {
+                HarnessKind::Acp => InstanceState::Ready,
+                _ => InstanceState::NotSignedIn,
+            },
+            config: instance,
+            builtin: false,
+            installed: true,
+            version: None,
+            signed_in_as: None,
+            state_detail: None,
+            sensitive_env_set,
+            keyring_locked: false,
+        };
+        inner.snapshot.instances.push(status.clone());
+        Ok(status)
+    }
+
+    fn update_instance(&self, instance: HarnessInstanceConfig) -> Result<HarnessInstanceStatus, BackendError> {
+        let mut inner = self.inner.lock().unwrap();
+        Self::take_refusal(&mut inner)?;
+        inner.writes += 1;
+        let Some(slot) = inner.snapshot.instances.iter_mut().find(|i| i.config.id == instance.id) else {
+            return Err(BackendError::Refused {
+                code: "no-instance".into(),
+                message: format!("There is no harness instance '{}'.", instance.id),
+            });
+        };
+        slot.config = instance;
+        look(slot);
+        Ok(slot.clone())
+    }
+
+    fn remove_instance(&self, id: &str) -> Result<(), BackendError> {
+        let mut inner = self.inner.lock().unwrap();
+        Self::take_refusal(&mut inner)?;
+        let Some(pos) = inner.snapshot.instances.iter().position(|i| i.config.id == id) else {
+            return Err(BackendError::Refused {
+                code: "no-instance".into(),
+                message: format!("There is no harness instance '{id}'."),
+            });
+        };
+        if inner.snapshot.instances[pos].builtin {
+            return Err(BackendError::Refused {
+                code: "refused".into(),
+                message: "Built-in harness instances cannot be removed. Switch it off or reset it instead.".into(),
+            });
+        }
+        if !inner.snapshot.instances[pos].config.sensitive_env.is_empty() && inner.keyring_locked {
+            return Err(BackendError::Refused {
+                code: "locked".into(),
+                message: "Keyring is locked. Unlock the desktop to use this harness.".into(),
+            });
+        }
+        inner.writes += 1;
+        inner.secrets.retain(|(inst, _), _| inst != id);
+        inner.snapshot.instances.remove(pos);
+        Ok(())
+    }
+
+    fn reset_instance(&self, id: &str) -> Result<HarnessInstanceStatus, BackendError> {
+        let mut inner = self.inner.lock().unwrap();
+        Self::take_refusal(&mut inner)?;
+        inner.writes += 1;
+        let slot = inner
+            .snapshot
+            .instances
+            .iter_mut()
+            .find(|i| i.config.id == id)
+            .ok_or_else(|| BackendError::Refused {
+                code: "no-instance".into(),
+                message: format!("There is no harness instance '{id}'."),
+            })?;
+        slot.config.name = if id == "opencode" {
+            "OpenCode".into()
+        } else {
+            "Claude Code".into()
+        };
+        slot.config.sensitive_env.clear();
+        slot.sensitive_env_set.clear();
+        slot.keyring_locked = false;
+        let out = slot.clone();
+        inner.secrets.retain(|(inst, _), _| inst != id);
+        Ok(out)
+    }
+
+    fn set_instance_secret(
+        &self,
+        instance: &str,
+        name: &str,
+        value: SecretValue,
+    ) -> Result<HarnessInstanceStatus, BackendError> {
+        let mut inner = self.inner.lock().unwrap();
+        Self::take_refusal(&mut inner)?;
+        if inner.keyring_locked {
+            return Err(BackendError::Refused {
+                code: "locked".into(),
+                message: "Keyring is locked. Unlock the desktop to use this harness.".into(),
+            });
+        }
+        let Some(pos) = inner.snapshot.instances.iter().position(|i| i.config.id == instance) else {
+            return Err(BackendError::Refused {
+                code: "no-instance".into(),
+                message: format!("There is no harness instance '{instance}'."),
+            });
+        };
+        inner.writes += 1;
+        inner
+            .secrets
+            .insert((instance.to_string(), name.to_string()), value.as_str().to_string());
+        let slot = &mut inner.snapshot.instances[pos];
+        slot.config.env.remove(name);
+        if !slot.config.sensitive_env.iter().any(|k| k == name) {
+            slot.config.sensitive_env.push(name.to_string());
+        }
+        if !slot.sensitive_env_set.iter().any(|k| k == name) {
+            slot.sensitive_env_set.push(name.to_string());
+        }
+        slot.keyring_locked = false;
+        Ok(slot.clone())
+    }
+
+    fn remove_instance_secret(&self, instance: &str, name: &str) -> Result<HarnessInstanceStatus, BackendError> {
+        let mut inner = self.inner.lock().unwrap();
+        Self::take_refusal(&mut inner)?;
+        if inner.keyring_locked {
+            return Err(BackendError::Refused {
+                code: "locked".into(),
+                message: "Keyring is locked. Unlock the desktop to use this harness.".into(),
+            });
+        }
+        let Some(pos) = inner.snapshot.instances.iter().position(|i| i.config.id == instance) else {
+            return Err(BackendError::Refused {
+                code: "no-instance".into(),
+                message: format!("There is no harness instance '{instance}'."),
+            });
+        };
+        inner.writes += 1;
+        inner.secrets.remove(&(instance.to_string(), name.to_string()));
+        let slot = &mut inner.snapshot.instances[pos];
+        slot.config.sensitive_env.retain(|k| k != name);
+        slot.sensitive_env_set.retain(|k| k != name);
+        Ok(slot.clone())
+    }
+
+    fn set_free_models(&self, instance: &str, enabled: bool) -> Result<(), BackendError> {
+        let mut inner = self.inner.lock().unwrap();
+        Self::take_refusal(&mut inner)?;
+        let slot = inner
+            .snapshot
+            .instances
+            .iter_mut()
+            .find(|i| i.config.id == instance)
+            .ok_or_else(|| BackendError::Refused {
+                code: "no-instance".into(),
+                message: format!("There is no harness instance '{instance}'."),
+            })?;
+        if slot.config.kind != HarnessKind::OpenCode {
+            return Err(BackendError::Refused {
+                code: "unsupported".into(),
+                message: format!(
+                    "Harness '{}' does not have OpenCode free hosted Models.",
+                    slot.config.name
+                ),
+            });
+        }
+        slot.config.free_hosted_models = enabled;
+        inner.writes += 1;
+        Ok(())
+    }
+
+    fn models(&self, instance: &str, _refresh: bool, include_hidden: bool) -> Result<Offer, BackendError> {
+        let mut inner = self.inner.lock().unwrap();
+        Self::take_refusal(&mut inner)?;
+        let mut offer = inner.offers.get(instance).cloned().unwrap_or(Offer {
+            instance: Some(instance.into()),
+            supported: true,
+            models: vec![],
+            default_model: None,
+            free_hosted_models: false,
+            modes: vec![],
+            steering: false,
+        });
+        if !include_hidden && let Some(inst) = inner.snapshot.instances.iter().find(|i| i.config.id == instance) {
+            offer
+                .models
+                .retain(|m| !inst.config.models.hidden.iter().any(|h| h == &m.id));
+        }
+        Ok(offer)
+    }
+
+    fn efforts(&self, instance: &str, model: &str) -> Result<Vec<EffortInfo>, BackendError> {
+        let mut inner = self.inner.lock().unwrap();
+        Self::take_refusal(&mut inner)?;
+        Ok(inner
+            .efforts
+            .get(&(instance.into(), model.into()))
+            .cloned()
+            .unwrap_or_default())
+    }
+
+    fn set_new_thread(&self, new_thread: NewThreadStart) -> Result<NewThreadStart, BackendError> {
+        let mut inner = self.inner.lock().unwrap();
+        Self::take_refusal(&mut inner)?;
+        if new_thread.mode.as_deref() == Some("plan") {
+            return Err(BackendError::Refused {
+                code: "invalid-request".into(),
+                message: "New threads can start in ask-first or full-access.".into(),
+            });
+        }
+        inner.writes += 1;
+        inner.snapshot.new_thread = new_thread.clone();
+        Ok(new_thread)
+    }
+
+    fn set_title_model(&self, titles: TitleModel) -> Result<TitleModel, BackendError> {
+        let mut inner = self.inner.lock().unwrap();
+        Self::take_refusal(&mut inner)?;
+        inner.titles_sent.push(titles.clone());
+        match titles.instance.as_deref() {
+            None if titles.model.is_some() => {
+                return Err(BackendError::Refused {
+                    code: "invalid-request".into(),
+                    message: "A Model for titles needs a harness instance.".into(),
+                });
+            }
+            Some(id) if !inner.snapshot.instances.iter().any(|i| i.config.id == id) => {
+                return Err(BackendError::Refused {
+                    code: "no-instance".into(),
+                    message: format!("There is no harness instance '{id}'."),
+                });
+            }
+            _ => {}
+        }
+        inner.writes += 1;
+        inner.snapshot.titles = titles.clone();
+        Ok(titles)
+    }
+
+    fn launch_sign_in(&self, instance_id: &str) -> Result<(), BackendError> {
+        let mut inner = self.inner.lock().unwrap();
+        Self::take_refusal(&mut inner)?;
+        inner.sign_ins.push(instance_id.to_string());
+        Ok(())
+    }
+
+    fn vendor_app(&self, recipe: &str) -> Result<VendorAppDetails, BackendError> {
+        let mut inner = self.inner.lock().unwrap();
+        inner.details_asked.push(recipe.to_string());
+        if let Some((code, message)) = inner.next_refusal.take() {
+            return Err(BackendError::Refused { code, message });
+        }
+        Ok(recipe_details(recipe))
+    }
+
+    fn install_vendor_app(&self, recipe: &str, on_output: &mut dyn FnMut(&str)) -> Result<(), BackendError> {
+        let mut inner = self.inner.lock().unwrap();
+        inner.installs.push(recipe.to_string());
+        for chunk in &inner.install_output {
+            on_output(chunk);
+        }
+        if let Some(message) = inner.install_failure.take() {
+            return Err(BackendError::Refused {
+                code: "unavailable".into(),
+                message,
+            });
+        }
+        if let Some(slot) = inner
+            .snapshot
+            .instances
+            .iter_mut()
+            .find(|i| i.config.id == "claude-code")
+        {
+            slot.installed = true;
+        }
+        Ok(())
+    }
+
+    fn read_drawer_place(&self) -> DrawerPlace {
+        self.inner.lock().unwrap().drawer
+    }
+
+    fn write_drawer_place(&self, place: DrawerPlace) -> Result<(), BackendError> {
+        let mut inner = self.inner.lock().unwrap();
+        Self::take_refusal(&mut inner)?;
+        inner.writes += 1;
+        inner.drawer = place;
+        Ok(())
+    }
+}
+
+fn install_failing(backend: &FakeBackend, message: &str) {
+    let mut inner = backend.inner.lock().unwrap();
+    inner.install_output = vec!["Fetching the latest release\n".into()];
+    inner.install_failure = Some(message.into());
+}
+
+fn run_install(state: &mut LeverSettingsState, backend: &FakeBackend) -> bool {
+    let recipe = state.install.as_ref().expect("an install is running").recipe.clone();
+    let mut chunks = Vec::new();
+    let res = backend.install_vendor_app(&recipe, &mut |chunk| chunks.push(chunk.to_string()));
+    for chunk in chunks {
+        state.apply_install_output(&chunk);
+    }
+    state.apply_install_result(res, backend)
+}
+
+#[test]
+fn install_shows_where_the_download_comes_from_and_a_refused_confirm_installs_nothing() {
+    let backend = FakeBackend::with_defaults();
+    let mut state = LeverSettingsState::new(PageId::Harnesses);
+    state.load_initial(&backend);
+    assert!(state.select_instance_local("claude-code"));
+
+    assert!(can_install(state.instance("claude-code").unwrap()));
+    assert_eq!(
+        state_label(state.instance("claude-code").unwrap()),
+        "Off, not installed"
+    );
+    assert!(
+        !can_install(state.instance("opencode").unwrap()),
+        "OpenCode comes with Base"
+    );
+
+    let recipe = state
+        .request_install("claude-code")
+        .expect("Install asks for the recipe");
+    assert_eq!(recipe, "claude-code");
+    let details = backend.vendor_app(&recipe);
+    state.apply_install_details("claude-code", details);
+    assert_eq!(
+        state.confirm,
+        Some(PendingConfirm::Install {
+            id: "claude-code".into(),
+            name: "Claude Code".into(),
+            recipe: "claude-code".into(),
+            origin: "https://downloads.claude.ai/claude-code-releases".into(),
+            needs_root: false,
+        })
+    );
+
+    state.cancel_confirm();
+    assert_eq!(state.confirm, None);
+    assert_eq!(state.install, None);
+
+    let recipe = state.request_install("claude-code").unwrap();
+    state.apply_install_details("claude-code", backend.vendor_app(&recipe));
+    assert!(!state.handle_escape(), "Escape closes the confirm, not the window");
+    assert_eq!(state.confirm, None);
+
+    let inner = backend.inner.lock().unwrap();
+    assert!(inner.installs.is_empty(), "nothing was installed");
+    assert_eq!(inner.writes, 0, "nothing was switched on");
+    drop(inner);
+    assert!(!state.instance("claude-code").unwrap().config.enabled);
+}
+
+#[test]
+fn a_failed_download_says_what_went_wrong_and_switches_nothing_on() {
+    let backend = FakeBackend::with_defaults();
+    let mut state = LeverSettingsState::new(PageId::Harnesses);
+    state.load_initial(&backend);
+    assert!(state.select_instance_local("claude-code"));
+    install_failing(
+        &backend,
+        "https://downloads.claude.ai/claude-code-releases/latest answered with HTTP status 503",
+    );
+
+    let recipe = state.request_install("claude-code").unwrap();
+    state.apply_install_details("claude-code", backend.vendor_app(&recipe));
+    assert!(state.execute_confirm(&backend));
+    let running = state.install.clone().expect("the install shows as going on");
+    assert_eq!(running.id, "claude-code");
+    assert!(state.request_install("claude-code").is_none(), "one install at a time");
+
+    assert!(
+        run_install(&mut state, &backend),
+        "Lever looks again: a rolled-back install may have taken the program away"
+    );
+    assert_eq!(state.install, None);
+    let seq = state.begin_look(true).unwrap();
+    state.apply_check_result(seq, backend.check_instances(None), true);
+    let error = state.refusal_error.clone().expect("the window says what went wrong");
+    assert!(error.contains("Claude Code was not installed"), "{error}");
+    assert!(error.contains("HTTP status 503"), "{error}");
+
+    let inner = backend.inner.lock().unwrap();
+    assert_eq!(inner.installs, vec!["claude-code"]);
+    assert_eq!(inner.writes, 0, "a failed install switches nothing on");
+    drop(inner);
+    let cc = state.instance("claude-code").unwrap();
+    assert!(!cc.config.enabled);
+    assert!(can_install(cc), "Install is offered again");
+}
+
+#[test]
+fn a_finished_install_switches_the_instance_on_and_looks_again_so_it_offers_sign_in() {
+    let backend = FakeBackend::with_defaults();
+    let mut state = LeverSettingsState::new(PageId::Harnesses);
+    state.load_initial(&backend);
+    assert!(state.select_instance_local("claude-code"));
+    backend.inner.lock().unwrap().install_output = vec![
+        "Fetching Claude Code 2.1.340\n".into(),
+        "Checked its SHA-256\nInstalled".into(),
+    ];
+
+    let recipe = state.request_install("claude-code").unwrap();
+    state.apply_install_details("claude-code", backend.vendor_app(&recipe));
+    assert!(state.execute_confirm(&backend));
+    assert!(
+        run_install(&mut state, &backend),
+        "a finished install asks Lever to look again"
+    );
+    assert_eq!(state.install, None);
+    assert_eq!(state.refusal_error, None);
+
+    let seq = state.begin_look(true).unwrap();
+    let looked = backend.check_instances(None);
+    state.apply_check_result(seq, looked, true);
+
+    let cc = state.instance("claude-code").unwrap();
+    assert!(cc.config.enabled, "installing it switches it on");
+    assert!(cc.installed);
+    assert_eq!(cc.state, InstanceState::NotSignedIn);
+    assert!(!can_install(cc));
+    assert!(can_sign_in(cc), "the row shows Sign in");
+    assert_eq!(backend.inner.lock().unwrap().checks, 1);
+    assert!(
+        state
+            .notice
+            .as_deref()
+            .is_some_and(|n| n.contains("Installed Claude Code"))
+    );
+}
+
+#[test]
+fn install_is_offered_only_where_the_recipe_puts_the_program() {
+    let backend = FakeBackend::with_defaults();
+    let mut state = LeverSettingsState::new(PageId::Harnesses);
+    state.load_initial(&backend);
+    let builtin = state.instance("claude-code").unwrap().clone();
+
+    let mut work = builtin.clone();
+    work.config.id = "claude-work".into();
+    work.builtin = false;
+    assert!(
+        can_install(&work),
+        "a second Claude Code on the recipe's program can install it"
+    );
+
+    work.config.program = "/opt/claude/bin/claude".into();
+    assert!(
+        !can_install(&work),
+        "the recipe installs to ~/.local/bin/claude, so it cannot fill another path"
+    );
+}
+
+#[test]
+fn closing_while_an_install_runs_asks_first() {
+    let backend = FakeBackend::with_defaults();
+    let mut state = LeverSettingsState::new(PageId::Harnesses);
+    state.load_initial(&backend);
+    assert!(state.select_instance_local("claude-code"));
+    let recipe = state.request_install("claude-code").unwrap();
+    state.apply_install_details("claude-code", backend.vendor_app(&recipe));
+    assert!(state.execute_confirm(&backend));
+
+    assert!(!state.request_close(), "the window stays while the install runs");
+    assert_eq!(
+        state.confirm,
+        Some(PendingConfirm::StopInstallClose {
+            name: "Claude Code".into()
+        })
+    );
+    assert!(!state.handle_escape(), "Escape keeps installing");
+    assert_eq!(state.confirm, None);
+    assert!(state.install.is_some());
+
+    assert!(!state.handle_escape(), "Escape asks too");
+    assert!(state.execute_confirm(&backend), "Stop & close closes the window");
+}
+
+#[test]
+fn the_confirm_says_when_a_recipe_asks_for_root() {
+    let backend = FakeBackend::with_defaults();
+    let mut state = LeverSettingsState::new(PageId::Harnesses);
+    state.load_initial(&backend);
+    assert!(state.select_instance_local("claude-code"));
+    let recipe = state.request_install("claude-code").unwrap();
+
+    let mut details = backend.vendor_app(&recipe).unwrap();
+    assert!(!details.needs_root, "the shipped recipe raises no ask");
+    details.needs_root = true;
+    details.root_remove = vec![serde_json::from_value(serde_json::json!({"argv": ["true"]})).unwrap()];
+    state.apply_install_details("claude-code", Ok(details.clone()));
+    assert!(matches!(
+        state.confirm,
+        Some(PendingConfirm::Install { needs_root: false, .. })
+    ));
+    state.cancel_confirm();
+    let recipe = state.request_install("claude-code").unwrap();
+    assert_eq!(recipe, "claude-code");
+    details.root_packages = vec!["git".into()];
+    details.origin = None;
+    state.apply_install_details("claude-code", Ok(details));
+    assert_eq!(
+        state.confirm,
+        Some(PendingConfirm::Install {
+            id: "claude-code".into(),
+            name: "Claude Code".into(),
+            recipe: "claude-code".into(),
+            origin: "the address in /usr/share/crowbaros/recipes/claude-code.toml".into(),
+            needs_root: true,
+        })
+    );
+}
+
+#[test]
+fn a_look_asked_for_while_one_runs_follows_it() {
+    let backend = FakeBackend::with_defaults();
+    let mut state = LeverSettingsState::new(PageId::Harnesses);
+    state.load_initial(&backend);
+    assert!(state.select_instance_local("claude-code"));
+    let first = state.begin_check_again().unwrap();
+    assert_eq!(state.begin_look(true), None, "one look at a time");
+    state.apply_check_result(first, backend.check_instances(None), true);
+    assert!(state.take_queued_look(), "the look asked for meanwhile runs next");
+    assert!(!state.take_queued_look());
+}
+
+fn start_install(state: &mut LeverSettingsState, backend: &FakeBackend) {
+    state.select_instance_local("claude-code");
+    let recipe = state.request_install("claude-code").unwrap();
+    state.apply_install_details("claude-code", backend.vendor_app(&recipe));
+    assert!(state.execute_confirm(backend));
+}
+
+#[test]
+fn stop_and_close_names_unsaved_edits_it_would_discard() {
+    let backend = FakeBackend::with_defaults();
+    let mut state = LeverSettingsState::new(PageId::Harnesses);
+    state.load_initial(&backend);
+    start_install(&mut state, &backend);
+    state.draft.as_mut().unwrap().name = "Renamed OpenCode".into();
+
+    assert!(!state.request_close());
+    assert_eq!(
+        state.confirm,
+        Some(PendingConfirm::StopInstallClose {
+            name: "Claude Code".into()
+        })
+    );
+    assert!(state.close_discards_edits());
+}
+
+#[test]
+fn the_close_confirm_goes_when_the_install_ends() {
+    let backend = FakeBackend::with_defaults();
+    let mut state = LeverSettingsState::new(PageId::Harnesses);
+    state.load_initial(&backend);
+    start_install(&mut state, &backend);
+    assert!(!state.request_close());
+    assert!(matches!(state.confirm, Some(PendingConfirm::StopInstallClose { .. })));
+
+    assert!(run_install(&mut state, &backend));
+    assert_eq!(state.confirm, None, "nothing is left to stop");
+}
+
+#[test]
+fn a_late_recipe_lookup_replaces_no_other_confirm() {
+    let backend = FakeBackend::with_defaults();
+    let mut state = LeverSettingsState::new(PageId::Harnesses);
+    state.load_initial(&backend);
+    assert!(state.select_instance_local("claude-code"));
+    let recipe = state.request_install("claude-code").unwrap();
+    assert!(state.install_lookup_pending(), "Install waits for the lookup");
+    assert_eq!(
+        state.request_install("claude-code"),
+        None,
+        "a second press asks nothing"
+    );
+
+    state.draft.as_mut().unwrap().name = "Renamed OpenCode".into();
+    assert!(!state.request_close());
+    state.apply_install_details("claude-code", backend.vendor_app(&recipe));
+    assert_eq!(state.confirm, Some(PendingConfirm::DiscardUnsavedClose));
+    assert!(!state.install_lookup_pending());
+
+    state.cancel_confirm();
+    let recipe = state.request_install("claude-code").unwrap();
+    state
+        .instances
+        .iter_mut()
+        .find(|i| i.config.id == "claude-code")
+        .unwrap()
+        .installed = true;
+    state.apply_install_details("claude-code", backend.vendor_app(&recipe));
+    assert_eq!(state.confirm, None);
+}
+
+#[test]
+fn install_output_splits_carriage_returns_into_lines() {
+    let mut state = LeverSettingsState::new(PageId::Harnesses);
+    state.install = Some(InstallRun {
+        id: "claude-code".into(),
+        name: "Claude Code".into(),
+        recipe: "claude-code".into(),
+        latest: None,
+        partial: String::new(),
+    });
+    state.apply_install_output("Downloading 10%\rDownloading 50%\rDownloading 100%\r");
+    assert_eq!(
+        state.install.as_ref().unwrap().latest.as_deref(),
+        Some("Downloading 100%")
+    );
+}
+
+#[test]
+fn an_instance_already_on_is_not_said_to_be_switched_on() {
+    let backend = FakeBackend::with_defaults();
+    let mut state = LeverSettingsState::new(PageId::Harnesses);
+    state.load_initial(&backend);
+    assert!(state.toggle_instance_enabled("claude-code", true, &backend));
+    assert_eq!(
+        state.instance("claude-code").unwrap().state,
+        InstanceState::NotInstalled
+    );
+    let writes = backend.inner.lock().unwrap().writes;
+
+    start_install(&mut state, &backend);
+    assert!(run_install(&mut state, &backend));
+    assert_eq!(state.notice.as_deref(), Some("Installed Claude Code."));
+    assert_eq!(backend.inner.lock().unwrap().writes, writes, "nothing to switch on");
+}
+
+#[test]
+fn the_list_row_says_an_install_is_going_on() {
+    let backend = FakeBackend::with_defaults();
+    let mut state = LeverSettingsState::new(PageId::Harnesses);
+    state.load_initial(&backend);
+    assert_eq!(state.instance_label("claude-code"), "Off, not installed");
+    start_install(&mut state, &backend);
+    assert_eq!(state.instance_label("claude-code"), "Installing…");
+    assert_eq!(state.instance_label("opencode"), "Signed in as person@example.org");
+}
+
+#[test]
+fn a_failed_switch_on_keeps_its_reason_through_the_look_after() {
+    let backend = FakeBackend::with_defaults();
+    let mut state = LeverSettingsState::new(PageId::Harnesses);
+    state.load_initial(&backend);
+    start_install(&mut state, &backend);
+    backend.refuse_next("storage-error", "Could not write lever.json: disk full");
+
+    assert!(
+        run_install(&mut state, &backend),
+        "Lever still looks at what was installed"
+    );
+    let seq = state.begin_look(true).unwrap();
+    state.apply_check_result(seq, backend.check_instances(None), true);
+    assert_eq!(
+        state.refusal_error.as_deref(),
+        Some("Could not write lever.json: disk full"),
+        "the silent look keeps why it was not switched on"
+    );
+    assert_eq!(
+        state.notice.as_deref(),
+        Some("Installed Claude Code, but could not switch it on.")
+    );
+}
+
+#[test]
+fn an_open_install_confirm_runs_nothing_once_there_is_nothing_to_install() {
+    let backend = FakeBackend::with_defaults();
+    let mut state = LeverSettingsState::new(PageId::Harnesses);
+    state.load_initial(&backend);
+    assert!(state.select_instance_local("claude-code"));
+    let recipe = state.request_install("claude-code").unwrap();
+    state.apply_install_details("claude-code", backend.vendor_app(&recipe));
+    assert!(matches!(state.confirm, Some(PendingConfirm::Install { .. })));
+
+    state
+        .instances
+        .iter_mut()
+        .find(|i| i.config.id == "claude-code")
+        .unwrap()
+        .installed = true;
+    assert!(!state.execute_confirm(&backend));
+    assert_eq!(state.install, None);
+    assert_eq!(state.notice.as_deref(), Some("Claude Code is already installed."));
+    assert!(backend.inner.lock().unwrap().installs.is_empty());
+}
+
+#[test]
+fn stop_and_close_names_edits_made_after_it_asked() {
+    let backend = FakeBackend::with_defaults();
+    let mut state = LeverSettingsState::new(PageId::Harnesses);
+    state.load_initial(&backend);
+    start_install(&mut state, &backend);
+    assert!(!state.request_close());
+    assert!(!state.close_discards_edits());
+    state.draft.as_mut().unwrap().name = "Renamed OpenCode".into();
+    assert!(state.close_discards_edits());
+}
+
+#[test]
+fn a_recipe_lookup_that_returns_after_the_person_moved_on_asks_nothing() {
+    let backend = FakeBackend::with_defaults();
+    let mut state = LeverSettingsState::new(PageId::Harnesses);
+    state.load_initial(&backend);
+    assert!(state.select_instance_local("claude-code"));
+    let recipe = state.request_install("claude-code").unwrap();
+    state.set_page_local(PageId::Threads, &backend);
+    state.apply_install_details("claude-code", backend.vendor_app(&recipe));
+    assert_eq!(state.confirm, None);
+}
+
+#[test]
+fn a_disconnect_drops_a_queued_look() {
+    let backend = FakeBackend::with_defaults();
+    let mut state = LeverSettingsState::new(PageId::Harnesses);
+    state.load_initial(&backend);
+    state.begin_check_again().unwrap();
+    assert_eq!(state.begin_look(true), None);
+    state.apply_disconnected("Lever stopped.".into());
+    assert!(!state.take_queued_look());
+}
+
+#[test]
+fn a_recipe_lookup_that_returns_after_another_harness_was_picked_asks_nothing() {
+    let backend = FakeBackend::with_defaults();
+    let mut state = LeverSettingsState::new(PageId::Harnesses);
+    state.load_initial(&backend);
+    assert!(state.select_instance_local("claude-code"));
+    let recipe = state.request_install("claude-code").unwrap();
+    assert!(state.select_instance_local("opencode"));
+    state.apply_install_details("claude-code", backend.vendor_app(&recipe));
+    assert_eq!(state.confirm, None);
+}
+
+#[test]
+fn an_install_confirm_goes_once_lever_sees_the_program() {
+    let backend = FakeBackend::with_defaults();
+    let mut state = LeverSettingsState::new(PageId::Harnesses);
+    state.load_initial(&backend);
+    assert!(state.select_instance_local("claude-code"));
+    let recipe = state.request_install("claude-code").unwrap();
+    state.apply_install_details("claude-code", backend.vendor_app(&recipe));
+    assert!(matches!(state.confirm, Some(PendingConfirm::Install { .. })));
+    assert_eq!(
+        state.request_install("claude-code"),
+        None,
+        "no second lookup under a confirm"
+    );
+
+    let mut looked = backend.instances().unwrap();
+    looked
+        .instances
+        .iter_mut()
+        .find(|i| i.config.id == "claude-code")
+        .unwrap()
+        .installed = true;
+    state.apply_snapshot(looked);
+    assert_eq!(state.confirm, None);
+}
+
+#[test]
+fn install_output_shows_its_latest_line_while_it_runs() {
+    let mut state = LeverSettingsState::new(PageId::Harnesses);
+    state.install = Some(InstallRun {
+        id: "claude-code".into(),
+        name: "Claude Code".into(),
+        recipe: "claude-code".into(),
+        latest: None,
+        partial: String::new(),
+    });
+    state.apply_install_output("Fetching Claude Code 2.1.340\nChecked ");
+    assert_eq!(
+        state.install.as_ref().unwrap().latest.as_deref(),
+        Some("Fetching Claude Code 2.1.340")
+    );
+    state.apply_install_output("its SHA-256\n\n");
+    assert_eq!(
+        state.install.as_ref().unwrap().latest.as_deref(),
+        Some("Checked its SHA-256")
+    );
+}
+
+#[test]
+fn harnesses_page_edits_models_toggles_sign_in_and_check_again() {
+    let backend = FakeBackend::with_defaults();
+    let mut state = LeverSettingsState::new(PageId::Harnesses);
+    state.load_initial(&backend);
+
+    assert!(state.connected);
+    assert_eq!(state.selected_id.as_deref(), Some("opencode"));
+    assert_eq!(state.lever_version.as_deref(), Some("0.4.2"));
+    assert_eq!(
+        state.settings_path.as_deref(),
+        Some("/home/person/.config/crowbaros/lever.json")
+    );
+
+    assert!(state.toggle_free_hosted_models("opencode", true, &backend));
+    assert!(state.instance("opencode").unwrap().config.free_hosted_models);
+
+    {
+        let d = state.draft.as_mut().unwrap();
+        d.name = "Personal OpenCode".into();
+        d.env.push(("CUSTOM_ENDPOINT".into(), "https://example.org".into()));
+        d.args.push("--verbose".into());
+    }
+    assert!(state.draft_is_dirty());
+    assert!(state.save_draft(&backend));
+    assert!(!state.draft_is_dirty());
+    assert_eq!(state.instance("opencode").unwrap().config.name, "Personal OpenCode");
+
+    assert!(state.toggle_model_starred("opencode", "openai/gpt-5", &backend));
+    assert_eq!(
+        state.instance("opencode").unwrap().config.models.starred,
+        vec!["openai/gpt-5"]
+    );
+    assert!(state.toggle_model_hidden("opencode", "anthropic/claude-sonnet", &backend));
+    assert_eq!(
+        state.instance("opencode").unwrap().config.models.hidden,
+        vec!["anthropic/claude-sonnet"]
+    );
+    assert!(state.move_model("opencode", "anthropic/claude-sonnet", -1, &backend));
+    assert_eq!(
+        state.instance("opencode").unwrap().config.models.order[0],
+        "anthropic/claude-sonnet"
+    );
+    assert!(state.add_custom_model("opencode", "local/qwen", "Local Qwen", &backend));
+    assert_eq!(state.instance("opencode").unwrap().config.models.added.len(), 1);
+    assert!(state.remove_custom_model("opencode", "local/qwen", &backend));
+    assert!(state.instance("opencode").unwrap().config.models.added.is_empty());
+
+    assert!(state.sign_in("opencode", &backend));
+    assert_eq!(backend.inner.lock().unwrap().sign_ins, vec!["opencode"]);
+    assert!(state.check_again(&backend));
+    assert_eq!(backend.inner.lock().unwrap().checks, 1);
+
+    assert!(state.toggle_instance_enabled("opencode", false, &backend));
+    assert!(!state.instance("opencode").unwrap().config.enabled);
+}
+
+#[test]
+fn add_harness_three_steps_and_confirmed_removal() {
+    let backend = FakeBackend::with_defaults();
+    let mut state = LeverSettingsState::new(PageId::Harnesses);
+    state.load_initial(&backend);
+
+    state.start_add_wizard();
+    {
+        let w = state.add_wizard.as_mut().unwrap();
+        assert_eq!(w.step, AddStep::Kind);
+        w.select_kind(HarnessKind::ClaudeCode);
+        assert!(w.next_step().is_ok());
+        assert_eq!(w.step, AddStep::Identity);
+        w.set_name("Claude Work".into());
+        assert_eq!(w.id, "claude-work");
+        assert_eq!(w.config_dir, "~/.config/crowbaros/harnesses/claude-work");
+        w.set_accent("#5EC287".into());
+        assert!(w.next_step().is_ok());
+        assert_eq!(w.step, AddStep::Settings);
+        w.env.push(("ANTHROPIC_BASE_URL".into(), "https://example.org".into()));
+    }
+    assert!(state.finish_add_wizard(&backend));
+    assert!(state.add_wizard.is_none());
+    assert_eq!(state.selected_id.as_deref(), Some("claude-work"));
+    assert!(!state.selected_instance().unwrap().builtin);
+
+    state.request_remove_selected();
+    assert!(matches!(state.confirm, Some(PendingConfirm::RemoveInstance { .. })));
+    assert!(!state.handle_escape());
+    assert!(state.confirm.is_none());
+    assert!(state.instance("claude-work").is_some());
+
+    state.request_remove_selected();
+    assert!(state.execute_confirm(&backend));
+    assert!(state.instance("claude-work").is_none());
+    assert_eq!(state.selected_id.as_deref(), Some("opencode"));
+
+    state.request_remove_selected();
+    assert!(state.confirm.is_none());
+    state.request_reset_selected();
+    assert!(matches!(state.confirm, Some(PendingConfirm::ResetInstance { .. })));
+    assert!(state.execute_confirm(&backend));
+}
+
+#[test]
+fn threads_and_general_pages_update_state_and_persist() {
+    let backend = FakeBackend::with_defaults();
+    let mut state = LeverSettingsState::new(PageId::Threads);
+    state.load_initial(&backend);
+    state.set_page(PageId::Threads, &backend);
+
+    assert!(state.set_new_thread_instance(Some("opencode".into()), &backend));
+    assert!(state.set_new_thread_model(Some("openai/gpt-5".into()), &backend));
+    assert!(
+        !state.efforts.contains_key(&("opencode".into(), "openai/gpt-5".into())),
+        "efforts must load asynchronously, not during model selection"
+    );
+    state.preload_threads_data(&backend);
+    assert!(state.set_new_thread_effort(Some("high".into()), &backend));
+    assert!(state.set_new_thread_mode(Some("full-access".into()), &backend));
+    assert_eq!(state.new_thread.instance.as_deref(), Some("opencode"));
+    assert_eq!(state.new_thread.model.as_deref(), Some("openai/gpt-5"));
+    assert_eq!(state.new_thread.effort.as_deref(), Some("high"));
+    assert_eq!(state.new_thread.mode.as_deref(), Some("full-access"));
+    assert_eq!(
+        state
+            .efforts
+            .get(&("opencode".into(), "openai/gpt-5".into()))
+            .map(Vec::len),
+        Some(2)
+    );
+
+    state.set_page(PageId::General, &backend);
+    assert!(state.set_drawer_popped(true, &backend));
+    assert!(state.set_drawer_fraction(Some(0.48), &backend));
+    assert_eq!(
+        backend.read_drawer_place(),
+        DrawerPlace {
+            popped: true,
+            fraction: Some(0.48),
+        }
+    );
+}
+
+#[test]
+fn snapshot_titles_reach_the_state() {
+    let backend = FakeBackend::with_defaults();
+    backend.inner.lock().unwrap().snapshot.titles = TitleModel {
+        instance: Some("opencode".into()),
+        model: Some("openai/gpt-5".into()),
+    };
+    let mut state = LeverSettingsState::new(PageId::Threads);
+    state.load_initial(&backend);
+    assert_eq!(state.titles.instance.as_deref(), Some("opencode"));
+    assert_eq!(state.titles.model.as_deref(), Some("openai/gpt-5"));
+    assert_eq!(state.effective_titles(), state.titles);
+    assert!(state.offers.contains_key("opencode"));
+
+    let mut snap = backend.instances().unwrap();
+    snap.titles = TitleModel {
+        instance: Some("claude-code".into()),
+        model: None,
+    };
+    state.apply_snapshot(snap);
+    assert_eq!(state.titles.instance.as_deref(), Some("claude-code"));
+    assert_eq!(state.titles.model, None);
+}
+
+#[test]
+fn titles_pickers_send_set_title_model() {
+    let backend = FakeBackend::with_defaults();
+    let mut state = LeverSettingsState::new(PageId::Threads);
+    state.load_initial(&backend);
+    assert!(state.effective_titles().is_empty());
+
+    assert!(state.set_titles_instance(Some("opencode".into()), &backend));
+    assert!(state.set_titles_model(Some("openai/gpt-5".into()), &backend));
+    assert_eq!(state.titles.instance.as_deref(), Some("opencode"));
+    assert_eq!(state.titles.model.as_deref(), Some("openai/gpt-5"));
+    assert!(state.set_titles_instance(Some("claude-code".into()), &backend));
+    assert_eq!(state.titles.model, None);
+    assert!(state.set_titles_model(Some("haiku".into()), &backend));
+    assert!(state.set_titles_instance(None, &backend));
+    assert!(state.titles.is_empty());
+
+    let title = |instance: Option<&str>, model: Option<&str>| TitleModel {
+        instance: instance.map(str::to_string),
+        model: model.map(str::to_string),
+    };
+    assert_eq!(
+        backend.inner.lock().unwrap().titles_sent,
+        vec![
+            title(Some("opencode"), None),
+            title(Some("opencode"), Some("openai/gpt-5")),
+            title(Some("claude-code"), None),
+            title(Some("claude-code"), Some("haiku")),
+            title(None, None),
+        ]
+    );
+
+    assert!(!state.set_titles_model(Some("haiku".into()), &backend));
+    assert_eq!(backend.inner.lock().unwrap().titles_sent.len(), 5);
+}
+
+#[test]
+fn removed_title_instance_reads_as_the_threads_own_harness() {
+    let backend = FakeBackend::with_defaults();
+    backend.inner.lock().unwrap().snapshot.titles = TitleModel {
+        instance: Some("gone".into()),
+        model: Some("some/model".into()),
+    };
+    let mut state = LeverSettingsState::new(PageId::Threads);
+    state.load_initial(&backend);
+    assert_eq!(state.titles.instance.as_deref(), Some("gone"));
+    assert!(state.effective_titles().is_empty());
+    assert_eq!(state.titles_fetch_target(), None);
+
+    assert!(state.set_titles_instance(Some("opencode".into()), &backend));
+    assert_eq!(
+        backend.inner.lock().unwrap().titles_sent,
+        vec![TitleModel {
+            instance: Some("opencode".into()),
+            model: None,
+        }]
+    );
+}
+
+#[test]
+fn title_refusals_and_a_stopped_lever_change_nothing() {
+    let backend = FakeBackend::with_defaults();
+    let mut state = LeverSettingsState::new(PageId::Threads);
+    state.load_initial(&backend);
+
+    backend.refuse_next("no-instance", "There is no harness instance 'opencode'.");
+    assert!(!state.set_titles_instance(Some("opencode".into()), &backend));
+    assert_eq!(
+        state.refusal_error.as_deref(),
+        Some("There is no harness instance 'opencode'.")
+    );
+    assert!(state.titles.is_empty());
+
+    backend.set_connected(false);
+    state.apply_disconnected("Lever is not running.".into());
+    assert!(!state.set_titles_instance(Some("opencode".into()), &backend));
+    assert!(!state.set_titles_model(Some("openai/gpt-5".into()), &backend));
+    assert!(backend.inner.lock().unwrap().titles_sent.is_empty());
+    assert_eq!(backend.inner.lock().unwrap().writes, 0);
+}
+
+#[test]
+fn external_model_config_changes_and_filtered_broadcasts_sync_live() {
+    let backend = FakeBackend::with_defaults();
+    let mut state = LeverSettingsState::new(PageId::Harnesses);
+    state.load_initial(&backend);
+    assert!(state.toggle_model_starred("opencode", "openai/gpt-5", &backend));
+    assert!(state.toggle_model_hidden("opencode", "anthropic/claude-sonnet", &backend));
+    assert!(state.add_custom_model("opencode", "local/qwen", "Local Qwen", &backend));
+
+    let mut filtered = backend.models("opencode", false, false).unwrap();
+    filtered.models.retain(|m| m.id != "anthropic/claude-sonnet");
+    state.apply_offer(filtered);
+    let rows = state.resolved_models_for("opencode");
+    assert!(
+        rows.iter().any(|r| r.id == "anthropic/claude-sonnet" && r.hidden),
+        "hidden Model must remain visible in Lever Settings after broadcast: {rows:?}"
+    );
+
+    let mut snap = backend.instances().unwrap();
+    let oc = snap.instances.iter_mut().find(|i| i.config.id == "opencode").unwrap();
+    oc.config.models.starred.clear();
+    oc.config.models.added.clear();
+    oc.config.models.order = vec!["anthropic/claude-sonnet".into(), "openai/gpt-5".into()];
+    state.apply_snapshot(snap);
+
+    let updated = state.resolved_models_for("opencode");
+    assert_eq!(updated[0].id, "anthropic/claude-sonnet");
+    assert_eq!(updated[1].id, "openai/gpt-5");
+    assert!(updated.iter().all(|r| !r.starred), "external unstar must reflect live");
+    assert!(
+        !updated.iter().any(|r| r.id == "local/qwen"),
+        "externally removed added Model must disappear live"
+    );
+}
+
+#[test]
+fn with_lever_stopped_window_says_so_and_changes_nothing() {
+    let backend = FakeBackend::with_defaults();
+    backend.set_connected(false);
+    let mut state = LeverSettingsState::new(PageId::Harnesses);
+    state.load_initial(&backend);
+
+    assert!(!state.connected);
+    assert!(state.connection_error.is_some());
+    assert!(!state.toggle_instance_enabled("opencode", false, &backend));
+    assert!(!state.toggle_free_hosted_models("opencode", true, &backend));
+    assert!(!state.check_again(&backend));
+    assert!(!state.set_new_thread_mode(Some("full-access".into()), &backend));
+    assert!(!state.set_drawer_popped(true, &backend));
+    assert!(!state.set_drawer_fraction(Some(0.48), &backend));
+    state.start_add_wizard();
+    assert!(state.add_wizard.is_none());
+    assert_eq!(backend.inner.lock().unwrap().writes, 0);
+}
+
+#[test]
+fn every_lever_refusal_is_surfaced_without_corrupting_state() {
+    let backend = FakeBackend::with_defaults();
+    let mut state = LeverSettingsState::new(PageId::Harnesses);
+    state.load_initial(&backend);
+
+    for (code, msg) in [
+        (
+            "settings-error",
+            "Fix Lever's settings file before changing settings: bad json",
+        ),
+        ("already-exists", "A harness instance with ID 'work' already exists."),
+        ("no-instance", "There is no harness instance 'ghost'."),
+        ("refused", "Built-in harness instances cannot be removed."),
+        ("invalid-request", "Invalid accent colour 'blue'."),
+        (
+            "unsupported",
+            "Harness 'Claude Code' does not have OpenCode free hosted Models.",
+        ),
+        ("storage-error", "Could not write settings file: disk full"),
+    ] {
+        backend.refuse_next(code, msg);
+        assert!(!state.toggle_instance_enabled("opencode", false, &backend));
+        assert_eq!(state.refusal_error.as_deref(), Some(msg));
+        assert!(state.instance("opencode").unwrap().config.enabled);
+    }
+
+    state.start_add_wizard();
+    {
+        let w = state.add_wizard.as_mut().unwrap();
+        w.select_kind(HarnessKind::Acp);
+        w.next_step().unwrap();
+        w.set_name("Custom ACP".into());
+        w.next_step().unwrap();
+        w.program = "/usr/local/bin/my-acp".into();
+    }
+    assert!(state.finish_add_wizard(&backend));
+    assert!(!state.sign_in("custom-acp", &backend));
+    assert!(state.refusal_error.as_deref().unwrap().contains("no sign-in"));
+
+    state.start_add_wizard();
+    {
+        let w = state.add_wizard.as_mut().unwrap();
+        w.select_kind(HarnessKind::OpenCode);
+        w.next_step().unwrap();
+        w.set_name("OpenCode".into());
+        w.next_step().unwrap();
+    }
+    assert!(!state.finish_add_wizard(&backend));
+    assert!(
+        state
+            .add_wizard
+            .as_ref()
+            .and_then(|w| w.error.as_deref())
+            .is_some_and(|e| e.contains("already exists"))
+    );
+    state.cancel_add_wizard();
+
+    state.select_instance("custom-acp", &backend);
+    backend.refuse_next("refused", "Cannot remove while a thread is working.");
+    state.request_remove_selected();
+    assert!(!state.execute_confirm(&backend));
+    assert_eq!(
+        state.refusal_error.as_deref(),
+        Some("Cannot remove while a thread is working.")
+    );
+    assert!(state.instance("custom-acp").is_some());
+
+    state.select_instance("opencode", &backend);
+    backend.refuse_next("settings-error", "Fix Lever's settings file first.");
+    state.request_reset_selected();
+    assert!(!state.execute_confirm(&backend));
+    assert_eq!(state.refusal_error.as_deref(), Some("Fix Lever's settings file first."));
+
+    backend.refuse_next("invalid-request", "New threads cannot start in plan mode.");
+    assert!(!state.set_new_thread_mode(Some("plan".into()), &backend));
+    assert_eq!(
+        state.refusal_error.as_deref(),
+        Some("New threads cannot start in plan mode.")
+    );
+
+    backend.refuse_next("unsupported", "Not an OpenCode instance.");
+    assert!(!state.toggle_free_hosted_models("custom-acp", true, &backend));
+    assert_eq!(state.refusal_error.as_deref(), Some("Not an OpenCode instance."));
+
+    backend.refuse_next("locked", "Desktop is locked.");
+    assert!(!state.refresh_models_for("opencode", &backend));
+    assert_eq!(state.refusal_error.as_deref(), Some("Desktop is locked."));
+
+    backend.refuse_next("transport", "Launcher socket unavailable.");
+    assert!(!state.sign_in("opencode", &backend));
+    assert_eq!(state.refusal_error.as_deref(), Some("Launcher socket unavailable."));
+
+    backend.refuse_next("storage-error", "Could not save drawer settings: read-only fs");
+    assert!(!state.set_drawer_popped(true, &backend));
+    assert_eq!(
+        state.refusal_error.as_deref(),
+        Some("Could not save drawer settings: read-only fs")
+    );
+}
+
+#[test]
+fn shell_args_roundtrip_preserves_spaces_quotes_and_empty_args() {
+    let original = vec![
+        "acp".to_string(),
+        "--config".to_string(),
+        "/path with spaces/cfg.json".to_string(),
+        "a\"b\\c".to_string(),
+        String::new(),
+    ];
+    let formatted = format_shell_args(&original);
+    assert_eq!(parse_shell_args(&formatted), original);
+    assert_eq!(
+        parse_shell_args("acp '--dir' '/my path'"),
+        vec!["acp", "--dir", "/my path"]
+    );
+}
+
+#[test]
+fn save_draft_merges_only_edited_fields_and_toggles_preserve_unsaved_edits() {
+    let backend = FakeBackend::with_defaults();
+    let mut state = LeverSettingsState::new(PageId::Harnesses);
+    state.load_initial(&backend);
+
+    state.draft.as_mut().unwrap().name = "My OpenCode".into();
+    assert!(state.draft_is_dirty());
+
+    assert!(!state.handle_escape());
+    assert_eq!(state.confirm, Some(PendingConfirm::DiscardUnsavedClose));
+    assert!(!state.handle_escape());
+    assert!(state.confirm.is_none());
+    assert!(state.draft_is_dirty());
+
+    assert!(state.toggle_instance_enabled("opencode", false, &backend));
+    assert_eq!(state.draft.as_ref().unwrap().name, "My OpenCode");
+    assert!(state.toggle_model_starred("opencode", "openai/gpt-5", &backend));
+    assert_eq!(state.draft.as_ref().unwrap().name, "My OpenCode");
+
+    assert!(state.set_draft_accent_and_save("#5EC287", &backend));
+    assert_eq!(state.instance("opencode").unwrap().config.accent, "#5EC287");
+    assert_eq!(state.instance("opencode").unwrap().config.name, "OpenCode");
+    assert_eq!(state.draft.as_ref().unwrap().name, "My OpenCode");
+
+    assert!(state.add_env_var("FOO", "bar".into(), &backend));
+    assert_eq!(
+        state
+            .instance("opencode")
+            .unwrap()
+            .config
+            .env
+            .get("FOO")
+            .map(String::as_str),
+        Some("bar")
+    );
+    assert_eq!(state.instance("opencode").unwrap().config.name, "OpenCode");
+    assert_eq!(state.draft.as_ref().unwrap().name, "My OpenCode");
+
+    let mut external = backend.instances().unwrap();
+    external.instances[0].config.program = "/opt/opencode/bin/opencode".into();
+    state.apply_snapshot(external);
+
+    assert!(state.save_draft(&backend));
+    let saved = &state.instance("opencode").unwrap().config;
+    assert_eq!(saved.name, "My OpenCode");
+    assert_eq!(saved.program, "/opt/opencode/bin/opencode");
+    assert!(!state.draft_is_dirty());
+}
+
+#[test]
+fn move_model_ignores_stale_hidden_ids_and_threads_preload_keeps_hidden_models() {
+    let backend = FakeBackend::with_defaults();
+    let mut state = LeverSettingsState::new(PageId::Harnesses);
+    state.load_initial(&backend);
+
+    let mut snap = backend.instances().unwrap();
+    snap.instances[0].config.models.hidden.push("stale/gone".into());
+    snap.instances[0].config.models.hidden.push("openai/gpt-5".into());
+    state.apply_snapshot(snap);
+
+    state.set_page(PageId::Threads, &backend);
+    let rows = state.resolved_models_for("opencode");
+    assert!(rows.iter().any(|r| r.id == "openai/gpt-5" && r.hidden));
+    assert!(!rows.iter().any(|r| r.id == "stale/gone"));
+
+    let second_id = rows[1].id.clone();
+    assert!(state.move_model("opencode", &second_id, -1, &backend));
+    assert_eq!(state.resolved_models_for("opencode")[0].id, second_id);
+}
+
+#[test]
+fn external_snapshot_updates_window_live_without_restart() {
+    let backend = FakeBackend::with_defaults();
+    let mut state = LeverSettingsState::new(PageId::Harnesses);
+    state.load_initial(&backend);
+
+    let mut external = backend.instances().unwrap();
+    external.instances[0].config.name = "Edited On Disk".into();
+    external.settings_error = Some("invalid JSON at line 4".into());
+    state.apply_snapshot(external);
+
+    assert_eq!(state.instance("opencode").unwrap().config.name, "Edited On Disk");
+    assert_eq!(state.draft.as_ref().unwrap().name, "Edited On Disk");
+    assert_eq!(state.settings_error.as_deref(), Some("invalid JSON at line 4"));
+}
+
+#[test]
+fn page_arg_parses_plain_and_uri_forms() {
+    assert_eq!(PageId::from_arg("harnesses"), Some(PageId::Harnesses));
+    assert_eq!(
+        PageId::from_arg("crowbar-lever-settings://harnesses"),
+        Some(PageId::Harnesses)
+    );
+    assert_eq!(
+        PageId::from_arg("crowbar-lever-settings://threads/"),
+        Some(PageId::Threads)
+    );
+    assert_eq!(PageId::from_arg("general"), Some(PageId::General));
+    assert_eq!(PageId::from_arg("unknown"), None);
+}
+
+#[test]
+fn unsaved_edits_guard_window_close_harness_switch_and_add_wizard() {
+    let backend = FakeBackend::with_defaults();
+    let mut state = LeverSettingsState::new(PageId::Harnesses);
+    state.load_initial(&backend);
+
+    state.draft.as_mut().unwrap().name = "Unsaved OpenCode".into();
+    assert!(state.draft_is_dirty());
+
+    assert!(!state.request_close());
+    assert_eq!(state.confirm, Some(PendingConfirm::DiscardUnsavedClose));
+    state.cancel_confirm();
+
+    assert!(!state.select_instance_local("opencode"));
+    assert!(state.confirm.is_none());
+    assert_eq!(state.draft.as_ref().unwrap().name, "Unsaved OpenCode");
+
+    assert!(!state.select_instance_local("claude-code"));
+    assert_eq!(
+        state.confirm,
+        Some(PendingConfirm::DiscardUnsavedSwitch {
+            target_id: "claude-code".into(),
+            target_name: "Claude Code".into(),
+        })
+    );
+    assert_eq!(state.selected_id.as_deref(), Some("opencode"));
+    assert_eq!(state.draft.as_ref().unwrap().name, "Unsaved OpenCode");
+
+    state.cancel_confirm();
+    assert_eq!(state.draft.as_ref().unwrap().name, "Unsaved OpenCode");
+    assert!(!state.select_instance_local("claude-code"));
+    assert!(state.execute_confirm(&backend));
+    assert_eq!(state.selected_id.as_deref(), Some("claude-code"));
+    assert!(!state.draft_is_dirty());
+
+    state.draft.as_mut().unwrap().name = "Unsaved Claude".into();
+    assert!(!state.request_start_add_wizard());
+    assert_eq!(state.confirm, Some(PendingConfirm::DiscardUnsavedAdd));
+    assert!(state.add_wizard.is_none());
+    assert!(state.execute_confirm(&backend));
+    assert!(state.add_wizard.is_some());
+    assert!(!state.draft_is_dirty());
+}
+
+#[test]
+fn stale_or_timed_out_check_again_does_not_roll_back_or_mark_lever_offline() {
+    let backend = FakeBackend::with_defaults();
+    let mut state = LeverSettingsState::new(PageId::Harnesses);
+    state.load_initial(&backend);
+
+    let seq = state.begin_check_again().unwrap();
+    assert!(
+        state
+            .apply_check_result(seq, Err(BackendError::Disconnected("timed out".into())), false)
+            .is_none()
+    );
+    assert!(state.connected);
+    assert!(!state.checking);
+    assert_eq!(state.refusal_error.as_deref(), Some("timed out"));
+
+    let seq = state.begin_check_again().unwrap();
+    let stale_snap = backend.instances().unwrap();
+    let mut newer_snap = stale_snap.clone();
+    newer_snap.instances[0].config.name = "Newer From Watch".into();
+    let diff = state.apply_snapshot(newer_snap);
+    assert!(diff.draft_changed);
+    assert!(state.apply_check_result(seq, Ok(stale_snap), true).is_none());
+    assert_eq!(state.instance("opencode").unwrap().config.name, "Newer From Watch");
+    assert!(state.notice.is_none());
+
+    let seq = state.begin_check_again().unwrap();
+    state.apply_disconnected("Lever stopped".into());
+    assert!(!state.connected);
+    let snap = backend.instances().unwrap();
+    assert!(state.apply_check_result(seq, Ok(snap), false).is_none());
+    assert!(!state.connected);
+}
+
+#[test]
+fn model_refresh_timeout_keeps_connected_and_launch_edits_mark_offer_stale() {
+    let backend = FakeBackend::with_defaults();
+    let mut state = LeverSettingsState::new(PageId::Harnesses);
+    state.load_initial(&backend);
+
+    assert!(!state.apply_models_result("opencode", Err(BackendError::Disconnected("timed out".into())), true));
+    assert!(state.connected);
+    assert_eq!(state.refusal_error.as_deref(), Some("timed out"));
+
+    let mut edited = backend.instances().unwrap();
+    edited.instances[0].config.args = vec!["acp".into(), "--profile".into(), "work".into()];
+    let diff = state.apply_snapshot(edited);
+    assert!(diff.selected_offer_stale);
+
+    state.request_reset_selected();
+    assert!(state.execute_confirm(&backend));
+    assert!(!state.offers.contains_key("opencode"));
+}
+
+#[test]
+fn sensitive_env_vars_show_set_not_set_and_locked_and_never_echo_values() {
+    let backend = FakeBackend::with_defaults();
+    let mut state = LeverSettingsState::new(PageId::Harnesses);
+    state.load_initial(&backend);
+
+    let secret = "sk-never-shown-in-ui-999111";
+    assert!(state.set_sensitive_env("OPENAI_API_KEY", SecretValue::new(secret), &backend));
+    assert!(
+        state.notice.as_deref().is_some_and(|n| !n.contains(secret)),
+        "notice must never echo the secret value"
+    );
+    let oc = state.instance("opencode").unwrap();
+    assert_eq!(sensitive_var_state(oc, "OPENAI_API_KEY"), SensitiveVarState::Set);
+    assert_eq!(sensitive_var_state(oc, "UNSET_VAR"), SensitiveVarState::NotSet);
+
+    backend.inner.lock().unwrap().keyring_locked = true;
+    let mut locked_snap = backend.instances().unwrap();
+    locked_snap.instances[0].keyring_locked = true;
+    locked_snap.instances[0].state = InstanceState::Locked;
+    locked_snap.instances[0].sensitive_env_set.clear();
+    state.apply_snapshot(locked_snap);
+    assert_eq!(
+        sensitive_var_state(state.instance("opencode").unwrap(), "OPENAI_API_KEY"),
+        SensitiveVarState::Locked
+    );
+    assert_eq!(state.selected_models_fetch_target(), None);
+    state.titles.instance = Some("opencode".into());
+    assert_eq!(state.titles_fetch_target(), None);
+    state.titles.instance = None;
+    assert!(!state.set_sensitive_env("OPENAI_API_KEY", SecretValue::new("new"), &backend));
+    assert!(
+        state
+            .refusal_error
+            .as_deref()
+            .is_some_and(|e| e.contains("locked") || e.contains("Locked"))
+    );
+    assert!(!state.remove_sensitive_env("OPENAI_API_KEY", &backend));
+
+    backend.inner.lock().unwrap().keyring_locked = false;
+    assert!(state.remove_sensitive_env("OPENAI_API_KEY", &backend));
+    assert!(state.instance("opencode").unwrap().config.sensitive_env.is_empty());
+    assert!(
+        !backend
+            .inner
+            .lock()
+            .unwrap()
+            .secrets
+            .contains_key(&("opencode".into(), "OPENAI_API_KEY".into()))
+    );
+
+    assert!(state.request_start_add_wizard());
+    let w = state.add_wizard.as_mut().unwrap();
+    w.select_kind(HarnessKind::Acp);
+    w.set_name("Secret Tool".into());
+    w.next_step().unwrap();
+    w.next_step().unwrap();
+    w.program = "/usr/bin/env".into();
+    w.sensitive_env.push(("API_KEY".into(), SecretValue::new(secret)));
+    assert!(state.finish_add_wizard(&backend));
+    assert!(state.add_wizard.is_none());
+    let created = state.instance("secret-tool").unwrap();
+    assert_eq!(sensitive_var_state(created, "API_KEY"), SensitiveVarState::Set);
+    assert_eq!(
+        backend
+            .inner
+            .lock()
+            .unwrap()
+            .secrets
+            .get(&("secret-tool".into(), "API_KEY".into()))
+            .map(String::as_str),
+        Some(secret)
+    );
+}
+
+#[test]
+fn models_queries_preserve_hidden_models() {
+    let backend = FakeBackend::with_defaults();
+    let mut state = LeverSettingsState::new(PageId::Harnesses);
+    state.load_initial(&backend);
+    assert!(state.toggle_model_hidden("opencode", "openai/gpt-5", &backend));
+
+    let filtered = backend.models("opencode", false, false).unwrap();
+    assert!(
+        !filtered.models.iter().any(|m| m.id == "openai/gpt-5"),
+        "FakeBackend must omit hidden models when include_hidden=false"
+    );
+
+    assert!(state.set_new_thread_instance(Some("opencode".into()), &backend));
+    assert!(state.set_titles_instance(Some("opencode".into()), &backend));
+
+    for (name, action) in [
+        (
+            "preload_selected_models",
+            LeverSettingsState::preload_selected_models as fn(&mut LeverSettingsState, &dyn LeverBackend),
+        ),
+        ("preload_threads_data", LeverSettingsState::preload_threads_data),
+        ("preload_title_models", LeverSettingsState::preload_title_models),
+    ] {
+        state.offers.clear();
+        action(&mut state, &backend);
+        assert!(
+            state
+                .resolved_models_for("opencode")
+                .iter()
+                .any(|r| r.id == "openai/gpt-5" && r.hidden),
+            "{name} must pass include_hidden=true so hidden models remain unhideable"
+        );
+    }
+
+    state.offers.clear();
+    assert!(state.refresh_models_for("opencode", &backend));
+    assert!(
+        state
+            .resolved_models_for("opencode")
+            .iter()
+            .any(|r| r.id == "openai/gpt-5" && r.hidden),
+        "refresh_models_for must pass include_hidden=true"
+    );
+
+    let src_dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
+    let mut checked_calls = 0usize;
+    for rel in ["state/models.rs", "view/tasks.rs"] {
+        let full = std::fs::read_to_string(src_dir.join(rel)).unwrap();
+        let prod = full.split("\n#[cfg(test)]\nmod tests").next().unwrap();
+        let mut rest = prod;
+        while let Some(pos) = rest.find(".models(") {
+            let args_start = pos + ".models(".len();
+            let mut depth = 1usize;
+            let mut end = None;
+            for (i, ch) in rest[args_start..].char_indices() {
+                match ch {
+                    '(' => depth += 1,
+                    ')' => {
+                        depth -= 1;
+                        if depth == 0 {
+                            end = Some(i);
+                            break;
+                        }
+                    }
+                    _ => {}
+                }
+            }
+            let end = end.expect("balanced parentheses in .models(...) call");
+            let args: Vec<&str> = rest[args_start..args_start + end].split(',').collect();
+            assert_eq!(args.len(), 3, "unexpected .models() arity in {rel}: {args:?}");
+            assert_eq!(
+                args[2].trim(),
+                "true",
+                "every production backend.models(...) call in {rel} must pass include_hidden=true"
+            );
+            checked_calls += 1;
+            rest = &rest[args_start + end + 1..];
+        }
+    }
+    assert!(
+        checked_calls >= 8,
+        "expected at least 8 production .models() calls, found {checked_calls}"
+    );
+}

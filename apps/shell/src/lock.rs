@@ -9,8 +9,8 @@ use crate::{
     ui::{Model, Unlock, asset, close_active_popover, icon, layer},
 };
 
-pub const LOCK_GROUND: u32 = 0x030b13;
-pub const LOCK_VOID: u32 = 0x080d12;
+pub(crate) const LOCK_GROUND: u32 = 0x030b13;
+pub(crate) const LOCK_VOID: u32 = 0x080d12;
 const LOCK_ABYSS: u32 = 0x17212b;
 const LOCK_STEEL: u32 = 0x6d8191;
 const LOCK_LINE: u32 = 0x364957;
@@ -62,7 +62,7 @@ impl LockLayout {
 
 /// Keeps Nightwatch at full viewport height anchored to the right edge so the
 /// crow and slate perch stay unclipped on 4:3, 16:9, and ultrawide displays.
-pub fn nightwatch_size(viewport_w: f32, viewport_h: f32) -> Option<(f32, f32)> {
+pub(crate) fn nightwatch_size(viewport_w: f32, viewport_h: f32) -> Option<(f32, f32)> {
     if viewport_w <= 0. || viewport_h <= 0. {
         return None;
     }
@@ -116,7 +116,7 @@ fn person_label_from(env_person: Option<&str>, env_user: Option<&str>, passwd: O
     "Person".into()
 }
 
-pub fn person_label() -> String {
+pub(crate) fn person_label() -> String {
     let env_person = std::env::var("CROWBAR_PERSON").ok();
     let env_user = std::env::var("USER").or_else(|_| std::env::var("LOGNAME")).ok();
     let passwd = std::fs::read_to_string("/etc/passwd").ok();
@@ -125,7 +125,7 @@ pub fn person_label() -> String {
 
 /// The lock screen: shown while the compositor has the session locked, and
 /// all it shows (ADR 0032).
-pub struct LockScreen {
+pub(crate) struct LockScreen {
     model: Entity<Model>,
     focus: FocusHandle,
     password: String,
@@ -171,7 +171,7 @@ impl LockScreen {
             "escape" => self.password.clear(),
             _ => match &k.key_char {
                 Some(c) if !c.chars().any(char::is_control) && self.password.len() + c.len() <= Self::MAX_PASSWORD => {
-                    self.password.push_str(c)
+                    self.password.push_str(c);
                 }
                 _ => return,
             },
@@ -180,7 +180,7 @@ impl LockScreen {
         cx.notify();
     }
 
-    pub fn answered(&mut self, result: Result<(), String>, cx: &mut Context<Self>) {
+    pub(crate) fn answered(&mut self, result: Result<(), String>, cx: &mut Context<Self>) {
         self.busy = false;
         self.error = result.err();
         cx.notify();
@@ -473,12 +473,12 @@ impl Render for LockScreen {
 }
 
 /// Whether a snapshot puts the lock screen up or takes it down.
-pub fn lock_screen_changes(snapshot: &compositor::Snapshot, showing: bool) -> bool {
+pub(crate) fn lock_screen_changes(snapshot: &compositor::Snapshot, showing: bool) -> bool {
     snapshot.connected && snapshot.locked != showing
 }
 
 /// Shows the lock screen over every display, or takes it down.
-pub fn set_lock_screen(model: &Entity<Model>, locked: bool, cx: &mut App) {
+pub(crate) fn set_lock_screen(model: &Entity<Model>, locked: bool, cx: &mut App) {
     if !locked {
         if let Some(w) = model.update(cx, |m, _| m.lock.take()) {
             log::info!("SHELL lock open=false");

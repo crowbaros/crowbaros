@@ -15,6 +15,14 @@ enum SwitcherAction {
     CreateTheme,
 }
 
+struct SwitcherButtonSpec {
+    id: ElementId,
+    control: SwitcherControl,
+    label: String,
+    action: SwitcherAction,
+    selected: bool,
+}
+
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 enum SwitcherControl {
     Theme(String),
@@ -41,7 +49,7 @@ impl SwitcherAction {
     }
 }
 
-pub struct ThemeSwitcher {
+pub(crate) struct ThemeSwitcher {
     model: Entity<Model>,
     focus: FocusHandle,
     busy: bool,
@@ -50,7 +58,7 @@ pub struct ThemeSwitcher {
 }
 
 impl ThemeSwitcher {
-    pub fn close(&mut self, w: &mut Window, cx: &mut Context<Self>) {
+    pub(crate) fn close(&mut self, w: &mut Window, cx: &mut Context<Self>) {
         clear_active_popover_if(&self.model, |p| matches!(p, ActivePopover::ThemeSwitcher(_)), cx);
         w.remove_window();
         cx.refresh_windows();
@@ -86,36 +94,27 @@ impl ThemeSwitcher {
         .detach();
     }
 
-    #[allow(clippy::too_many_arguments)]
-    fn button(
-        &mut self,
-        id: impl Into<ElementId>,
-        control: SwitcherControl,
-        label: String,
-        action: SwitcherAction,
-        selected: bool,
-        w: &Window,
-        cx: &mut Context<Self>,
-    ) -> Stateful<Div> {
+    fn button(&mut self, spec: SwitcherButtonSpec, w: &Window, cx: &mut Context<Self>) -> Stateful<Div> {
         let p = self.model.read(cx).palette();
-        let focus = self.controls.handle(control, cx);
+        let focus = self.controls.handle(spec.control, cx);
         let focused = focus.is_focused(w);
         let entity = cx.entity().downgrade();
         let el = div()
-            .id(id)
+            .id(spec.id)
             .track_focus(&focus)
             .px(px(10.))
             .py(px(8.))
             .rounded(px(6.))
             .border_1()
-            .border_color(rgb(if focused || selected { p.focus } else { p.line }))
-            .when(focused, |d| d.border_dashed())
-            .bg(rgb(if selected { p.surface } else { p.canvas }))
+            .border_color(rgb(if focused || spec.selected { p.focus } else { p.line }))
+            .when(focused, gpui::Styled::border_dashed)
+            .bg(rgb(if spec.selected { p.surface } else { p.canvas }))
             .text_color(rgb(p.text))
             .cursor_pointer()
             .hover(move |s| s.bg(rgb(p.surface)))
-            .child(label)
+            .child(spec.label)
             .when(self.busy, |d| d.opacity(0.5));
+        let action = spec.action;
         bind_activate(el, !self.busy, move |_, cx| {
             let _ = entity.update(cx, |s, cx| s.run_action(action.clone(), cx));
         })
@@ -159,14 +158,16 @@ impl Render for ThemeSwitcher {
             for (i, theme) in catalog.themes.iter().enumerate() {
                 list = list.child(
                     self.button(
-                        ("theme", i),
-                        SwitcherControl::Theme(theme.id.clone()),
-                        theme.name.clone(),
-                        SwitcherAction::ApplyTheme {
-                            id: theme.id.clone(),
-                            background: None,
+                        SwitcherButtonSpec {
+                            id: ("theme", i).into(),
+                            control: SwitcherControl::Theme(theme.id.clone()),
+                            label: theme.name.clone(),
+                            action: SwitcherAction::ApplyTheme {
+                                id: theme.id.clone(),
+                                background: None,
+                            },
+                            selected: theme.id == catalog.active.theme_id,
                         },
-                        theme.id == catalog.active.theme_id,
                         w,
                         cx,
                     )
@@ -199,14 +200,16 @@ impl Render for ThemeSwitcher {
                     .gap(px(6.));
                 for (i, bg) in active.backgrounds.iter().enumerate() {
                     backgrounds = backgrounds.child(self.button(
-                        ("bg", i),
-                        SwitcherControl::Background(bg.clone()),
-                        bg.clone(),
-                        SwitcherAction::ApplyTheme {
-                            id: active.id.clone(),
-                            background: Some(bg.clone()),
+                        SwitcherButtonSpec {
+                            id: ("bg", i).into(),
+                            control: SwitcherControl::Background(bg.clone()),
+                            label: bg.clone(),
+                            action: SwitcherAction::ApplyTheme {
+                                id: active.id.clone(),
+                                background: Some(bg.clone()),
+                            },
+                            selected: catalog.active.background.as_ref() == Some(bg),
                         },
-                        catalog.active.background.as_ref() == Some(bg),
                         w,
                         cx,
                     ));
@@ -216,11 +219,13 @@ impl Render for ThemeSwitcher {
                     .child(backgrounds);
                 if !active.backgrounds.is_empty() {
                     panel = panel.child(self.button(
-                        "next-background",
-                        SwitcherControl::NextBackground,
-                        "Next background".into(),
-                        SwitcherAction::CycleBackground,
-                        false,
+                        SwitcherButtonSpec {
+                            id: "next-background".into(),
+                            control: SwitcherControl::NextBackground,
+                            label: "Next background".into(),
+                            action: SwitcherAction::CycleBackground,
+                            selected: false,
+                        },
                         w,
                         cx,
                     ));
@@ -230,11 +235,13 @@ impl Render for ThemeSwitcher {
             panel = panel.child("Loading installed themes…");
         }
         panel = panel.child(self.button(
-            "create-theme",
-            SwitcherControl::CreateTheme,
-            "Create theme…".into(),
-            SwitcherAction::CreateTheme,
-            false,
+            SwitcherButtonSpec {
+                id: "create-theme".into(),
+                control: SwitcherControl::CreateTheme,
+                label: "Create theme…".into(),
+                action: SwitcherAction::CreateTheme,
+                selected: false,
+            },
             w,
             cx,
         ));
@@ -268,7 +275,7 @@ impl Render for ThemeSwitcher {
     }
 }
 
-pub fn toggle(model: Entity<Model>, cx: &mut App) {
+pub(crate) fn toggle(model: Entity<Model>, cx: &mut App) {
     if model.read(cx).is_theme_switcher_open() {
         close_active_popover(&model, cx);
         return;

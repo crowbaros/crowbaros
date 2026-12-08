@@ -6,30 +6,30 @@ use std::collections::HashMap;
 use zbus::blocking::{Connection, Proxy};
 use zvariant::{OwnedObjectPath, OwnedValue, Value};
 
-pub type PropMap = HashMap<String, OwnedValue>;
-pub type ManagedObjects = HashMap<OwnedObjectPath, HashMap<String, PropMap>>;
+pub(crate) type PropMap = HashMap<String, OwnedValue>;
+pub(crate) type ManagedObjects = HashMap<OwnedObjectPath, HashMap<String, PropMap>>;
 
-pub fn get_string(props: &PropMap, key: &str) -> Option<String> {
+pub(crate) fn get_string(props: &PropMap, key: &str) -> Option<String> {
     let value = props.get(key)?;
     <&str>::try_from(value).ok().map(str::to_string)
 }
 
-pub fn get_bool(props: &PropMap, key: &str) -> Option<bool> {
+pub(crate) fn get_bool(props: &PropMap, key: &str) -> Option<bool> {
     let value = props.get(key)?;
     bool::try_from(value).ok()
 }
 
-pub fn get_i16(props: &PropMap, key: &str) -> Option<i16> {
+pub(crate) fn get_i16(props: &PropMap, key: &str) -> Option<i16> {
     let value = props.get(key)?;
     i16::try_from(value).ok()
 }
 
-pub fn get_u8(props: &PropMap, key: &str) -> Option<u8> {
+pub(crate) fn get_u8(props: &PropMap, key: &str) -> Option<u8> {
     let value = props.get(key)?;
     u8::try_from(value).ok()
 }
 
-pub fn get_object_path(props: &PropMap, key: &str) -> Option<String> {
+pub(crate) fn get_object_path(props: &PropMap, key: &str) -> Option<String> {
     let value = props.get(key)?;
     match &**value {
         Value::ObjectPath(p) => Some(p.as_str().to_string()),
@@ -37,12 +37,12 @@ pub fn get_object_path(props: &PropMap, key: &str) -> Option<String> {
     }
 }
 
-pub fn is_service_missing(err: &zbus::Error) -> bool {
+pub(crate) fn is_service_missing(err: &zbus::Error) -> bool {
     let text = err.to_string();
     text.contains("ServiceUnknown") || text.contains("NameHasNoOwner") || text.contains("No such file or directory")
 }
 
-pub fn fetch_managed_objects(conn: &Connection, dest: &str) -> Result<ManagedObjects, zbus::Error> {
+pub(crate) fn fetch_managed_objects(conn: &Connection, dest: &str) -> Result<ManagedObjects, zbus::Error> {
     let proxy = Proxy::new(conn, dest, "/", "org.freedesktop.DBus.ObjectManager")?;
     proxy.call("GetManagedObjects", &())
 }

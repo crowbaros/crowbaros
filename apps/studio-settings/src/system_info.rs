@@ -5,17 +5,17 @@ use std::fs;
 use std::process::Command;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub struct SystemSummary {
-    pub hostname: String,
-    pub os_name: String,
-    pub kernel: String,
-    pub cpu: String,
-    pub memory: String,
-    pub gpu: String,
-    pub disk: String,
+pub(crate) struct SystemSummary {
+    pub(crate) hostname: String,
+    pub(crate) os_name: String,
+    pub(crate) kernel: String,
+    pub(crate) cpu: String,
+    pub(crate) memory: String,
+    pub(crate) gpu: String,
+    pub(crate) disk: String,
 }
 
-pub fn parse_os_release(text: &str) -> String {
+pub(crate) fn parse_os_release(text: &str) -> String {
     for line in text.lines() {
         if let Some(val) = line.strip_prefix("PRETTY_NAME=") {
             return val.trim().trim_matches('"').to_string();
@@ -24,7 +24,7 @@ pub fn parse_os_release(text: &str) -> String {
     "Void Linux".into()
 }
 
-pub fn parse_cpuinfo(text: &str) -> String {
+pub(crate) fn parse_cpuinfo(text: &str) -> String {
     let mut model = None;
     let mut cores = 0usize;
     for line in text.lines() {
@@ -45,7 +45,7 @@ pub fn parse_cpuinfo(text: &str) -> String {
     }
 }
 
-pub fn parse_meminfo(text: &str) -> String {
+pub(crate) fn parse_meminfo(text: &str) -> String {
     let mut total_kb: Option<u64> = None;
     let mut avail_kb: Option<u64> = None;
     for line in text.lines() {
@@ -65,7 +65,7 @@ pub fn parse_meminfo(text: &str) -> String {
     }
 }
 
-pub fn format_bytes(bytes: u64) -> String {
+pub(crate) fn format_bytes(bytes: u64) -> String {
     const GIB: f64 = 1024.0 * 1024.0 * 1024.0;
     const MIB: f64 = 1024.0 * 1024.0;
     let b = bytes as f64;
@@ -133,7 +133,7 @@ fn detect_root_disk() -> String {
     "Unknown".into()
 }
 
-pub fn collect() -> SystemSummary {
+pub(crate) fn collect() -> SystemSummary {
     let hostname = fs::read_to_string("/etc/hostname")
         .ok()
         .map(|s| s.trim().to_string())

@@ -2,7 +2,7 @@
 //! The shell-wide event bus: wakes GPUI only when an event arrives.
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum MediaKey {
+pub(crate) enum MediaKey {
     VolumeUp,
     VolumeDown,
     VolumeMute,
@@ -12,7 +12,7 @@ pub enum MediaKey {
 }
 
 #[derive(Clone, Debug)]
-pub enum Event {
+pub(crate) enum Event {
     Wallpaper(Option<crate::appearance::CustomWallpaper>),
     Themes(crate::appearance::ThemeCatalog),
     Toggle,
@@ -89,14 +89,14 @@ pub enum Event {
 /// The shell's events, from any thread to the interface. Sending one wakes
 /// the interface at once: it does not look for them on a timer.
 #[derive(Clone)]
-pub struct Sender(futures::channel::mpsc::UnboundedSender<Event>);
+pub(crate) struct Sender(futures::channel::mpsc::UnboundedSender<Event>);
 
 /// Where the interface takes the shell's events.
-pub type Receiver = futures::channel::mpsc::UnboundedReceiver<Event>;
+pub(crate) type Receiver = futures::channel::mpsc::UnboundedReceiver<Event>;
 
 impl Sender {
     /// Sends an event. An error once the interface has gone.
-    pub fn send(&self, event: Event) -> Result<(), Box<Event>> {
+    pub(crate) fn send(&self, event: Event) -> Result<(), Box<Event>> {
         self.0
             .unbounded_send(event)
             .map_err(|error| Box::new(error.into_inner()))
@@ -104,7 +104,7 @@ impl Sender {
 }
 
 /// A new channel for the shell's events.
-pub fn channel() -> (Sender, Receiver) {
+pub(crate) fn channel() -> (Sender, Receiver) {
     let (tx, rx) = futures::channel::mpsc::unbounded();
     (Sender(tx), rx)
 }

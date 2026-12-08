@@ -146,27 +146,17 @@ impl Calc {
         self.input.read(cx).focus_handle(cx).focus(w, cx);
         cx.notify();
     }
-    // Each argument is one fact about the control; a struct for them would only rename them.
-    #[allow(clippy::too_many_arguments)]
-    fn control(
-        &mut self,
-        id: impl Into<gpui::ElementId>,
-        key: FocusKey,
-        label: impl Into<gpui::SharedString>,
-        action: Control,
-        enabled: bool,
-        w: &Window,
-        cx: &mut Context<Self>,
-    ) -> gpui::Stateful<gpui::Div> {
-        let active = matches!(action, Control::Page(p) if p == self.calculator.page)
-            || matches!(action, Control::Width(n) if n == self.calculator.width)
-            || matches!(action, Control::Evaluate);
-        let focus = self.controls.handle(key, cx);
+    fn control(&mut self, spec: ControlSpec, w: &Window, cx: &mut Context<Self>) -> gpui::Stateful<gpui::Div> {
+        let active = matches!(spec.action, Control::Page(p) if p == self.calculator.page)
+            || matches!(spec.action, Control::Width(n) if n == self.calculator.width)
+            || matches!(spec.action, Control::Evaluate);
+        let focus = self.controls.handle(spec.key, cx);
         let entity = cx.entity().downgrade();
+        let action = spec.action;
         action_button(
-            id,
+            spec.id,
             &focus,
-            label,
+            spec.label,
             self.palette,
             w,
             if active {
@@ -174,11 +164,38 @@ impl Calc {
             } else {
                 ButtonVariant::Secondary
             },
-            enabled,
+            spec.enabled,
             move |w, cx| {
                 let _ = entity.update(cx, |m, cx| m.execute(action, w, cx));
             },
         )
+    }
+}
+struct ControlSpec {
+    id: gpui::ElementId,
+    key: FocusKey,
+    label: gpui::SharedString,
+    action: Control,
+    enabled: bool,
+}
+impl ControlSpec {
+    fn new(
+        id: impl Into<gpui::ElementId>,
+        key: FocusKey,
+        label: impl Into<gpui::SharedString>,
+        action: Control,
+    ) -> Self {
+        Self {
+            id: id.into(),
+            key,
+            label: label.into(),
+            action,
+            enabled: true,
+        }
+    }
+    fn enabled(mut self, enabled: bool) -> Self {
+        self.enabled = enabled;
+        self
     }
 }
 impl Focusable for Calc {
@@ -232,11 +249,13 @@ impl Render for Calc {
                 };
                 row_div = row_div.child(
                     self.control(
-                        ("calc-key", row * 6 + col),
-                        FocusKey::Keypad(row, col),
-                        s.trim(),
-                        action,
-                        !matches!(action, Control::Evaluate | Control::Copy) || valid,
+                        ControlSpec::new(
+                            ("calc-key", row * 6 + col),
+                            FocusKey::Keypad(row, col),
+                            s.trim(),
+                            action,
+                        )
+                        .enabled(!matches!(action, Control::Evaluate | Control::Copy) || valid),
                         w,
                         cx,
                     )
@@ -277,11 +296,12 @@ impl Render for Calc {
             for n in [8, 16, 32, 64] {
                 widths = widths.child(
                     self.control(
-                        ("calc-width", n as usize),
-                        FocusKey::Width(n),
-                        format!("{n}-bit"),
-                        Control::Width(n),
-                        true,
+                        ControlSpec::new(
+                            ("calc-width", n as usize),
+                            FocusKey::Width(n),
+                            format!("{n}-bit"),
+                            Control::Width(n),
+                        ),
                         w,
                         cx,
                     )
@@ -324,11 +344,13 @@ impl Render for Calc {
             .collect();
         let clear_history_btn = self
             .control(
-                "calc-clear-history",
-                FocusKey::ClearHistory,
-                "Clear",
-                Control::ClearHistory,
-                !history_items.is_empty(),
+                ControlSpec::new(
+                    "calc-clear-history",
+                    FocusKey::ClearHistory,
+                    "Clear",
+                    Control::ClearHistory,
+                )
+                .enabled(!history_items.is_empty()),
                 w,
                 cx,
             )
@@ -352,11 +374,7 @@ impl Render for Calc {
         for (i, expr, page, width, val) in history_items {
             history_list = history_list.child(
                 self.control(
-                    ("calc-history", i),
-                    FocusKey::Reuse(i),
-                    expr,
-                    Control::Reuse(i),
-                    true,
+                    ControlSpec::new(("calc-history", i), FocusKey::Reuse(i), expr, Control::Reuse(i)),
                     w,
                     cx,
                 )
@@ -406,7 +424,11 @@ impl Render for Calc {
             )
             .child(history_list);
         let close_btn = self
-            .control("calc-close", FocusKey::Close, "Close", Control::Close, true, w, cx)
+            .control(
+                ControlSpec::new("calc-close", FocusKey::Close, "Close", Control::Close),
+                w,
+                cx,
+            )
             .h(px(30.));
         let mut mode_bar = div()
             .flex()
@@ -420,11 +442,12 @@ impl Render for Calc {
             .enumerate()
         {
             mode_bar = mode_bar.child(self.control(
-                ("calc-page", i),
-                FocusKey::Page(page),
-                page.label(),
-                Control::Page(page),
-                true,
+                ControlSpec::new(
+                    ("calc-page", i),
+                    FocusKey::Page(page),
+                    page.label(),
+                    Control::Page(page),
+                ),
                 w,
                 cx,
             ));
@@ -432,17 +455,17 @@ impl Render for Calc {
         let non_prog_actions = if self.calculator.page != Page::Programmer {
             let clear_btn = self
                 .control(
-                    "calc-clear",
-                    FocusKey::Clear,
-                    "Clear expression",
-                    Control::Clear,
-                    true,
+                    ControlSpec::new("calc-clear", FocusKey::Clear, "Clear expression", Control::Clear),
                     w,
                     cx,
                 )
                 .flex_1();
             let copy_btn = self
-                .control("calc-copy", FocusKey::Copy, "Copy result", Control::Copy, valid, w, cx)
+                .control(
+                    ControlSpec::new("calc-copy", FocusKey::Copy, "Copy result", Control::Copy).enabled(valid),
+                    w,
+                    cx,
+                )
                 .flex_1();
             Some(div().flex().gap_2().mt_3().child(clear_btn).child(copy_btn))
         } else {
@@ -537,6 +560,7 @@ fn main() {
                 KeyBinding::new("shift-tab", BackTab, Some("Calculator")),
             ]);
             let bounds = Bounds::centered(None, size(px(900.), px(760.)), cx);
+            #[expect(clippy::expect_used, reason = "startup window creation cannot recover on failure")]
             cx.open_window(
                 WindowOptions {
                     window_bounds: Some(WindowBounds::Windowed(bounds)),

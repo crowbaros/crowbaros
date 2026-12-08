@@ -1,0 +1,386 @@
+// SPDX-License-Identifier: MIT
+use crowbar_ipc::protocol::{HarnessInstanceStatus, HarnessKind, InstanceState};
+
+use super::super::types::{CommandInfo, LastPick, Mark, ModelInfo, NewThreadStart, Offer, TurnState};
+use super::{AgentState, ModePick, SettingPick};
+
+impl AgentState {
+    pub(crate) fn shown_mode(&self) -> Option<String> {
+        if self.thread.is_some() {
+            self.mode.clone()
+        } else {
+            self.pending_mode.clone().or_else(|| self.default_mode.clone())
+        }
+    }
+
+    /// The Model the drawer shows.
+    pub(crate) fn shown_model(&self) -> Option<String> {
+        if self.thread.is_some() {
+            return self.model.clone().or_else(|| self.default_model.clone());
+        }
+        self.new_thread_model().or_else(|| self.default_model.clone())
+    }
+
+    /// The Model a new thread's first message asks for, if any.
+    pub(crate) fn new_thread_model(&self) -> Option<String> {
+        self.pending_model.clone().or_else(|| {
+            self.last_model
+                .clone()
+                .filter(|model| self.models.is_empty() || self.models.iter().any(|m| &m.id == model))
+        })
+    }
+
+    /// The effort the drawer shows.
+    pub(crate) fn shown_effort(&self) -> Option<String> {
+        if self.thread.is_some() {
+            return self.effort.clone();
+        }
+        self.new_thread_effort()
+    }
+
+    /// The effort a new thread's first message asks for, if any.
+    pub(crate) fn new_thread_effort(&self) -> Option<String> {
+        self.pending_effort.clone().or_else(|| {
+            let model = self.new_thread_model()?;
+            (self.last_model.as_deref() == Some(model.as_str()))
+                .then(|| self.last_effort.clone())
+                .flatten()
+        })
+    }
+
+    /// The name of a Model: the one Lever gave in the drawer's offer, its
+    /// harness's, or the last any offer gave, else what its ID has after its
+    /// provider.
+    pub(crate) fn model_label(&self, id: &str) -> String {
+        let named = |models: &[ModelInfo]| models.iter().find(|m| m.id == id).map(|m| m.label().to_string());
+        named(&self.models)
+            .or_else(|| {
+                self.active_instance()
+                    .and_then(|instance| self.instance_offers.get(instance))
+                    .and_then(|offer| named(&offer.models))
+            })
+            .or_else(|| self.model_names.get(id).cloned())
+            .unwrap_or_else(|| id.split_once('/').map(|(_, rest)| rest).unwrap_or(id).to_string())
+    }
+
+    pub(super) fn remember_model_names(&mut self, offer: &Offer) {
+        for model in &offer.models {
+            if !model.name.trim().is_empty() {
+                self.model_names.insert(model.id.clone(), model.name.clone());
+            }
+        }
+    }
+
+    /// The name of an effort level of a Model.
+    pub(crate) fn effort_label(&self, model: Option<&str>, id: &str) -> String {
+        if let Some(level) = model
+            .and_then(|m| self.efforts.get(m))
+            .and_then(|levels| levels.iter().find(|l| l.id == id))
+            .filter(|level| !level.name.trim().is_empty())
+        {
+            return level.name.clone();
+        }
+        let mut chars = id.chars();
+        match chars.next() {
+            Some(first) => first.to_uppercase().collect::<String>() + chars.as_str(),
+            None => String::new(),
+        }
+    }
+
+    /// The harness's commands for the drawer's thread.
+    pub(crate) fn harness_commands(&self) -> &[CommandInfo] {
+        self.thread_commands.as_deref().unwrap_or(&self.commands)
+    }
+
+    /// The person picked a Model from a specific enabled harness instance.
+    pub(crate) fn pick_instance_model(&mut self, instance: &str, model: &str) -> SettingPick {
+        if self.mode_locked() {
+            return SettingPick::Refused;
+        }
+        if self.thread.is_some() {
+            return self.pick_model(model);
+        }
+        let switched = self.active_instance() != Some(instance);
+        self.pending_instance = Some(instance.to_string());
+        if let Some(offer) = self.instance_offers.get(instance).cloned() {
+            self.offer_instance = Some(instance.to_string());
+            self.models = offer.models;
+            self.modes = offer.modes;
+            if !self.modes.is_empty()
+                && self
+                    .pending_mode
+                    .as_deref()
+                    .is_some_and(|m| !self.modes.iter().any(|o| o.id == m))
+            {
+                self.pending_mode = None;
+            }
+            self.default_model = offer.default_model;
+            self.steering = offer.steering;
+            self.offer_known = true;
+            self.offer_unsupported = !offer.supported;
+        } else if switched {
+            self.offer_known = false;
+        }
+        if switched {
+            self.efforts.clear();
+            self.catalog_epoch = self.catalog_epoch.wrapping_add(1);
+        }
+        if switched || self.last_model.as_deref() != Some(model) {
+            self.last_effort = None;
+            self.pending_effort = None;
+        }
+        self.last_model = Some(model.to_string());
+        self.pending_model = Some(model.to_string());
+        SettingPick::Pending
+    }
+
+    /// The person picked a Model for the thread.
+    pub(crate) fn pick_model(&mut self, model: &str) -> SettingPick {
+        if self.mode_locked() {
+            return SettingPick::Refused;
+        }
+        if self.last_model.as_deref() != Some(model) {
+            self.last_effort = None;
+        }
+        self.last_model = Some(model.to_string());
+        match &self.thread {
+            Some(thread) => SettingPick::SetThread {
+                thread: thread.clone(),
+                value: model.to_string(),
+            },
+            None => {
+                if self.pending_model.as_deref() != Some(model) {
+                    self.pending_effort = None;
+                }
+                self.pending_model = Some(model.to_string());
+                SettingPick::Pending
+            }
+        }
+    }
+
+    /// The person picked an effort for the thread, one of its Model's.
+    pub(crate) fn pick_effort(&mut self, effort: &str) -> SettingPick {
+        if self.mode_locked() {
+            return SettingPick::Refused;
+        }
+        if let Some(model) = self.shown_model() {
+            if self.last_model.as_deref() != Some(model.as_str()) {
+                self.last_model = Some(model);
+            }
+            self.last_effort = Some(effort.to_string());
+        }
+        match &self.thread {
+            Some(thread) => SettingPick::SetThread {
+                thread: thread.clone(),
+                value: effort.to_string(),
+            },
+            None => {
+                self.pending_effort = Some(effort.to_string());
+                SettingPick::Pending
+            }
+        }
+    }
+
+    /// The thread's mode, Model, and effort cannot change now.
+    pub(crate) fn mode_locked(&self) -> bool {
+        let turn_works = match self.turns.last() {
+            Some(turn) => matches!(turn.state, TurnState::Working),
+            None => self.thread_mark == Mark::Working,
+        };
+        !self.connected || self.no_harness || self.sending || self.loading || turn_works
+    }
+
+    /// A list needs what the harness offers: ask Lever for its Models and modes.
+    pub(crate) fn ask_offer(&mut self) -> bool {
+        if !self.connected || self.no_harness {
+            return false;
+        }
+        self.modes_loading = true;
+        self.modes_error = None;
+        true
+    }
+
+    /// The person picked a mode for the thread.
+    pub(crate) fn pick_mode(&mut self, mode: &str) -> ModePick {
+        if self.mode_locked() {
+            return ModePick::Refused;
+        }
+        match &self.thread {
+            Some(thread) => ModePick::SetThread {
+                thread: thread.clone(),
+                mode: mode.to_string(),
+            },
+            None => {
+                self.pending_mode = Some(mode.to_string());
+                ModePick::Pending
+            }
+        }
+    }
+
+    /// The person answered a request.
+    pub(crate) fn active_instance(&self) -> Option<&str> {
+        if self.thread.is_some() {
+            self.thread_instance.as_deref()
+        } else {
+            self.pending_instance.as_deref().or(self.default_instance.as_deref())
+        }
+    }
+
+    /// The harnesses on the Model picker's rail: each that is on, and the
+    /// thread's own though it is off.
+    pub(crate) fn picker_instances(&self) -> Vec<&HarnessInstanceStatus> {
+        let own = self.thread.as_ref().and(self.thread_instance.as_deref());
+        self.instances
+            .iter()
+            .filter(|inst| inst.config.enabled || own == Some(inst.config.id.as_str()))
+            .collect()
+    }
+
+    /// Whether the picker lists `instance`'s Models for the person to pick
+    /// from. A thread stays on its harness, so only its own are.
+    pub(crate) fn picker_offers(&self, instance: &str) -> bool {
+        self.thread.is_none() || self.thread_instance.as_deref() == Some(instance)
+    }
+
+    /// The harness whose providers and Models the picker lists: the one
+    /// the person turned to on the rail, else the thread's, else the first
+    /// on the rail.
+    pub(crate) fn picker_instance(&self, turned_to: Option<&str>) -> Option<&HarnessInstanceStatus> {
+        let rail: Vec<_> = self
+            .picker_instances()
+            .into_iter()
+            .filter(|inst| self.picker_offers(&inst.config.id))
+            .collect();
+        let by_id = |id: &str| rail.iter().copied().find(|inst| inst.config.id == id);
+        turned_to
+            .and_then(by_id)
+            .or_else(|| self.active_instance().and_then(by_id))
+            .or_else(|| rail.first().copied())
+    }
+
+    /// What `instance` offers, once Lever has said: its own offer, or the
+    /// drawer's where that is the instance the drawer is on.
+    pub(crate) fn offer_models(&self, instance: &str) -> Option<&[ModelInfo]> {
+        if let Some(offer) = self.instance_offers.get(instance) {
+            return Some(offer.models.as_slice());
+        }
+        let shown = self.offer_instance.as_deref().or(self.active_instance());
+        ((self.offer_known || !self.models.is_empty()) && shown == Some(instance)).then_some(self.models.as_slice())
+    }
+
+    pub(super) fn recompute_default_instance(&mut self) {
+        let is_enabled =
+            |id: &str| self.enabled_instance_ids.is_empty() || self.enabled_instance_ids.iter().any(|e| e == id);
+        self.default_instance = self
+            .new_thread
+            .instance
+            .as_deref()
+            .filter(|id| is_enabled(id))
+            .map(str::to_string)
+            .or_else(|| {
+                self.server_last_pick
+                    .instance
+                    .as_deref()
+                    .filter(|id| is_enabled(id))
+                    .map(str::to_string)
+            })
+            .or_else(|| self.enabled_instance_ids.first().cloned());
+    }
+
+    pub(super) fn reset_catalog_for_instance_switch(&mut self, prev_active: Option<String>) {
+        let next_active = self.active_instance().map(str::to_string);
+        let offer_mismatched =
+            self.offer_instance.is_some() && next_active.is_some() && self.offer_instance != next_active;
+        let active_switched = prev_active.is_some() && next_active.is_some() && prev_active != next_active;
+        if offer_mismatched || active_switched {
+            self.offer_known = false;
+            self.offer_unsupported = false;
+            self.offer_instance = None;
+            self.models.clear();
+            self.modes.clear();
+            self.default_model = None;
+            self.efforts.clear();
+            self.commands.clear();
+            self.modes_loading = false;
+            self.modes_error = None;
+            self.catalog_epoch = self.catalog_epoch.wrapping_add(1);
+        }
+    }
+
+    pub(super) fn apply_new_thread_defaults(&mut self, new_thread: &NewThreadStart, last_pick: &LastPick) -> bool {
+        let prev_mode = self.new_thread.mode.clone();
+        let prev_server_model = self
+            .new_thread
+            .model
+            .clone()
+            .or_else(|| self.server_last_pick.model.clone());
+        let defaults_changed = self.new_thread != *new_thread || self.server_last_pick != *last_pick;
+        let mut changed = defaults_changed;
+        self.new_thread = new_thread.clone();
+        self.server_last_pick = last_pick.clone();
+        if !defaults_changed {
+            return false;
+        }
+        if let Some(ref mode) = new_thread.mode {
+            if self.default_mode.as_deref() != Some(mode.as_str()) {
+                self.default_mode = Some(mode.clone());
+                changed = true;
+            }
+        } else if prev_mode.is_some() && self.default_mode.as_deref() != Some("ask-first") {
+            self.default_mode = Some("ask-first".to_string());
+            changed = true;
+        }
+        // Explicit `new_thread` overrides `last_pick`; `last_pick` only applies to the same pinned harness.
+        let last_pick_matches_start = new_thread.instance.is_none() || new_thread.instance == last_pick.instance;
+        if let Some(ref model) = new_thread.model {
+            if self.last_model.as_deref() != Some(model.as_str()) || self.last_effort != new_thread.effort {
+                changed = true;
+            }
+            self.last_model = Some(model.clone());
+            self.last_effort = new_thread.effort.clone();
+        } else if last_pick_matches_start && let Some(ref model) = last_pick.model {
+            if self.last_model.as_deref() != Some(model.as_str()) || self.last_effort != last_pick.effort {
+                changed = true;
+            }
+            self.last_model = Some(model.clone());
+            self.last_effort = last_pick.effort.clone();
+        } else if (prev_server_model.is_some() || !last_pick_matches_start)
+            && (self.last_model.is_some() || self.last_effort.is_some())
+        {
+            self.last_model = None;
+            self.last_effort = None;
+            changed = true;
+        }
+        changed
+    }
+
+    /// Mirrors Lever's `models_chosen()` rule on `Event::Instances` until `Status`/`Offer` arrives.
+    pub(super) fn compute_models_chosen_from_instances(&self) -> bool {
+        for inst in self.instances.iter().filter(|i| i.config.enabled) {
+            if let Some(offer) = self.instance_offers.get(&inst.config.id) {
+                if !offer.supported || !offer.models.is_empty() || !inst.config.models.added.is_empty() {
+                    return true;
+                }
+                continue;
+            }
+            if inst.config.kind == HarnessKind::OpenCode && inst.config.free_hosted_models {
+                return true;
+            }
+            if !inst.config.models.added.is_empty()
+                && !matches!(
+                    inst.state,
+                    InstanceState::NotInstalled
+                        | InstanceState::Locked
+                        | InstanceState::UnsupportedVersion
+                        | InstanceState::Off
+                )
+            {
+                return true;
+            }
+            if matches!(inst.state, InstanceState::Ready | InstanceState::SignedIn) {
+                return true;
+            }
+        }
+        false
+    }
+}

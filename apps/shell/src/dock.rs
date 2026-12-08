@@ -15,7 +15,7 @@ use crate::{
 };
 
 /// Base's pins, which the dock keeps until the person changes them.
-pub const BASE_PINS: [&str; 4] = [
+pub(crate) const BASE_PINS: [&str; 4] = [
     "com.crowbaros.Files.desktop",
     "chromium.desktop",
     "foot.desktop",
@@ -23,14 +23,14 @@ pub const BASE_PINS: [&str; 4] = [
 ];
 
 /// The most apps the dock keeps pinned, as the launcher service bounds it.
-pub const MAX_PINS: usize = 32;
+pub(crate) const MAX_PINS: usize = 32;
 /// The longest request line the launcher service reads, its newline too.
 const MAX_REQUEST: usize = 4096;
 
 /// A launcher entry's ID the launcher service keeps as a pin: a `.desktop`
 /// file name that does not start with a `.`, of at most 255 bytes, with no
 /// `/` and no control character.
-pub fn is_desktop_id(id: &str) -> bool {
+pub(crate) fn is_desktop_id(id: &str) -> bool {
     id.len() <= 255
         && id.len() > ".desktop".len()
         && id.ends_with(".desktop")
@@ -49,29 +49,29 @@ fn fits(pins: &[String]) -> bool {
 
 /// What the dock holds.
 #[derive(Clone, Debug, PartialEq)]
-pub struct Dock {
+pub(crate) struct Dock {
     /// The launcher entry IDs the person keeps in the dock, in order. A pin
     /// whose app is not installed is kept here but not shown.
-    pub pins: Vec<String>,
+    pub(crate) pins: Vec<String>,
     /// The apps the dock shows, by launcher entry ID, in their slots.
-    pub slots: Vec<String>,
+    pub(crate) slots: Vec<String>,
 }
 
 impl Default for Dock {
     fn default() -> Self {
-        Dock::with_pins(BASE_PINS.iter().map(|id| id.to_string()).collect())
+        Dock::with_pins(BASE_PINS.iter().map(ToString::to_string).collect())
     }
 }
 
 impl Dock {
-    pub fn with_pins(pins: Vec<String>) -> Self {
+    pub(crate) fn with_pins(pins: Vec<String>) -> Self {
         Dock {
             pins,
             slots: Vec::new(),
         }
     }
 
-    pub fn is_pinned(&self, id: &str) -> bool {
+    pub(crate) fn is_pinned(&self, id: &str) -> bool {
         self.pins.iter().any(|pin| pin == id)
     }
 
@@ -79,7 +79,7 @@ impl Dock {
     /// An app in a slot keeps it while it is pinned or runs. A pin with no
     /// slot goes after the pin before it, and an app that starts to run goes
     /// at the end. True if the slots changed.
-    pub fn reconcile(&mut self, apps: &[AppEntry], clients: &[Client]) -> bool {
+    pub(crate) fn reconcile(&mut self, apps: &[AppEntry], clients: &[Client]) -> bool {
         let installed = |id: &str| apps.iter().any(|app| app.id == id);
         let running = running_apps(&self.pins, apps, clients);
         let mut slots: Vec<String> = self
@@ -110,13 +110,13 @@ impl Dock {
 
     /// Whether the dock can keep one more app, as the launcher service
     /// would take it.
-    pub fn can_pin(&self, id: &str) -> bool {
+    pub(crate) fn can_pin(&self, id: &str) -> bool {
         is_desktop_id(id) && !self.is_pinned(id) && fits(&[self.pins.as_slice(), &[id.to_string()]].concat())
     }
 
     /// Keeps an app in the dock, after the last pinned app it shows. False
     /// when it is pinned already or the dock can keep no more.
-    pub fn pin(&mut self, id: &str) -> bool {
+    pub(crate) fn pin(&mut self, id: &str) -> bool {
         if !self.can_pin(id) {
             return false;
         }
@@ -129,7 +129,7 @@ impl Dock {
 
     /// No longer keeps an app in the dock. One that runs stays in its slot
     /// until its last window closes, at the next [`Dock::reconcile`].
-    pub fn unpin(&mut self, id: &str) -> bool {
+    pub(crate) fn unpin(&mut self, id: &str) -> bool {
         let before = self.pins.len();
         self.pins.retain(|pin| pin != id);
         self.pins.len() != before
@@ -138,7 +138,7 @@ impl Dock {
     /// Moves an app to another slot and pins it there. The pins take the
     /// order of the slots; a pin that is not shown keeps its place after
     /// them. False when nothing changed.
-    pub fn move_to(&mut self, id: &str, to: usize) -> bool {
+    pub(crate) fn move_to(&mut self, id: &str, to: usize) -> bool {
         let Some(from) = self.slots.iter().position(|slot| slot == id) else {
             return false;
         };
@@ -170,7 +170,7 @@ impl Dock {
 /// The app a window belongs to: a pinned one first, in pin order, and then
 /// the first in the launcher's list whose entry names its class. A thread's
 /// window is the thread's, and none of the person's apps.
-pub fn app_for<'a>(pins: &[String], apps: &'a [AppEntry], client: &Client) -> Option<&'a AppEntry> {
+pub(crate) fn app_for<'a>(pins: &[String], apps: &'a [AppEntry], client: &Client) -> Option<&'a AppEntry> {
     if client.thread.is_some() {
         return None;
     }
@@ -182,7 +182,7 @@ pub fn app_for<'a>(pins: &[String], apps: &'a [AppEntry], client: &Client) -> Op
 
 /// The apps with a window, by launcher entry ID, in the order the windows
 /// are listed.
-pub fn running_apps(pins: &[String], apps: &[AppEntry], clients: &[Client]) -> Vec<String> {
+pub(crate) fn running_apps(pins: &[String], apps: &[AppEntry], clients: &[Client]) -> Vec<String> {
     let mut running = Vec::new();
     for client in clients {
         if let Some(app) = app_for(pins, apps, client)
@@ -196,7 +196,7 @@ pub fn running_apps(pins: &[String], apps: &[AppEntry], clients: &[Client]) -> V
 
 /// An app's windows: those on the workspace in front of the person first,
 /// then the others, each group in the order the windows are listed.
-pub fn windows_of<'a>(pins: &[String], apps: &[AppEntry], id: &str, snapshot: &'a Snapshot) -> Vec<&'a Client> {
+pub(crate) fn windows_of<'a>(pins: &[String], apps: &[AppEntry], id: &str, snapshot: &'a Snapshot) -> Vec<&'a Client> {
     let mine = |client: &&Client| app_for(pins, apps, client).is_some_and(|app| app.id == id);
     let in_front = snapshot.visiting.is_none();
     let (mut front, back): (Vec<&Client>, Vec<&Client>) = snapshot
@@ -211,7 +211,7 @@ pub fn windows_of<'a>(pins: &[String], apps: &[AppEntry], id: &str, snapshot: &'
 /// The window a click on an app brings forward: the first of its windows,
 /// or the one after the window that has the keyboard, if that is one of
 /// them. None when it has no window, and the click starts it.
-pub fn window_to_focus(pins: &[String], apps: &[AppEntry], id: &str, snapshot: &Snapshot) -> Option<String> {
+pub(crate) fn window_to_focus(pins: &[String], apps: &[AppEntry], id: &str, snapshot: &Snapshot) -> Option<String> {
     let windows = windows_of(pins, apps, id, snapshot);
     let focused = windows
         .iter()
@@ -221,7 +221,7 @@ pub fn window_to_focus(pins: &[String], apps: &[AppEntry], id: &str, snapshot: &
 }
 
 /// The pins a saved value names, or none when it names no list of them.
-pub fn pins_from(value: &serde_json::Value) -> Option<Vec<String>> {
+pub(crate) fn pins_from(value: &serde_json::Value) -> Option<Vec<String>> {
     let list = value.get("pins")?.as_array()?;
     let mut pins: Vec<String> = Vec::new();
     for pin in list.iter().filter_map(serde_json::Value::as_str) {
@@ -235,7 +235,7 @@ pub fn pins_from(value: &serde_json::Value) -> Option<Vec<String>> {
 
 /// Where the pins are kept between one start of the shell and the next.
 #[derive(Clone, Default)]
-pub enum Keeper {
+pub(crate) enum Keeper {
     /// Nowhere: each start has Base's pins.
     #[default]
     Nowhere,
@@ -248,7 +248,7 @@ pub enum Keeper {
 }
 
 impl Keeper {
-    pub fn for_shell(launcher: &LauncherClient) -> Self {
+    pub(crate) fn for_shell(launcher: &LauncherClient) -> Self {
         if launcher.is_configured() {
             let (pins, waiting) = std::sync::mpsc::channel::<Vec<String>>();
             let saving = launcher.clone();
@@ -272,7 +272,7 @@ impl Keeper {
     }
 
     /// The pins as they were last kept, or Base's.
-    pub fn read(&self) -> Vec<String> {
+    pub(crate) fn read(&self) -> Vec<String> {
         let saved = match self {
             Keeper::Nowhere => None,
             Keeper::File(path) => crowbar_fs::read_regular_bounded(path, 64 << 10)
@@ -286,7 +286,7 @@ impl Keeper {
             .unwrap_or_else(|| Dock::default().pins)
     }
 
-    pub fn keep(&self, pins: &[String]) {
+    pub(crate) fn keep(&self, pins: &[String]) {
         match self {
             Keeper::Nowhere => {}
             Keeper::File(path) => {
@@ -340,7 +340,7 @@ mod tests {
     }
 
     fn ids(list: &[&str]) -> Vec<String> {
-        list.iter().map(|id| id.to_string()).collect()
+        list.iter().map(ToString::to_string).collect()
     }
 
     #[test]

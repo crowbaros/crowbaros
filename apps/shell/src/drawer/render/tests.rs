@@ -1,0 +1,874 @@
+// SPDX-License-Identifier: MIT
+use super::{
+    View, WaitTone, act_outcomes, acts_folded, bar_offers_new_thread, code_spans, context_label, instance_trouble,
+    model_matches, offers_send_again, table_cells, title_adds_to_path, wait_came_line, wait_icon, wait_line,
+    wait_title, work_shown,
+};
+use crate::agent;
+use crate::agent::types::{Act, ActState, DesktopContext, Request, RequestAnswer, RequestState, Turn, TurnState};
+use crate::drawer::style::Layout;
+
+#[test]
+fn the_list_and_a_thread_offer_a_new_one_from_the_header_unless_the_list_is_beside_it() {
+    assert!(bar_offers_new_thread(View::Thread, Layout::Single));
+    assert!(bar_offers_new_thread(View::List, Layout::Single));
+    assert!(!bar_offers_new_thread(View::Thread, Layout::Split));
+    assert!(!bar_offers_new_thread(View::List, Layout::Split));
+    assert!(!bar_offers_new_thread(View::Form, Layout::Single));
+    assert!(!bar_offers_new_thread(View::Choice, Layout::Single));
+}
+
+#[test]
+fn the_picker_says_why_a_harness_has_no_models_to_pick() {
+    let instance = |kind: &str, state: &str, free: bool, enabled: bool| {
+        serde_json::from_value::<crowbar_ipc::protocol::HarnessInstanceStatus>(serde_json::json!({
+            "id": "h", "kind": kind, "name": "H", "program": "h", "state": state,
+            "free_hosted_models": free, "enabled": enabled,
+        }))
+        .unwrap()
+    };
+    let says = |kind: &str, state: &str, known: bool| instance_trouble(&instance(kind, state, false, true), known);
+    assert_eq!(says("claude-code", "signed-in", true), None);
+    assert_eq!(says("claude-code", "not-installed", false), Some("Not installed"));
+    assert_eq!(says("claude-code", "locked", true), Some("Locked"));
+    assert_eq!(
+        says("claude-code", "unsupported-version", true),
+        Some("Unsupported version")
+    );
+    assert_eq!(says("claude-code", "not-signed-in", false), Some("Not signed in"));
+    assert_eq!(says("claude-code", "not-signed-in", true), None);
+    assert_eq!(
+        instance_trouble(&instance("opencode", "not-signed-in", true, true), false),
+        None
+    );
+    assert_eq!(
+        instance_trouble(&instance("opencode", "signed-in", false, false), true),
+        Some("Off")
+    );
+    assert_eq!(says("opencode", "off", true), Some("Off"));
+}
+
+#[test]
+fn a_search_finds_a_model_by_its_name_id_provider_or_harness() {
+    let model = agent::types::ModelInfo {
+        id: "anthropic/claude-opus-5-5".into(),
+        name: "Opus 5.5".into(),
+        provider: Some("anthropic".into()),
+        provider_name: Some("Anthropic".into()),
+        starred: false,
+        added: false,
+    };
+    assert!(model_matches(&model, Some("Claude Work"), "opus"));
+    assert!(model_matches(&model, Some("Claude Work"), "claude-opus"));
+    assert!(model_matches(&model, Some("Claude Work"), "anthropic"));
+    assert!(model_matches(&model, Some("Claude Work"), "work"));
+    assert!(!model_matches(&model, Some("Claude Work"), "sonnet"));
+    assert!(!model_matches(&model, None, "work"));
+}
+
+#[test]
+fn an_answered_request_is_told_in_its_acts_row_and_a_waiting_one_is_not() {
+    let request = |id: &str, act: Option<&str>, state: RequestState| Request {
+        id: id.into(),
+        act: act.map(Into::into),
+        subagent: None,
+        kind: "command".into(),
+        title: "ls".into(),
+        detail: "ls".into(),
+        path: None,
+        answers: vec![RequestAnswer {
+            answer: "once".into(),
+            name: "Allow once".into(),
+        }],
+        questions: Vec::new(),
+        state,
+        answer: (state == RequestState::Answered).then(|| "once".into()),
+        sending: None,
+    };
+    let turn = Turn {
+        turn: 1,
+        message: "List it".into(),
+        context: None,
+        shares: Vec::new(),
+        acts: vec![Act {
+            id: "a1".into(),
+            kind: "command".into(),
+            title: "ls".into(),
+            state: ActState::Done,
+            detail: None,
+            at: None,
+        }],
+        notes: Vec::new(),
+        requests: vec![
+            request("r1", Some("a1"), RequestState::Answered),
+            request("r2", Some("a1"), RequestState::Waiting),
+            request("r3", Some("gone"), RequestState::Answered),
+            request("r4", None, RequestState::Withdrawn),
+        ],
+        share_requests: Vec::new(),
+        subagents: Vec::new(),
+        mode: None,
+        answer: String::new(),
+        state: TurnState::Working,
+        started: None,
+        ended: None,
+        from_harness: false,
+        from_wait: false,
+        steered: Vec::new(),
+        queued: Vec::new(),
+    };
+    let outcomes = act_outcomes(&[turn]);
+    assert_eq!(outcomes.len(), 1);
+    assert_eq!(outcomes["a1"], "Allow once");
+}
+
+#[test]
+fn a_wait_says_what_it_waits_on_how_it_stands_and_a_turn_it_started_says_so() {
+    use chrono::TimeZone;
+    let today = chrono::NaiveDate::from_ymd_opt(2026, 12, 4).unwrap();
+    let at = |day: u32, h: u32| {
+        chrono::Local
+            .from_local_datetime(
+                &chrono::NaiveDate::from_ymd_opt(2026, 12, day)
+                    .unwrap()
+                    .and_hms_opt(h, 0, 0)
+                    .unwrap(),
+            )
+            .single()
+            .unwrap()
+            .timestamp()
+    };
+    let wait = |on: &str, repeat: bool, held: Option<&str>, next: Option<i64>, turns: u64, came: bool| {
+        agent::types::WaitWire {
+            wait: "w-1".into(),
+            thread: "t-1".into(),
+            on: on.into(),
+            what: if on == "time" && repeat {
+                "Every day".into()
+            } else {
+                "A window opens (app foot)".into()
+            },
+            repeat,
+            held: held.map(Into::into),
+            next,
+            set: 0,
+            turns,
+            came,
+        }
+    };
+    let schedule = wait("time", true, None, Some(at(5, 7)), 3, false);
+    assert_eq!(wait_title(&schedule, today), "Every day");
+    assert_eq!(
+        wait_line(&schedule, today),
+        ("Next: tomorrow at 07:00 · started 3 turns".into(), WaitTone::Quiet)
+    );
+    let once = wait("time", false, None, Some(at(4, 18)), 0, false);
+    assert_eq!(wait_title(&once, today), "Today at 18:00");
+    assert_eq!(wait_line(&once, today).0, "Once");
+    assert_eq!(
+        wait_title(&wait("time", false, None, Some(at(9, 9)), 0, false), today),
+        "On Wed, Dec 9 at 09:00"
+    );
+    assert_eq!(
+        wait_line(&wait("window_opened", true, None, None, 1, false), today).0,
+        "Each time · started 1 turn"
+    );
+    assert_eq!(
+        wait_line(&wait("window_opened", true, Some("stop"), None, 1, false), today),
+        ("Held until your next message".into(), WaitTone::Held)
+    );
+    assert_eq!(
+        wait_line(&wait("window_opened", true, Some("too-often"), None, 12, false), today).1,
+        WaitTone::Held
+    );
+    assert_eq!(
+        wait_line(&wait("window_opened", false, None, None, 0, true), today).1,
+        WaitTone::Came
+    );
+    assert_eq!(
+        wait_line(&wait("time", false, Some("passed"), Some(at(4, 9)), 0, false), today),
+        ("Passed while it was held. It will not come.".into(), WaitTone::Quiet)
+    );
+    assert_eq!(wait_icon("time"), "clock");
+    assert_eq!(wait_icon("process_exited"), "terminal");
+    assert_eq!(wait_icon("window_closed"), "application");
+
+    assert_eq!(
+        wait_came_line("[A wait you set came: Process 4182 (npm) ends.]\n{}\nThe wait w-1 has ended."),
+        "A wait came: Process 4182 (npm) ends"
+    );
+    assert_eq!(wait_came_line("something else"), "A wait the Agent set came");
+}
+
+#[test]
+fn a_failed_newest_turn_offers_to_send_its_message_again() {
+    let failed = Turn {
+        turn: 3,
+        message: "Find the backup".into(),
+        context: None,
+        shares: Vec::new(),
+        acts: Vec::new(),
+        notes: Vec::new(),
+        requests: Vec::new(),
+        share_requests: Vec::new(),
+        subagents: Vec::new(),
+        mode: None,
+        answer: String::new(),
+        state: TurnState::Failed("overloaded".into()),
+        started: None,
+        ended: None,
+        from_harness: false,
+        from_wait: false,
+        steered: Vec::new(),
+        queued: Vec::new(),
+    };
+    assert!(offers_send_again(&failed, true, true, ""));
+    let from_wait = Turn {
+        from_wait: true,
+        ..failed.clone()
+    };
+    assert!(!offers_send_again(&from_wait, true, true, ""));
+    assert!(!offers_send_again(&failed, false, true, ""));
+    assert!(!offers_send_again(&failed, true, false, ""));
+    assert!(!offers_send_again(&failed, true, true, "something else"));
+    let harness = Turn {
+        from_harness: true,
+        from_wait: false,
+        ..failed.clone()
+    };
+    assert!(!offers_send_again(&harness, true, true, ""));
+    let done = Turn {
+        state: TurnState::Done,
+        ..failed.clone()
+    };
+    assert!(!offers_send_again(&done, true, true, ""));
+}
+
+#[test]
+fn what_the_person_put_between_backticks_is_code_and_the_rest_is_as_typed() {
+    let line = code_spans("Run `cargo build --release` in *this* folder");
+    assert_eq!(line.text, "Run cargo build --release in *this* folder");
+    assert_eq!(line.spans.len(), 1);
+    assert_eq!(&line.text[line.spans[0].range.clone()], "cargo build --release");
+    assert!(line.spans[0].look.code);
+
+    assert_eq!(code_spans("a ` b").text, "a ` b");
+    assert!(code_spans("a ` b").spans.is_empty());
+    assert_eq!(code_spans("a `` b").text, "a `` b");
+    let two = code_spans("`a` and `b`");
+    assert_eq!(two.text, "a and b");
+    assert_eq!(two.spans.len(), 2);
+}
+
+#[test]
+fn a_folded_desktop_context_says_how_many_windows_or_changes_it_named() {
+    let mut ctx = DesktopContext {
+        workspace: 1,
+        active: None,
+        locked: false,
+        pointer_display: None,
+        windows: Vec::new(),
+        displays: Vec::new(),
+        delta: None,
+    };
+    assert_eq!(context_label(&ctx), "Desktop · no windows");
+    let window = crowbar_ipc::protocol::DesktopWindow {
+        id: "0x1".into(),
+        app_id: "foot".into(),
+        title: "~".into(),
+        workspace: 1,
+        display: None,
+        mode: None,
+        rect: None,
+        attention: false,
+        thread: None,
+    };
+    ctx.windows.push(window.clone());
+    assert_eq!(context_label(&ctx), "Desktop · 1 window");
+    ctx.windows.push(window.clone());
+    assert_eq!(context_label(&ctx), "Desktop · 2 windows");
+
+    ctx.delta = Some(Box::new(crowbar_ipc::protocol::DesktopContextDelta {
+        workspace_changed: Some((1, 2)),
+        ..Default::default()
+    }));
+    assert_eq!(context_label(&ctx), "Desktop · 1 change");
+    ctx.delta.as_mut().unwrap().opened.push(window);
+    assert_eq!(context_label(&ctx), "Desktop · 2 changes");
+}
+
+#[test]
+fn desktop_context_mcp_act_renders_readable_kind_title_and_formatted_detail() {
+    let detail = serde_json::json!({
+        "workspace": 2,
+        "active": {
+            "id": "0x2",
+            "app_id": "foot",
+            "title": "~/Code/crowbaros",
+            "workspace": 2,
+            "display": "DP-1",
+            "mode": "tiled",
+            "rect": { "x": 0, "y": 24, "width": 960, "height": 1008 },
+            "attention": false
+        },
+        "locked": false,
+        "pointer_display": "DP-1",
+        "windows": [
+            {
+                "id": "0x2",
+                "app_id": "foot",
+                "title": "~/Code/crowbaros",
+                "workspace": 2,
+                "display": "DP-1",
+                "mode": "tiled",
+                "rect": { "x": 0, "y": 24, "width": 960, "height": 1008 },
+                "attention": false
+            }
+        ],
+        "displays": [
+            { "name": "DP-1", "width": 1920, "height": 1080, "x": 0, "y": 0, "scale": 120 }
+        ]
+    })
+    .to_string();
+
+    let done_act = Act {
+        id: "a-ctx".into(),
+        kind: "other".into(),
+        title: "crowbar_desktop_context".into(),
+        state: ActState::Done,
+        detail: Some(detail),
+        at: None,
+    };
+    assert!(done_act.is_desktop_context());
+    assert_eq!(done_act.display_kind_label(), "Desktop");
+    assert_eq!(done_act.display_title(), "Checked desktop context");
+    let formatted = done_act.formatted_detail().unwrap();
+    assert!(formatted.contains("Workspace 2"), "{formatted}");
+    assert!(formatted.contains("Pointer: DP-1"), "{formatted}");
+    assert!(formatted.contains("tiled · DP-1 · 960x1008 at 0,24"), "{formatted}");
+    assert!(formatted.contains("Displays: DP-1 1920x1080"), "{formatted}");
+
+    let working_act = Act {
+        id: "a-ctx-2".into(),
+        kind: "other".into(),
+        title: "desktop_context".into(),
+        state: ActState::Working,
+        detail: None,
+        at: None,
+    };
+    assert_eq!(working_act.display_kind_label(), "Desktop");
+    assert_eq!(working_act.display_title(), "Checking desktop context");
+
+    let file_read = Act {
+        id: "a-read".into(),
+        kind: "read".into(),
+        title: "/home/crowbar/docs/desktop_context".into(),
+        state: ActState::Done,
+        detail: None,
+        at: None,
+    };
+    assert!(!file_read.is_desktop_context());
+    assert_eq!(file_read.display_kind_label(), "Read");
+    assert_eq!(file_read.display_title(), "/home/crowbar/docs/desktop_context");
+
+    let shell_cmd = Act {
+        id: "a-cmd".into(),
+        kind: "command".into(),
+        title: "cat /tmp/desktop_context".into(),
+        state: ActState::Done,
+        detail: None,
+        at: None,
+    };
+    assert!(!shell_cmd.is_desktop_context());
+    assert_eq!(shell_cmd.display_kind_label(), "Command");
+
+    let read_mcp = Act {
+        id: "a-mcp-read".into(),
+        kind: "read".into(),
+        title: "crowbar_desktop_context".into(),
+        state: ActState::Failed,
+        detail: Some("Desktop context is not available right now.".into()),
+        at: None,
+    };
+    assert!(read_mcp.is_desktop_context());
+    assert_eq!(read_mcp.display_kind_label(), "Desktop");
+    assert_eq!(read_mcp.display_title(), "Check desktop context");
+
+    let plain_read = Act {
+        id: "a-plain-read".into(),
+        kind: "read".into(),
+        title: "desktop_context".into(),
+        state: ActState::Done,
+        detail: None,
+        at: None,
+    };
+    assert!(!plain_read.is_desktop_context());
+
+    let repo_path_read = Act {
+        id: "a-repo-read".into(),
+        kind: "read".into(),
+        title: "crowbaros/notes/desktop_context".into(),
+        state: ActState::Done,
+        detail: None,
+        at: None,
+    };
+    assert!(!repo_path_read.is_desktop_context());
+}
+
+#[test]
+fn clipboard_and_selection_acts_format_audit_without_leaking_raw_text() {
+    let clip_act = Act {
+        id: "a-clip".into(),
+        kind: "read".into(),
+        title: "crowbar_read_clipboard".into(),
+        state: ActState::Done,
+        detail: Some(
+            r#"{"kind":"clipboard","mime":"text/plain;charset=utf-8","bytes":2048,"truncated":true,"timestamp":1700000000}"#
+                .into(),
+        ),
+        at: None,
+    };
+    assert!(clip_act.is_read_clipboard());
+    assert_eq!(clip_act.display_kind_label(), "Clipboard");
+    assert_eq!(clip_act.display_title(), "Read clipboard");
+    assert_eq!(
+        clip_act.formatted_detail().as_deref(),
+        Some("Clipboard · text/plain;charset=utf-8 · 2.0 KiB · truncated")
+    );
+
+    let sel_act = Act {
+        id: "a-sel".into(),
+        kind: "other".into(),
+        title: "read_selection".into(),
+        state: ActState::Working,
+        detail: Some("raw text that is not valid ShareAudit json".into()),
+        at: None,
+    };
+    assert!(sel_act.is_read_selection());
+    assert_eq!(sel_act.display_kind_label(), "Selection");
+    assert_eq!(sel_act.display_title(), "Reading primary selection");
+    assert_eq!(sel_act.formatted_detail(), None);
+
+    let audit = crate::agent::ShareAudit {
+        kind: "clipboard".into(),
+        target: None,
+        mime: "image/png".into(),
+        bytes: 4096,
+        truncated: false,
+        timestamp: 1700000000,
+        ..Default::default()
+    };
+    assert_eq!(
+        super::turn_header_context_label(&[], &[&audit]).as_deref(),
+        Some("Shared: Clipboard")
+    );
+
+    let win_act = crate::agent::Act {
+        id: "cap-w1".into(),
+        kind: "read".into(),
+        title: "crowbar_capture_window".into(),
+        state: ActState::Done,
+        detail: Some(
+            r#"{"kind":"window","target":"0x2","title":"notes.md","app_id":"com.crowbaros.Editor","width":1280,"height":800,"scale":120,"mime":"image/png","bytes":84200,"truncated":false,"timestamp":1700000001}"#
+                .into(),
+        ),
+        at: None,
+    };
+    assert!(win_act.is_capture_window());
+    assert!(win_act.is_share_read());
+    assert_eq!(win_act.display_kind_label(), "Window");
+    assert_eq!(win_act.display_title(), "Captured Editor");
+    assert_eq!(
+        win_act.formatted_detail().as_deref(),
+        Some("Window · Editor — notes.md · 1280×800 · image/png · 82.2 KiB")
+    );
+
+    let disp_act = crate::agent::Act {
+        id: "cap-d1".into(),
+        kind: "read".into(),
+        title: "crowbar_capture_display".into(),
+        state: ActState::Done,
+        detail: Some(
+            r#"{"kind":"display","target":"Virtual-1","title":"Virtual-1","width":1920,"height":1080,"scale":120,"mime":"image/png","bytes":192400,"truncated":false,"timestamp":1700000002}"#
+                .into(),
+        ),
+        at: None,
+    };
+    assert!(disp_act.is_capture_display());
+    assert!(disp_act.is_share_read());
+    assert_eq!(disp_act.display_kind_label(), "Display");
+    assert_eq!(disp_act.display_title(), "Captured Virtual-1");
+    assert_eq!(
+        disp_act.formatted_detail().as_deref(),
+        Some("Display · Virtual-1 · 1920×1080 · image/png · 187.9 KiB")
+    );
+
+    let win_audit = crate::agent::ShareAudit {
+        kind: "window".into(),
+        target: Some("0x2".into()),
+        title: Some("notes.md".into()),
+        app_id: Some("com.crowbaros.Editor".into()),
+        width: Some(1280),
+        height: Some(800),
+        scale: Some(120),
+        mime: "image/png".into(),
+        bytes: 84_200,
+        timestamp: 1700000001,
+        ..Default::default()
+    };
+    let disp_audit = crate::agent::ShareAudit {
+        kind: "display".into(),
+        target: Some("Virtual-1".into()),
+        title: Some("Virtual-1".into()),
+        width: Some(1920),
+        height: Some(1080),
+        scale: Some(120),
+        mime: "image/png".into(),
+        bytes: 192_400,
+        timestamp: 1700000002,
+        ..Default::default()
+    };
+    assert_eq!(
+        super::turn_header_context_label(&[], &[&audit, &win_audit, &disp_audit]).as_deref(),
+        Some("Shared: Clipboard, Window (Editor), Display (Virtual-1)")
+    );
+}
+
+#[test]
+fn turn_contexts_include_steer_deltas_in_delivery_order() {
+    let delta_ctx = DesktopContext {
+        workspace: 2,
+        active: None,
+        locked: false,
+        pointer_display: None,
+        windows: Vec::new(),
+        displays: Vec::new(),
+        delta: Some(Box::new(crowbar_ipc::protocol::DesktopContextDelta {
+            workspace_changed: Some((1, 2)),
+            ..Default::default()
+        })),
+    };
+    let mut turn = crate::agent::Turn {
+        turn: 2,
+        message: "continue".into(),
+        context: None,
+        shares: Vec::new(),
+        acts: Vec::new(),
+        notes: Vec::new(),
+        requests: Vec::new(),
+        share_requests: Vec::new(),
+        subagents: Vec::new(),
+        mode: Some("ask-first".into()),
+        answer: "Working.".into(),
+        state: TurnState::Done,
+        started: Some(10),
+        ended: Some(20),
+        from_harness: false,
+        from_wait: false,
+        steered: vec![crate::agent::types::Steer {
+            text: "look at ws 2".into(),
+            at: 4,
+            context: Some(delta_ctx.clone()),
+            shares: Vec::new(),
+        }],
+        queued: Vec::new(),
+    };
+    let steer_only = super::turn_contexts(&turn);
+    assert_eq!(steer_only.len(), 1);
+    assert_eq!(steer_only[0].0, Some(1));
+    assert_eq!(
+        super::turn_context_label(&steer_only).as_deref(),
+        Some("Desktop · 1 change")
+    );
+
+    turn.context = Some(DesktopContext {
+        workspace: 1,
+        active: None,
+        locked: false,
+        pointer_display: None,
+        windows: Vec::new(),
+        displays: Vec::new(),
+        delta: None,
+    });
+    let both = super::turn_contexts(&turn);
+    assert_eq!(both.len(), 2);
+    assert_eq!(both[0].0, None);
+    assert_eq!(both[1].0, Some(1));
+    assert_eq!(super::turn_context_label(&both).as_deref(), Some("Desktop · 2 updates"));
+}
+
+#[test]
+fn a_requests_title_shows_only_where_it_says_more_than_the_path() {
+    assert!(!title_adds_to_path("Edit ~/.bashrc", Some("/home/crowbar/.bashrc")));
+    assert!(title_adds_to_path("Shorten the prompt", Some("/home/crowbar/.bashrc")));
+    assert!(title_adds_to_path("Run a command", None));
+    assert!(title_adds_to_path("Edit", Some("/")));
+}
+
+#[test]
+fn a_long_run_of_acts_folds_but_for_the_newest() {
+    assert_eq!(acts_folded(3, false), 0);
+    assert_eq!(acts_folded(8, false), 0);
+    assert_eq!(acts_folded(9, false), 3);
+    assert_eq!(acts_folded(14, false), 8);
+    assert_eq!(acts_folded(14, true), 0);
+}
+
+#[test]
+fn folded_acts_take_the_words_before_them_and_leave_what_the_person_said() {
+    let act = |id: &str| Act {
+        id: id.into(),
+        kind: "read".into(),
+        title: id.into(),
+        state: ActState::Done,
+        detail: None,
+        at: None,
+    };
+    let acts = [act("a"), act("b"), act("c")];
+    let steer = crate::agent::types::Steer {
+        text: "Also the docs".into(),
+        at: 0,
+        context: None,
+        shares: Vec::new(),
+    };
+    let work = [
+        agent::WorkPart::Said("First."),
+        agent::WorkPart::Act(&acts[0]),
+        agent::WorkPart::Steered(&steer),
+        agent::WorkPart::Act(&acts[1]),
+        agent::WorkPart::Said("Third."),
+        agent::WorkPart::Act(&acts[2]),
+    ];
+    let places = |folded: usize| -> Vec<usize> { work_shown(&work, folded).into_iter().map(|(ix, _)| ix).collect() };
+    assert_eq!(places(0), vec![0, 1, 2, 3, 4, 5], "with none folded, all of it shows");
+    assert_eq!(places(1), vec![2, 3, 4, 5]);
+    assert_eq!(places(2), vec![2, 4, 5]);
+    assert_eq!(places(3), vec![2]);
+    assert_eq!(work_shown(&work, 2)[1], (4, agent::WorkPart::Said("Third.")));
+}
+
+#[test]
+fn a_table_shows_its_cells_and_not_the_row_of_dashes() {
+    let rows: Vec<String> = ["| Step | Result |", "| --- | :---: |", "| cargo fmt | passed |"]
+        .map(String::from)
+        .to_vec();
+    let (headed, cells) = table_cells(&rows);
+    assert!(headed);
+    assert_eq!(cells, [["Step", "Result"], ["cargo fmt", "passed"]]);
+
+    let plain: Vec<String> = ["| a | b |", "| c | d |"].map(String::from).to_vec();
+    let (headed, cells) = table_cells(&plain);
+    assert!(!headed);
+    assert_eq!(cells, [["a", "b"], ["c", "d"]]);
+}
+
+#[test]
+fn a_path_typed_in_full_reaches_a_folder_the_list_leaves_out() {
+    use super::{folder_rows, typed_path};
+    use crate::agent::{controller::ProjectFormState, types::DirEntry};
+    let home = Some("/home/crowbar");
+    assert_eq!(typed_path(" /srv/data ", home).as_deref(), Some("/srv/data"));
+    assert_eq!(typed_path("~/.config", home).as_deref(), Some("/home/crowbar/.config"));
+    assert_eq!(typed_path("~", home).as_deref(), Some("/home/crowbar"));
+    assert_eq!(typed_path("code", home), None);
+    assert_eq!(typed_path("~backup", home), None);
+    assert_eq!(typed_path("~/.config", None), None);
+
+    let proj = ProjectFormState {
+        browse_dir: Some("/home/crowbar".into()),
+        browse_parent: Some("/home".into()),
+        browse_home: Some("/home/crowbar".into()),
+        browse_entries: vec![
+            DirEntry {
+                name: "Code".into(),
+                path: "/home/crowbar/Code".into(),
+            },
+            DirEntry {
+                name: "Notes".into(),
+                path: "/home/crowbar/Notes".into(),
+            },
+        ],
+        ..ProjectFormState::default()
+    };
+    let narrowed = folder_rows(&proj, "co");
+    assert_eq!(narrowed.len(), 2);
+    assert_eq!(
+        narrowed[1],
+        ("Code/".to_string(), false, "/home/crowbar/Code".to_string())
+    );
+    assert_eq!(
+        folder_rows(&proj, "~/.config"),
+        [(
+            "Go to ~/.config".to_string(),
+            false,
+            "/home/crowbar/.config".to_string()
+        )]
+    );
+}
+
+#[test]
+fn the_message_box_keeps_its_settings_dimmed_while_lever_is_out_of_reach() {
+    use super::{SettingsLine, settings_line};
+    assert_eq!(settings_line(false, false, true), SettingsLine::Nothing);
+    assert_eq!(settings_line(true, true, true), SettingsLine::Status);
+    assert_eq!(settings_line(true, false, true), SettingsLine::Controls { live: true });
+    assert_eq!(
+        settings_line(true, false, false),
+        SettingsLine::Controls { live: false }
+    );
+}
+
+#[test]
+fn the_pickers_lists_fit_a_small_window_and_the_keys_go_round_a_list() {
+    use super::{picker_list_room, picker_lists_room, stepped_row};
+    assert_eq!(picker_lists_room(480.), 106.);
+    assert!(picker_lists_room(760.) > picker_lists_room(480.));
+    assert_eq!(picker_lists_room(4000.), 420.);
+    assert_eq!(picker_list_room(picker_lists_room(480.)), 70.);
+    assert_eq!(picker_list_room(picker_lists_room(4000.)), 384.);
+
+    assert_eq!(stepped_row(0, 5, false), 1);
+    assert_eq!(stepped_row(4, 5, false), 0);
+    assert_eq!(stepped_row(0, 5, true), 4);
+    assert_eq!(stepped_row(9, 5, true), 3);
+    assert_eq!(stepped_row(3, 0, false), 0);
+}
+
+#[test]
+fn the_picker_shows_over_a_list_the_message_box_would_bring_up() {
+    use super::shown_list;
+    assert_eq!(shown_list(false, Some("commands")), Some("commands"));
+    assert_eq!(shown_list(true, Some("commands")), None);
+    assert_eq!(shown_list(true, None::<&str>), None);
+    assert_eq!(shown_list(false, None::<&str>), None);
+}
+
+#[test]
+fn an_escaped_pipe_is_part_of_its_cell() {
+    let rows: Vec<String> = [r"| `a\|b` | matches either letter |", r"| a\\ | b |"]
+        .map(String::from)
+        .to_vec();
+    let (_, cells) = table_cells(&rows);
+    assert_eq!(cells[0], [r"`a\|b`", "matches either letter"]);
+    assert_eq!(cells[1], [r"a\\", "b"]);
+    let (_, cells) = table_cells(&[r"| a | b\|".to_string()]);
+    assert_eq!(cells[0], ["a", r"b\|"]);
+}
+
+#[test]
+fn an_act_that_was_allowed_and_then_failed_says_both() {
+    use super::{ActSays, act_says};
+    assert_eq!(act_says(None, "Done"), []);
+    assert_eq!(act_says(Some("Allow once"), "Done"), [ActSays::Answered("Allow once")]);
+    assert_eq!(act_says(None, "Failed"), [ActSays::Stands("Failed")]);
+    for stands in ["Failed", "Working…", "Stopped", "Interrupted"] {
+        assert_eq!(
+            act_says(Some("Allow once"), stands),
+            [ActSays::Answered("Allow once"), ActSays::Stands(stands)],
+            "{stands} is hidden behind the answer"
+        );
+    }
+}
+
+#[test]
+fn visual_share_popover_prefers_requested_then_active_window_and_maps_scroll_indices() {
+    use super::{initial_visual_share_row, visual_share_scroll_child_index};
+    use crate::agent::{AgentController, ShareRequest, Turn, TurnState, VisualShareTarget};
+
+    let w1 = VisualShareTarget::Window("0x1".into());
+    let w2 = VisualShareTarget::Window("0x2".into());
+    let d1 = VisualShareTarget::Display("Virtual-1".into());
+    let targets = vec![w1.clone(), w2.clone(), d1.clone()];
+
+    let mut snap = AgentController::new(true).render_snapshot();
+    snap.visual_picker_target = Some(w2.clone());
+    assert_eq!(initial_visual_share_row(&snap, &targets), 1);
+
+    snap.state.turns.push(Turn {
+        turn: 1,
+        message: "check display".into(),
+        context: None,
+        shares: Vec::new(),
+        acts: Vec::new(),
+        notes: Vec::new(),
+        requests: Vec::new(),
+        share_requests: vec![ShareRequest {
+            id: "req-1".into(),
+            kind: "display".into(),
+            target: Some("Virtual-1".into()),
+            label: Some("Virtual-1".into()),
+            state: RequestState::Waiting,
+            answer: None,
+            sending: None,
+            error: None,
+        }],
+        subagents: Vec::new(),
+        mode: Some("ask-first".into()),
+        answer: String::new(),
+        state: TurnState::Working,
+        started: Some(10),
+        ended: None,
+        from_harness: false,
+        from_wait: false,
+        steered: Vec::new(),
+        queued: Vec::new(),
+    });
+    assert_eq!(initial_visual_share_row(&snap, &targets), 2);
+
+    snap.visual_allowances.push(d1);
+    assert_eq!(initial_visual_share_row(&snap, &targets), 1);
+
+    assert_eq!(visual_share_scroll_child_index(2, 0), 1);
+    assert_eq!(visual_share_scroll_child_index(2, 1), 2);
+    assert_eq!(visual_share_scroll_child_index(2, 2), 4);
+    assert_eq!(visual_share_scroll_child_index(0, 0), 1);
+}
+
+#[test]
+fn docked_ask_hidden_when_picker_or_share_menu_open() {
+    use super::docked_ask_visible;
+    assert!(docked_ask_visible(false, false));
+    assert!(!docked_ask_visible(true, false));
+    assert!(!docked_ask_visible(false, true));
+    assert!(!docked_ask_visible(true, true));
+}
+
+#[test]
+fn send_again_is_hidden_while_structured_question_is_pending() {
+    use super::can_offer_send_again;
+    use crate::agent::PendingQuestionSnapshot;
+    use crowbar_ipc::protocol::{RequestQuestion, RequestQuestionOption};
+
+    let mut snap = crate::agent::AgentController::new(true).render_snapshot();
+    snap.state.thread = Some("t-1".into());
+    snap.state.connected = true;
+    snap.state.models_chosen = true;
+    assert!(can_offer_send_again(true, &snap));
+
+    snap.pending_question = Some(PendingQuestionSnapshot {
+        request_id: "req-q".into(),
+        question_index: 0,
+        question_count: 1,
+        active_question: RequestQuestion {
+            id: "q-1".into(),
+            header: Some("Choice".into()),
+            prompt: "Pick one".into(),
+            options: vec![RequestQuestionOption {
+                id: "opt-1".into(),
+                label: "A".into(),
+                description: None,
+                preview: None,
+            }],
+            multi_select: false,
+        },
+        selected_options: Vec::new(),
+        custom_answer: String::new(),
+        collapsed: false,
+        can_advance: false,
+        is_last_question: true,
+        is_complete: false,
+        sending: false,
+        dismissible: true,
+    });
+    assert!(!can_offer_send_again(true, &snap));
+}

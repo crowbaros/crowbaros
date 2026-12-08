@@ -5,7 +5,7 @@
 //! `net.connman.iwd.Agent` D-Bus callback and are never written to logs, error
 //! strings, files, or command-line arguments.
 
-pub use crate::dbus_props::ManagedObjects;
+pub(crate) use crate::dbus_props::ManagedObjects;
 use crate::dbus_props::{PropMap, fetch_managed_objects, get_bool, get_object_path, get_string, is_service_missing};
 use serde::Deserialize;
 use std::collections::{HashMap, HashSet};
@@ -19,14 +19,14 @@ const IWD_DEST: &str = "net.connman.iwd";
 const IWD_AGENT_PATH: &str = "/com/crowbaros/StudioSettings/IwdAgent";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum LinkState {
+pub(crate) enum LinkState {
     Up,
     Down,
     Unknown,
 }
 
 impl LinkState {
-    pub fn label(self) -> &'static str {
+    pub(crate) fn label(self) -> &'static str {
         match self {
             Self::Up => "Connected",
             Self::Down => "Disconnected",
@@ -36,15 +36,15 @@ impl LinkState {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct EthernetInterface {
-    pub name: String,
-    pub state: LinkState,
-    pub addresses: Vec<String>,
-    pub mac: Option<String>,
+pub(crate) struct EthernetInterface {
+    pub(crate) name: String,
+    pub(crate) state: LinkState,
+    pub(crate) addresses: Vec<String>,
+    pub(crate) mac: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub enum WifiSecurity {
+pub(crate) enum WifiSecurity {
     Open,
     Psk,
     Enterprise,
@@ -52,7 +52,7 @@ pub enum WifiSecurity {
 }
 
 impl WifiSecurity {
-    pub fn from_iwd(kind: &str) -> Self {
+    pub(crate) fn from_iwd(kind: &str) -> Self {
         match kind.to_ascii_lowercase().as_str() {
             "open" => Self::Open,
             "psk" | "wep" => Self::Psk,
@@ -61,7 +61,7 @@ impl WifiSecurity {
         }
     }
 
-    pub fn label(&self) -> &'static str {
+    pub(crate) fn label(&self) -> &'static str {
         match self {
             Self::Open => "Open",
             Self::Psk => "WPA",
@@ -70,25 +70,25 @@ impl WifiSecurity {
         }
     }
 
-    pub fn needs_passphrase(&self) -> bool {
+    pub(crate) fn needs_passphrase(&self) -> bool {
         matches!(self, Self::Psk)
     }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct WifiNetwork {
-    pub path: String,
-    pub ssid: String,
-    pub security: WifiSecurity,
+pub(crate) struct WifiNetwork {
+    pub(crate) path: String,
+    pub(crate) ssid: String,
+    pub(crate) security: WifiSecurity,
     /// Signal strength in dBm (converted from iwd's hundredths of dBm).
-    pub signal_dbm: Option<i16>,
-    pub connected: bool,
-    pub known: bool,
-    pub known_network_path: Option<String>,
+    pub(crate) signal_dbm: Option<i16>,
+    pub(crate) connected: bool,
+    pub(crate) known: bool,
+    pub(crate) known_network_path: Option<String>,
 }
 
 impl WifiNetwork {
-    pub fn signal_label(&self) -> String {
+    pub(crate) fn signal_label(&self) -> String {
         match self.signal_dbm {
             Some(dbm) => format!("{dbm} dBm · {}", signal_quality(dbm)),
             None => "Signal unknown".into(),
@@ -96,7 +96,7 @@ impl WifiNetwork {
     }
 }
 
-pub fn signal_quality(dbm: i16) -> &'static str {
+pub(crate) fn signal_quality(dbm: i16) -> &'static str {
     if dbm >= -55 {
         "Excellent"
     } else if dbm >= -67 {
@@ -109,36 +109,36 @@ pub fn signal_quality(dbm: i16) -> &'static str {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct WifiStation {
-    pub device_path: String,
-    pub device_name: String,
-    pub powered: bool,
-    pub state: String,
-    pub scanning: bool,
-    pub connected_ssid: Option<String>,
-    pub addresses: Vec<String>,
-    pub networks: Vec<WifiNetwork>,
+pub(crate) struct WifiStation {
+    pub(crate) device_path: String,
+    pub(crate) device_name: String,
+    pub(crate) powered: bool,
+    pub(crate) state: String,
+    pub(crate) scanning: bool,
+    pub(crate) connected_ssid: Option<String>,
+    pub(crate) addresses: Vec<String>,
+    pub(crate) networks: Vec<WifiNetwork>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub enum WifiState {
+pub(crate) enum WifiState {
     Available(WifiStation),
     Unavailable(String),
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct NetworkSnapshot {
-    pub ethernet: Vec<EthernetInterface>,
-    pub wifi: WifiState,
+pub(crate) struct NetworkSnapshot {
+    pub(crate) ethernet: Vec<EthernetInterface>,
+    pub(crate) wifi: WifiState,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub enum NetworkError {
+pub(crate) enum NetworkError {
     Failed(String),
 }
 
 impl NetworkError {
-    pub fn message(&self) -> &str {
+    pub(crate) fn message(&self) -> &str {
         match self {
             Self::Failed(msg) => msg,
         }
@@ -146,7 +146,7 @@ impl NetworkError {
 }
 
 /// Port abstracting OS network inspection (`ip -j`) and Wi-Fi management (`iwd` D-Bus).
-pub trait NetworkBackend: Send + Sync {
+pub(crate) trait NetworkBackend: Send + Sync {
     fn fetch(&self) -> NetworkSnapshot;
     fn scan(&self, device_path: &str) -> Result<(), NetworkError>;
     fn connect(&self, network_path: &str, passphrase: Option<String>) -> Result<(), NetworkError>;
@@ -156,7 +156,7 @@ pub trait NetworkBackend: Send + Sync {
 
 /// Live OS implementation backed by `ip -j` and `net.connman.iwd`.
 #[derive(Debug, Default, Clone, Copy)]
-pub struct SystemNetworkBackend;
+pub(crate) struct SystemNetworkBackend;
 
 impl NetworkBackend for SystemNetworkBackend {
     fn fetch(&self) -> NetworkSnapshot {
@@ -208,15 +208,15 @@ struct IpAddrInfoJson {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct InterfaceInfo {
-    pub name: String,
-    pub state: LinkState,
-    pub addresses: Vec<String>,
-    pub mac: Option<String>,
-    pub is_wireless: bool,
+pub(crate) struct InterfaceInfo {
+    pub(crate) name: String,
+    pub(crate) state: LinkState,
+    pub(crate) addresses: Vec<String>,
+    pub(crate) mac: Option<String>,
+    pub(crate) is_wireless: bool,
 }
 
-pub fn parse_ip_addr_json(raw: &str, wireless_ifaces: &HashSet<String>) -> Result<Vec<InterfaceInfo>, String> {
+pub(crate) fn parse_ip_addr_json(raw: &str, wireless_ifaces: &HashSet<String>) -> Result<Vec<InterfaceInfo>, String> {
     let links: Vec<IpLinkJson> =
         serde_json::from_str(raw).map_err(|e| format!("Could not parse `ip -j addr` output: {e}"))?;
     let mut out = Vec::new();
@@ -283,7 +283,7 @@ fn fetch_interfaces(extra_wireless: &HashSet<String>) -> Vec<InterfaceInfo> {
     parse_ip_addr_json(&stdout, &wireless).unwrap_or_default()
 }
 
-pub fn parse_iwd_objects(
+pub(crate) fn parse_iwd_objects(
     objects: &ManagedObjects,
     ordered_signals: &HashMap<String, i16>,
     iface_addrs: &HashMap<String, Vec<String>>,
@@ -364,7 +364,7 @@ pub fn parse_iwd_objects(
     })
 }
 
-pub fn map_iwd_error(raw: &str) -> String {
+pub(crate) fn map_iwd_error(raw: &str) -> String {
     let lower = raw.to_ascii_lowercase();
     if lower.contains("serviceunknown") || lower.contains("namehasnoowner") {
         "Wi-Fi service (iwd) is not running.".into()
@@ -385,7 +385,7 @@ pub fn map_iwd_error(raw: &str) -> String {
     }
 }
 
-pub fn fetch_network() -> NetworkSnapshot {
+pub(crate) fn fetch_network() -> NetworkSnapshot {
     let mut iwd_device_names = HashSet::new();
     let iwd_data = fetch_iwd_raw();
     if let Ok((objects, _)) = &iwd_data {
@@ -446,7 +446,7 @@ fn fetch_iwd_raw() -> Result<(ManagedObjects, HashMap<String, i16>), String> {
     Ok((objects, ordered))
 }
 
-pub fn scan_wifi(device_path: &str) -> Result<(), NetworkError> {
+pub(crate) fn scan_wifi(device_path: &str) -> Result<(), NetworkError> {
     let conn = Connection::system().map_err(|e| NetworkError::Failed(map_iwd_error(&e.to_string())))?;
     let proxy = Proxy::new(&conn, IWD_DEST, device_path, "net.connman.iwd.Station")
         .map_err(|e| NetworkError::Failed(map_iwd_error(&e.to_string())))?;
@@ -457,7 +457,7 @@ pub fn scan_wifi(device_path: &str) -> Result<(), NetworkError> {
     }
 }
 
-pub fn disconnect_wifi(device_path: &str) -> Result<(), NetworkError> {
+pub(crate) fn disconnect_wifi(device_path: &str) -> Result<(), NetworkError> {
     let conn = Connection::system().map_err(|e| NetworkError::Failed(map_iwd_error(&e.to_string())))?;
     let proxy = Proxy::new(&conn, IWD_DEST, device_path, "net.connman.iwd.Station")
         .map_err(|e| NetworkError::Failed(map_iwd_error(&e.to_string())))?;
@@ -466,7 +466,7 @@ pub fn disconnect_wifi(device_path: &str) -> Result<(), NetworkError> {
         .map_err(|e| NetworkError::Failed(map_iwd_error(&e.to_string())))
 }
 
-pub fn forget_wifi(known_network_path: &str) -> Result<(), NetworkError> {
+pub(crate) fn forget_wifi(known_network_path: &str) -> Result<(), NetworkError> {
     let conn = Connection::system().map_err(|e| NetworkError::Failed(map_iwd_error(&e.to_string())))?;
     let proxy = Proxy::new(&conn, IWD_DEST, known_network_path, "net.connman.iwd.KnownNetwork")
         .map_err(|e| NetworkError::Failed(map_iwd_error(&e.to_string())))?;
@@ -487,21 +487,26 @@ impl IwdPassphraseAgent {
         }
     }
 
-    fn request_passphrase(&self, _network: ObjectPath<'_>) -> zbus::fdo::Result<String> {
-        let mut guard = self.passphrase.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+    fn request_passphrase(&self, network: ObjectPath<'_>) -> zbus::fdo::Result<String> {
+        let _ = network;
+        let mut guard = self
+            .passphrase
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
         guard
             .take()
             .ok_or_else(|| zbus::fdo::Error::Failed("No passphrase supplied".into()))
     }
 
-    fn cancel(&self, _reason: String) {
+    fn cancel(&self, reason: String) {
+        let _ = reason;
         if let Ok(mut guard) = self.passphrase.lock() {
             guard.take();
         }
     }
 }
 
-pub fn connect_wifi(network_path: &str, passphrase: Option<String>) -> Result<(), NetworkError> {
+pub(crate) fn connect_wifi(network_path: &str, passphrase: Option<String>) -> Result<(), NetworkError> {
     let conn = Connection::system().map_err(|e| NetworkError::Failed(map_iwd_error(&e.to_string())))?;
 
     let mut agent_registered = false;

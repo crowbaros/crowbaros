@@ -245,21 +245,13 @@ impl Render for Packages {
                     .px_4()
                     .pt_2()
                     .gap_2()
-                    .child(
-                        self.workflow_button("repositories".into(), "Repositories", true, w, cx, |app, w, cx| {
-                            app.repository(w, cx)
-                        }),
-                    )
+                    .child(self.workflow_button("repositories".into(), "Repositories", true, w, cx, Self::repository))
                     .child(
                         self.workflow_button("updates".into(), "Check updates", true, w, cx, |app, _, cx| {
-                            app.preview(Operation::Updates, cx)
+                            app.preview(Operation::Updates, cx);
                         }),
                     )
-                    .child(
-                        self.workflow_button("vendor-apps".into(), "Vendor apps", true, w, cx, |app, w, cx| {
-                            app.vendor_apps(w, cx)
-                        }),
-                    ),
+                    .child(self.workflow_button("vendor-apps".into(), "Vendor apps", true, w, cx, Self::vendor_apps)),
             )
             .child(
                 div()
@@ -283,14 +275,14 @@ impl Render for Packages {
     }
 }
 
-fn main() {
+fn main() -> std::process::ExitCode {
     if std::env::args().any(|a| a == "--version") {
         println!("crowbaros-software {}", env!("CARGO_PKG_VERSION"));
-        return;
+        return std::process::ExitCode::SUCCESS;
     }
     if rustix::process::geteuid().is_root() {
         eprintln!("Open Packages as the person's account.");
-        std::process::exit(1);
+        return std::process::ExitCode::FAILURE;
     }
     gpui_platform::application()
         .with_assets(gpui_kit_assets::Assets)
@@ -303,6 +295,7 @@ fn main() {
                 KeyBinding::new("shift-tab", BackTab, Some("Packages")),
             ]);
             let bounds = Bounds::centered(None, size(px(760.), px(580.)), cx);
+            #[expect(clippy::expect_used, reason = "startup window creation cannot recover on failure")]
             cx.open_window(
                 WindowOptions {
                     window_bounds: Some(WindowBounds::Windowed(bounds)),
@@ -317,4 +310,5 @@ fn main() {
             )
             .expect("open Packages window");
         });
+    std::process::ExitCode::SUCCESS
 }

@@ -547,7 +547,7 @@ fn render_columns_pane(app: &FilesApp, pane_idx: usize, p: Palette, cx: &mut Con
     strip.into_any_element()
 }
 
-pub fn render_pane(app: &FilesApp, pane_idx: usize, p: Palette, cx: &mut Context<FilesApp>) -> Div {
+pub(crate) fn render_pane(app: &FilesApp, pane_idx: usize, p: Palette, cx: &mut Context<FilesApp>) -> Div {
     let ctrl = &app.controller;
     let is_split = ctrl.panes.len() > 1;
     let is_active = pane_idx == ctrl.active_pane;
@@ -595,7 +595,7 @@ pub fn render_pane(app: &FilesApp, pane_idx: usize, p: Palette, cx: &mut Context
     wrap.child(content)
 }
 
-pub fn render_center_bars(app: &FilesApp, p: Palette, cx: &mut Context<FilesApp>) -> Option<Div> {
+pub(crate) fn render_center_bars(app: &FilesApp, p: Palette, cx: &mut Context<FilesApp>) -> Option<Div> {
     if let Some(mode) = &app.controller.prompt
         && matches!(mode, PromptMode::Rename(_) | PromptMode::NewFolder(_))
     {
@@ -670,7 +670,7 @@ pub fn render_center_bars(app: &FilesApp, p: Palette, cx: &mut Context<FilesApp>
     None
 }
 
-pub fn render_footer_notice(app: &FilesApp, p: Palette, cx: &mut Context<FilesApp>) -> Option<Div> {
+pub(crate) fn render_footer_notice(app: &FilesApp, p: Palette, cx: &mut Context<FilesApp>) -> Option<Div> {
     let ctrl = &app.controller;
     let notice = if let Some(err) = &ctrl.error {
         Some((err.clone(), p.signal_fg()))
@@ -704,7 +704,7 @@ pub fn render_footer_notice(app: &FilesApp, p: Palette, cx: &mut Context<FilesAp
             .border_color(rgb(p.line))
             .text_size(px(TEXT_SUPPORTING))
             .text_color(rgb(p.muted))
-            .when_some(ctrl.active_operation, |bar, operation| bar.child(operation))
+            .when_some(ctrl.active_operation, gpui::ParentElement::child)
             .when_some(ctrl.archive_progress.as_ref(), |bar, progress| {
                 bar.child(fs_model::format_size(progress.bytes())).child(
                     div()

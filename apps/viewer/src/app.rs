@@ -1,0 +1,704 @@
+// SPDX-License-Identifier: MIT
+use super::*;
+
+pub(crate) struct Raster {
+    pub(crate) image: Arc<RenderImage>,
+    pub(crate) width: u32,
+    pub(crate) height: u32,
+}
+impl Raster {
+    pub(crate) fn new(width: u32, height: u32, rgba: Vec<u8>) -> Option<Self> {
+        crowbar_ui::render_image_from_rgba(width, height, rgba).map(|image| Self { image, width, height })
+    }
+}
+pub(crate) enum Document {
+    Image(Arc<LoadedImage>, Vec<PathBuf>),
+    Pdf(Arc<PdfDocument>),
+}
+#[derive(Clone, Copy)]
+pub(crate) enum Prompt {
+    Open,
+    Find,
+    Page,
+}
+pub(crate) struct Viewer {
+    pub(crate) focus: FocusHandle,
+    pub(crate) field: Entity<InputState>,
+    pub(crate) text_field: Entity<TextareaState>,
+    window: AnyWindowHandle,
+    pub(crate) palette: UiPalette,
+    pub(crate) path: Option<PathBuf>,
+    pub(crate) document: Option<Document>,
+    pub(crate) raster: Option<Raster>,
+    pub(crate) retired: Vec<Arc<RenderImage>>,
+    pub(crate) pages: BTreeMap<usize, Raster>,
+    pub(crate) page_failures: BTreeMap<usize, String>,
+    pub(crate) thumbnail_cache: view_model::PageCache<Raster>,
+    pub(crate) thumbnail_scroll: UniformListScrollHandle,
+    pub(crate) thumbnail_top: usize,
+    pub(crate) view: ViewState,
+    pub(crate) page: usize,
+    pub(crate) thumbnails: bool,
+    pub(crate) inspector: bool,
+    pub(crate) text: bool,
+    pub(crate) page_text: String,
+    pub(crate) text_page: Option<usize>,
+    pub(crate) text_focus_pending: bool,
+    pub(crate) matches: Vec<SearchHit>,
+    pub(crate) match_index: usize,
+    pub(crate) prompt: Option<Prompt>,
+    pub(crate) status: String,
+    pub(crate) busy: bool,
+    generation: u64,
+    pdf_busy: bool,
+    viewport: Size<Pixels>,
+    _bounds: Subscription,
+    pub(crate) scroll: UniformListScrollHandle,
+    pub(crate) image_scroll: ScrollHandle,
+    pub(crate) drag: Option<(Point<Pixels>, Point<Pixels>)>,
+}
+impl Viewer {
+    pub(crate) fn new(path: Option<PathBuf>, w: &mut Window, cx: &mut Context<Self>) -> Self {
+        let (_, palette) = watch_component_theme(cx, |s, _, palette, cx| {
+            s.palette = palette;
+            cx.notify();
+        });
+        let mut s = Self {
+            focus: cx.focus_handle(),
+            field: cx.new(|cx| InputState::new(w, cx)),
+            text_field: cx.new(|cx| TextareaState::new(w, cx)),
+            window: w.window_handle(),
+            palette,
+            path: None,
+            document: None,
+            raster: None,
+            retired: Vec::new(),
+            pages: BTreeMap::new(),
+            page_failures: BTreeMap::new(),
+            thumbnail_cache: view_model::PageCache::new(),
+            thumbnail_scroll: UniformListScrollHandle::new(),
+            thumbnail_top: 0,
+            view: ViewState::default(),
+            page: 0,
+            thumbnails: true,
+            inspector: false,
+            text: false,
+            page_text: String::new(),
+            text_page: None,
+            text_focus_pending: false,
+            matches: Vec::new(),
+            match_index: 0,
+            prompt: None,
+            status: "Open an image or PDF to begin.".into(),
+            busy: false,
+            generation: 0,
+            pdf_busy: false,
+            viewport: w.viewport_size(),
+            _bounds: cx.observe_window_bounds(w, |s, w, cx| {
+                s.viewport = w.viewport_size();
+                s.refresh_pdf_layout(cx);
+                cx.notify();
+            }),
+            scroll: UniformListScrollHandle::new(),
+            image_scroll: ScrollHandle::new(),
+            drag: None,
+        };
+        s.focus.focus(w, cx);
+        if let Some(path) = path {
+            s.open(path, cx);
+        }
+        s
+    }
+    fn open(&mut self, path: PathBuf, cx: &mut Context<Self>) {
+        if self.busy {
+            return;
+        }
+        let path = match view_model::parse_open_path(path.as_os_str())
+            .and_then(|p| std::path::absolute(p).map_err(|e| e.to_string()))
+        {
+            Ok(p) => p,
+            Err(e) => {
+                self.status = e;
+                cx.notify();
+                return;
+            }
+        };
+        self.busy = true;
+        self.generation += 1;
+        let generation = self.generation;
+        self.status = "Opening…".into();
+        self.path = Some(path.clone());
+        self.text_page = None;
+        self.text_focus_pending = false;
+        self.matches.clear();
+        self.scroll = UniformListScrollHandle::new();
+        self.image_scroll = ScrollHandle::new();
+        self.thumbnail_scroll = UniformListScrollHandle::new();
+        self.thumbnail_top = 0;
+        for raster in self.thumbnail_cache.reset() {
+            self.retired.push(raster.image);
+        }
+        self.document = None;
+        self.page_failures.clear();
+        if let Some(raster) = self.raster.take() {
+            self.retired.push(raster.image);
+        }
+        for (_, raster) in std::mem::take(&mut self.pages) {
+            self.retired.push(raster.image);
+        }
+        self.page = 0;
+        self.page_text = String::new();
+        self.view = ViewState::default();
+        let task = cx.background_executor().spawn(async move {
+            if is_pdf(&path) {
+                let doc = Arc::new(PdfDocument::open(&path)?);
+                let page = doc.render_page(0, 1000)?;
+                let text = readable_pdf_text(doc.page_text(0));
+                let raster = Raster::new(page.width, page.height, page.rgba)
+                    .ok_or_else(|| "Invalid page raster dimensions.".to_string())?;
+                Ok::<_, String>((Document::Pdf(doc), raster, text))
+            } else {
+                let loaded = image_document::load_image(&path)?;
+                let raster = Raster::new(loaded.width, loaded.height, loaded.rgba.clone())
+                    .ok_or_else(|| "Invalid image raster dimensions.".to_string())?;
+                let siblings = image_document::sibling_images(&path).unwrap_or_default();
+                Ok((Document::Image(Arc::new(loaded), siblings), raster, String::new()))
+            }
+        });
+        cx.spawn(async move |this, cx| {
+            let result = task.await;
+            let _ = this.update(cx, |s, cx| {
+                if generation != s.generation {
+                    return;
+                }
+                s.busy = false;
+                match result {
+                    Ok((doc, raster, text)) => {
+                        let pdf = matches!(doc, Document::Pdf(_));
+                        if pdf {
+                            s.pages.insert(0, raster);
+                        } else {
+                            s.raster = Some(raster);
+                        }
+                        s.document = Some(doc);
+                        s.page_text = text;
+                        s.text_page = Some(s.page);
+                        s.update_text_field(cx);
+                        s.status = String::new();
+                        eprintln!("VIEWER loaded kind={}", if pdf { "pdf" } else { "image" });
+                        s.fetch_pages(cx);
+                        s.fetch_thumbnails(cx);
+                    }
+                    Err(e) => s.status = format!("Could not open this file. {e}"),
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+        cx.notify();
+    }
+    pub(crate) fn fetch_pages(&mut self, cx: &mut Context<Self>) {
+        let Some(Document::Pdf(doc)) = &self.document else {
+            return;
+        };
+        if self.pdf_busy {
+            return;
+        }
+        let (_, height) = self.pdf_layout();
+        let missing: Vec<_> =
+            view_model::visible_pdf_pages(self.page, doc.page_count(), f32::from(self.viewport.height), height)
+                .filter(|i| !self.pages.contains_key(i) && !self.page_failures.contains_key(i))
+                .collect();
+        if missing.is_empty() && self.text_page == Some(self.page) {
+            return;
+        }
+        self.pdf_busy = true;
+        let doc = doc.clone();
+        let generation = self.generation;
+        let page = self.page;
+        let needs_text = self.text_page != Some(page);
+        let task = cx.background_executor().spawn(async move {
+            let pages = doc.render_pages(&missing, 1000);
+            let text = needs_text.then(|| readable_pdf_text(doc.page_text(page)));
+            (pages, text)
+        });
+        cx.spawn(async move |this, cx| {
+            let (pages, text) = task.await;
+            let _ = this.update(cx, |s, cx| {
+                s.pdf_busy = false;
+                if generation != s.generation {
+                    s.fetch_pages(cx);
+                    return;
+                }
+                for (i, result) in pages {
+                    match result {
+                        Ok(raster) => {
+                            if let Some(raster) = Raster::new(raster.width, raster.height, raster.rgba) {
+                                if let Some(old) = s.pages.insert(i, raster) {
+                                    cx.drop_image(old.image, None);
+                                }
+                            } else {
+                                s.page_failures.insert(i, "Invalid page raster dimensions.".into());
+                            }
+                        }
+                        Err(error) => {
+                            s.page_failures.insert(i, error);
+                        }
+                    }
+                }
+                if page == s.page
+                    && let Some(text) = text
+                {
+                    s.page_text = text;
+                    s.text_page = Some(s.page);
+                    s.update_text_field(cx);
+                }
+                if let Some(Document::Pdf(doc)) = &s.document {
+                    let (_, height) = s.pdf_layout();
+                    let span = ((f32::from(s.viewport.height) / height).ceil() as usize + 2).clamp(4, 21);
+                    let keep = s.page.saturating_sub(2)..s.page.saturating_add(span).min(doc.page_count());
+                    s.page_failures.retain(|i, _| keep.contains(i));
+                    s.pages.retain(|i, r| {
+                        if keep.contains(i) {
+                            true
+                        } else {
+                            cx.drop_image(r.image.clone(), None);
+                            false
+                        }
+                    });
+                }
+                eprintln!("VIEWER page={}", page + 1);
+                s.fetch_pages(cx);
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+    pub(crate) fn fetch_thumbnails(&mut self, cx: &mut Context<Self>) {
+        let Some(Document::Pdf(doc)) = &self.document else {
+            return;
+        };
+        let (wanted, retained) = if self.thumbnails {
+            view_model::thumbnail_windows(self.thumbnail_top, doc.page_count(), f32::from(self.viewport.height))
+        } else {
+            (0..0, 0..0)
+        };
+        for raster in self.thumbnail_cache.set_window(wanted, retained) {
+            self.retired.push(raster.image);
+        }
+        let Some(request) = self.thumbnail_cache.request(2) else {
+            return;
+        };
+        let doc = doc.clone();
+        let pages = request.pages.clone();
+        let task = cx.background_executor().spawn(async move {
+            pages
+                .into_iter()
+                .map(|page| {
+                    let raster = doc.render_page(page, 120).and_then(|r| {
+                        Raster::new(r.width, r.height, r.rgba).ok_or_else(|| "Invalid thumbnail raster.".into())
+                    });
+                    (page, raster)
+                })
+                .collect::<Vec<_>>()
+        });
+        cx.spawn(async move |this, cx| {
+            let results = task.await;
+            let _ = this.update(cx, |s, cx| {
+                if s.thumbnail_cache.finish(&request) {
+                    for (page, result) in results {
+                        match result {
+                            Ok(raster) => {
+                                if let Some(old) = s.thumbnail_cache.insert(page, raster) {
+                                    s.retired.push(old.image);
+                                }
+                                if s.thumbnail_cache.entries().contains_key(&page) {
+                                    eprintln!("VIEWER thumbnail page={}", page + 1);
+                                }
+                            }
+                            Err(_) => s.thumbnail_cache.fail(page),
+                        }
+                    }
+                }
+                s.fetch_thumbnails(cx);
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    fn update_text_field(&mut self, cx: &mut Context<Self>) {
+        let field = self.text_field.clone();
+        let text = self.page_text.clone();
+        let offset = self
+            .text_focus_pending
+            .then(|| self.matches.get(self.match_index))
+            .flatten()
+            .filter(|hit| hit.page == self.page)
+            .map(|hit| hit.offset);
+        let focus = self.text_focus_pending && self.text;
+        self.text_focus_pending = false;
+        // Async completions run with the window unborrowed in App, so window.update succeeds cleanly.
+        let _ = self.window.update(cx, |_, w, cx| {
+            field.update(cx, |field, cx| {
+                field.set_value(text, w, cx);
+                if let Some(offset) = offset {
+                    let position = field.text().offset_to_position(offset.min(field.text().len()));
+                    field.set_cursor_position(position, w, cx);
+                } else if focus {
+                    field.focus(w, cx);
+                }
+            });
+        });
+    }
+
+    fn focus_search_hit(&mut self, w: &mut Window, cx: &mut Context<Self>) {
+        let Some(hit) = self
+            .matches
+            .get(self.match_index)
+            .filter(|hit| Some(hit.page) == self.text_page)
+        else {
+            return;
+        };
+        let offset = hit.offset;
+        self.text_field.update(cx, |field, cx| {
+            let position = field.text().offset_to_position(offset.min(field.text().len()));
+            field.set_cursor_position(position, w, cx);
+        });
+        self.text_focus_pending = false;
+    }
+
+    fn show_match(&mut self, index: usize, cx: &mut Context<Self>) {
+        let Some(hit) = self.matches.get(index) else {
+            return;
+        };
+        let page = hit.page;
+        self.match_index = index;
+        self.text = true;
+        self.text_focus_pending = true;
+        self.status = format!(
+            "Match {} / {} · F3 next · Shift+F3 previous",
+            index + 1,
+            self.matches.len()
+        );
+        eprintln!(
+            "VIEWER search match={} page={} offset={}",
+            index + 1,
+            page + 1,
+            hit.offset
+        );
+        self.select_page(page, cx);
+        self.refresh_pdf_layout(cx);
+    }
+
+    pub(crate) fn move_match(&mut self, backwards: bool, w: &mut Window, cx: &mut Context<Self>) {
+        if let Some(index) = view_model::next_search_match(Some(self.match_index), self.matches.len(), backwards) {
+            self.show_match(index, cx);
+            self.focus_search_hit(w, cx);
+        }
+    }
+
+    pub(crate) fn ask(&mut self, prompt: Prompt, w: &mut Window, cx: &mut Context<Self>) {
+        if !matches!(prompt, Prompt::Open) && !matches!(self.document, Some(Document::Pdf(_))) {
+            return;
+        }
+        self.prompt = Some(prompt);
+        self.field.update(cx, |f, cx| {
+            f.set_value("", w, cx);
+            f.focus(w, cx);
+        });
+        cx.notify();
+    }
+    pub(crate) fn confirm(&mut self, _: &Confirm, w: &mut Window, cx: &mut Context<Self>) {
+        let value = self.field.read(cx).value().to_string();
+        let Some(prompt) = self.prompt.take() else {
+            return;
+        };
+        self.focus.focus(w, cx);
+        match prompt {
+            Prompt::Open => self.open(PathBuf::from(value), cx),
+            Prompt::Page => {
+                if let Some(Document::Pdf(doc)) = &self.document {
+                    match view_model::parse_page_number(&value, doc.page_count()) {
+                        Ok(page) => self.select_page(page, cx),
+                        Err(e) => self.status = e,
+                    }
+                }
+            }
+            Prompt::Find => {
+                let Some(Document::Pdf(doc)) = &self.document else {
+                    return;
+                };
+                if self.busy {
+                    return;
+                }
+                self.busy = true;
+                self.status = "Searching…".into();
+                let doc = doc.clone();
+                let generation = self.generation;
+                let task = cx.background_executor().spawn(async move { doc.search(&value) });
+                cx.spawn(async move |this, cx| {
+                    let result = task.await;
+                    let _ = this.update(cx, |s, cx| {
+                        if generation != s.generation {
+                            return;
+                        }
+                        s.busy = false;
+                        match result {
+                            Ok(hits) => {
+                                eprintln!("VIEWER search matches={}", hits.len());
+                                s.matches = hits;
+                                s.match_index = 0;
+                                if s.matches.is_empty() {
+                                    s.status = "No matches in this document.".into();
+                                } else {
+                                    s.show_match(0, cx);
+                                    if s.text_page == Some(s.page) {
+                                        s.update_text_field(cx);
+                                    }
+                                }
+                            }
+                            Err(e) => s.status = e,
+                        }
+                        cx.notify();
+                    });
+                })
+                .detach();
+            }
+        }
+        cx.notify();
+    }
+    pub(crate) fn select_page(&mut self, page: usize, cx: &mut Context<Self>) {
+        if let Some(Document::Pdf(doc)) = &self.document {
+            let page = page.min(doc.page_count() - 1);
+            if self.page != page {
+                self.text_page = None;
+                self.page_text.clear();
+            }
+            self.page = page;
+            self.scroll.scroll_to_item_strict(self.page, ScrollStrategy::Top);
+            self.thumbnail_scroll
+                .scroll_to_item_strict(self.page, ScrollStrategy::Top);
+            self.thumbnail_top = self.page;
+            self.fetch_pages(cx);
+            self.fetch_thumbnails(cx);
+            cx.notify();
+        }
+    }
+    pub(crate) fn step(&mut self, forward: bool, cx: &mut Context<Self>) {
+        match &self.document {
+            Some(Document::Pdf(_)) => self.select_page(
+                if forward {
+                    self.page + 1
+                } else {
+                    self.page.saturating_sub(1)
+                },
+                cx,
+            ),
+            Some(Document::Image(_, siblings)) => {
+                if let Some(i) = siblings.iter().position(|p| Some(p) == self.path.as_ref()) {
+                    let next = if forward { i + 1 } else { i.saturating_sub(1) };
+                    if let Some(path) = siblings.get(next) {
+                        self.open(path.clone(), cx);
+                    }
+                }
+            }
+            None => {}
+        }
+    }
+    pub(crate) fn rotate(&mut self, cx: &mut Context<Self>) {
+        let Some(Document::Image(loaded, _)) = &self.document else {
+            return;
+        };
+        if self.busy {
+            return;
+        }
+        self.view.rotate_clockwise();
+        let turns = self.view.quarter_turns;
+        let loaded = loaded.clone();
+        self.busy = true;
+        let task = cx.background_executor().spawn(async move {
+            let data = rotated_pixels(&loaded, turns)?;
+            Raster::new(data.width(), data.height(), data.into_raw())
+        });
+        cx.spawn(async move |this, cx| {
+            let raster = task.await;
+            let _ = this.update(cx, |s, cx| {
+                if let Some(raster) = raster
+                    && let Some(old) = s.raster.replace(raster)
+                {
+                    cx.drop_image(old.image, None);
+                }
+                s.busy = false;
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+    pub(crate) fn copy(&mut self, cx: &mut Context<Self>) {
+        let Some(Document::Image(loaded, _)) = &self.document else {
+            return;
+        };
+        if self.busy {
+            return;
+        }
+        self.busy = true;
+        let loaded = loaded.clone();
+        let turns = self.view.quarter_turns;
+        let task = cx.background_executor().spawn(async move {
+            let data = rotated_pixels(&loaded, turns).ok_or_else(|| "Invalid image raster dimensions.".to_string())?;
+            let mut bytes = Cursor::new(Vec::new());
+            image::write_buffer_with_format(
+                &mut bytes,
+                data.as_raw(),
+                data.width(),
+                data.height(),
+                image::ExtendedColorType::Rgba8,
+                image::ImageFormat::Png,
+            )
+            .map_err(|e| e.to_string())?;
+            Ok::<_, String>(bytes.into_inner())
+        });
+        cx.spawn(async move |this, cx| {
+            let result = task.await;
+            let _ = this.update(cx, |s, cx| {
+                s.busy = false;
+                match result {
+                    Ok(bytes) => {
+                        cx.write_to_clipboard(ClipboardItem::new_image(&Image::from_bytes(ImageFormat::Png, bytes)));
+                        s.status = "Image copied.".into();
+                    }
+                    Err(e) => s.status = e,
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+    pub(crate) fn pdf_layout(&self) -> (f32, f32) {
+        view_model::pdf_layout(
+            f32::from(self.viewport.width),
+            self.view.zoom,
+            self.thumbnails,
+            self.text,
+        )
+    }
+    pub(crate) fn refresh_pdf_layout(&mut self, cx: &mut Context<Self>) {
+        if matches!(self.document, Some(Document::Pdf(_))) {
+            self.scroll.scroll_to_item_strict(self.page, ScrollStrategy::Top);
+            self.fetch_pages(cx);
+            self.fetch_thumbnails(cx);
+        }
+    }
+    pub(crate) fn zoom(&mut self, factor: f32, cx: &mut Context<Self>) {
+        self.view.zoom_by(factor);
+        self.refresh_pdf_layout(cx);
+        cx.notify();
+    }
+    pub(crate) fn fit(&mut self, w: &Window, cx: &mut Context<Self>) {
+        let bounds = w.viewport_size();
+        let (width, height) = self
+            .document
+            .as_ref()
+            .and_then(|d| match d {
+                Document::Image(r, _) => Some((r.width, r.height)),
+                _ => None,
+            })
+            .unwrap_or((1000, 1400));
+        self.view.fit(
+            (width, height),
+            (
+                f32::from(bounds.width) - if self.inspector { 300. } else { 48. },
+                f32::from(bounds.height) - 160.,
+            ),
+        );
+        cx.notify();
+    }
+    pub(crate) fn wallpaper(&mut self, restore: bool, cx: &mut Context<Self>) {
+        if self.busy {
+            return;
+        }
+        let Some(Document::Image(image, _)) = &self.document else {
+            return;
+        };
+        let image = image.clone();
+        let turns = self.view.quarter_turns;
+        self.busy = true;
+        self.status = if restore {
+            "Restoring wallpaper…"
+        } else {
+            "Saving wallpaper…"
+        }
+        .into();
+        let task = cx.background_executor().spawn(async move {
+            if restore {
+                crowbaros_viewer::wallpaper::restore()
+            } else {
+                crowbaros_viewer::wallpaper::save(&image, turns)
+            }
+        });
+        cx.spawn(async move |this, cx| {
+            let result = task.await;
+            let _ = this.update(cx, |s, cx| {
+                s.busy = false;
+                s.status = match result {
+                    Ok(()) => {
+                        eprintln!("VIEWER wallpaper={}", if restore { "restored" } else { "saved" });
+                        if restore {
+                            "Built-in wallpaper restored."
+                        } else {
+                            "Wallpaper saved."
+                        }
+                        .into()
+                    }
+                    Err(error) => error,
+                };
+                cx.notify();
+            });
+        })
+        .detach();
+        cx.notify();
+    }
+    pub(crate) fn button(
+        &self,
+        id: &'static str,
+        label: &'static str,
+        action: impl Action,
+        enabled: bool,
+        w: &Window,
+    ) -> impl IntoElement {
+        crowbar_ui::button(
+            id,
+            None,
+            label,
+            self.palette,
+            w,
+            crowbar_ui::ButtonVariant::Ghost,
+            enabled,
+        )
+        .h(px(32.))
+        .px_2()
+        .when(enabled, |b| {
+            b.on_click(move |_, w, cx| w.dispatch_action(action.boxed_clone(), cx))
+        })
+    }
+}
+
+pub(crate) fn rotated_pixels(loaded: &LoadedImage, turns: u8) -> Option<image::RgbaImage> {
+    let data = image::RgbaImage::from_raw(loaded.width, loaded.height, loaded.rgba.clone())?;
+    Some(match turns % 4 {
+        1 => image::imageops::rotate90(&data),
+        2 => image::imageops::rotate180(&data),
+        3 => image::imageops::rotate270(&data),
+        _ => data,
+    })
+}
+
+pub(crate) fn readable_pdf_text(result: Result<String, String>) -> String {
+    result.unwrap_or_else(|error| format!("Text is unavailable for this page. {error}"))
+}
+
+pub(crate) fn is_pdf(path: &Path) -> bool {
+    path.extension().is_some_and(|s| s.eq_ignore_ascii_case("pdf"))
+        || crowbaros_viewer::pdf_document::has_pdf_header(path)
+}

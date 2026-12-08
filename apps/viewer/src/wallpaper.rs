@@ -49,7 +49,7 @@ fn save_in(dir: &Path, image: &LoadedImage, turns: u8) -> Result<(), String> {
     }
     let mut file = tempfile::NamedTempFile::new_in(dir).map_err(|e| format!("Could not create the wallpaper: {e}"))?;
     file.write_all(&bytes)
-        .and_then(|_| file.as_file().sync_all())
+        .and_then(|()| file.as_file().sync_all())
         .map_err(|e| format!("Could not save the wallpaper: {e}"))?;
     file.persist(dir.join(wallpaper::FILE_NAME))
         .map_err(|e| format!("Could not activate the wallpaper: {}", e.error))?;

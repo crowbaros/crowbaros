@@ -4,7 +4,7 @@
 use gpui::{AssetSource, SharedString, Svg, prelude::*, px, rgb, svg};
 use std::borrow::Cow;
 
-pub struct Assets;
+pub(crate) struct Assets;
 
 impl AssetSource for Assets {
     fn load(&self, path: &str) -> gpui::Result<Option<Cow<'static, [u8]>>> {
@@ -53,11 +53,11 @@ impl AssetSource for Assets {
     }
 }
 
-pub fn icon(name: &'static str, color: u32, size_px: f32) -> Svg {
+pub(crate) fn icon(name: &'static str, color: u32, size_px: f32) -> Svg {
     svg().path(name).size(px(size_px)).text_color(rgb(color))
 }
 
-pub fn elide_end(text: &str, max_chars: usize) -> String {
+pub(crate) fn elide_end(text: &str, max_chars: usize) -> String {
     let mut chars = text.chars();
     let prefix: String = chars.by_ref().take(max_chars).collect();
     if chars.next().is_some() {

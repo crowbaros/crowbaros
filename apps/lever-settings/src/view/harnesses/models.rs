@@ -1,0 +1,294 @@
+// SPDX-License-Identifier: MIT
+use crate::state::LeverSettingsState;
+use crate::view::LeverSettingsView;
+use crate::view::widgets::{WidgetCtx, attach_activation, ghost_action, ghost_icon_action, subtle_button, switch};
+use crowbar_ipc::protocol::HarnessInstanceStatus;
+use crowbar_ui::{FONT_MONO, TEXT_BODY, TEXT_SECTION, TEXT_SUPPORTING, TEXT_TECHNICAL, UiPalette};
+use gpui::{Context, Div, FontWeight, Role, Window, div, prelude::*, px, rgb};
+
+pub(super) fn render_models_section(
+    view: &LeverSettingsView,
+    state: &LeverSettingsState,
+    inst: &HarnessInstanceStatus,
+    palette: UiPalette,
+    window: &Window,
+    cx: &mut Context<LeverSettingsView>,
+) -> Div {
+    let connected = state.connected;
+    let id = inst.config.id.clone();
+    let rows = state.resolved_models_for(&id);
+
+    let hidden_count = rows.iter().filter(|r| r.hidden).count();
+    let total = rows.len();
+    let id_refresh = id.clone();
+    let id_add = id.clone();
+    let refresh_id = format!("models-refresh-{id}");
+    let refresh_focus = view.focus_for(&refresh_id, cx);
+    let refresh_focused = refresh_focus.is_focused(window);
+    let toggle_add_focus = view.focus_for("models-toggle-add", cx);
+    let toggle_add_focused = toggle_add_focus.is_focused(window);
+
+    let mut section = div().w_full().pt(px(20.0)).flex().flex_col().child(
+        div()
+            .px(px(20.0))
+            .pb(px(6.0))
+            .flex()
+            .items_center()
+            .justify_between()
+            .gap(px(8.0))
+            .child(
+                div()
+                    .flex()
+                    .items_baseline()
+                    .gap(px(8.0))
+                    .child(
+                        div()
+                            .text_size(px(TEXT_SECTION))
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .text_color(rgb(palette.text))
+                            .child("Models"),
+                    )
+                    .when(total > 0, |d| {
+                        d.child(
+                            div()
+                                .text_size(px(TEXT_SUPPORTING))
+                                .text_color(rgb(palette.muted))
+                                .child(if hidden_count > 0 {
+                                    format!("{total} Models · {hidden_count} hidden")
+                                } else {
+                                    format!("{total} Models")
+                                }),
+                        )
+                    }),
+            )
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap(px(4.0))
+                    .child(ghost_action(
+                        refresh_id,
+                        "Refresh",
+                        false,
+                        connected && inst.config.enabled && inst.state != crowbar_ipc::protocol::InstanceState::Locked,
+                        WidgetCtx::new(&refresh_focus, refresh_focused, palette),
+                        view.action_cb(cx, move |this, _, cx| {
+                            this.spawn_refresh_models(id_refresh.clone(), true, cx);
+                        }),
+                    ))
+                    .child(ghost_action(
+                        "models-toggle-add",
+                        if view.adding_model { "Cancel" } else { "+ Add Model" },
+                        false,
+                        connected,
+                        WidgetCtx::new(&toggle_add_focus, toggle_add_focused, palette),
+                        view.action_cb(cx, |this, _, cx| {
+                            this.adding_model = !this.adding_model;
+                            cx.notify();
+                        }),
+                    )),
+            ),
+    );
+
+    if view.adding_model {
+        let submit_focus = view.focus_for("models-add-submit", cx);
+        let submit_focused = submit_focus.is_focused(window);
+        section = section.child(
+            div()
+                .w_full()
+                .px(px(20.0))
+                .py(px(8.0))
+                .flex()
+                .items_center()
+                .gap(px(8.0))
+                .child(div().flex_1().child(view.new_model_id_input.clone()))
+                .child(div().w(px(140.0)).child(view.new_model_name_input.clone()))
+                .child(subtle_button(
+                    "models-add-submit",
+                    "Add",
+                    false,
+                    false,
+                    connected,
+                    WidgetCtx::new(&submit_focus, submit_focused, palette),
+                    view.action_cb(cx, move |this, _, cx| {
+                        let mid = this.new_model_id_input.read(cx).text().to_string();
+                        let name = this.new_model_name_input.read(cx).text().to_string();
+                        if this.state.add_custom_model(&id_add, &mid, &name, this.backend.as_ref()) {
+                            this.new_model_id_input.update(cx, |i, cx| {
+                                let _ = i.take_text(cx);
+                            });
+                            this.new_model_name_input.update(cx, |i, cx| {
+                                let _ = i.take_text(cx);
+                            });
+                            this.adding_model = false;
+                        }
+                        cx.notify();
+                    }),
+                )),
+        );
+    }
+
+    if total == 0 {
+        return section.child(
+            div()
+                .px(px(20.0))
+                .py(px(8.0))
+                .text_size(px(TEXT_SUPPORTING))
+                .text_color(rgb(palette.muted))
+                .child("No Models listed yet. Sign in, switch free hosted Models on, or add a Model."),
+        );
+    }
+
+    for (idx, row) in rows.into_iter().enumerate() {
+        let mid = row.id.clone();
+        let inst_star = id.clone();
+        let inst_hide = id.clone();
+        let inst_up = id.clone();
+        let inst_down = id.clone();
+        let inst_rm = id.clone();
+        let mid_star = mid.clone();
+        let mid_hide = mid.clone();
+        let mid_up = mid.clone();
+        let mid_down = mid.clone();
+        let mid_rm = mid.clone();
+
+        let star_id = format!("model-star-{idx}");
+        let star_focus = view.focus_for(&star_id, cx);
+        let star_focused = star_focus.is_focused(window);
+        let up_id = format!("model-up-{idx}");
+        let up_focus = view.focus_for(&up_id, cx);
+        let up_focused = up_focus.is_focused(window);
+        let down_id = format!("model-down-{idx}");
+        let down_focus = view.focus_for(&down_id, cx);
+        let down_focused = down_focus.is_focused(window);
+        let vis_id = format!("model-vis-{idx}");
+        let vis_focus = view.focus_for(&vis_id, cx);
+        let vis_focused = vis_focus.is_focused(window);
+
+        let star_btn = attach_activation(
+            div()
+                .id(star_id)
+                .role(Role::Button)
+                .aria_label(if row.starred {
+                    format!("Unstar Model {mid}")
+                } else {
+                    format!("Star Model {mid}")
+                })
+                .flex_none()
+                .px(px(2.0))
+                .rounded(px(4.0))
+                .text_size(px(13.0))
+                .text_color(rgb(if row.starred { palette.accent } else { palette.muted }))
+                .when(connected, |d| d.cursor_pointer().hover(|s| s.opacity(0.8)))
+                .child(if row.starred { "★" } else { "☆" }),
+            &star_focus,
+            star_focused,
+            connected,
+            false,
+            palette,
+            view.action_cb(cx, move |this, _, cx| {
+                this.state
+                    .toggle_model_starred(&inst_star, &mid_star, this.backend.as_ref());
+                cx.notify();
+            }),
+        );
+
+        section = section.child(
+            div()
+                .w_full()
+                .px(px(20.0))
+                .py(px(6.0))
+                .when(row.hidden, |d| d.opacity(0.55))
+                .flex()
+                .items_center()
+                .justify_between()
+                .gap(px(10.0))
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .flex()
+                        .items_center()
+                        .gap(px(6.0))
+                        .child(star_btn)
+                        .child(
+                            div()
+                                .text_size(px(TEXT_BODY))
+                                .text_color(rgb(palette.text))
+                                .truncate()
+                                .child(row.name),
+                        )
+                        .child(
+                            div()
+                                .font_family(FONT_MONO)
+                                .text_size(px(TEXT_TECHNICAL))
+                                .text_color(rgb(palette.muted))
+                                .truncate()
+                                .child(row.id),
+                        ),
+                )
+                .child(
+                    div()
+                        .flex_none()
+                        .flex()
+                        .items_center()
+                        .gap(px(4.0))
+                        .child(ghost_icon_action(
+                            up_id,
+                            "↑",
+                            format!("Move Model {mid} up"),
+                            false,
+                            connected && idx > 0,
+                            WidgetCtx::new(&up_focus, up_focused, palette),
+                            view.action_cb(cx, move |this, _, cx| {
+                                this.state.move_model(&inst_up, &mid_up, -1, this.backend.as_ref());
+                                cx.notify();
+                            }),
+                        ))
+                        .child(ghost_icon_action(
+                            down_id,
+                            "↓",
+                            format!("Move Model {mid} down"),
+                            false,
+                            connected && idx + 1 < total,
+                            WidgetCtx::new(&down_focus, down_focused, palette),
+                            view.action_cb(cx, move |this, _, cx| {
+                                this.state.move_model(&inst_down, &mid_down, 1, this.backend.as_ref());
+                                cx.notify();
+                            }),
+                        ))
+                        .when(row.added, |d| {
+                            let rm_id = format!("model-rm-{idx}");
+                            let rm_focus = view.focus_for(&rm_id, cx);
+                            let rm_focused = rm_focus.is_focused(window);
+                            d.child(ghost_icon_action(
+                                rm_id,
+                                "×",
+                                format!("Remove added Model {mid}"),
+                                true,
+                                connected,
+                                WidgetCtx::new(&rm_focus, rm_focused, palette),
+                                view.action_cb(cx, move |this, _, cx| {
+                                    this.state.remove_custom_model(&inst_rm, &mid_rm, this.backend.as_ref());
+                                    cx.notify();
+                                }),
+                            ))
+                        })
+                        .child(switch(
+                            vis_id,
+                            format!("Show Model {mid_hide}"),
+                            !row.hidden,
+                            connected,
+                            WidgetCtx::new(&vis_focus, vis_focused, palette),
+                            view.action_cb(cx, move |this, _, cx| {
+                                this.state
+                                    .toggle_model_hidden(&inst_hide, &mid_hide, this.backend.as_ref());
+                                cx.notify();
+                            }),
+                        )),
+                ),
+        );
+    }
+
+    section
+}

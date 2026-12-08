@@ -3,10 +3,10 @@
 
 use crowbar_actions::appearance::{AppearancePreferences as Preferences, Theme};
 use crowbar_theme::{ActiveTheme, builtin};
-pub use crowbar_ui::UiPalette as Palette;
+pub(crate) use crowbar_ui::UiPalette as Palette;
 
 /// Resolve the [`Palette`] for a Studio Settings [`Preferences`] draft/preview.
-pub fn palette_for_preferences(p: &Preferences) -> Palette {
+pub(crate) fn palette_for_preferences(p: &Preferences) -> Palette {
     if p.studio {
         Palette::studio_neutral()
     } else {
@@ -21,7 +21,7 @@ pub fn palette_for_preferences(p: &Preferences) -> Palette {
 
 /// Choose the active window [`Palette`]: while the person is previewing an unsaved
 /// appearance edit, show the preview palette; otherwise follow the live [`ActiveTheme`].
-pub fn resolve_palette(live: &ActiveTheme, draft: &Preferences, previewing: bool) -> Palette {
+pub(crate) fn resolve_palette(live: &ActiveTheme, draft: &Preferences, previewing: bool) -> Palette {
     if previewing {
         palette_for_preferences(draft)
     } else {

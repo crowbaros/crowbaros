@@ -12,41 +12,41 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 #[derive(Debug, Clone, PartialEq)]
-pub struct AudioEndpoint {
-    pub id: u32,
-    pub name: String,
+pub(crate) struct AudioEndpoint {
+    pub(crate) id: u32,
+    pub(crate) name: String,
     /// Perceptual linear volume where `0.0` is 0% and `1.0` is 100%.
-    pub volume: f32,
-    pub muted: bool,
-    pub is_default: bool,
+    pub(crate) volume: f32,
+    pub(crate) muted: bool,
+    pub(crate) is_default: bool,
 }
 
 impl AudioEndpoint {
-    pub fn volume_percent(&self) -> u32 {
+    pub(crate) fn volume_percent(&self) -> u32 {
         (self.volume * 100.0).round().clamp(0.0, 150.0) as u32
     }
 }
 
 #[derive(Debug, Clone, PartialEq)]
-pub struct SoundSnapshot {
-    pub sinks: Vec<AudioEndpoint>,
-    pub sources: Vec<AudioEndpoint>,
+pub(crate) struct SoundSnapshot {
+    pub(crate) sinks: Vec<AudioEndpoint>,
+    pub(crate) sources: Vec<AudioEndpoint>,
 }
 
 impl SoundSnapshot {
-    pub fn default_sink(&self) -> Option<&AudioEndpoint> {
+    pub(crate) fn default_sink(&self) -> Option<&AudioEndpoint> {
         self.sinks.iter().find(|s| s.is_default).or_else(|| self.sinks.first())
     }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub enum SoundError {
+pub(crate) enum SoundError {
     Unavailable(String),
     Failed(String),
 }
 
 impl SoundError {
-    pub fn message(&self) -> &str {
+    pub(crate) fn message(&self) -> &str {
         match self {
             Self::Unavailable(msg) | Self::Failed(msg) => msg,
         }
@@ -54,7 +54,7 @@ impl SoundError {
 }
 
 /// Port abstracting PipeWire / WirePlumber audio state, mutations, and event watching.
-pub trait AudioBackend: Send + Sync {
+pub(crate) trait AudioBackend: Send + Sync {
     fn fetch(&self) -> Result<SoundSnapshot, SoundError>;
     fn set_default(&self, id: u32) -> Result<(), SoundError>;
     fn set_volume(&self, id: u32, volume: f32) -> Result<(), SoundError>;
@@ -64,7 +64,7 @@ pub trait AudioBackend: Send + Sync {
 
 /// Live OS implementation backed by `wpctl` and `pw-mon`.
 #[derive(Debug, Default, Clone, Copy)]
-pub struct SystemAudioBackend;
+pub(crate) struct SystemAudioBackend;
 
 impl AudioBackend for SystemAudioBackend {
     fn fetch(&self) -> Result<SoundSnapshot, SoundError> {
@@ -84,7 +84,7 @@ impl AudioBackend for SystemAudioBackend {
     }
 
     fn spawn_watcher(&self, tx: Sender<SoundSnapshot>) {
-        spawn_sound_watcher(tx)
+        spawn_sound_watcher(tx);
     }
 }
 
@@ -136,18 +136,18 @@ fn parse_endpoint_line(line: &str) -> Option<AudioEndpoint> {
     })
 }
 
-pub fn clamp_volume(volume: f32) -> f32 {
+pub(crate) fn clamp_volume(volume: f32) -> f32 {
     if !volume.is_finite() {
         return 0.0;
     }
     volume.clamp(0.0, 1.5)
 }
 
-pub fn format_wpctl_volume(volume: f32) -> String {
+pub(crate) fn format_wpctl_volume(volume: f32) -> String {
     format!("{:.2}", clamp_volume(volume))
 }
 
-pub fn parse_wpctl_status(raw: &str) -> Result<SoundSnapshot, SoundError> {
+pub(crate) fn parse_wpctl_status(raw: &str) -> Result<SoundSnapshot, SoundError> {
     if !raw.contains("PipeWire") && !raw.contains("Audio") {
         return Err(SoundError::Unavailable("PipeWire audio service is not running.".into()));
     }
@@ -201,7 +201,7 @@ pub fn parse_wpctl_status(raw: &str) -> Result<SoundSnapshot, SoundError> {
     Ok(SoundSnapshot { sinks, sources })
 }
 
-pub fn fetch_sound() -> Result<SoundSnapshot, SoundError> {
+pub(crate) fn fetch_sound() -> Result<SoundSnapshot, SoundError> {
     let output = Command::new("wpctl").arg("status").output().map_err(|err| {
         if err.kind() == std::io::ErrorKind::NotFound {
             SoundError::Unavailable("WirePlumber (`wpctl`) is not installed.".into())
@@ -223,16 +223,16 @@ pub fn fetch_sound() -> Result<SoundSnapshot, SoundError> {
     parse_wpctl_status(&stdout)
 }
 
-pub fn set_default(id: u32) -> Result<(), SoundError> {
+pub(crate) fn set_default(id: u32) -> Result<(), SoundError> {
     run_wpctl(&["set-default", &id.to_string()])
 }
 
-pub fn set_volume(id: u32, volume: f32) -> Result<(), SoundError> {
+pub(crate) fn set_volume(id: u32, volume: f32) -> Result<(), SoundError> {
     let formatted = format_wpctl_volume(volume);
     run_wpctl(&["set-volume", &id.to_string(), &formatted])
 }
 
-pub fn set_mute(id: u32, muted: bool) -> Result<(), SoundError> {
+pub(crate) fn set_mute(id: u32, muted: bool) -> Result<(), SoundError> {
     run_wpctl(&["set-mute", &id.to_string(), if muted { "1" } else { "0" }])
 }
 
@@ -286,9 +286,8 @@ fn coalesce_watcher_events<F>(
             }
             let wait = settle.min(remaining_max);
             match ping_rx.recv_timeout(wait) {
-                Ok(()) => continue,
-                Err(RecvTimeoutError::Timeout) => break,
-                Err(RecvTimeoutError::Disconnected) => break,
+                Ok(()) => {}
+                Err(RecvTimeoutError::Timeout | RecvTimeoutError::Disconnected) => break,
             }
         }
         if let Ok(current) = fetch()
@@ -306,7 +305,7 @@ fn coalesce_watcher_events<F>(
 /// [`SoundSnapshot`] values only when the parsed audio state actually changes.
 /// While audio is idle, `pw-mon` produces no output and the UI receives zero
 /// wakeups.
-pub fn spawn_sound_watcher(tx: Sender<SoundSnapshot>) {
+pub(crate) fn spawn_sound_watcher(tx: Sender<SoundSnapshot>) {
     let (ping_tx, ping_rx) = mpsc::channel();
     let _ = thread::Builder::new()
         .name("crowbar-sound-coalesce".into())

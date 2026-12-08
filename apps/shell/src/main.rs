@@ -40,7 +40,8 @@ use compositor::CompositorClient;
 use events::Event;
 use launcher_client::LauncherClient;
 use ui::{
-    ActivePopover, Assets, BAR_HEIGHT, ClockDisplay, DOCK_HEIGHT, DOCK_LAYER_HEIGHT, Model, close_active_popover, layer,
+    ActivePopover, Assets, BAR_HEIGHT, ClockDisplay, DOCK_HEIGHT, DOCK_LAYER_HEIGHT, Model, ModelInit,
+    close_active_popover, layer,
 };
 use unlock::UnlockClient;
 
@@ -63,7 +64,7 @@ fn handle_events(model: &Entity<Model>, incoming: Vec<Event>, cx: &mut App) -> b
                 refresh = true;
             }
             Event::Wallpaper(wallpaper) => {
-                let image = wallpaper.map(appearance::CustomWallpaper::into_render_image);
+                let image = wallpaper.and_then(appearance::CustomWallpaper::into_render_image);
                 log::info!("SHELL wallpaper={}", if image.is_some() { "custom" } else { "builtin" });
                 let old = model.update(cx, |m, _| std::mem::replace(&mut m.wallpaper, image));
                 if let Some(old) = old {
@@ -357,7 +358,15 @@ fn tick(model: &Entity<Model>, cx: &mut App) -> bool {
     refresh
 }
 
-fn main() -> anyhow::Result<()> {
+fn main() -> std::process::ExitCode {
+    if let Err(error) = run() {
+        eprintln!("crowbaros-shell: {error:#}");
+        return std::process::ExitCode::FAILURE;
+    }
+    std::process::ExitCode::SUCCESS
+}
+
+fn run() -> anyhow::Result<()> {
     env_logger::init();
     match std::env::args().nth(1).as_deref() {
         Some("--version") => {
@@ -445,7 +454,7 @@ fn main() -> anyhow::Result<()> {
 
     if let Err(e) = compositor.wait_for_a_display() {
         log::error!("SHELL exits: the compositor's control channel is closed: {e}");
-        std::process::exit(1);
+        anyhow::bail!("The compositor's control channel is closed: {e}");
     }
 
     gpui_platform::application().with_assets(Assets).run(move |cx| {
@@ -462,9 +471,9 @@ fn main() -> anyhow::Result<()> {
         );
 
         let model = cx.new(|_| {
-            Model::new(
+            Model::new(ModelInit {
                 preferences,
-                agent_controller,
+                agent: agent_controller,
                 agent_tx,
                 agent_view,
                 tx,
@@ -472,7 +481,7 @@ fn main() -> anyhow::Result<()> {
                 launcher_client,
                 unlock_client,
                 notify_link,
-            )
+            })
         });
 
         model.update(cx, |m, _| {
@@ -483,6 +492,10 @@ fn main() -> anyhow::Result<()> {
             chrome::reconcile_dock(m);
         });
 
+        #[expect(
+            clippy::expect_used,
+            reason = "startup layer window creation cannot recover on failure"
+        )]
         cx.open_window(
             layer(
                 "wallpaper",
@@ -497,6 +510,10 @@ fn main() -> anyhow::Result<()> {
         )
         .expect("Wallpaper layer");
 
+        #[expect(
+            clippy::expect_used,
+            reason = "startup layer window creation cannot recover on failure"
+        )]
         cx.open_window(
             layer(
                 "bar",
@@ -512,6 +529,10 @@ fn main() -> anyhow::Result<()> {
         .expect("Bar layer");
 
         let dock_width = chrome::dock_layer_width(model.read(cx).dock.slots.len(), None);
+        #[expect(
+            clippy::expect_used,
+            reason = "startup layer window creation cannot recover on failure"
+        )]
         cx.open_window(
             layer(
                 "dock",

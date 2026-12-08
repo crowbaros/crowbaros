@@ -1,0 +1,1122 @@
+// SPDX-License-Identifier: MIT
+use super::fixtures::*;
+use super::{Scene, Then};
+use crate::{
+    agent::{
+        AgentEvent, AgentIntent, ShareAudit, ShareRequest, ThreadAction,
+        types::{
+            ActState, ModeInfo, Offer, Request, RequestAnswer, RequestQuestion, RequestQuestionOption, RequestState,
+            ResumedThread, StatusInfo, TurnState, unix_now,
+        },
+    },
+    compositor::{ActiveWindowUse, Client, ShareAllowance, Snapshot, Workspace},
+};
+
+pub(super) fn scene(name: &str) -> Scene {
+    let action = |action: ThreadAction| Then::Intent(AgentIntent::Action(action));
+    let settled = || {
+        let mut thread = chrome_thread();
+        thread.turns.truncate(1);
+        thread.working = false;
+        thread
+    };
+    let with = |thread: ResumedThread| {
+        let id = thread.thread.clone();
+        let front = if thread.working { "working" } else { "done" };
+        vec![
+            connected(Some(thread)),
+            home(),
+            instances(),
+            threads(front),
+            offer(),
+            efforts(),
+            commands(&id),
+        ]
+    };
+    match name {
+        "thread" => Scene {
+            events: with(chrome_thread()),
+            then: Vec::new(),
+        },
+        "request" => Scene {
+            events: with(request_thread()),
+            then: Vec::new(),
+        },
+        "request-act" => Scene {
+            events: with(request_act_thread()),
+            then: Vec::new(),
+        },
+        "share" | "share-menu" | "share-both" => {
+            let now = unix_now();
+            let mut first = turn(
+                1,
+                "Check the layout spacing in Editor and compare with the stack trace I copied.",
+                "The bottom row in `notes.md` clips when both share pills are active. Moving the share controls into their own compact row gives the model picker and window chip room to breathe.",
+                TurnState::Done,
+                (180, 168),
+            );
+            first.shares = vec![
+                ShareAudit {
+                    kind: "clipboard".into(),
+                    mime: "text/plain;charset=utf-8".into(),
+                    bytes: 1420,
+                    timestamp: now - 180,
+                    ..Default::default()
+                },
+                ShareAudit {
+                    kind: "window".into(),
+                    target: Some("0x2".into()),
+                    title: Some("notes.md".into()),
+                    app_id: Some("com.crowbaros.Editor".into()),
+                    width: Some(1280),
+                    height: Some(800),
+                    scale: Some(120),
+                    mime: "image/png".into(),
+                    bytes: 84_200,
+                    timestamp: now - 179,
+                    ..Default::default()
+                },
+                ShareAudit {
+                    kind: "display".into(),
+                    target: Some("Virtual-1".into()),
+                    title: Some("Virtual-1".into()),
+                    width: Some(1920),
+                    height: Some(1080),
+                    scale: Some(120),
+                    mime: "image/png".into(),
+                    bytes: 192_400,
+                    timestamp: now - 178,
+                    ..Default::default()
+                },
+            ];
+            first.acts = vec![
+                act(
+                    "clip-1",
+                    "read",
+                    "crowbar_read_clipboard",
+                    ActState::Done,
+                    Some(
+                        r#"{"kind":"clipboard","mime":"text/plain;charset=utf-8","bytes":1420,"truncated":false,"timestamp":1700000000}"#,
+                    ),
+                ),
+                act(
+                    "cap-1",
+                    "read",
+                    "crowbar_capture_window",
+                    ActState::Done,
+                    Some(
+                        r#"{"kind":"window","target":"0x2","title":"notes.md","app_id":"com.crowbaros.Editor","width":1280,"height":800,"scale":120,"mime":"image/png","bytes":84200,"truncated":false,"timestamp":1700000001}"#,
+                    ),
+                ),
+                act(
+                    "cap-2",
+                    "read",
+                    "crowbar_capture_display",
+                    ActState::Done,
+                    Some(
+                        r#"{"kind":"display","target":"Virtual-1","title":"Virtual-1","width":1920,"height":1080,"scale":120,"mime":"image/png","bytes":192400,"truncated":false,"timestamp":1700000002}"#,
+                    ),
+                ),
+            ];
+            let mut second = turn(
+                2,
+                "Take a look at Terminal too to verify the test output.",
+                "I'll capture Terminal once you share it.",
+                TurnState::Working,
+                (12, 0),
+            );
+            second.context = None;
+            second.share_requests = vec![ShareRequest {
+                id: "sh-1".into(),
+                kind: "window".into(),
+                target: Some("0x3".into()),
+                label: Some("Terminal — ~/Code/crowbaros".into()),
+                state: RequestState::Waiting,
+                answer: None,
+                sending: None,
+                error: None,
+            }];
+            let editor = Client {
+                address: "0x2".into(),
+                class: "com.crowbaros.Editor".into(),
+                title: "notes.md".into(),
+                workspace: Workspace { id: 1 },
+                attention: false,
+                fullscreen: false,
+                output: "Virtual-1".into(),
+                thread: None,
+            };
+            let terminal = Client {
+                address: "0x3".into(),
+                class: "com.crowbaros.Terminal".into(),
+                title: "~/Code/crowbaros".into(),
+                workspace: Workspace { id: 1 },
+                attention: false,
+                fullscreen: false,
+                output: "Virtual-1".into(),
+                thread: None,
+            };
+            let files = Client {
+                address: "0x4".into(),
+                class: "com.crowbaros.Files".into(),
+                title: "Projects".into(),
+                workspace: Workspace { id: 2 },
+                attention: false,
+                fullscreen: false,
+                output: "Virtual-1".into(),
+                thread: None,
+            };
+            let snapshot = Snapshot {
+                workspace: 1,
+                clients: vec![editor.clone(), terminal, files],
+                active: editor,
+                connected: true,
+                locked: false,
+                visiting: None,
+            };
+            let turns = if name == "share-both" {
+                vec![first]
+            } else {
+                vec![first, second]
+            };
+            let thread = resumed("t-share", "Review Editor spacing and logs", HOME, turns);
+            let allowances = if name == "share-both" {
+                vec![
+                    ShareAllowance {
+                        thread: "t-share".into(),
+                        kind: "window".into(),
+                        target: Some("0x2".into()),
+                        turn_only: false,
+                    },
+                    ShareAllowance {
+                        thread: "t-share".into(),
+                        kind: "window".into(),
+                        target: Some("0x3".into()),
+                        turn_only: false,
+                    },
+                ]
+            } else {
+                vec![ShareAllowance {
+                    thread: "t-share".into(),
+                    kind: "window".into(),
+                    target: Some("0x2".into()),
+                    turn_only: false,
+                }]
+            };
+            let mut then = vec![
+                Then::Intent(AgentIntent::DesktopSnapshot {
+                    snapshot,
+                    displays: vec!["Virtual-1".into()],
+                }),
+                Then::Intent(AgentIntent::SharesChanged(allowances)),
+                action(ThreadAction::Acts(1)),
+            ];
+            if name == "share-menu" {
+                then.push(action(ThreadAction::ToggleVisualShareMenu));
+            } else if name == "share-both" {
+                then.push(action(ThreadAction::PickClipboardShare(
+                    crate::agent::ClipboardShareMode::Once,
+                )));
+            }
+            let mut events = with(thread);
+            for ev in &mut events {
+                if let AgentEvent::Threads { threads: list, .. } = ev {
+                    list.insert(
+                        0,
+                        summary(
+                            "t-share",
+                            "Review Editor spacing and logs",
+                            HOME,
+                            if name == "share-both" { "done" } else { "waiting" },
+                            12,
+                            0,
+                        ),
+                    );
+                }
+            }
+            Scene { events, then }
+        }
+        "share-use" | "share-use-menu" => {
+            let mut first = turn(
+                1,
+                "Update the title in Editor and run the checks in Terminal.",
+                "I clicked the Editor heading and typed the updated title.",
+                TurnState::Done,
+                (14, 12),
+            );
+            first.shares = vec![ShareAudit {
+                kind: "use_window".into(),
+                target: Some("0x2".into()),
+                title: Some("notes.md".into()),
+                app_id: Some("com.crowbaros.Editor".into()),
+                width: None,
+                height: None,
+                scale: None,
+                mime: "application/x-crowbar-use".into(),
+                bytes: 0,
+                truncated: false,
+                timestamp: 1_700_000_001,
+            }];
+            first.acts = vec![
+                act(
+                    "use-1",
+                    "input",
+                    "Clicked Editor — notes.md (400, 120)",
+                    ActState::Done,
+                    None,
+                ),
+                act(
+                    "use-2",
+                    "input",
+                    "Typed in Editor — notes.md",
+                    ActState::Done,
+                    Some("Release checklist"),
+                ),
+            ];
+            let mut second = turn(
+                2,
+                "Now run the verification script in Terminal.",
+                "I'll type the command in Terminal once you share its use.",
+                TurnState::Working,
+                (12, 0),
+            );
+            second.context = None;
+            second.share_requests = vec![ShareRequest {
+                id: "sh-use-1".into(),
+                kind: "use_window".into(),
+                target: Some("0x3".into()),
+                label: Some("Terminal — ~/Code/crowbaros".into()),
+                state: RequestState::Waiting,
+                answer: None,
+                sending: None,
+                error: None,
+            }];
+            let editor = Client {
+                address: "0x2".into(),
+                class: "com.crowbaros.Editor".into(),
+                title: "notes.md".into(),
+                workspace: Workspace { id: 1 },
+                attention: false,
+                fullscreen: false,
+                output: "Virtual-1".into(),
+                thread: None,
+            };
+            let terminal = Client {
+                address: "0x3".into(),
+                class: "com.crowbaros.Terminal".into(),
+                title: "~/Code/crowbaros".into(),
+                workspace: Workspace { id: 1 },
+                attention: false,
+                fullscreen: false,
+                output: "Virtual-1".into(),
+                thread: None,
+            };
+            let files = Client {
+                address: "0x4".into(),
+                class: "com.crowbaros.Files".into(),
+                title: "Projects".into(),
+                workspace: Workspace { id: 2 },
+                attention: false,
+                fullscreen: false,
+                output: "Virtual-1".into(),
+                thread: None,
+            };
+            let snapshot = Snapshot {
+                workspace: 1,
+                clients: vec![editor.clone(), terminal, files],
+                active: editor,
+                connected: true,
+                locked: false,
+                visiting: None,
+            };
+            let thread = resumed("t-share-use", "Edit notes and run checks", HOME, vec![first, second]);
+            let allowances = vec![ShareAllowance {
+                thread: "t-share-use".into(),
+                kind: "use_window".into(),
+                target: Some("0x2".into()),
+                turn_only: false,
+            }];
+            let mut then = vec![
+                Then::Intent(AgentIntent::DesktopSnapshot {
+                    snapshot,
+                    displays: vec!["Virtual-1".into()],
+                }),
+                Then::Intent(AgentIntent::SharesChanged(allowances)),
+                action(ThreadAction::Acts(1)),
+                action(ThreadAction::Act("use-2".into())),
+            ];
+            if name == "share-use-menu" {
+                then.push(action(ThreadAction::ToggleUseShareMenu));
+            }
+            let mut events = with(thread);
+            for ev in &mut events {
+                if let AgentEvent::Threads { threads: list, .. } = ev {
+                    list.insert(
+                        0,
+                        summary("t-share-use", "Edit notes and run checks", HOME, "waiting", 12, 0),
+                    );
+                }
+            }
+            Scene { events, then }
+        }
+        "share-clipboard-menu" => {
+            let editor = Client {
+                address: "0x2".into(),
+                class: "com.crowbaros.Editor".into(),
+                title: "notes.md".into(),
+                workspace: Workspace { id: 1 },
+                attention: false,
+                fullscreen: false,
+                output: "Virtual-1".into(),
+                thread: None,
+            };
+            let terminal = Client {
+                address: "0x3".into(),
+                class: "com.crowbaros.Terminal".into(),
+                title: "~/Code/crowbaros".into(),
+                workspace: Workspace { id: 1 },
+                attention: false,
+                fullscreen: false,
+                output: "Virtual-1".into(),
+                thread: None,
+            };
+            let snapshot = Snapshot {
+                workspace: 1,
+                clients: vec![editor.clone(), terminal],
+                active: editor,
+                connected: true,
+                locked: false,
+                visiting: None,
+            };
+            Scene {
+                events: vec![connected(None), home(), threads("working"), offer()],
+                then: vec![
+                    action(ThreadAction::New),
+                    Then::Intent(AgentIntent::DesktopSnapshot {
+                        snapshot,
+                        displays: vec!["Virtual-1".into()],
+                    }),
+                    action(ThreadAction::ToggleShareMenu),
+                ],
+            }
+        }
+        "mark-using" => Scene {
+            events: vec![
+                connected(Some(settled())),
+                home(),
+                threads("working"),
+                offer(),
+                AgentEvent::Activity {
+                    working: vec!["t-1".into()],
+                    waiting: Vec::new(),
+                },
+            ],
+            then: vec![Then::Intent(AgentIntent::SharesState {
+                allowances: vec![ShareAllowance {
+                    thread: "t-1".into(),
+                    kind: "use_window".into(),
+                    target: Some("0x2".into()),
+                    turn_only: false,
+                }],
+                active_uses: vec![ActiveWindowUse {
+                    thread: "t-1".into(),
+                    window: "0x2".into(),
+                }],
+                active_streams: Vec::new(),
+                stopped: false,
+            })],
+        },
+        "list" => Scene {
+            events: with(chrome_thread()),
+            then: vec![action(ThreadAction::List)],
+        },
+        "list-menu" => Scene {
+            events: with(chrome_thread()),
+            then: vec![
+                action(ThreadAction::List),
+                Then::ThreadMenu {
+                    thread: "t-image",
+                    at: (150., 330.),
+                    copy: false,
+                },
+            ],
+        },
+        "list-menu-copy" => Scene {
+            events: with(chrome_thread()),
+            then: vec![
+                action(ThreadAction::List),
+                Then::ThreadMenu {
+                    thread: "t-image",
+                    at: (150., 330.),
+                    copy: true,
+                },
+            ],
+        },
+        "list-rename" => Scene {
+            events: with(chrome_thread()),
+            then: vec![action(ThreadAction::List), Then::Rename("t-image")],
+        },
+        "list-delete" => Scene {
+            events: with(chrome_thread()),
+            then: vec![
+                action(ThreadAction::List),
+                action(ThreadAction::AskDeleteThread("t-long".into())),
+            ],
+        },
+        "empty" => Scene {
+            events: vec![connected(None), home(), threads("working"), offer()],
+            then: vec![action(ThreadAction::New)],
+        },
+        "first-run" => Scene {
+            events: vec![AgentEvent::Connected {
+                status: status(false),
+                resumed: None,
+                preserved_thread: None,
+                resume_error: None,
+            }],
+            then: Vec::new(),
+        },
+        "first-run-no-harness" => Scene {
+            events: vec![AgentEvent::Connected {
+                status: StatusInfo {
+                    harness_started: false,
+                    harnesses: Vec::new(),
+                    harness_ids: Vec::new(),
+                    free_hosted_models: false,
+                    models_chosen: false,
+                    ..status(false)
+                },
+                resumed: None,
+                preserved_thread: None,
+                resume_error: None,
+            }],
+            then: Vec::new(),
+        },
+        "commands" => Scene {
+            events: with(settled()),
+            then: vec![Then::Draft("/")],
+        },
+        "models" => Scene {
+            events: with(settled()),
+            then: vec![Then::Draft("/model ")],
+        },
+        "picker" => Scene {
+            events: {
+                use crowbar_ipc::protocol::{
+                    HarnessInstanceConfig, HarnessInstanceStatus, HarnessKind, InstanceModelsConfig, InstanceState,
+                    InstancesSnapshot,
+                };
+                let mut thread = settled();
+                thread.mode = Some("full-access".into());
+                let mut events = with(thread);
+                events.push(AgentEvent::Instances(InstancesSnapshot {
+                    instances: vec![
+                        HarnessInstanceStatus {
+                            config: HarnessInstanceConfig {
+                                id: "opencode".into(),
+                                kind: HarnessKind::OpenCode,
+                                name: "OpenCode".into(),
+                                accent: "#6e9cd8".into(),
+                                enabled: true,
+                                program: "/usr/local/bin/opencode".into(),
+                                config_dir: None,
+                                args: vec!["acp".into()],
+                                env: Default::default(),
+                                sensitive_env: Vec::new(),
+                                free_hosted_models: true,
+                                models: InstanceModelsConfig::default(),
+                                watch_paths: Vec::new(),
+                            },
+                            builtin: true,
+                            installed: true,
+                            state: InstanceState::SignedIn,
+                            version: Some("1.4.2".into()),
+                            signed_in_as: Some("Zen".into()),
+                            state_detail: None,
+                            sensitive_env_set: Vec::new(),
+                            keyring_locked: false,
+                        },
+                        HarnessInstanceStatus {
+                            config: HarnessInstanceConfig {
+                                id: "acp-local".into(),
+                                kind: HarnessKind::Acp,
+                                name: "Local ACP".into(),
+                                accent: "#74b49b".into(),
+                                enabled: true,
+                                program: "/usr/local/bin/local-acp".into(),
+                                config_dir: None,
+                                args: Vec::new(),
+                                env: Default::default(),
+                                sensitive_env: Vec::new(),
+                                free_hosted_models: false,
+                                models: InstanceModelsConfig::default(),
+                                watch_paths: Vec::new(),
+                            },
+                            builtin: false,
+                            installed: true,
+                            state: InstanceState::SignedIn,
+                            version: Some("0.9.1".into()),
+                            signed_in_as: None,
+                            state_detail: None,
+                            sensitive_env_set: Vec::new(),
+                            keyring_locked: false,
+                        },
+                    ],
+                    new_thread: Default::default(),
+                    last_pick: Default::default(),
+                    titles: Default::default(),
+                    settings_path: None,
+                    settings_error: None,
+                }));
+                events.push(AgentEvent::Offer(Offer {
+                    instance: Some("opencode".into()),
+                    supported: true,
+                    models: vec![
+                        model("zen/big-pickle", "Big Pickle", "zen", "OpenCode Zen"),
+                        model(
+                            "anthropic/claude-sonnet-5-5",
+                            "Claude Sonnet 5.5",
+                            "anthropic",
+                            "Anthropic",
+                        ),
+                    ],
+                    default_model: Some("zen/big-pickle".into()),
+                    free_hosted_models: true,
+                    modes: ["ask-first", "full-access", "plan"]
+                        .into_iter()
+                        .map(|id| ModeInfo {
+                            id: id.into(),
+                            name: String::new(),
+                        })
+                        .collect(),
+                    steering: true,
+                }));
+                events.push(AgentEvent::Offer(Offer {
+                    instance: Some("acp-local".into()),
+                    supported: true,
+                    models: vec![model("local/coder-14b", "Coder 14B", "local", "Local")],
+                    default_model: Some("local/coder-14b".into()),
+                    free_hosted_models: false,
+                    modes: ["ask-first", "full-access"]
+                        .into_iter()
+                        .map(|id| ModeInfo {
+                            id: id.into(),
+                            name: String::new(),
+                        })
+                        .collect(),
+                    steering: true,
+                }));
+                events
+            },
+            then: vec![Then::Picker],
+        },
+        "picker-instances" => Scene {
+            events: {
+                use crowbar_ipc::protocol::{
+                    HarnessInstanceConfig, HarnessInstanceStatus, HarnessKind, InstanceModelsConfig, InstanceState,
+                    InstancesSnapshot,
+                };
+                vec![
+                    connected(None),
+                    home(),
+                    threads("working"),
+                    AgentEvent::Instances(InstancesSnapshot {
+                        instances: vec![
+                            HarnessInstanceStatus {
+                                config: HarnessInstanceConfig {
+                                    id: "opencode".into(),
+                                    kind: HarnessKind::OpenCode,
+                                    name: "OpenCode".into(),
+                                    accent: "#6e9cd8".into(),
+                                    enabled: true,
+                                    program: "/usr/local/bin/opencode".into(),
+                                    config_dir: None,
+                                    args: vec!["acp".into()],
+                                    env: Default::default(),
+                                    sensitive_env: Vec::new(),
+                                    free_hosted_models: true,
+                                    models: InstanceModelsConfig::default(),
+                                    watch_paths: Vec::new(),
+                                },
+                                builtin: true,
+                                installed: true,
+                                state: InstanceState::SignedIn,
+                                version: Some("1.4.2".into()),
+                                signed_in_as: Some("Zen".into()),
+                                state_detail: None,
+                                sensitive_env_set: Vec::new(),
+                                keyring_locked: false,
+                            },
+                            HarnessInstanceStatus {
+                                config: HarnessInstanceConfig {
+                                    id: "acp-local".into(),
+                                    kind: HarnessKind::Acp,
+                                    name: "Local ACP".into(),
+                                    accent: "#74b49b".into(),
+                                    enabled: true,
+                                    program: "/usr/local/bin/local-acp".into(),
+                                    config_dir: None,
+                                    args: Vec::new(),
+                                    env: Default::default(),
+                                    sensitive_env: Vec::new(),
+                                    free_hosted_models: false,
+                                    models: InstanceModelsConfig::default(),
+                                    watch_paths: Vec::new(),
+                                },
+                                builtin: false,
+                                installed: true,
+                                state: InstanceState::SignedIn,
+                                version: Some("0.9.1".into()),
+                                signed_in_as: None,
+                                state_detail: None,
+                                sensitive_env_set: Vec::new(),
+                                keyring_locked: false,
+                            },
+                        ],
+                        new_thread: Default::default(),
+                        last_pick: Default::default(),
+                        titles: Default::default(),
+                        settings_path: None,
+                        settings_error: None,
+                    }),
+                    AgentEvent::Offer(Offer {
+                        instance: Some("opencode".into()),
+                        supported: true,
+                        models: vec![
+                            model("zen/big-pickle", "Big Pickle", "zen", "OpenCode Zen"),
+                            model(
+                                "anthropic/claude-sonnet-5-5",
+                                "Claude Sonnet 5.5",
+                                "anthropic",
+                                "Anthropic",
+                            ),
+                        ],
+                        default_model: Some("zen/big-pickle".into()),
+                        free_hosted_models: true,
+                        modes: ["ask-first", "full-access", "plan"]
+                            .into_iter()
+                            .map(|id| ModeInfo {
+                                id: id.into(),
+                                name: String::new(),
+                            })
+                            .collect(),
+                        steering: true,
+                    }),
+                    AgentEvent::Offer(Offer {
+                        instance: Some("acp-local".into()),
+                        supported: true,
+                        models: vec![model("local/coder-14b", "Coder 14B", "local", "Local")],
+                        default_model: Some("local/coder-14b".into()),
+                        free_hosted_models: false,
+                        modes: ["ask-first", "full-access"]
+                            .into_iter()
+                            .map(|id| ModeInfo {
+                                id: id.into(),
+                                name: String::new(),
+                            })
+                            .collect(),
+                        steering: true,
+                    }),
+                ]
+            },
+            then: vec![action(ThreadAction::New), Then::Picker],
+        },
+        "picker-claude" => Scene {
+            events: {
+                use crowbar_ipc::protocol::{
+                    HarnessInstanceConfig, HarnessInstanceStatus, HarnessKind, InstanceModelsConfig, InstanceState,
+                    InstancesSnapshot,
+                };
+                vec![
+                    connected(None),
+                    home(),
+                    threads("working"),
+                    AgentEvent::Instances(InstancesSnapshot {
+                        instances: vec![
+                            HarnessInstanceStatus {
+                                config: HarnessInstanceConfig {
+                                    id: "claude-code".into(),
+                                    kind: HarnessKind::ClaudeCode,
+                                    name: "Claude Code".into(),
+                                    accent: "#e38b55".into(),
+                                    enabled: true,
+                                    program: "/usr/local/bin/claude".into(),
+                                    config_dir: None,
+                                    args: Vec::new(),
+                                    env: Default::default(),
+                                    sensitive_env: Vec::new(),
+                                    free_hosted_models: false,
+                                    models: InstanceModelsConfig::default(),
+                                    watch_paths: Vec::new(),
+                                },
+                                builtin: true,
+                                installed: true,
+                                state: InstanceState::SignedIn,
+                                version: Some("2.1.337".into()),
+                                signed_in_as: Some("alex@example.com".into()),
+                                state_detail: None,
+                                sensitive_env_set: Vec::new(),
+                                keyring_locked: false,
+                            },
+                            HarnessInstanceStatus {
+                                config: HarnessInstanceConfig {
+                                    id: "acp-local".into(),
+                                    kind: HarnessKind::Acp,
+                                    name: "Local ACP".into(),
+                                    accent: "#74b49b".into(),
+                                    enabled: true,
+                                    program: "/usr/local/bin/local-acp".into(),
+                                    config_dir: None,
+                                    args: Vec::new(),
+                                    env: Default::default(),
+                                    sensitive_env: Vec::new(),
+                                    free_hosted_models: false,
+                                    models: InstanceModelsConfig::default(),
+                                    watch_paths: Vec::new(),
+                                },
+                                builtin: false,
+                                installed: true,
+                                state: InstanceState::SignedIn,
+                                version: Some("0.9.1".into()),
+                                signed_in_as: None,
+                                state_detail: None,
+                                sensitive_env_set: Vec::new(),
+                                keyring_locked: false,
+                            },
+                        ],
+                        new_thread: crowbar_ipc::protocol::NewThreadStart {
+                            instance: Some("claude-code".into()),
+                            model: Some("claude-sonnet-4-6".into()),
+                            effort: None,
+                            mode: Some("accept-edits".into()),
+                        },
+                        last_pick: Default::default(),
+                        titles: Default::default(),
+                        settings_path: None,
+                        settings_error: None,
+                    }),
+                    AgentEvent::Offer(Offer {
+                        instance: Some("claude-code".into()),
+                        supported: true,
+                        models: vec![
+                            model("claude-sonnet-4-6", "Claude Sonnet 4.6", "anthropic", "Anthropic"),
+                            model("claude-opus-4-7", "Claude Opus 4.7", "anthropic", "Anthropic"),
+                            model("claude-haiku-4-5", "Claude Haiku 4.5", "anthropic", "Anthropic"),
+                        ],
+                        default_model: Some("claude-sonnet-4-6".into()),
+                        free_hosted_models: false,
+                        modes: ["ask-first", "accept-edits", "auto", "plan", "full-access"]
+                            .into_iter()
+                            .map(|id| ModeInfo {
+                                id: id.into(),
+                                name: String::new(),
+                            })
+                            .collect(),
+                        steering: true,
+                    }),
+                    AgentEvent::Offer(Offer {
+                        instance: Some("acp-local".into()),
+                        supported: true,
+                        models: vec![model("local/coder-14b", "Coder 14B", "local", "Local")],
+                        default_model: Some("local/coder-14b".into()),
+                        free_hosted_models: false,
+                        modes: ["ask-first", "plan", "full-access"]
+                            .into_iter()
+                            .map(|id| ModeInfo {
+                                id: id.into(),
+                                name: String::new(),
+                            })
+                            .collect(),
+                        steering: true,
+                    }),
+                ]
+            },
+            then: vec![action(ThreadAction::New), Then::Picker],
+        },
+        "request-question" => Scene {
+            events: {
+                let mut t = turn(
+                    1,
+                    "Set up session persistence for the background worker.",
+                    "I checked the existing config loader and have two quick questions before scaffolding the store.",
+                    TurnState::Working,
+                    (120, 0),
+                );
+                t.requests = vec![Request {
+                    id: "r-q".into(),
+                    act: None,
+                    subagent: None,
+                    kind: "question".into(),
+                    title: "Question".into(),
+                    detail: "Which store?".into(),
+                    path: None,
+                    answers: vec![RequestAnswer {
+                        answer: "no".into(),
+                        name: "Skip".into(),
+                    }],
+                    questions: vec![
+                        RequestQuestion {
+                            id: "q-1".into(),
+                            header: Some("Storage".into()),
+                            prompt: "Which storage backend should hold background jobs?".into(),
+                            multi_select: false,
+                            options: vec![
+                                RequestQuestionOption {
+                                    id: "option-1".into(),
+                                    label: "SQLite (Recommended)".into(),
+                                    description: Some("Single local file with WAL mode and zero daemon setup.".into()),
+                                    preview: Some("PRAGMA journal_mode = WAL;\nCREATE TABLE jobs (id TEXT PRIMARY KEY, state TEXT NOT NULL);".into()),
+                                },
+                                RequestQuestionOption {
+                                    id: "option-2".into(),
+                                    label: "In-memory".into(),
+                                    description: Some("Fastest for tests, does not persist across restarts.".into()),
+                                    preview: None,
+                                },
+                            ],
+                        },
+                        RequestQuestion {
+                            id: "q-2".into(),
+                            header: Some("Safeguards".into()),
+                            prompt: "Which safeguards should be enabled by default?".into(),
+                            multi_select: true,
+                            options: vec![
+                                RequestQuestionOption {
+                                    id: "option-1".into(),
+                                    label: "Retry backoff".into(),
+                                    description: Some("Exponential backoff on transient I/O errors.".into()),
+                                    preview: None,
+                                },
+                                RequestQuestionOption {
+                                    id: "option-2".into(),
+                                    label: "Dead-letter log".into(),
+                                    description: None,
+                                    preview: None,
+                                },
+                            ],
+                        },
+                    ],
+                    state: RequestState::Waiting,
+                    answer: None,
+                    sending: None,
+                }];
+                with(resumed("t-q", "Set up session persistence", HOME, vec![t]))
+            },
+            then: Vec::new(),
+        },
+        "request-question-multi" => Scene {
+            events: {
+                let mut t = turn(
+                    1,
+                    "Set up session persistence for the background worker.",
+                    "I checked the existing config loader and have two quick questions before scaffolding the store.",
+                    TurnState::Working,
+                    (120, 0),
+                );
+                t.requests = vec![Request {
+                    id: "r-q".into(),
+                    act: None,
+                    subagent: None,
+                    kind: "question".into(),
+                    title: "Question".into(),
+                    detail: "Which store?".into(),
+                    path: None,
+                    answers: vec![RequestAnswer {
+                        answer: "no".into(),
+                        name: "Skip".into(),
+                    }],
+                    questions: vec![
+                        RequestQuestion {
+                            id: "q-1".into(),
+                            header: Some("Storage".into()),
+                            prompt: "Which storage backend should hold background jobs?".into(),
+                            multi_select: false,
+                            options: vec![
+                                RequestQuestionOption {
+                                    id: "option-1".into(),
+                                    label: "SQLite (Recommended)".into(),
+                                    description: Some("Single local file with WAL mode and zero daemon setup.".into()),
+                                    preview: None,
+                                },
+                                RequestQuestionOption {
+                                    id: "option-2".into(),
+                                    label: "In-memory".into(),
+                                    description: Some("Fastest for tests, does not persist across restarts.".into()),
+                                    preview: None,
+                                },
+                            ],
+                        },
+                        RequestQuestion {
+                            id: "q-2".into(),
+                            header: Some("Safeguards".into()),
+                            prompt: "Which safeguards should be enabled by default?".into(),
+                            multi_select: true,
+                            options: vec![
+                                RequestQuestionOption {
+                                    id: "option-1".into(),
+                                    label: "Retry backoff".into(),
+                                    description: Some("Exponential backoff on transient I/O errors.".into()),
+                                    preview: None,
+                                },
+                                RequestQuestionOption {
+                                    id: "option-2".into(),
+                                    label: "Dead-letter log".into(),
+                                    description: None,
+                                    preview: None,
+                                },
+                            ],
+                        },
+                    ],
+                    state: RequestState::Waiting,
+                    answer: None,
+                    sending: None,
+                }];
+                with(resumed("t-q", "Set up session persistence", HOME, vec![t]))
+            },
+            then: vec![
+                Then::Intent(AgentIntent::QuestionToggleOption {
+                    request: "r-q".into(),
+                    question_id: "q-1".into(),
+                    option_label: "SQLite (Recommended)".into(),
+                }),
+                Then::Intent(AgentIntent::QuestionAdvance { request: "r-q".into() }),
+                Then::Intent(AgentIntent::QuestionToggleOption {
+                    request: "r-q".into(),
+                    question_id: "q-2".into(),
+                    option_label: "Retry backoff".into(),
+                }),
+            ],
+        },
+        "request-plan" => Scene {
+            events: {
+                let mut t = turn(
+                    1,
+                    "Plan a clean migration from polling to event-driven reload.",
+                    "Here is the proposed implementation plan ready for your review.",
+                    TurnState::Working,
+                    (120, 0),
+                );
+                t.mode = Some("plan".into());
+                t.requests = vec![Request {
+                    id: "r-plan".into(),
+                    act: None,
+                    subagent: None,
+                    kind: "plan".into(),
+                    title: "Approve plan".into(),
+                    detail: "# Event-driven config reload\n- Replace the 2s timer loop with inotify watches on the settings path.\n+ Debounce burst file saves over 75ms before reloading.\n\n# Verification\n- Add a unit test simulating atomic rename saves.".into(),
+                    path: Some("/home/crowbar/plan.md".into()),
+                    answers: vec![
+                        RequestAnswer {
+                            answer: "once".into(),
+                            name: "Approve".into(),
+                        },
+                        RequestAnswer {
+                            answer: "no".into(),
+                            name: "Reject".into(),
+                        },
+                    ],
+                    questions: Vec::new(),
+                    state: RequestState::Waiting,
+                    answer: None,
+                    sending: None,
+                }];
+                with(resumed("t-plan", "Plan event-driven reload", HOME, vec![t]))
+            },
+            then: Vec::new(),
+        },
+        "trouble" => Scene {
+            events: with(trouble_thread()),
+            then: vec![action(ThreadAction::Subagent("sub-1".into()))],
+        },
+        "failed" => Scene {
+            events: {
+                let mut thread = trouble_thread();
+                thread.turns.truncate(1);
+                thread.working = false;
+                with(thread)
+            },
+            then: Vec::new(),
+        },
+        "offline" => Scene {
+            events: {
+                let mut events = with(request_thread());
+                events.push(AgentEvent::Disconnected);
+                events
+            },
+            then: Vec::new(),
+        },
+        "project" => Scene {
+            events: with(settled()),
+            then: vec![action(ThreadAction::AskMakeProject)],
+        },
+        "project-name" => Scene {
+            events: with(settled()),
+            then: vec![
+                action(ThreadAction::AskMakeProject),
+                Then::ProjectSource("new"),
+                Then::ProjectName("browser-defaults"),
+            ],
+        },
+        "project-folder" => Scene {
+            events: with(settled()),
+            then: vec![
+                action(ThreadAction::AskMakeProject),
+                Then::ProjectSource("folder"),
+                Then::Event(Box::new(dirs())),
+            ],
+        },
+        "delete" => Scene {
+            events: with(settled()),
+            then: vec![action(ThreadAction::AskDelete)],
+        },
+        "waits-many" => Scene {
+            events: {
+                let mut events = vec![
+                    connected(Some(waits_thread())),
+                    home(),
+                    threads_with_site("done"),
+                    offer(),
+                    efforts(),
+                    commands("t-site"),
+                ];
+                let AgentEvent::Waits(mut many) = waits() else {
+                    unreachable!("waits lists waits");
+                };
+                for n in 0..5 {
+                    many.push(wait(
+                        &format!("w-f{n}a5b6c7d8e9"),
+                        "window_opened",
+                        &format!("A window opens (title with \"report {n}\")"),
+                        false,
+                        None,
+                        None,
+                        0,
+                    ));
+                }
+                events.push(AgentEvent::Waits(many));
+                events
+            },
+            then: Vec::new(),
+        },
+        "waits" | "waits-list" => Scene {
+            events: vec![
+                connected(Some(waits_thread())),
+                home(),
+                threads_with_site("done"),
+                offer(),
+                efforts(),
+                commands("t-site"),
+                waits(),
+            ],
+            then: if name == "waits-list" {
+                vec![action(ThreadAction::List)]
+            } else {
+                Vec::new()
+            },
+        },
+        _ => Scene {
+            events: with(long_thread()),
+            then: vec![action(ThreadAction::Acts(1))],
+        },
+    }
+}

@@ -1,19 +1,19 @@
 //! History request state is separate from rendering and compositor I/O.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Operation {
+pub(crate) enum Operation {
     Read,
     Clear,
 }
 
 #[derive(Default)]
-pub struct History {
-    pub items: Vec<String>,
-    pub pending: Option<Operation>,
-    pub failed: Option<Operation>,
+pub(crate) struct History {
+    pub(crate) items: Vec<String>,
+    pub(crate) pending: Option<Operation>,
+    pub(crate) failed: Option<Operation>,
     refresh_again: bool,
 }
 impl History {
-    pub fn begin(&mut self, operation: Operation) -> bool {
+    pub(crate) fn begin(&mut self, operation: Operation) -> bool {
         if self.pending.is_some() {
             self.refresh_again |= operation == Operation::Read;
             return false;
@@ -22,18 +22,20 @@ impl History {
         self.failed = None;
         true
     }
-    pub fn finish(&mut self, result: Result<Vec<String>, ()>) -> bool {
-        let operation = self.pending.take().expect("only an active request can finish");
+    pub(crate) fn finish(&mut self, result: Result<Vec<String>, ()>) -> bool {
+        let Some(operation) = self.pending.take() else {
+            return std::mem::take(&mut self.refresh_again);
+        };
         match result {
             Ok(items) => self.items = items,
             Err(()) => self.failed = Some(operation),
         }
         std::mem::take(&mut self.refresh_again)
     }
-    pub fn can_copy(&self) -> bool {
+    pub(crate) fn can_copy(&self) -> bool {
         self.pending.is_none() && self.failed.is_none()
     }
-    pub fn status(&self) -> Option<&'static str> {
+    pub(crate) fn status(&self) -> Option<&'static str> {
         match (self.pending, self.failed) {
             (Some(Operation::Read), _) => Some(if self.items.is_empty() {
                 "Reading history…"

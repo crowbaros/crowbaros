@@ -9,12 +9,12 @@ use crate::events::{Event, Sender};
 use crate::launcher_client::LauncherClient;
 
 #[derive(Clone, Debug, PartialEq, Deserialize)]
-pub struct ThemeCatalog {
-    pub active: ActiveTheme,
-    pub themes: Vec<Theme>,
+pub(crate) struct ThemeCatalog {
+    pub(crate) active: ActiveTheme,
+    pub(crate) themes: Vec<Theme>,
 }
 
-pub fn watch(sender: Sender, compositor: CompositorClient, launcher: LauncherClient) {
+pub(crate) fn watch(sender: Sender, compositor: CompositorClient, launcher: LauncherClient) {
     std::thread::spawn(move || {
         let mut previous = None;
         loop {

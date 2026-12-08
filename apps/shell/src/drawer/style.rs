@@ -56,12 +56,7 @@ pub(crate) fn layout_for(width: f32) -> Layout {
 
 /// A colour `t` of the way from `a` to `b`.
 pub(crate) fn mix(a: u32, b: u32, t: f32) -> u32 {
-    let t = t.clamp(0., 1.);
-    let channel = |shift: u32| {
-        let (a, b) = (((a >> shift) & 0xff) as f32, ((b >> shift) & 0xff) as f32);
-        ((a + (b - a) * t).round() as u32) << shift
-    };
-    channel(16) | channel(8) | channel(0)
+    crowbar_theme::mix(a, b, f64::from(t))
 }
 
 /// The fill under the pointer, and of the row that is picked: between the

@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: MIT
 //! Bluetooth adapter and device management via BlueZ D-Bus (`org.bluez`).
 
-pub use crate::dbus_props::ManagedObjects;
+pub(crate) use crate::dbus_props::ManagedObjects;
 use crate::dbus_props::{
     PropMap, fetch_managed_objects, get_bool, get_i16, get_object_path, get_string, get_u8, is_service_missing,
 };
@@ -12,31 +12,31 @@ const BLUEZ_DEST: &str = "org.bluez";
 const BLUEZ_AGENT_PATH: &str = "/com/crowbaros/StudioSettings/BluezAgent";
 
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct BluetoothAdapter {
-    pub path: String,
-    pub name: String,
-    pub alias: String,
-    pub address: String,
-    pub powered: bool,
-    pub discovering: bool,
+pub(crate) struct BluetoothAdapter {
+    pub(crate) path: String,
+    pub(crate) name: String,
+    pub(crate) alias: String,
+    pub(crate) address: String,
+    pub(crate) powered: bool,
+    pub(crate) discovering: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct BluetoothDevice {
-    pub path: String,
-    pub adapter_path: String,
-    pub address: String,
-    pub name: String,
-    pub icon: Option<String>,
-    pub paired: bool,
-    pub trusted: bool,
-    pub connected: bool,
-    pub rssi: Option<i16>,
-    pub battery_percentage: Option<u8>,
+pub(crate) struct BluetoothDevice {
+    pub(crate) path: String,
+    pub(crate) adapter_path: String,
+    pub(crate) address: String,
+    pub(crate) name: String,
+    pub(crate) icon: Option<String>,
+    pub(crate) paired: bool,
+    pub(crate) trusted: bool,
+    pub(crate) connected: bool,
+    pub(crate) rssi: Option<i16>,
+    pub(crate) battery_percentage: Option<u8>,
 }
 
 impl BluetoothDevice {
-    pub fn status_label(&self) -> &'static str {
+    pub(crate) fn status_label(&self) -> &'static str {
         if self.connected {
             "Connected"
         } else if self.paired {
@@ -48,7 +48,7 @@ impl BluetoothDevice {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub enum BluetoothState {
+pub(crate) enum BluetoothState {
     Available {
         adapter: BluetoothAdapter,
         devices: Vec<BluetoothDevice>,
@@ -57,12 +57,12 @@ pub enum BluetoothState {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub enum BluetoothError {
+pub(crate) enum BluetoothError {
     Failed(String),
 }
 
 impl BluetoothError {
-    pub fn message(&self) -> &str {
+    pub(crate) fn message(&self) -> &str {
         match self {
             Self::Failed(msg) => msg,
         }
@@ -70,7 +70,7 @@ impl BluetoothError {
 }
 
 /// Port abstracting BlueZ Bluetooth adapter and device management.
-pub trait BluetoothBackend: Send + Sync {
+pub(crate) trait BluetoothBackend: Send + Sync {
     fn fetch(&self) -> BluetoothState;
     fn set_powered(&self, adapter_path: &str, powered: bool) -> Result<(), BluetoothError>;
     fn set_discovery(&self, adapter_path: &str, discover: bool) -> Result<(), BluetoothError>;
@@ -82,7 +82,7 @@ pub trait BluetoothBackend: Send + Sync {
 
 /// Live OS implementation backed by `org.bluez` on the system D-Bus.
 #[derive(Debug, Default, Clone, Copy)]
-pub struct SystemBluetoothBackend;
+pub(crate) struct SystemBluetoothBackend;
 
 impl BluetoothBackend for SystemBluetoothBackend {
     fn fetch(&self) -> BluetoothState {
@@ -114,7 +114,7 @@ impl BluetoothBackend for SystemBluetoothBackend {
     }
 }
 
-pub fn parse_bluez_objects(objects: &ManagedObjects) -> BluetoothState {
+pub(crate) fn parse_bluez_objects(objects: &ManagedObjects) -> BluetoothState {
     let mut adapters: Vec<(&str, &PropMap)> = objects
         .iter()
         .filter_map(|(path, ifaces)| ifaces.get("org.bluez.Adapter1").map(|props| (path.as_str(), props)))
@@ -181,7 +181,7 @@ pub fn parse_bluez_objects(objects: &ManagedObjects) -> BluetoothState {
     BluetoothState::Available { adapter, devices }
 }
 
-pub fn map_bluez_error(raw: &str) -> String {
+pub(crate) fn map_bluez_error(raw: &str) -> String {
     let lower = raw.to_ascii_lowercase();
     if lower.contains("serviceunknown") || lower.contains("namehasnoowner") {
         "Bluetooth service (bluetoothd) is not running.".into()
@@ -204,7 +204,7 @@ pub fn map_bluez_error(raw: &str) -> String {
     }
 }
 
-pub fn fetch_bluetooth() -> BluetoothState {
+pub(crate) fn fetch_bluetooth() -> BluetoothState {
     let Ok(conn) = Connection::system() else {
         return BluetoothState::Unavailable("System D-Bus is unavailable on this machine.".into());
     };
@@ -217,7 +217,7 @@ pub fn fetch_bluetooth() -> BluetoothState {
     }
 }
 
-pub fn set_powered(adapter_path: &str, powered: bool) -> Result<(), BluetoothError> {
+pub(crate) fn set_powered(adapter_path: &str, powered: bool) -> Result<(), BluetoothError> {
     let conn = Connection::system().map_err(|e| BluetoothError::Failed(map_bluez_error(&e.to_string())))?;
     let proxy = Proxy::new(&conn, BLUEZ_DEST, adapter_path, "org.freedesktop.DBus.Properties")
         .map_err(|e| BluetoothError::Failed(map_bluez_error(&e.to_string())))?;
@@ -226,7 +226,7 @@ pub fn set_powered(adapter_path: &str, powered: bool) -> Result<(), BluetoothErr
         .map_err(|e| BluetoothError::Failed(map_bluez_error(&e.to_string())))
 }
 
-pub fn set_discovery(adapter_path: &str, discover: bool) -> Result<(), BluetoothError> {
+pub(crate) fn set_discovery(adapter_path: &str, discover: bool) -> Result<(), BluetoothError> {
     let conn = Connection::system().map_err(|e| BluetoothError::Failed(map_bluez_error(&e.to_string())))?;
     let proxy = Proxy::new(&conn, BLUEZ_DEST, adapter_path, "org.bluez.Adapter1")
         .map_err(|e| BluetoothError::Failed(map_bluez_error(&e.to_string())))?;
@@ -244,22 +244,22 @@ struct BluezAgent;
 impl BluezAgent {
     fn release(&self) {}
 
-    fn request_confirmation(&self, _device: ObjectPath<'_>, _passkey: u32) -> zbus::fdo::Result<()> {
-        Ok(())
+    fn request_confirmation(&self, device: ObjectPath<'_>, passkey: u32) {
+        let _ = (device, passkey);
     }
 
-    fn request_authorization(&self, _device: ObjectPath<'_>) -> zbus::fdo::Result<()> {
-        Ok(())
+    fn request_authorization(&self, device: ObjectPath<'_>) {
+        let _ = device;
     }
 
-    fn authorize_service(&self, _device: ObjectPath<'_>, _uuid: String) -> zbus::fdo::Result<()> {
-        Ok(())
+    fn authorize_service(&self, device: ObjectPath<'_>, uuid: String) {
+        let _ = (device, uuid);
     }
 
     fn cancel(&self) {}
 }
 
-pub fn pair_device(device_path: &str) -> Result<(), BluetoothError> {
+pub(crate) fn pair_device(device_path: &str) -> Result<(), BluetoothError> {
     let conn = Connection::system().map_err(|e| BluetoothError::Failed(map_bluez_error(&e.to_string())))?;
 
     let mut agent_registered = false;
@@ -296,7 +296,7 @@ pub fn pair_device(device_path: &str) -> Result<(), BluetoothError> {
     pair_result.map_err(|e| BluetoothError::Failed(map_bluez_error(&e.to_string())))
 }
 
-pub fn connect_device(device_path: &str) -> Result<(), BluetoothError> {
+pub(crate) fn connect_device(device_path: &str) -> Result<(), BluetoothError> {
     let conn = Connection::system().map_err(|e| BluetoothError::Failed(map_bluez_error(&e.to_string())))?;
     let proxy = Proxy::new(&conn, BLUEZ_DEST, device_path, "org.bluez.Device1")
         .map_err(|e| BluetoothError::Failed(map_bluez_error(&e.to_string())))?;
@@ -305,7 +305,7 @@ pub fn connect_device(device_path: &str) -> Result<(), BluetoothError> {
         .map_err(|e| BluetoothError::Failed(map_bluez_error(&e.to_string())))
 }
 
-pub fn disconnect_device(device_path: &str) -> Result<(), BluetoothError> {
+pub(crate) fn disconnect_device(device_path: &str) -> Result<(), BluetoothError> {
     let conn = Connection::system().map_err(|e| BluetoothError::Failed(map_bluez_error(&e.to_string())))?;
     let proxy = Proxy::new(&conn, BLUEZ_DEST, device_path, "org.bluez.Device1")
         .map_err(|e| BluetoothError::Failed(map_bluez_error(&e.to_string())))?;
@@ -314,7 +314,7 @@ pub fn disconnect_device(device_path: &str) -> Result<(), BluetoothError> {
         .map_err(|e| BluetoothError::Failed(map_bluez_error(&e.to_string())))
 }
 
-pub fn forget_device(adapter_path: &str, device_path: &str) -> Result<(), BluetoothError> {
+pub(crate) fn forget_device(adapter_path: &str, device_path: &str) -> Result<(), BluetoothError> {
     let conn = Connection::system().map_err(|e| BluetoothError::Failed(map_bluez_error(&e.to_string())))?;
     let proxy = Proxy::new(&conn, BLUEZ_DEST, adapter_path, "org.bluez.Adapter1")
         .map_err(|e| BluetoothError::Failed(map_bluez_error(&e.to_string())))?;

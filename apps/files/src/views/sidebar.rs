@@ -10,7 +10,7 @@ use crate::{
 };
 use gpui::{Context, Div, FontWeight, div, prelude::*, px, rgb};
 
-pub fn render_sidebar(app: &FilesApp, p: Palette, cx: &mut Context<FilesApp>) -> Div {
+pub(crate) fn render_sidebar(app: &FilesApp, p: Palette, cx: &mut Context<FilesApp>) -> Div {
     let ctrl = &app.controller;
     let active_loc = ctrl.pane().location.clone();
 

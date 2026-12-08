@@ -3,16 +3,14 @@
 //! every selection is made against the same pixels and excludes its controls.
 use std::{process::Command, sync::Arc, time::Duration};
 
-use crate::ui::{
-    ActivePopover, Close, Model, Open, clear_active_popover_if, close_active_popover, layer, layer_with_margin,
-};
+use crate::ui::{ActivePopover, Close, Model, Open, clear_active_popover_if, close_active_popover, layer, with_margin};
 use anyhow::{Context as _, Result, ensure};
 use crowbaros_shell::capture::{FrozenOutput, Selection};
 use gpui::{layer_shell::Anchor, layer_shell::*, prelude::*, *};
 use serde::Deserialize;
 
 #[derive(Debug, Deserialize)]
-pub struct Target {
+pub(crate) struct Target {
     output: String,
     width: i32,
     height: i32,
@@ -54,21 +52,20 @@ impl Frame {
         ensure!(result.status.success(), "Could not capture the display");
         let rgba = image::load_from_memory_with_format(&result.stdout, image::ImageFormat::Png)?.into_rgba8();
         drop(result);
-        let mut preview = rgba.clone();
-        for pixel in preview.pixels_mut() {
-            pixel.0.swap(0, 2);
-        }
+        let (width, height) = rgba.dimensions();
+        let preview =
+            crowbar_ui::render_image_from_rgba(width, height, rgba.as_raw().clone()).context("Empty display")?;
         let frozen =
             FrozenOutput::new(rgba, (f64::from(target.width), f64::from(target.height))).context("Empty display")?;
         Ok(Self {
             target,
-            preview: Arc::new(RenderImage::new([image::Frame::new(preview)])),
+            preview,
             frozen: Arc::new(frozen),
         })
     }
 }
 
-pub fn start(model: &Entity<Model>, cx: &mut App) {
+pub(crate) fn start(model: &Entity<Model>, cx: &mut App) {
     let m = model.read(cx);
     if m.snapshot.locked
         || m.pending_screenshot.is_some()
@@ -106,7 +103,7 @@ enum Mode {
     Display,
 }
 
-pub struct Overlay {
+pub(crate) struct Overlay {
     model: Entity<Model>,
     frame: Frame,
     focus: FocusHandle,
@@ -154,7 +151,7 @@ fn open(model: &Entity<Model>, frame: Frame, cx: &mut App) -> Result<()> {
 }
 
 impl Overlay {
-    pub fn close(&mut self, w: &mut Window, cx: &mut Context<Self>) {
+    pub(crate) fn close(&mut self, w: &mut Window, cx: &mut Context<Self>) {
         clear_active_popover_if(&self.model, |p| matches!(p, ActivePopover::Screenshot(_)), cx);
         cx.drop_image(self.frame.preview.clone(), Some(w));
         w.remove_window();
@@ -255,7 +252,7 @@ impl Render for Overlay {
             .key_context("Screenshot")
             .on_action(cx.listener(|s, _: &Close, w, cx| {
                 if !s.busy {
-                    s.close(w, cx)
+                    s.close(w, cx);
                 }
             }))
             .on_action(cx.listener(|s, _: &Open, w, cx| s.confirm(w, cx)))
@@ -403,7 +400,7 @@ impl Render for Overlay {
                                     .child("Cancel")
                                     .on_click(cx.listener(|s, _, w, cx| {
                                         if !s.busy {
-                                            s.close(w, cx)
+                                            s.close(w, cx);
                                         }
                                     })),
                             ),
@@ -412,7 +409,7 @@ impl Render for Overlay {
     }
 }
 
-pub struct Notice {
+pub(crate) struct Notice {
     model: Entity<Model>,
     name: Option<String>,
 }
@@ -460,7 +457,7 @@ impl Render for Notice {
     }
 }
 
-pub fn close_notice(model: &Entity<Model>, cx: &mut App) {
+pub(crate) fn close_notice(model: &Entity<Model>, cx: &mut App) {
     if let Some(view) = model.update(cx, |m, _| m.screenshot_notice.take()) {
         let _ = view.update(cx, |_, w, _| w.remove_window());
     }
@@ -469,15 +466,17 @@ fn notice(model: &Entity<Model>, name: Option<String>, cx: &mut App) {
     close_notice(model, cx);
     let owner = model.clone();
     let Ok(view) = cx.open_window(
-        layer_with_margin(
-            "capture-notice",
-            Layer::Overlay,
-            Anchor::BOTTOM,
-            260.,
-            44.,
-            Some(-1.),
-            Some((px(0.), px(0.), px(78.), px(0.))),
-            KeyboardInteractivity::None,
+        with_margin(
+            layer(
+                "capture-notice",
+                Layer::Overlay,
+                Anchor::BOTTOM,
+                260.,
+                44.,
+                Some(-1.),
+                KeyboardInteractivity::None,
+            ),
+            (px(0.), px(0.), px(78.), px(0.)),
         ),
         move |_, cx| cx.new(|_| Notice { model: owner, name }),
     ) else {
@@ -489,7 +488,7 @@ fn notice(model: &Entity<Model>, name: Option<String>, cx: &mut App) {
         cx.background_executor().timer(Duration::from_secs(5)).await;
         cx.update(|cx| {
             if model.read(cx).screenshot_notice == Some(view) {
-                close_notice(&model, cx)
+                close_notice(&model, cx);
             }
         });
     })

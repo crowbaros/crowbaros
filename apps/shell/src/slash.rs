@@ -12,7 +12,7 @@ use crate::agent::{self, AgentState, Provider};
 
 /// A command of the drawer's own.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Own {
+pub(crate) enum Own {
     Model,
     Effort,
     Mode,
@@ -30,7 +30,7 @@ pub enum Own {
 
 impl Own {
     /// Every command of the drawer's, in the order the list has them.
-    pub const ALL: [Own; 13] = [
+    pub(crate) const ALL: [Own; 13] = [
         Own::Model,
         Own::Effort,
         Own::Mode,
@@ -46,7 +46,7 @@ impl Own {
         Own::Delete,
     ];
 
-    pub fn name(self) -> &'static str {
+    pub(crate) fn name(self) -> &'static str {
         match self {
             Own::Model => "model",
             Own::Effort => "effort",
@@ -64,7 +64,7 @@ impl Own {
         }
     }
 
-    pub fn description(self) -> &'static str {
+    pub(crate) fn description(self) -> &'static str {
         match self {
             Own::Model => "Pick this thread's Model",
             Own::Effort => "Pick how hard the Model thinks",
@@ -83,7 +83,7 @@ impl Own {
     }
 
     /// Whether the command is finished by a choice from a list.
-    pub fn takes_choice(self) -> bool {
+    pub(crate) fn takes_choice(self) -> bool {
         matches!(
             self,
             Own::Model | Own::Effort | Own::Mode | Own::DefaultMode | Own::FreeModels
@@ -137,7 +137,7 @@ impl Own {
 
 /// What the message box holds, read as a command.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Typed<'a> {
+pub(crate) enum Typed<'a> {
     /// Words for the Agent, and no command.
     Words,
     /// `/` and the start of a name, with nothing after it yet.
@@ -148,7 +148,7 @@ pub enum Typed<'a> {
 
 /// Reads the message box. A command is one line that begins with `/` and a
 /// name. A path, as `/etc/hosts`, is words.
-pub fn typed(text: &str) -> Typed<'_> {
+pub(crate) fn typed(text: &str) -> Typed<'_> {
     let Some(rest) = text.strip_prefix('/') else {
         return Typed::Words;
     };
@@ -171,7 +171,7 @@ pub fn typed(text: &str) -> Typed<'_> {
 
 /// What a list shows.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum MenuKind {
+pub(crate) enum MenuKind {
     Commands,
     Models,
     Efforts,
@@ -182,7 +182,7 @@ pub enum MenuKind {
 
 /// What taking an item does.
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub enum Take {
+pub(crate) enum Take {
     /// Put this in the message box: a command that waits for a choice, or
     /// for whatever the person adds before they send it.
     Fill(String),
@@ -193,7 +193,7 @@ pub enum Take {
 
 /// What the drawer carries out.
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub enum Run {
+pub(crate) enum Run {
     PickModel(String),
     PickInstanceModel { instance: String, model: String },
     PickEffort(String),
@@ -212,43 +212,43 @@ pub enum Run {
 
 /// One row of a list.
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub struct Item {
+pub(crate) struct Item {
     /// The control's ID on the shell's control socket: `command:<name>` or
     /// `choice:<value>`.
-    pub id: String,
+    pub(crate) id: String,
     /// What the row says first: `/name`, or a choice's name.
-    pub label: String,
+    pub(crate) label: String,
     /// What it says after, more quietly.
-    pub detail: String,
+    pub(crate) detail: String,
     /// Whose command it is, for one of the harness's.
-    pub tag: Option<String>,
+    pub(crate) tag: Option<String>,
     /// The choice the thread is at now.
-    pub current: bool,
+    pub(crate) current: bool,
     /// Why it cannot be taken now.
-    pub refusal: Option<String>,
-    pub take: Take,
+    pub(crate) refusal: Option<String>,
+    pub(crate) take: Take,
 }
 
 /// A list above the message box.
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub struct Menu {
-    pub kind: MenuKind,
+pub(crate) struct Menu {
+    pub(crate) kind: MenuKind,
     /// What the list is of, for a list of choices.
-    pub title: Option<String>,
-    pub items: Vec<Item>,
+    pub(crate) title: Option<String>,
+    pub(crate) items: Vec<Item>,
     /// What the list says in place of items: that it is being read, or that
     /// there is nothing to list.
-    pub note: Option<String>,
+    pub(crate) note: Option<String>,
     /// The providers beside a list of Models, and the one whose Models show.
-    pub rail: Vec<Provider>,
-    pub provider: Option<String>,
+    pub(crate) rail: Vec<Provider>,
+    pub(crate) provider: Option<String>,
     /// What the drawer must ask Lever for before the list is whole.
-    pub wants: Option<Wants>,
+    pub(crate) wants: Option<Wants>,
 }
 
 /// What a list needs from Lever.
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub enum Wants {
+pub(crate) enum Wants {
     /// The harness's Models and modes.
     Offer,
     /// A Model's effort levels.
@@ -258,7 +258,7 @@ pub enum Wants {
 impl Menu {
     /// The row a new list starts on: the choice the thread is at, else the
     /// first.
-    pub fn start(&self) -> usize {
+    pub(crate) fn start(&self) -> usize {
         self.items.iter().position(|item| item.current).unwrap_or(0)
     }
 
@@ -330,7 +330,7 @@ fn narrowed(items: Vec<(Item, String)>, query: &str, loose: bool) -> Vec<Item> {
 /// Whether `text` is a slash command owned by the drawer itself (not plain
 /// words or a harness command). Used so unsent drafts of plain text, paths,
 /// and harness commands are preserved while abandoned drawer commands are not.
-pub fn is_drawer_command(text: &str) -> bool {
+pub(crate) fn is_drawer_command(text: &str) -> bool {
     match typed(text) {
         Typed::Name(name) | Typed::Command { name, .. } => Own::named(name).is_some(),
         Typed::Words => false,
@@ -340,7 +340,7 @@ pub fn is_drawer_command(text: &str) -> bool {
 /// The list the message box calls for, if it calls for one: the commands
 /// while a name is typed, and the choices of a command that takes one.
 /// `provider` is the provider picked in the rail of a list of Models.
-pub fn menu(text: &str, state: &AgentState, provider: Option<&str>) -> Option<Menu> {
+pub(crate) fn menu(text: &str, state: &AgentState, provider: Option<&str>) -> Option<Menu> {
     match typed(text) {
         Typed::Words => None,
         Typed::Name(query) => Some(commands(query, state)),
@@ -655,7 +655,7 @@ fn mode_says(id: &str) -> &'static str {
 
 /// What Enter does with the message box when no list has a row to take.
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub enum Resolve {
+pub(crate) enum Resolve {
     /// Send it to the Agent: words, or a command the harness is to take.
     Send,
     Run(Run),
@@ -665,7 +665,7 @@ pub enum Resolve {
 
 /// Reads a whole typed command, as `/mode plan` or `/stop`. What is no
 /// command of the drawer's goes to the Agent as it is.
-pub fn resolve(text: &str, state: &AgentState) -> Resolve {
+pub(crate) fn resolve(text: &str, state: &AgentState) -> Resolve {
     let (name, arg) = match typed(text) {
         Typed::Words => return Resolve::Send,
         Typed::Name(name) => (name, ""),

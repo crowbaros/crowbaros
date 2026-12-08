@@ -2,7 +2,7 @@
 //! Appearance page: theme, wallpaper, Studio Mode, and reduced motion.
 
 use crate::Settings;
-use crate::pages::common::{tab_focus, toggle_pill, toggled};
+use crate::pages::common::{tab_focus, toggled};
 use crate::pages::{FooterMode, MotionConnector, SettingsPage};
 use crate::session;
 use crate::theme::{self, Palette};
@@ -11,11 +11,11 @@ use crowbar_actions::appearance::{
 };
 use crowbar_actions::watch::AppearanceSnapshot;
 use crowbar_theme::ActiveTheme;
-use crowbar_ui::divider;
+use crowbar_ui::{divider, toggle_pill};
 use gpui::{Context, Div, FocusHandle, FontWeight, ObjectFit, Role, Stateful, Window, div, img, prelude::*, px, rgb};
 use std::path::PathBuf;
 
-pub fn wallpaper_path(wallpaper: Wallpaper) -> Option<PathBuf> {
+pub(crate) fn wallpaper_path(wallpaper: Wallpaper) -> Option<PathBuf> {
     let installed = PathBuf::from("/usr/share/crowbaros-shell").join(wallpaper.asset_name());
     if installed.is_file() {
         return Some(installed);
@@ -40,21 +40,21 @@ pub fn wallpaper_path(wallpaper: Wallpaper) -> Option<PathBuf> {
 }
 
 /// Pure, GPUI-independent state machine for Appearance preferences and live theme previewing.
-pub struct AppearanceState {
-    pub paths: AppearancePaths,
-    pub saved: Option<Preferences>,
-    pub draft: Preferences,
-    pub builtin_wallpaper_selected: bool,
-    pub live_theme: ActiveTheme,
-    pub previewing: bool,
-    pub load_error: bool,
-    pub error: Option<String>,
-    pub busy: bool,
-    pub status: String,
+pub(crate) struct AppearanceState {
+    pub(crate) paths: AppearancePaths,
+    pub(crate) saved: Option<Preferences>,
+    pub(crate) draft: Preferences,
+    pub(crate) builtin_wallpaper_selected: bool,
+    pub(crate) live_theme: ActiveTheme,
+    pub(crate) previewing: bool,
+    pub(crate) load_error: bool,
+    pub(crate) error: Option<String>,
+    pub(crate) busy: bool,
+    pub(crate) status: String,
 }
 
 impl AppearanceState {
-    pub fn load(paths: AppearancePaths) -> Self {
+    pub(crate) fn load(paths: AppearancePaths) -> Self {
         let loaded = appearance::load_preferences(&paths);
         let error = loaded.as_ref().err().map(|e| e.message.clone());
         let saved = loaded.unwrap_or_default();
@@ -74,23 +74,23 @@ impl AppearanceState {
         }
     }
 
-    pub fn active_palette(&self) -> Palette {
+    pub(crate) fn active_palette(&self) -> Palette {
         theme::resolve_palette(&self.live_theme, &self.draft, self.previewing)
     }
 
-    pub fn dirty(&self) -> bool {
+    pub(crate) fn dirty(&self) -> bool {
         self.builtin_wallpaper_selected || self.saved.as_ref() != Some(&self.draft)
     }
 
-    pub fn has_unsaved_edits(&self) -> bool {
+    pub(crate) fn has_unsaved_edits(&self) -> bool {
         self.builtin_wallpaper_selected || (self.dirty() && self.draft != self.saved.clone().unwrap_or_default())
     }
 
-    pub fn can_save(&self) -> bool {
+    pub(crate) fn can_save(&self) -> bool {
         self.dirty() && !self.load_error && !self.busy
     }
 
-    pub fn select_theme(&mut self, theme: Theme) -> bool {
+    pub(crate) fn select_theme(&mut self, theme: Theme) -> bool {
         if self.busy {
             return false;
         }
@@ -99,7 +99,7 @@ impl AppearanceState {
         true
     }
 
-    pub fn select_wallpaper(&mut self, wallpaper: Wallpaper) -> bool {
+    pub(crate) fn select_wallpaper(&mut self, wallpaper: Wallpaper) -> bool {
         if self.busy {
             return false;
         }
@@ -109,7 +109,7 @@ impl AppearanceState {
         true
     }
 
-    pub fn toggle_studio(&mut self) -> bool {
+    pub(crate) fn toggle_studio(&mut self) -> bool {
         if self.busy {
             return false;
         }
@@ -118,7 +118,7 @@ impl AppearanceState {
         true
     }
 
-    pub fn toggle_reduced_motion(&mut self) -> bool {
+    pub(crate) fn toggle_reduced_motion(&mut self) -> bool {
         if self.busy {
             return false;
         }
@@ -135,7 +135,7 @@ impl AppearanceState {
         }
     }
 
-    pub fn begin_save(&mut self) -> Option<(AppearancePaths, Option<Preferences>, Preferences, bool)> {
+    pub(crate) fn begin_save(&mut self) -> Option<(AppearancePaths, Option<Preferences>, Preferences, bool)> {
         if !self.can_save() {
             return None;
         }
@@ -150,7 +150,7 @@ impl AppearanceState {
         ))
     }
 
-    pub fn finish_save(&mut self, draft: Preferences, result: Result<SaveResult, String>) -> bool {
+    pub(crate) fn finish_save(&mut self, draft: Preferences, result: Result<SaveResult, String>) -> bool {
         self.busy = false;
         match result {
             Ok(saved) => {
@@ -189,7 +189,7 @@ impl AppearanceState {
         }
     }
 
-    pub fn undo(&mut self) -> bool {
+    pub(crate) fn undo(&mut self) -> bool {
         if self.busy || (!self.has_unsaved_edits() && !self.previewing) {
             return false;
         }
@@ -203,7 +203,7 @@ impl AppearanceState {
         true
     }
 
-    pub fn reload(&mut self) -> bool {
+    pub(crate) fn reload(&mut self) -> bool {
         if self.busy {
             return false;
         }
@@ -230,7 +230,12 @@ impl AppearanceState {
     /// Reconciles an external appearance change reported by
     /// `crowbar_actions::watch::AppearanceWatcher` (for example from `crowbar`
     /// or the Agent).
-    pub fn apply_external_snapshot(&mut self, snapshot: AppearanceSnapshot, appearance_unsaved: bool, any_busy: bool) {
+    pub(crate) fn apply_external_snapshot(
+        &mut self,
+        snapshot: AppearanceSnapshot,
+        appearance_unsaved: bool,
+        any_busy: bool,
+    ) {
         self.live_theme = snapshot.active_theme;
         if !self.previewing && !appearance_unsaved && !any_busy {
             match snapshot.preferences {
@@ -250,7 +255,7 @@ impl AppearanceState {
         }
     }
 
-    pub fn footer_status(&self) -> String {
+    pub(crate) fn footer_status(&self) -> String {
         if !self.status.is_empty() {
             self.status.clone()
         } else if self.dirty() {
@@ -261,8 +266,8 @@ impl AppearanceState {
     }
 }
 
-pub struct AppearancePage {
-    pub state: AppearanceState,
+pub(crate) struct AppearancePage {
+    pub(crate) state: AppearanceState,
     motion_connect: MotionConnector,
     wallpaper_paths: [Option<PathBuf>; 3],
     theme_handles: [FocusHandle; 3],
@@ -277,8 +282,17 @@ enum AppearanceToggle {
     ReducedMotion,
 }
 
+struct ToggleRowSpec<'a> {
+    id: &'static str,
+    handle: &'a FocusHandle,
+    toggle: AppearanceToggle,
+    title: &'static str,
+    description: &'static str,
+    value: bool,
+}
+
 impl AppearancePage {
-    pub fn new(paths: AppearancePaths, motion_connect: MotionConnector, cx: &mut Context<Settings>) -> Self {
+    pub(crate) fn new(paths: AppearancePaths, motion_connect: MotionConnector, cx: &mut Context<Settings>) -> Self {
         let state = AppearanceState::load(paths);
         log::info!(
             "STUDIO event=opened theme={:?} studio={} reduced_motion={} wallpaper={:?}",
@@ -298,11 +312,11 @@ impl AppearancePage {
         }
     }
 
-    pub fn initial_focus(&self) -> &FocusHandle {
+    pub(crate) fn initial_focus(&self) -> &FocusHandle {
         &self.theme_handles[0]
     }
 
-    pub fn active_palette(&self) -> Palette {
+    pub(crate) fn active_palette(&self) -> Palette {
         self.state.active_palette()
     }
 
@@ -348,7 +362,7 @@ impl AppearancePage {
             .rounded(px(12.))
             .border_2()
             .border_color(rgb(if focus || selected { p.focus } else { p.line }))
-            .when(focus, |d| d.border_dashed())
+            .when(focus, gpui::Styled::border_dashed)
             .bg(rgb(p.surface))
             .cursor_pointer()
             .hover(|s| s.opacity(0.86))
@@ -450,7 +464,7 @@ impl AppearancePage {
             .rounded(px(12.))
             .border_2()
             .border_color(rgb(if focus || selected { p.focus } else { p.line }))
-            .when(focus, |d| d.border_dashed())
+            .when(focus, gpui::Styled::border_dashed)
             .bg(rgb(p.surface))
             .cursor_pointer()
             .hover(|s| s.opacity(0.86))
@@ -480,27 +494,22 @@ impl AppearancePage {
             }))
     }
 
-    #[allow(clippy::too_many_arguments)]
     fn toggle_row(
         &self,
-        id: &'static str,
-        handle: &FocusHandle,
-        toggle: AppearanceToggle,
-        title: &'static str,
-        description: &'static str,
-        value: bool,
+        spec: ToggleRowSpec<'_>,
         p: Palette,
         window: &Window,
         cx: &Context<Settings>,
     ) -> Stateful<Div> {
-        let focus_click = handle.clone();
+        let focus_click = spec.handle.clone();
+        let toggle = spec.toggle;
         div()
-            .id(id)
+            .id(spec.id)
             .role(Role::Switch)
-            .aria_label(title)
-            .aria_description(description)
-            .aria_toggled(toggled(value))
-            .track_focus(handle)
+            .aria_label(spec.title)
+            .aria_description(spec.description)
+            .aria_toggled(toggled(spec.value))
+            .track_focus(spec.handle)
             .flex()
             .items_center()
             .gap_5()
@@ -508,7 +517,11 @@ impl AppearancePage {
             .px_3()
             .rounded(px(10.))
             .border_2()
-            .border_color(rgb(if handle.is_focused(window) { p.focus } else { p.canvas }))
+            .border_color(rgb(if spec.handle.is_focused(window) {
+                p.focus
+            } else {
+                p.canvas
+            }))
             .cursor_pointer()
             .hover(|s| s.bg(rgb(p.surface)))
             .child(
@@ -518,16 +531,26 @@ impl AppearancePage {
                     .flex()
                     .flex_col()
                     .gap_1()
-                    .child(div().text_size(px(14.)).font_weight(FontWeight::SEMIBOLD).child(title))
-                    .child(div().text_size(px(12.)).text_color(rgb(p.muted)).child(description)),
+                    .child(
+                        div()
+                            .text_size(px(14.))
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .child(spec.title),
+                    )
+                    .child(
+                        div()
+                            .text_size(px(12.))
+                            .text_color(rgb(p.muted))
+                            .child(spec.description),
+                    ),
             )
             .child(
                 div()
                     .text_size(px(12.))
                     .text_color(rgb(p.muted))
-                    .child(if value { "On" } else { "Off" }),
+                    .child(if spec.value { "On" } else { "Off" }),
             )
-            .child(toggle_pill(value, p))
+            .child(toggle_pill(spec.value, p))
             .on_click(cx.listener(move |this, _, window, cx| {
                 let changed = match toggle {
                     AppearanceToggle::Studio => this.pages.appearance.state.toggle_studio(),
@@ -733,32 +756,36 @@ impl SettingsPage for AppearancePage {
                     .border_b_1()
                     .border_color(rgb(p.line))
                     .child(self.toggle_row(
-                        "toggle-studio",
-                        &self.studio_handle,
-                        AppearanceToggle::Studio,
-                        "Studio Mode",
-                        "Use neutral grays for visual work. This does not calibrate your display.",
-                        self.state.draft.studio,
+                        ToggleRowSpec {
+                            id: "toggle-studio",
+                            handle: &self.studio_handle,
+                            toggle: AppearanceToggle::Studio,
+                            title: "Studio Mode",
+                            description: "Use neutral grays for visual work. This does not calibrate your display.",
+                            value: self.state.draft.studio,
+                        },
                         p,
                         window,
                         cx,
                     ))
                     .child(divider(p))
                     .child(self.toggle_row(
-                        "toggle-reduced-motion",
-                        &self.reduced_motion_handle,
-                        AppearanceToggle::ReducedMotion,
-                        if session::on_crowbaros() {
-                            "Reduced motion preference"
-                        } else {
-                            "Reduced motion"
+                        ToggleRowSpec {
+                            id: "toggle-reduced-motion",
+                            handle: &self.reduced_motion_handle,
+                            toggle: AppearanceToggle::ReducedMotion,
+                            title: if session::on_crowbaros() {
+                                "Reduced motion preference"
+                            } else {
+                                "Reduced motion"
+                            },
+                            description: if session::on_crowbaros() {
+                                "Saved for compatible desktops. This desktop has no animations."
+                            } else {
+                                "Turn off desktop window and workspace animations when you save."
+                            },
+                            value: self.state.draft.reduced_motion,
                         },
-                        if session::on_crowbaros() {
-                            "Saved for compatible desktops. This desktop has no animations."
-                        } else {
-                            "Turn off desktop window and workspace animations when you save."
-                        },
-                        self.state.draft.reduced_motion,
                         p,
                         window,
                         cx,

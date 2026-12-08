@@ -26,22 +26,22 @@ const MAX_BACKOFF: Duration = Duration::from_secs(5);
 pub(super) const INIT_DEADLINE: Duration = Duration::from_secs(5);
 
 #[derive(Clone)]
-pub struct CommandSender {
+pub(crate) struct CommandSender {
     tx: mpsc::Sender<AgentCommand>,
 }
 
 impl CommandSender {
-    pub fn dispatch(&self, command: AgentCommand) {
+    pub(crate) fn dispatch(&self, command: AgentCommand) {
         let _ = self.tx.send(command);
     }
 
     #[cfg(test)]
-    pub fn select(&self, thread: Option<String>) {
+    pub(crate) fn select(&self, thread: Option<String>) {
         self.dispatch(AgentCommand::Select { thread });
     }
 
     #[cfg(test)]
-    pub fn send_message(&self, thread: Option<String>, text: String, mode: Option<String>) {
+    pub(crate) fn send_message(&self, thread: Option<String>, text: String, mode: Option<String>) {
         self.dispatch(AgentCommand::Send {
             thread,
             instance: None,
@@ -54,7 +54,7 @@ impl CommandSender {
     }
 
     #[cfg(test)]
-    pub fn stop_turn(&self, thread: String, turn: Option<u64>) {
+    pub(crate) fn stop_turn(&self, thread: String, turn: Option<u64>) {
         self.dispatch(AgentCommand::Stop { thread, turn });
     }
 }
@@ -100,7 +100,7 @@ fn is_routine_connect_error(err: &anyhow::Error) -> bool {
 }
 
 /// Starts the background client for `CROWBAR_LEVER_SOCKET`, if configured.
-pub fn start_from_env(events: Sender) -> Option<CommandSender> {
+pub(crate) fn start_from_env(events: Sender) -> Option<CommandSender> {
     let path = std::env::var_os("CROWBAR_LEVER_SOCKET").map(PathBuf::from)?;
     Some(start_with_options(
         path,
@@ -285,9 +285,8 @@ pub(super) fn start_with_stream_clone(
             };
             let frame = encode_frame(&request);
             let write_outcome = {
-                let mut guard = match writer_for_cmds.lock() {
-                    Ok(g) => g,
-                    Err(_) => break,
+                let Ok(mut guard) = writer_for_cmds.lock() else {
+                    break;
                 };
                 match guard.as_mut() {
                     Some(stream) => match stream.write_all(&frame) {

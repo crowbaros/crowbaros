@@ -157,6 +157,7 @@ pub fn desired_pdf_pages(page: usize, count: usize) -> Range<usize> {
 
 /// Retain a little more than the request range so a short reverse scroll does
 /// not immediately rerender pages. The raster cache is bounded to six pages.
+#[cfg(test)]
 pub fn retained_pdf_pages(page: usize, count: usize) -> Range<usize> {
     page_range(page, count, 2, 3)
 }

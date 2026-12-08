@@ -27,9 +27,6 @@ pub fn command(args: &[String], store: &ThemeStore) -> Result<String, String> {
     }
 }
 
-#[cfg(feature = "ui")]
-pub use crowbar_ui::DraftGuard as DraftState;
-
 #[cfg(test)]
 mod tests {
     use super::*;

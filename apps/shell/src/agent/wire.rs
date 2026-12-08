@@ -66,7 +66,7 @@ pub(super) fn read_frame(stream: &mut UnixStream) -> Result<serde_json::Value> {
 /// Translates one message from Lever's surface socket into a [`LeverMessage`]
 /// using `crowbar-ipc`'s typed [`ServerMessage`] schema.
 #[cfg(test)]
-pub fn parse_lever_message(msg: &serde_json::Value) -> Option<LeverMessage> {
+pub(crate) fn parse_lever_message(msg: &serde_json::Value) -> Option<LeverMessage> {
     match ServerMessage::try_from_value(msg) {
         Ok(parsed) => {
             if parsed.is_unknown() {

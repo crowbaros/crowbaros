@@ -9,7 +9,7 @@ use crate::{
 };
 use gpui::{Context, Div, FontWeight, ObjectFit, div, img, prelude::*, px, rgb};
 
-pub fn render_inspector(app: &FilesApp, p: Palette, cx: &mut Context<FilesApp>) -> Div {
+pub(crate) fn render_inspector(app: &FilesApp, p: Palette, cx: &mut Context<FilesApp>) -> Div {
     let ctrl = &app.controller;
     let selected = ctrl.pane().selected_entry().cloned();
     let in_trash = ctrl.pane().location.is_trash();

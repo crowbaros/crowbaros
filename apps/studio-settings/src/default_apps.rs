@@ -6,7 +6,7 @@ use std::fs;
 use std::path::{Path, PathBuf};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
-pub enum AppCategory {
+pub(crate) enum AppCategory {
     Browser,
     Terminal,
     FileManager,
@@ -16,7 +16,7 @@ pub enum AppCategory {
 }
 
 impl AppCategory {
-    pub const ALL: [Self; 6] = [
+    pub(crate) const ALL: [Self; 6] = [
         Self::Browser,
         Self::Terminal,
         Self::FileManager,
@@ -25,7 +25,7 @@ impl AppCategory {
         Self::MediaPlayer,
     ];
 
-    pub fn label(self) -> &'static str {
+    pub(crate) fn label(self) -> &'static str {
         match self {
             Self::Browser => "Web Browser",
             Self::Terminal => "Terminal",
@@ -36,7 +36,7 @@ impl AppCategory {
         }
     }
 
-    pub fn description(self) -> &'static str {
+    pub(crate) fn description(self) -> &'static str {
         match self {
             Self::Browser => "Opens web links and HTML documents",
             Self::Terminal => "Default terminal emulator",
@@ -47,7 +47,7 @@ impl AppCategory {
         }
     }
 
-    pub fn mimes(self) -> &'static [&'static str] {
+    pub(crate) fn mimes(self) -> &'static [&'static str] {
         match self {
             Self::Browser => &[
                 "x-scheme-handler/http",
@@ -71,7 +71,7 @@ impl AppCategory {
         }
     }
 
-    pub fn desktop_category_hint(self) -> &'static str {
+    pub(crate) fn desktop_category_hint(self) -> &'static str {
         match self {
             Self::Browser => "WebBrowser",
             Self::Terminal => "TerminalEmulator",
@@ -84,27 +84,27 @@ impl AppCategory {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub struct AppCandidate {
-    pub desktop_id: String,
-    pub name: String,
+pub(crate) struct AppCandidate {
+    pub(crate) desktop_id: String,
+    pub(crate) name: String,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub struct CategoryState {
-    pub category: AppCategory,
-    pub current: Option<String>,
-    pub candidates: Vec<AppCandidate>,
+pub(crate) struct CategoryState {
+    pub(crate) category: AppCategory,
+    pub(crate) current: Option<String>,
+    pub(crate) candidates: Vec<AppCandidate>,
 }
 
 /// Lossless INI representation of `mimeapps.list` preserving section order and
 /// unrelated sections/keys.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
-pub struct MimeApps {
+pub(crate) struct MimeApps {
     sections: Vec<(String, Vec<(String, String)>)>,
 }
 
 impl MimeApps {
-    pub fn parse(text: &str) -> Self {
+    pub(crate) fn parse(text: &str) -> Self {
         let mut sections: Vec<(String, Vec<(String, String)>)> = Vec::new();
         for raw_line in text.lines() {
             let line = raw_line.trim();
@@ -134,7 +134,7 @@ impl MimeApps {
         Self { sections }
     }
 
-    pub fn get_default(&self, mime: &str) -> Option<&str> {
+    pub(crate) fn get_default(&self, mime: &str) -> Option<&str> {
         self.sections
             .iter()
             .find(|(s, _)| s == "Default Applications")
@@ -143,7 +143,7 @@ impl MimeApps {
             .filter(|v| !v.is_empty())
     }
 
-    pub fn set_default(&mut self, mime: &str, desktop_id: &str) {
+    pub(crate) fn set_default(&mut self, mime: &str, desktop_id: &str) {
         if let Some((_, entries)) = self.sections.iter_mut().find(|(s, _)| s == "Default Applications") {
             if let Some(existing) = entries.iter_mut().find(|(k, _)| k == mime) {
                 existing.1 = desktop_id.to_string();
@@ -161,7 +161,7 @@ impl MimeApps {
         }
     }
 
-    pub fn serialize(&self) -> String {
+    pub(crate) fn serialize(&self) -> String {
         let mut out = String::new();
         for (idx, (section, entries)) in self.sections.iter().enumerate() {
             if idx > 0 {
@@ -181,12 +181,12 @@ impl MimeApps {
     }
 }
 
-pub fn user_mimeapps_path() -> Result<PathBuf, String> {
+pub(crate) fn user_mimeapps_path() -> Result<PathBuf, String> {
     let base = crowbar_fs::xdg_config_dir().map_err(|_| "Cannot find your configuration directory.".to_string())?;
     Ok(base.join("mimeapps.list"))
 }
 
-pub fn save_mimeapps_atomic(path: &Path, mimeapps: &MimeApps) -> Result<(), String> {
+pub(crate) fn save_mimeapps_atomic(path: &Path, mimeapps: &MimeApps) -> Result<(), String> {
     let content = mimeapps.serialize();
     crowbar_fs::write_atomic(
         path,
@@ -284,14 +284,14 @@ fn scan_desktop_dirs(dirs: &[PathBuf]) -> Vec<DesktopInfo> {
 
 /// Concrete filesystem paths used by Default Apps discovery and persistence.
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub struct DefaultAppsPaths {
-    pub user_mimeapps: Option<PathBuf>,
-    pub system_mimeapps: PathBuf,
-    pub desktop_dirs: Vec<PathBuf>,
+pub(crate) struct DefaultAppsPaths {
+    pub(crate) user_mimeapps: Option<PathBuf>,
+    pub(crate) system_mimeapps: PathBuf,
+    pub(crate) desktop_dirs: Vec<PathBuf>,
 }
 
 impl DefaultAppsPaths {
-    pub fn for_user() -> Self {
+    pub(crate) fn for_user() -> Self {
         let mut desktop_dirs = Vec::new();
         if let Some(home) = std::env::var_os("HOME") {
             desktop_dirs.push(PathBuf::from(home).join(".local/share/applications"));
@@ -306,7 +306,7 @@ impl DefaultAppsPaths {
     }
 }
 
-pub fn load_default_apps_from(paths: &DefaultAppsPaths) -> Vec<CategoryState> {
+pub(crate) fn load_default_apps_from(paths: &DefaultAppsPaths) -> Vec<CategoryState> {
     let user_mime = paths
         .user_mimeapps
         .as_ref()
@@ -374,12 +374,12 @@ fn build_category_states(
         .collect()
 }
 
-pub fn set_category_default(category: AppCategory, desktop_id: &str) -> Result<(), String> {
+pub(crate) fn set_category_default(category: AppCategory, desktop_id: &str) -> Result<(), String> {
     let path = user_mimeapps_path()?;
     set_category_default_at(&path, category, desktop_id)
 }
 
-pub fn set_category_default_at(path: &Path, category: AppCategory, desktop_id: &str) -> Result<(), String> {
+pub(crate) fn set_category_default_at(path: &Path, category: AppCategory, desktop_id: &str) -> Result<(), String> {
     let mut mimeapps = fs::read_to_string(path)
         .map(|t| MimeApps::parse(&t))
         .unwrap_or_default();

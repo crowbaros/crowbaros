@@ -11,20 +11,15 @@ use crate::events::{Event, Sender};
 use crate::launcher_client::LauncherClient;
 
 #[derive(Clone, Debug)]
-pub struct CustomWallpaper {
-    pub info: Info,
-    pub rgba: Vec<u8>,
+pub(crate) struct CustomWallpaper {
+    pub(crate) info: Info,
+    pub(crate) rgba: Vec<u8>,
 }
 
 impl CustomWallpaper {
     /// Converts validated RGBA pixels into a GPUI `RenderImage` (BGRA byte order).
-    pub fn into_render_image(mut self) -> std::sync::Arc<gpui::RenderImage> {
-        for pixel in self.rgba.as_chunks_mut::<4>().0 {
-            pixel.swap(0, 2);
-        }
-        let pixels = image::RgbaImage::from_raw(self.info.width, self.info.height, self.rgba)
-            .expect("validated wallpaper dimensions");
-        std::sync::Arc::new(gpui::RenderImage::new([image::Frame::new(pixels)]))
+    pub(crate) fn into_render_image(self) -> Option<std::sync::Arc<gpui::RenderImage>> {
+        crowbar_ui::render_image_from_rgba(self.info.width, self.info.height, self.rgba)
     }
 }
 
@@ -79,7 +74,7 @@ fn read_local_wallpaper(expected_revision: Option<&str>) -> Result<Option<(Info,
             }
             Err(e) => return Err(e.into()),
         };
-    if metadata.nlink() != 1 || metadata.uid() != unsafe { libc::geteuid() } {
+    if metadata.nlink() != 1 || metadata.uid() != crowbar_ipc::peer::current_euid() {
         bail!("Invalid wallpaper file");
     }
     let mut file = file.take(wallpaper::MAX_FILE_BYTES as u64 + 1);
@@ -115,7 +110,7 @@ fn fetch_data(launcher: &LauncherClient, revision: &str) -> Result<String> {
     }
 }
 
-pub fn watch(sender: Sender, launcher: LauncherClient) {
+pub(crate) fn watch(sender: Sender, launcher: LauncherClient) {
     std::thread::spawn(move || {
         let mut revision = None;
         let mut failed = false;

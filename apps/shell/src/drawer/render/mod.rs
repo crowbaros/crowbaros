@@ -1,0 +1,994 @@
+// SPDX-License-Identifier: MIT
+//! GPUI rendering for [`AgentSurface`] from an [`AgentRenderSnapshot`].
+//! Performs zero Lever IPC and zero `Model`/entity mutations during paint
+//! (only clears the view-local scroll flag and publishes prepaint control
+//! bounds to `agent_view`).
+
+pub(super) use gpui::{prelude::*, *};
+
+pub(super) use super::{
+    AGENT_HEADER_HEIGHT, AgentSurface, ControlFrame, ProjectStep, code, controls_on_display, place, project_sources,
+    rows, should_answer_with_alt_digit, should_take_composer_enter,
+    style::{self, Layout},
+    thread_list, tracked,
+};
+pub(super) use crate::{
+    agent::{
+        self, AgentIntent, AgentRenderSnapshot, ClipboardShareMode, ShareMenuKind, ShareScope, ThreadAction,
+        VisualShareMode, VisualShareTarget, display_folder_path, join_project_place, validate_project_form,
+    },
+    appearance::Palette,
+    chrome as shell_chrome, composer, markdown,
+    slash::{Menu, MenuKind, Run},
+    ui::{Next, Previous, SendMessage, icon},
+};
+
+/// The most rows of a list shown at once. A longer list moves with the keys.
+pub(super) const LIST_ROWS: usize = 10;
+
+/// Single source of truth for whether the docked ask panel is currently visible
+/// (used by both rendering and `Alt+digit` / bare-digit shortcut dispatch).
+pub(crate) fn docked_ask_visible(picker_open: bool, share_menu_open: bool) -> bool {
+    !picker_open && !share_menu_open
+}
+
+mod asks;
+mod chrome;
+mod controls;
+mod markdown_view;
+mod picker;
+mod shares;
+#[cfg(test)]
+mod tests;
+mod turn;
+
+use chrome::{HeaderContext, View, wait_came_line};
+#[cfg(test)]
+use chrome::{WaitTone, bar_offers_new_thread, wait_icon, wait_line, wait_title};
+#[cfg(test)]
+pub(super) use controls::button_colors;
+#[cfg(test)]
+use markdown_view::{code_spans, table_cells};
+use picker::{ActSays, act_says, folder_rows, shown_list, stepped_row};
+#[cfg(test)]
+use picker::{
+    SettingsLine, instance_trouble, model_matches, picker_list_room, picker_lists_room, settings_line, typed_path,
+};
+use shares::{initial_visual_share_row, visual_share_scroll_child_index};
+use turn::{act_outcomes, title_adds_to_path};
+#[cfg(test)]
+use turn::{
+    acts_folded, can_offer_send_again, context_label, offers_send_again, turn_context_label, turn_contexts,
+    turn_header_context_label, work_shown,
+};
+
+impl Render for AgentSurface {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        if self.scroll_to_bottom {
+            self.scroll_to_bottom = false;
+            let scroll = self.scroll.clone();
+            window.on_next_frame(move |window, _| {
+                scroll.scroll_to_bottom();
+                window.refresh();
+            });
+        }
+        *self.frame.borrow_mut() = ControlFrame::default();
+        let (p, mark_asset, controller, agent_view) = {
+            let m = self.model.read(cx);
+            (
+                m.palette(),
+                shell_chrome::bar_mark_asset(&m.preferences),
+                m.agent.render_snapshot(),
+                m.agent_view.clone(),
+            )
+        };
+        let mark = || ImageSource::Resource(Resource::Embedded(mark_asset.into()));
+        let state = &controller.state;
+        self.reachable = state.configured && state.connected;
+        self.home = controller.project.browse_home.clone();
+        self.act_outcomes = act_outcomes(&state.turns);
+        self.app_names = {
+            let apps = &self.model.read(cx).apps;
+            state
+                .turns
+                .iter()
+                .flat_map(|t| &t.requests)
+                .filter_map(|r| {
+                    let id = agent::action_request(&r.title, &r.detail, |_| None)?.app?;
+                    let app = apps.iter().find(|a| a.id == id)?;
+                    Some((id, app.name.clone()))
+                })
+                .collect()
+        };
+        if self.code_thread != state.thread {
+            self.code_thread = state.thread.clone();
+            self.unwrapped_code.clear();
+            self.copied_code = None;
+        }
+        if self.share_menu_seen != controller.share_menu {
+            self.share_menu_seen = controller.share_menu;
+            self.share_menu_row = match controller.share_menu {
+                Some(ShareMenuKind::Clipboard) if controller.clipboard_share == ClipboardShareMode::Allowance => 1,
+                Some(ShareMenuKind::Visual | ShareMenuKind::Use) => {
+                    let targets = Self::visual_share_capturable_targets(&controller);
+                    let row = initial_visual_share_row(&controller, &targets);
+                    if !targets.is_empty() {
+                        let active_windows = controller
+                            .shareable_windows
+                            .iter()
+                            .filter(|w| w.workspace == controller.active_workspace)
+                            .count();
+                        let child_ix = visual_share_scroll_child_index(active_windows, row);
+                        let scroll = self.share_menu_scroll.clone();
+                        window.on_next_frame(move |window, _| {
+                            scroll.scroll_to_item(child_ix);
+                            window.refresh();
+                        });
+                    }
+                    row
+                }
+                _ => 0,
+            };
+        }
+        let show_stop = state.can_stop();
+        let needs_choice = state.needs_first_run_card();
+        let draft = controller.draft.clone();
+        let now = agent::unix_now();
+        let layout = style::layout_for(window.viewport_size().width.into());
+        let split = layout == Layout::Split;
+        let showing_project_form = controller.project_form_open;
+        let view = if controller.confirm_delete {
+            View::Form
+        } else if needs_choice {
+            View::Choice
+        } else if state.list_view {
+            View::List
+        } else {
+            View::Thread
+        };
+        let in_thread = view == View::Thread;
+
+        // Compute pixel column width explicitly because GPUI percentage widths do not respect max_w alone.
+        let viewport_width: f32 = window.viewport_size().width.into();
+        let main_width = if split {
+            viewport_width - style::SIDEBAR_WIDTH
+        } else {
+            viewport_width
+        };
+        let column = main_width.min(style::COLUMN_MAX);
+        // The act's row less its gutters, its rule, its kind, and its state.
+        self.act_chars = ((column - 2. * style::GUTTER - 14. - 60. - 16. - 56.) / 7.25).max(12.) as usize;
+        let mut body = div()
+            .w(px(column))
+            .mx_auto()
+            .px(px(style::GUTTER))
+            .pt(px(16.))
+            .pb(px(24.))
+            .flex()
+            .flex_col()
+            .gap(px(match view {
+                View::Thread => 28.,
+                View::List => 24.,
+                _ => 16.,
+            }));
+
+        if controller.confirm_delete {
+            let target = controller.delete_target.as_deref().or(state.thread.as_deref());
+            let named = target
+                .and_then(|id| state.threads.iter().find(|t| t.thread == id))
+                .map(|t| rows::row_title_or_untitled(&t.title))
+                .or_else(|| state.title.clone().filter(|_| controller.delete_target.is_none()));
+            let in_front = controller.delete_target.is_none();
+            body = body
+                .child(
+                    div()
+                        .text_size(px(style::TITLE))
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .child("Delete this thread?"),
+                )
+                .when_some(named, |body, title| {
+                    body.child(
+                        div()
+                            .w_full()
+                            .text_size(px(style::BODY))
+                            .line_height(px(style::BODY_LINE))
+                            .font_weight(FontWeight::MEDIUM)
+                            .text_color(rgb(p.text))
+                            .child(title),
+                    )
+                })
+                .child(
+                    div()
+                        .text_size(px(style::BODY))
+                        .line_height(px(style::BODY_LINE))
+                        .text_color(rgb(p.muted))
+                        .child(
+                            "Its messages, answers, and acts will be removed. Lever also asks the harness to delete its session. This cannot be undone.",
+                        ),
+                )
+                .child(
+                    div()
+                        .flex()
+                        .gap(px(8.))
+                        .child(self.button(
+                            "cancel-thread-delete",
+                            "Cancel",
+                            ThreadAction::CancelDelete,
+                            true,
+                            p,
+                            cx,
+                        ))
+                        .child(self.danger_button(
+                            "confirm-thread-delete",
+                            "Delete thread",
+                            ThreadAction::Delete,
+                            state.connected && !(in_front && show_stop),
+                            p,
+                            cx,
+                        )),
+                );
+        } else if needs_choice {
+            let (title, says) = if state.no_harness {
+                (
+                    "No harness is on",
+                    "Switch a harness on in Lever Settings to start a thread.",
+                )
+            } else {
+                (
+                    "No harness is ready",
+                    "Set up a harness in Lever Settings to start a thread.",
+                )
+            };
+            body = body.child(
+                div().pt(px(16.)).w_full().child(
+                    div()
+                        .w_full()
+                        .p(px(18.))
+                        .rounded(px(style::RADIUS_L))
+                        .bg(rgb(style::block_fill(p)))
+                        .border_1()
+                        .border_color(rgb(style::hairline(p)))
+                        .flex()
+                        .flex_col()
+                        .gap(px(8.))
+                        .child(
+                            div()
+                                .text_size(px(style::HEADING))
+                                .font_weight(FontWeight::SEMIBOLD)
+                                .text_color(rgb(p.text))
+                                .child(title),
+                        )
+                        .child(
+                            div()
+                                .text_size(px(style::UI))
+                                .line_height(px(20.))
+                                .text_color(rgb(p.muted))
+                                .child(says),
+                        )
+                        .child(
+                            div()
+                                .pt(px(6.))
+                                .flex()
+                                .items_center()
+                                .gap(px(8.))
+                                .child(self.primary_button(
+                                    "agent-open-settings",
+                                    "Open Lever Settings",
+                                    ThreadAction::OpenSettings {
+                                        page: Some("harnesses".into()),
+                                    },
+                                    true,
+                                    p,
+                                    cx,
+                                )),
+                        ),
+                ),
+            );
+        } else if state.list_view {
+            if split {
+                let free = state.connected && !state.loading && !state.sending;
+                body = body.child(
+                    div()
+                        .pt(px(12.))
+                        .flex()
+                        .flex_col()
+                        .gap(px(8.))
+                        .child(
+                            div()
+                                .text_size(px(style::TITLE))
+                                .font_weight(FontWeight::SEMIBOLD)
+                                .child("No thread in front"),
+                        )
+                        .child(
+                            div()
+                                .text_size(px(style::UI))
+                                .line_height(px(20.))
+                                .text_color(rgb(p.muted))
+                                .child("Pick a thread from the list, or start a new one in your home folder."),
+                        )
+                        .child(div().pt(px(4.)).flex().child(self.primary_button(
+                            "list-new-thread",
+                            "New thread",
+                            ThreadAction::New,
+                            free,
+                            p,
+                            cx,
+                        ))),
+                );
+            } else {
+                body = body
+                    .px(px(6.))
+                    .gap(px(24.))
+                    .child(div().px(px(10.)).child(self.filter_field(p, window, cx)));
+                body = body.child(self.thread_rows(&controller, true, p, cx));
+            }
+        } else if state.loading && state.turns.is_empty() {
+            body = body.child(
+                div()
+                    .text_size(px(style::UI))
+                    .text_color(rgb(p.muted))
+                    .child("Opening thread…"),
+            );
+        } else if !state.turns.is_empty() {
+            for turn in &state.turns {
+                body = body.child(self.turn(&controller, turn, layout == Layout::Single, now, p, cx));
+            }
+        } else {
+            let (title, says): (&str, String) = if !state.configured || !state.connected {
+                (
+                    "Agent is not reachable",
+                    "The Agent is not reachable right now. The drawer reconnects automatically once it is.".into(),
+                )
+            } else if state.no_harness {
+                (
+                    "No harness is on",
+                    "Switch a harness on in Lever Settings to start a thread.".into(),
+                )
+            } else if let Some(reason) = state.missing_model.clone() {
+                ("No Model available", reason)
+            } else {
+                (
+                    "Start a thread",
+                    "The Agent sees which windows are open when a thread starts or your desktop changes. It only reads your clipboard or captures a window or display when you share them.".into(),
+                )
+            };
+            let hints = state.connected && !state.no_harness && state.missing_model.is_none();
+
+            let show_model_actions =
+                state.connected && !state.no_harness && (state.missing_model.is_some() || state.no_models_available());
+            let hint = |key: &'static str, says: &'static str| {
+                div()
+                    .flex()
+                    .items_center()
+                    .gap(px(8.))
+                    .child(
+                        div()
+                            .flex_none()
+                            .w(px(64.))
+                            .font_family("IBM Plex Mono")
+                            .text_size(px(style::SMALL))
+                            .text_color(rgb(p.text))
+                            .child(key),
+                    )
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .text_size(px(style::UI))
+                            .text_color(rgb(p.muted))
+                            .child(says),
+                    )
+            };
+            let icon_hint = |id: &'static str,
+                             glyph: &'static str,
+                             says: &'static str,
+                             action: ThreadAction,
+                             cx: &mut Context<Self>| {
+                let click = action.clone();
+                div()
+                    .id(id)
+                    .mx(px(-6.))
+                    .px(px(6.))
+                    .py(px(3.))
+                    .rounded(px(style::RADIUS_S))
+                    .flex()
+                    .items_center()
+                    .gap(px(8.))
+                    .cursor_pointer()
+                    .hover(move |s| s.bg(rgb(style::hover_fill(p))))
+                    .child(
+                        div()
+                            .flex_none()
+                            .w(px(64.))
+                            .flex()
+                            .items_center()
+                            .child(icon(glyph, p.text, 14.)),
+                    )
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .text_size(px(style::UI))
+                            .text_color(rgb(p.muted))
+                            .child(says),
+                    )
+                    .on_click(cx.listener(move |this, _, w, cx| {
+                        this.close_picker(true, w, cx);
+                        this.action(click.clone(), w, cx);
+                    }))
+            };
+            body = body.child(
+                div()
+                    .pt(px(if split { 88. } else { 12. }))
+                    .flex()
+                    .flex_col()
+                    .gap(px(8.))
+                    .child(
+                        div()
+                            .text_size(px(style::TITLE))
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .child(title),
+                    )
+                    .child(
+                        div()
+                            .text_size(px(style::UI))
+                            .line_height(px(20.))
+                            .text_color(rgb(p.muted))
+                            .child(says),
+                    )
+                    .when(hints, |d| {
+                        d.child(
+                            div()
+                                .pt(px(8.))
+                                .flex()
+                                .flex_col()
+                                .gap(px(6.))
+                                .child(hint("/", "Every command"))
+                                .child(hint("/model", "Pick the Model"))
+                                .child(hint("/mode", "How much the Agent asks before it acts"))
+                                .child(icon_hint(
+                                    "empty-hint-clipboard",
+                                    "clipboard",
+                                    "Share clipboard",
+                                    ThreadAction::ToggleShareMenu,
+                                    cx,
+                                ))
+                                .child(icon_hint(
+                                    "empty-hint-window",
+                                    "display",
+                                    "Share a window or display",
+                                    ThreadAction::ToggleVisualShareMenu,
+                                    cx,
+                                )),
+                        )
+                    })
+                    .when(state.connected && state.no_harness, |d| {
+                        d.child(div().pt(px(6.)).flex().child(self.primary_button(
+                            "empty-open-settings",
+                            "Open Lever Settings",
+                            ThreadAction::OpenSettings {
+                                page: Some("harnesses".into()),
+                            },
+                            true,
+                            p,
+                            cx,
+                        )))
+                    })
+                    .when(show_model_actions, |d| {
+                        d.child(
+                            div()
+                                .pt(px(4.))
+                                .flex()
+                                .flex_wrap()
+                                .gap(px(8.))
+                                .child(self.primary_button(
+                                    "empty-open-settings-models",
+                                    "Open Lever Settings",
+                                    ThreadAction::OpenSettings {
+                                        page: Some("harnesses".into()),
+                                    },
+                                    true,
+                                    p,
+                                    cx,
+                                )),
+                        )
+                    }),
+            );
+        }
+
+        let show_newest = in_thread && !state.turns.is_empty() && !self.near_bottom();
+        let error = if showing_project_form {
+            None
+        } else {
+            state.error.clone().or_else(|| {
+                if state.turns.is_empty() {
+                    None
+                } else if !state.configured || !state.connected {
+                    Some("The Agent is not reachable. Reconnecting automatically.".into())
+                } else if state.no_harness {
+                    None
+                } else {
+                    state.missing_model.clone()
+                }
+            })
+        };
+        let composer_focused = self.input.focus_handle(cx).is_focused(window);
+        let resizing = self.resize_grab.is_some();
+        let this = cx.entity().downgrade();
+
+        let main = div()
+            .relative()
+            .flex_1()
+            .min_w_0()
+            .h_full()
+            .flex()
+            .flex_col()
+            .child(self.header(
+                &controller,
+                HeaderContext {
+                    layout,
+                    view,
+                    mark: mark(),
+                    palette: p,
+                },
+                window,
+                cx,
+            ))
+            .when_some(self.yolo_strip(&controller.state, p, cx), gpui::ParentElement::child)
+            .child({
+                let frame = self.frame.clone();
+                div()
+                    .flex_1()
+                    .min_h_0()
+                    .relative()
+                    .flex()
+                    .flex_col()
+                    .child(
+                        div()
+                            .id("agent-thread")
+                            .flex_1()
+                            .min_h_0()
+                            .overflow_y_scroll()
+                            .track_scroll(&self.scroll)
+                            .when(controller.share_menu.is_some() && !self.picker_open, |d| {
+                                d.opacity(0.62)
+                            })
+                            .on_scroll(cx.listener(|_, _, _, cx| cx.notify()))
+                            .child(body),
+                    )
+                    .child(
+                        canvas(
+                            move |bounds, _, _| frame.borrow_mut().thread_area = Some(bounds),
+                            |_, (), _, _| {},
+                        )
+                        .absolute()
+                        .top_0()
+                        .left_0()
+                        .size_full(),
+                    )
+                    .when(self.scroll.offset().y < px(-1.), |area| {
+                        area.child(
+                            div()
+                                .absolute()
+                                .top_0()
+                                .left_0()
+                                .w_full()
+                                .h(px(60.))
+                                .bg(linear_gradient(
+                                    180.,
+                                    linear_color_stop(rgb(p.canvas), 0.50),
+                                    linear_color_stop(rgba(p.canvas << 8), 1.),
+                                )),
+                        )
+                    })
+                    .when(show_newest, |area| {
+                        area.child(
+                            div()
+                                .absolute()
+                                .bottom_0()
+                                .left_0()
+                                .w_full()
+                                .h(px(68.))
+                                .bg(linear_gradient(
+                                    180.,
+                                    linear_color_stop(rgba(p.canvas << 8), 0.),
+                                    linear_color_stop(rgb(p.canvas), 0.35),
+                                )),
+                        )
+                        .child(
+                            div()
+                                .absolute()
+                                .bottom(px(8.))
+                                .left_0()
+                                .w_full()
+                                .flex()
+                                .justify_center()
+                                .child(
+                                    div()
+                                        .id("agent-newest")
+                                        .relative()
+                                        .h(px(style::CONTROL))
+                                        .pl(px(8.))
+                                        .pr(px(12.))
+                                        .rounded_full()
+                                        .flex()
+                                        .items_center()
+                                        .gap(px(4.))
+                                        .bg(rgb(p.elevated()))
+                                        .border_1()
+                                        .border_color(rgb(p.line))
+                                        .shadow_md()
+                                        .cursor_pointer()
+                                        .text_size(px(style::SMALL))
+                                        .font_weight(FontWeight::SEMIBOLD)
+                                        .text_color(rgb(p.text))
+                                        .child(icon("chevron-down", p.text, 14.))
+                                        .child("Newest")
+                                        .child(tracked(&self.frame, "newest".into(), false))
+                                        .on_click(cx.listener(|this, _, w, cx| {
+                                            this.scroll_to_bottom = true;
+                                            w.focus(&this.input.focus_handle(cx), cx);
+                                            cx.notify();
+                                        })),
+                                ),
+                        )
+                    })
+            })
+            .when_some(error, |d, err| {
+                d.child(
+                    div().flex_none().w_full().pb(px(4.)).child(
+                        div()
+                            .w(px(column - 2. * style::GUTTER))
+                            .mx_auto()
+                            .px(px(12.))
+                            .py(px(8.))
+                            .rounded(px(style::RADIUS_M))
+                            .bg(rgb(style::block_fill(p)))
+                            .border_1()
+                            .border_color(rgb(style::hairline(p)))
+                            .flex()
+                            .items_start()
+                            .gap(px(8.))
+                            .child(div().flex_none().pt(px(1.)).child(icon(
+                                "alert",
+                                if self.reachable { p.muted } else { p.warning() },
+                                16.,
+                            )))
+                            .child(
+                                div()
+                                    .flex_1()
+                                    .min_w_0()
+                                    .text_size(px(style::SMALL))
+                                    .line_height(px(18.))
+                                    .text_color(rgb(p.text))
+                                    .child(err),
+                            ),
+                    ),
+                )
+            })
+            .when(!split && view == View::List, |main| {
+                main.child(self.thread_list_footer("list-settings", p, cx))
+            })
+            .when(in_thread, |main| {
+                main.child(self.composer_area(&controller, column, composer_focused, p, window, cx))
+            })
+            .when(showing_project_form, |main| {
+                main.child(self.project_popup(&controller, column, p, window, cx))
+            });
+
+        div()
+            .size_full()
+            .relative()
+            .flex()
+            .key_context("AgentSurface")
+            .track_focus(&self.focus)
+            // Trap Tab navigation while a thread row menu is open.
+            .on_action(cx.listener(|this, _: &Next, w, cx| {
+                if this.thread_menu.is_none() {
+                    w.focus_next(cx);
+                }
+            }))
+            .on_action(cx.listener(|this, _: &Previous, w, cx| {
+                if this.thread_menu.is_none() {
+                    w.focus_prev(cx);
+                }
+            }))
+            .on_action(cx.listener(|this, _: &composer::Up, w, cx| {
+                if !this.step_share_menu(true, cx) {
+                    this.dispatch_intent(AgentIntent::StepMenu(-1), w, cx);
+                }
+            }))
+            .on_action(cx.listener(|this, _: &composer::Down, w, cx| {
+                if !this.step_share_menu(false, cx) {
+                    this.dispatch_intent(AgentIntent::StepMenu(1), w, cx);
+                }
+            }))
+            .on_action(cx.listener(|this, _: &composer::Left, w, cx| {
+                this.dispatch_intent(AgentIntent::StepProvider(-1), w, cx);
+            }))
+            .on_action(cx.listener(|this, _: &composer::Right, w, cx| {
+                this.dispatch_intent(AgentIntent::StepProvider(1), w, cx);
+            }))
+            .on_action(cx.listener(|this, _: &composer::Take, w, cx| {
+                if !this.activate_share_menu_row(false, w, cx) {
+                    this.dispatch_intent(AgentIntent::TakeMenuRow, w, cx);
+                }
+            }))
+            // GPUI dispatches bound actions (SendMessage) before on_key_down, so intercept menu/rename first.
+            .on_action(cx.listener(|this, _: &SendMessage, w, cx| {
+                if this.thread_menu.is_some() {
+                    this.thread_menu_key("enter", w, cx);
+                } else if this.renaming.is_some() {
+                    this.finish_rename(true, w, cx);
+                } else {
+                    cx.propagate();
+                }
+            }))
+            .on_action(cx.listener(|this, _: &composer::Dismiss, w, cx| {
+                this.dispatch_intent(AgentIntent::Dismiss, w, cx);
+            }))
+            .on_key_down(cx.listener(|this, event: &KeyDownEvent, w, cx| {
+                let key = event.keystroke.key.as_str();
+                let modifiers = &event.keystroke.modifiers;
+                if this.thread_menu.is_some() {
+                    if this.thread_menu_key(key, w, cx) {
+                        cx.stop_propagation();
+                    }
+                    return;
+                }
+                if this.renaming.is_some() && matches!(key, "enter" | "escape") {
+                    cx.stop_propagation();
+                    this.finish_rename(key == "enter", w, cx);
+                    return;
+                }
+                if modifiers.control && modifiers.alt && matches!(key, "left" | "right") {
+                    cx.stop_propagation();
+                    let step = if key == "left" { place::STEP } else { -place::STEP };
+                    let width: f32 = w.viewport_size().width.into();
+                    this.set_width(width + step, w, cx);
+                    this.keep_width(cx);
+                    return;
+                }
+                if modifiers.control && !modifiers.alt && !modifiers.shift && key == "o" {
+                    cx.stop_propagation();
+                    this.move_to(!this.popped, w, cx);
+                    return;
+                }
+                let (needs_choice, form_open, list_view, confirm_delete) = {
+                    let a = &this.model.read(cx).agent;
+                    (
+                        a.state().needs_first_run_card(),
+                        a.project_form_open(),
+                        a.state().list_view,
+                        a.confirm_delete(),
+                    )
+                };
+                if needs_choice {
+                    return;
+                }
+                if form_open {
+                    let plain = should_take_composer_enter(event.is_held, &event.keystroke.modifiers, true);
+                    let mut taken = true;
+                    match (this.project_step, key) {
+                        (_, "escape") => this.project_back(w, cx),
+                        (ProjectStep::Sources | ProjectStep::Folder, "up" | "down") => {
+                            let rows = if this.project_step == ProjectStep::Sources {
+                                project_sources("").len()
+                            } else {
+                                folder_rows(this.model.read(cx).agent.project(), this.project_search.read(cx).text())
+                                    .len()
+                            };
+                            if rows > 0 {
+                                this.project_row = stepped_row(this.project_row, rows, key == "up");
+                                if this.project_step == ProjectStep::Folder {
+                                    this.project_scroll.scroll_to_item(this.project_row);
+                                }
+                                cx.notify();
+                            }
+                        }
+                        (ProjectStep::Folder, "enter") if event.keystroke.modifiers.control && !event.is_held => {
+                            if let Some(dir) = this.model.read(cx).agent.project().browse_dir.clone() {
+                                this.project_use_folder(dir, w, cx);
+                            }
+                        }
+                        (ProjectStep::Folder, "enter") if plain => {
+                            let rows =
+                                folder_rows(this.model.read(cx).agent.project(), this.project_search.read(cx).text());
+                            if let Some((_, _, path)) = rows.get(this.project_row.min(rows.len().saturating_sub(1))) {
+                                let path = path.clone();
+                                this.project_row = 0;
+                                this.project_search.update(cx, |input, cx| input.set_text("", cx));
+                                this.action(ThreadAction::BrowseProjectDir(path), w, cx);
+                            }
+                        }
+                        (ProjectStep::Sources, "enter") if plain => {
+                            let sources = project_sources("");
+                            if let Some((source, ..)) =
+                                sources.get(this.project_row.min(sources.len().saturating_sub(1)))
+                            {
+                                this.project_pick(source, w, cx);
+                            }
+                        }
+                        (ProjectStep::Name, "enter") if plain => this.action(ThreadAction::ConfirmMakeProject, w, cx),
+                        _ => taken = false,
+                    }
+                    if taken {
+                        cx.stop_propagation();
+                    }
+                    return;
+                }
+                if key == "enter"
+                    && event.keystroke.modifiers.shift
+                    && !event.keystroke.modifiers.control
+                    && !event.keystroke.modifiers.alt
+                    && !event.keystroke.modifiers.platform
+                    && !event.is_held
+                    && this.activate_share_menu_row(true, w, cx)
+                {
+                    cx.stop_propagation();
+                } else if key == "enter"
+                    && should_take_composer_enter(
+                        false,
+                        &event.keystroke.modifiers,
+                        this.input.focus_handle(cx).is_focused(w),
+                    )
+                {
+                    cx.stop_propagation();
+                    if should_take_composer_enter(event.is_held, &event.keystroke.modifiers, true)
+                        && !this.activate_share_menu_row(false, w, cx)
+                    {
+                        this.dispatch_intent(AgentIntent::Enter, w, cx);
+                    }
+                } else if !event.keystroke.modifiers.control
+                    && !event.keystroke.modifiers.alt
+                    && !event.keystroke.modifiers.platform
+                    && ((matches!(key, "delete" | "backspace")
+                        && !this.input.focus_handle(cx).is_focused(w)
+                        && this.revoke_share_menu_row(w, cx))
+                        || (matches!(key, "up" | "down") && this.step_share_menu(key == "up", cx)))
+                {
+                    cx.stop_propagation();
+                } else if event.keystroke.modifiers.control {
+                    match key {
+                        "n" => {
+                            cx.stop_propagation();
+                            this.action(ThreadAction::New, w, cx);
+                        }
+                        "l" => {
+                            cx.stop_propagation();
+                            this.action(ThreadAction::List, w, cx);
+                        }
+                        _ => {}
+                    }
+                } else if !event.is_held
+                    && !list_view
+                    && !confirm_delete
+                    && !form_open
+                    && this.reachable
+                    && let Some(digit) = key.chars().next().and_then(|c| c.to_digit(10)).filter(|d| *d >= 1)
+                    && let (share_open, Some(ask)) = {
+                        let agent = &this.model.read(cx).agent;
+                        (agent.share_menu_open(), agent.pending_ask())
+                    }
+                    && docked_ask_visible(this.picker_open, share_open)
+                {
+                    let alt_shortcut = modifiers.alt && !modifiers.control && !modifiers.platform;
+                    let bare_unfocused_digit = !modifiers.alt
+                        && !modifiers.control
+                        && !modifiers.shift
+                        && !modifiers.platform
+                        && !this.input.focus_handle(cx).is_focused(w);
+                    match ask.kind {
+                        agent::PendingAskKind::Question(pq)
+                            if !ask.collapsed && !pq.sending && (alt_shortcut || bare_unfocused_digit) =>
+                        {
+                            if let Some(opt) = pq.active_question.options.get(digit as usize - 1) {
+                                cx.stop_propagation();
+                                let multi = pq.active_question.multi_select;
+                                let req_id = pq.request_id.clone();
+                                let q_id = pq.active_question.id.clone();
+                                let opt_label = opt.label.clone();
+                                if multi {
+                                    this.question_advance_task = None;
+                                }
+                                this.dispatch_intent(
+                                    AgentIntent::QuestionToggleOption {
+                                        request: req_id.clone(),
+                                        question_id: q_id.clone(),
+                                        option_label: opt_label,
+                                    },
+                                    w,
+                                    cx,
+                                );
+                                if !multi {
+                                    this.schedule_question_auto_advance(req_id, q_id, cx);
+                                }
+                            }
+                        }
+                        agent::PendingAskKind::Request { .. } | agent::PendingAskKind::Share { .. }
+                            if (alt_shortcut || (!ask.collapsed && bare_unfocused_digit))
+                                && should_answer_with_alt_digit(
+                                    event.is_held,
+                                    list_view,
+                                    confirm_delete || form_open,
+                                )
+                                && this.dispatch_intent(AgentIntent::AnswerWaiting(digit as usize - 1), w, cx) =>
+                        {
+                            cx.stop_propagation();
+                        }
+                        _ => {}
+                    }
+                } else if key == "escape" && this.picker_open {
+                    cx.stop_propagation();
+                    this.close_picker(false, w, cx);
+                } else if key == "escape" && confirm_delete {
+                    this.action(ThreadAction::CancelDelete, w, cx);
+                }
+            }))
+            .font(style::face())
+            .text_size(px(style::UI))
+            .text_color(rgb(p.text))
+            .bg(rgb(p.canvas))
+            .when(!self.popped, |root| root.border_l_1().border_color(rgb(p.line)))
+            .when(split, |root| {
+                root.child(self.sidebar(&controller, mark(), p, window, cx))
+            })
+            .child(main)
+            .children(self.thread_menu_layer(&controller, p, window, cx))
+            .when(!self.popped, |root| {
+                root.child(self.resize_handle(controller.share_menu.is_some() || self.picker_open, p, cx))
+            })
+            .when(resizing, |root| {
+                // Capture window-wide mouse moves while resizing so drags off the thin handle keep tracking.
+                root.child(
+                    canvas(
+                        |_, _, _| {},
+                        move |_, (), window, _| {
+                            let moved = this.clone();
+                            window.on_mouse_event(move |event: &MouseMoveEvent, phase, window, cx| {
+                                if phase == DispatchPhase::Capture {
+                                    let _ = moved.update(cx, |this, cx| {
+                                        this.drag_width(event.position.x, event.pressed_button, window, cx);
+                                    });
+                                }
+                            });
+                            let released = this.clone();
+                            window.on_mouse_event(move |_: &MouseUpEvent, phase, _, cx| {
+                                if phase == DispatchPhase::Capture {
+                                    let _ = released.update(cx, super::AgentSurface::end_resize);
+                                }
+                            });
+                        },
+                    )
+                    .absolute()
+                    .top_0()
+                    .left_0()
+                    .size_0(),
+                )
+            })
+            .child({
+                let frame = self.frame.clone();
+                let left = self.left;
+                let output = (!self.popped).then(|| self.output.clone());
+                let popped = self.popped;
+                let list = controller.list_snapshot.clone();
+                canvas(
+                    move |_, _, _| {
+                        let controls = controls_on_display(&frame.borrow(), left);
+                        if let Ok(mut view) = agent_view.lock() {
+                            view.controls = controls;
+                            view.drawer_output = output;
+                            view.popped_out = popped;
+                            view.list = list;
+                            view.draft = draft;
+                        }
+                    },
+                    |_, (), _, _| {},
+                )
+                .absolute()
+                .top_0()
+                .left_0()
+                .size_0()
+            })
+    }
+}

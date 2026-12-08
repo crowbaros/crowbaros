@@ -4,24 +4,34 @@
 //! is keyboard-focusable (Tab + Enter/Space) and sets AccessKit roles and
 //! labels for Fulcrum.
 
-use crate::state::{default_accent_for, parse_hex_color};
 use crowbar_ipc::protocol::{HarnessInstanceStatus, HarnessKind, InstanceState};
 use crowbar_ui::{
     FONT_MONO, RADIUS_CARD, RADIUS_CONTROL, TEXT_BODY, TEXT_LABEL, TEXT_SUPPORTING, TEXT_TECHNICAL, UiPalette,
     harness_marks,
 };
-use gpui::{
-    Div, FocusHandle, FontWeight, KeyDownEvent, Role, SharedString, Stateful, Toggled, Window, div, img, prelude::*,
-    px, rgb, svg,
-};
-use std::rc::Rc;
+use gpui::{Div, FocusHandle, FontWeight, Role, SharedString, Stateful, Toggled, Window, div, prelude::*, px, rgb};
 
-type ActivateCb = Rc<dyn Fn(&mut Window, &mut gpui::App)>;
+#[derive(Clone, Copy)]
+pub(crate) struct WidgetCtx<'a> {
+    pub(crate) focus: &'a FocusHandle,
+    pub(crate) focused: bool,
+    pub(crate) palette: UiPalette,
+}
+
+impl<'a> WidgetCtx<'a> {
+    pub(crate) fn new(focus: &'a FocusHandle, focused: bool, palette: UiPalette) -> Self {
+        Self {
+            focus,
+            focused,
+            palette,
+        }
+    }
+}
 
 /// Attaches mouse click + `Enter`/`Space` keyboard activation and a visible
 /// 1px focus border (reserving a transparent 1px border when unfocused so focus
 /// causes no layout shift).
-pub fn attach_activation(
+pub(crate) fn attach_activation(
     el: Stateful<Div>,
     focus: &FocusHandle,
     focused: bool,
@@ -40,53 +50,26 @@ pub fn attach_activation(
 
 /// Attaches mouse click + `Enter`/`Space` keyboard activation without altering
 /// the caller's own border styling (used by swatches, buttons, and selects).
-pub fn attach_activation_custom_border(
-    el: Stateful<Div>,
+pub(crate) fn attach_activation_custom_border(
+    mut el: Stateful<Div>,
     focus: &FocusHandle,
     enabled: bool,
     stop_prop: bool,
     on_activate: impl Fn(&mut Window, &mut gpui::App) + 'static,
 ) -> Stateful<Div> {
-    let cb: ActivateCb = Rc::new(on_activate);
-    let cb_click = Rc::clone(&cb);
-    let cb_key = cb;
-    el.when(enabled, |d| d.track_focus(focus))
-        .on_click(move |_, window, cx| {
-            if stop_prop {
-                cx.stop_propagation();
-            }
-            if enabled {
-                cb_click(window, cx);
-            }
-        })
-        .on_key_down(move |ev: &KeyDownEvent, window, cx| {
-            if enabled && matches!(ev.keystroke.key.as_str(), "enter" | "space") {
-                cx.stop_propagation();
-                cb_key(window, cx);
-            }
-        })
-}
-
-pub fn harness_monogram(kind: HarnessKind) -> &'static str {
-    match kind {
-        HarnessKind::OpenCode => "OC",
-        HarnessKind::ClaudeCode => "CC",
-        HarnessKind::Acp => "ACP",
+    if stop_prop {
+        el = el.on_click(|_, _, cx| cx.stop_propagation());
     }
+    crowbar_ui::bind_activate(el, enabled, on_activate).when(enabled, |d| d.track_focus(focus))
 }
 
-pub fn accent_u32(accent: &str, kind: HarnessKind) -> u32 {
-    parse_hex_color(accent)
-        .or_else(|| parse_hex_color(default_accent_for(kind)))
-        .unwrap_or(0x49d7e8)
+#[cfg(test)]
+pub(crate) fn harness_monogram(kind: HarnessKind) -> &'static str {
+    harness_marks::monogram(kind.as_str())
 }
 
-pub fn contrast_fg(bg: u32) -> u32 {
-    let r = ((bg >> 16) & 0xff) as f32 / 255.0;
-    let g = ((bg >> 8) & 0xff) as f32 / 255.0;
-    let b = (bg & 0xff) as f32 / 255.0;
-    let lum = 0.2126 * r + 0.7152 * g + 0.0722 * b;
-    if lum > 0.45 { 0x080d12 } else { 0xf4f7f9 }
+pub(crate) fn accent_u32(accent: &str, kind: HarnessKind) -> u32 {
+    harness_marks::accent_color_for(kind.as_str(), accent)
 }
 
 /// A harness's icon, `size_px` high: its kind's mark in the mark's own
@@ -94,63 +77,30 @@ pub fn contrast_fg(bg: u32) -> u32 {
 /// on the accent. `twin` says another of the person's harnesses is of the
 /// same kind, so a mark carries the accent at its corner to tell the two
 /// apart; `ground` is what the icon is drawn on, which rings that accent.
-pub fn harness_icon(kind: HarnessKind, accent: &str, twin: bool, size_px: f32, ground: u32, palette: UiPalette) -> Div {
-    let Some(mark) = harness_marks::for_kind(kind.as_str()) else {
-        let bg = accent_u32(accent, kind);
-        let fg = contrast_fg(bg);
-        return div()
-            .flex_none()
-            .w(px(size_px))
-            .h(px(size_px))
-            .rounded(px(6.0))
-            .bg(rgb(bg))
-            .text_color(rgb(fg))
-            .font_family(FONT_MONO)
-            .text_size(px(if size_px >= 28.0 { 10.0 } else { 9.0 }))
-            .font_weight(FontWeight::BOLD)
-            .flex()
-            .items_center()
-            .justify_center()
-            .child(harness_monogram(kind));
-    };
-    let art = match mark.fill(palette.is_dark) {
-        Some(fill) => svg()
-            .path(mark.path)
-            .size(px(size_px))
-            .text_color(rgb(fill))
-            .into_any_element(),
-        None => img(mark.path).size(px(size_px)).into_any_element(),
-    };
-    let dot = (size_px * 0.4).max(6.0);
-    div()
-        .relative()
-        .flex_none()
-        .size(px(size_px))
-        .child(art)
-        .when(twin, |icon| {
-            icon.child(
-                div()
-                    .absolute()
-                    .right(px(-2.0))
-                    .bottom(px(-2.0))
-                    .size(px(dot))
-                    .rounded_full()
-                    .bg(rgb(accent_u32(accent, kind)))
-                    .border_1()
-                    .border_color(rgb(ground)),
-            )
-        })
+pub(crate) fn harness_icon(
+    kind: HarnessKind,
+    accent: &str,
+    twin: bool,
+    size_px: f32,
+    ground: u32,
+    palette: UiPalette,
+) -> Div {
+    harness_marks::harness_icon(kind.as_str(), accent, twin, size_px, ground, palette.is_dark)
 }
 
 /// Whether another of `instances` is of the same kind as `inst`, so its icon
 /// needs its accent beside the mark.
-pub fn has_twin(inst: &HarnessInstanceStatus, instances: &[HarnessInstanceStatus]) -> bool {
-    instances
-        .iter()
-        .any(|other| other.config.id != inst.config.id && other.config.kind == inst.config.kind)
+pub(crate) fn has_twin(inst: &HarnessInstanceStatus, instances: &[HarnessInstanceStatus]) -> bool {
+    harness_marks::has_twin(
+        &inst.config.id,
+        inst.config.kind.as_str(),
+        instances
+            .iter()
+            .map(|other| (other.config.id.as_str(), other.config.kind.as_str())),
+    )
 }
 
-pub fn state_tone(state: InstanceState, palette: UiPalette) -> u32 {
+pub(crate) fn state_tone(state: InstanceState, palette: UiPalette) -> u32 {
     match state {
         InstanceState::SignedIn | InstanceState::Ready => palette.success,
         InstanceState::NotSignedIn | InstanceState::Locked => palette.warning,
@@ -160,7 +110,7 @@ pub fn state_tone(state: InstanceState, palette: UiPalette) -> u32 {
 }
 
 /// An instance's state, with a dot where it has one, read as `label`.
-pub fn status_line(status: &HarnessInstanceStatus, label: String, palette: UiPalette) -> Div {
+pub(crate) fn status_line(status: &HarnessInstanceStatus, label: String, palette: UiPalette) -> Div {
     let show_dot = matches!(
         status.state,
         InstanceState::SignedIn
@@ -191,7 +141,7 @@ pub fn status_line(status: &HarnessInstanceStatus, label: String, palette: UiPal
 }
 
 /// Single quiet container with rounded outer border and hairline row dividers inside.
-pub fn settings_group(palette: UiPalette) -> Div {
+pub(crate) fn settings_group(palette: UiPalette) -> Div {
     div()
         .w_full()
         .rounded(px(RADIUS_CARD))
@@ -203,12 +153,12 @@ pub fn settings_group(palette: UiPalette) -> Div {
 }
 
 /// Subtle 1px horizontal hairline separating rows or flat sections.
-pub fn hairline(palette: UiPalette) -> Div {
+pub(crate) fn hairline(palette: UiPalette) -> Div {
     div().w_full().h(px(1.0)).bg(rgb(palette.line)).opacity(0.45)
 }
 
 /// Horizontal settings row: title + optional description on the left, control on the right.
-pub fn settings_row(
+pub(crate) fn settings_row(
     title: impl Into<SharedString>,
     description: Option<&str>,
     control: impl IntoElement,
@@ -249,22 +199,20 @@ pub fn settings_row(
 }
 
 /// Compact pill switch (34x20px, no redundant On/Off text).
-#[allow(clippy::too_many_arguments)]
-pub fn switch(
+pub(crate) fn switch(
     id: impl Into<SharedString>,
     label: impl Into<SharedString>,
     on: bool,
     enabled: bool,
-    focus: &FocusHandle,
-    focused: bool,
-    palette: UiPalette,
+    ctx: WidgetCtx<'_>,
     on_toggle: impl Fn(&mut Window, &mut gpui::App) + 'static,
 ) -> Stateful<Div> {
+    let palette = ctx.palette;
     let id = id.into();
     let label = label.into();
     let track_bg = if on { palette.accent } else { palette.canvas };
     let thumb_bg = if on { palette.on_accent } else { palette.muted };
-    let border = if focused && enabled {
+    let border = if ctx.focused && enabled {
         palette.focus
     } else if on {
         palette.accent
@@ -288,55 +236,40 @@ pub fn switch(
         .px(px(2.0))
         .flex()
         .items_center()
-        .when(on, |d| d.justify_end())
-        .when(!on, |d| d.justify_start())
+        .when(on, gpui::Styled::justify_end)
+        .when(!on, gpui::Styled::justify_start)
         .when(enabled, |d| d.cursor_pointer().hover(|s| s.opacity(0.88)))
         .when(!enabled, |d| d.opacity(0.45))
         .on_mouse_down(gpui::MouseButton::Left, |_, _, cx| cx.stop_propagation())
         .child(div().w(px(14.0)).h(px(14.0)).rounded_full().bg(rgb(thumb_bg)));
-    attach_activation_custom_border(el, focus, enabled, true, on_toggle)
+    attach_activation_custom_border(el, ctx.focus, enabled, true, on_toggle)
 }
 
 /// Quiet borderless ghost action (no heavy box around secondary/utility controls).
-#[allow(clippy::too_many_arguments)]
-pub fn ghost_action(
+pub(crate) fn ghost_action(
     id: impl Into<SharedString>,
     label: impl Into<SharedString>,
     danger: bool,
     enabled: bool,
-    focus: &FocusHandle,
-    focused: bool,
-    palette: UiPalette,
+    ctx: WidgetCtx<'_>,
     on_click: impl Fn(&mut Window, &mut gpui::App) + 'static,
 ) -> Stateful<Div> {
     let label = label.into();
-    ghost_icon_action(
-        id,
-        label.clone(),
-        label,
-        danger,
-        enabled,
-        focus,
-        focused,
-        palette,
-        on_click,
-    )
+    ghost_icon_action(id, label.clone(), label, danger, enabled, ctx, on_click)
 }
 
 /// Quiet borderless ghost action with an explicit AccessKit `aria_label` (used
 /// for icon/glyph-only controls like `×`, `+`, `↺`, `↑`, `↓`).
-#[allow(clippy::too_many_arguments)]
-pub fn ghost_icon_action(
+pub(crate) fn ghost_icon_action(
     id: impl Into<SharedString>,
     glyph: impl Into<SharedString>,
     aria_label: impl Into<SharedString>,
     danger: bool,
     enabled: bool,
-    focus: &FocusHandle,
-    focused: bool,
-    palette: UiPalette,
+    ctx: WidgetCtx<'_>,
     on_click: impl Fn(&mut Window, &mut gpui::App) + 'static,
 ) -> Stateful<Div> {
+    let palette = ctx.palette;
     let fg = if danger { palette.danger } else { palette.muted };
     let el = div()
         .id(id.into())
@@ -346,7 +279,7 @@ pub fn ghost_icon_action(
         .px(px(8.0))
         .rounded(px(6.0))
         .border_1()
-        .border_color(if focused && enabled {
+        .border_color(if ctx.focused && enabled {
             rgb(palette.focus)
         } else {
             gpui::transparent_black().into()
@@ -365,11 +298,11 @@ pub fn ghost_icon_action(
         })
         .when(!enabled, |d| d.opacity(0.4))
         .child(glyph.into());
-    attach_activation_custom_border(el, focus, enabled, false, on_click)
+    attach_activation_custom_border(el, ctx.focus, enabled, false, on_click)
 }
 
 /// Container for an inline dropdown menu below a `select_trigger`.
-pub fn dropdown_box(palette: UiPalette) -> Div {
+pub(crate) fn dropdown_box(palette: UiPalette) -> Div {
     div()
         .min_w(px(220.0))
         .max_w(px(340.0))
@@ -384,7 +317,7 @@ pub fn dropdown_box(palette: UiPalette) -> Div {
 }
 
 /// Right-aligned wrapper that places an inline `dropdown_box` beneath a row.
-pub fn dropdown_wrap(menu: Div) -> Div {
+pub(crate) fn dropdown_wrap(menu: Div) -> Div {
     div()
         .w_full()
         .px(px(16.0))
@@ -395,18 +328,16 @@ pub fn dropdown_wrap(menu: Div) -> Div {
 }
 
 /// Subtle bordered control reserved for primary or explicit confirmation actions.
-#[allow(clippy::too_many_arguments)]
-pub fn subtle_button(
+pub(crate) fn subtle_button(
     id: impl Into<SharedString>,
     label: impl Into<SharedString>,
     primary: bool,
     danger: bool,
     enabled: bool,
-    focus: &FocusHandle,
-    focused: bool,
-    palette: UiPalette,
+    ctx: WidgetCtx<'_>,
     on_click: impl Fn(&mut Window, &mut gpui::App) + 'static,
 ) -> Stateful<Div> {
+    let palette = ctx.palette;
     let label = label.into();
     let (bg, fg, border) = if primary {
         (palette.accent, palette.on_accent, palette.accent)
@@ -424,7 +355,7 @@ pub fn subtle_button(
         .rounded(px(8.0))
         .bg(rgb(bg))
         .border_1()
-        .border_color(rgb(if focused && enabled { palette.focus } else { border }))
+        .border_color(rgb(if ctx.focused && enabled { palette.focus } else { border }))
         .flex()
         .items_center()
         .justify_center()
@@ -434,22 +365,20 @@ pub fn subtle_button(
         .when(enabled, |d| d.cursor_pointer().hover(|s| s.opacity(0.86)))
         .when(!enabled, |d| d.opacity(0.45))
         .child(label);
-    attach_activation_custom_border(el, focus, enabled, false, on_click)
+    attach_activation_custom_border(el, ctx.focus, enabled, false, on_click)
 }
 
 /// Clean single-trigger Select control (one quiet field showing current value + chevron).
-#[allow(clippy::too_many_arguments)]
-pub fn select_trigger(
+pub(crate) fn select_trigger(
     id: impl Into<SharedString>,
     aria_label: impl Into<SharedString>,
     value_label: impl Into<SharedString>,
     open: bool,
     enabled: bool,
-    focus: &FocusHandle,
-    focused: bool,
-    palette: UiPalette,
+    ctx: WidgetCtx<'_>,
     on_click: impl Fn(&mut Window, &mut gpui::App) + 'static,
 ) -> Stateful<Div> {
+    let palette = ctx.palette;
     let value_label = value_label.into();
     let el = div()
         .id(id.into())
@@ -463,7 +392,7 @@ pub fn select_trigger(
         .rounded(px(8.0))
         .bg(rgb(palette.canvas))
         .border_1()
-        .border_color(rgb(if open || (focused && enabled) {
+        .border_color(rgb(if open || (ctx.focused && enabled) {
             palette.focus
         } else {
             palette.line
@@ -490,19 +419,17 @@ pub fn select_trigger(
                 .text_color(rgb(palette.muted))
                 .child(if open { "▴" } else { "▾" }),
         );
-    attach_activation_custom_border(el, focus, enabled, false, on_click)
+    attach_activation_custom_border(el, ctx.focus, enabled, false, on_click)
 }
 
-#[allow(clippy::too_many_arguments)]
-pub fn select_option(
+pub(crate) fn select_option(
     id: impl Into<SharedString>,
     label: impl Into<SharedString>,
     selected: bool,
-    focus: &FocusHandle,
-    focused: bool,
-    palette: UiPalette,
+    ctx: WidgetCtx<'_>,
     on_click: impl Fn(&mut Window, &mut gpui::App) + 'static,
 ) -> Stateful<Div> {
+    let palette = ctx.palette;
     let label = label.into();
     let el = div()
         .id(id.into())
@@ -514,7 +441,7 @@ pub fn select_option(
         .px(px(10.0))
         .rounded(px(6.0))
         .border_1()
-        .border_color(if focused {
+        .border_color(if ctx.focused {
             rgb(palette.focus)
         } else {
             gpui::transparent_black().into()
@@ -549,10 +476,10 @@ pub fn select_option(
                     .child("✓"),
             )
         });
-    attach_activation_custom_border(el, focus, true, false, on_click)
+    attach_activation_custom_border(el, ctx.focus, true, false, on_click)
 }
 
-pub fn mono_value(value: impl Into<SharedString>, palette: UiPalette) -> Div {
+pub(crate) fn mono_value(value: impl Into<SharedString>, palette: UiPalette) -> Div {
     div()
         .font_family(FONT_MONO)
         .text_size(px(TEXT_TECHNICAL))
@@ -560,7 +487,7 @@ pub fn mono_value(value: impl Into<SharedString>, palette: UiPalette) -> Div {
         .child(value.into())
 }
 
-pub fn disconnected_notice(message: &str, palette: UiPalette) -> Div {
+pub(crate) fn disconnected_notice(message: &str, palette: UiPalette) -> Div {
     div()
         .w_full()
         .px(px(14.0))

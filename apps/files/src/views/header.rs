@@ -11,7 +11,7 @@ use crate::{
 };
 use gpui::{AnyElement, Context, Div, FontWeight, MouseButton, div, prelude::*, px, rgb};
 
-pub fn render_header(app: &FilesApp, p: Palette, cx: &mut Context<FilesApp>) -> Div {
+pub(crate) fn render_header(app: &FilesApp, p: Palette, cx: &mut Context<FilesApp>) -> Div {
     let ctrl = &app.controller;
     let loc = ctrl.pane().location.clone();
     let can_back = !ctrl.pane().back.is_empty();

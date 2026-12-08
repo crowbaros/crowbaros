@@ -3,7 +3,7 @@ use serde::Deserialize;
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Deserialize)]
 #[serde(rename_all = "kebab-case")]
-pub enum Theme {
+pub(crate) enum Theme {
     #[default]
     Dark,
     Light,
@@ -12,7 +12,7 @@ pub enum Theme {
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Deserialize)]
 #[serde(rename_all = "kebab-case")]
-pub enum Wallpaper {
+pub(crate) enum Wallpaper {
     #[default]
     SignalFeather,
     Nightwatch,
@@ -20,13 +20,13 @@ pub enum Wallpaper {
 }
 
 #[derive(Clone, Debug, PartialEq, Deserialize)]
-pub struct Preferences {
-    pub schema_version: u32,
-    pub theme: Theme,
-    pub studio: bool,
-    pub reduced_motion: bool,
+pub(crate) struct Preferences {
+    pub(crate) schema_version: u32,
+    pub(crate) theme: Theme,
+    pub(crate) studio: bool,
+    pub(crate) reduced_motion: bool,
     #[serde(default)]
-    pub wallpaper: Wallpaper,
+    pub(crate) wallpaper: Wallpaper,
 }
 
 impl Default for Preferences {
@@ -42,15 +42,15 @@ impl Default for Preferences {
 }
 
 #[derive(Clone, Copy)]
-pub struct Palette {
-    pub canvas: u32,
-    pub surface: u32,
-    pub text: u32,
-    pub muted: u32,
-    pub line: u32,
-    pub accent: u32,
-    pub on_accent: u32,
-    pub focus: u32,
+pub(crate) struct Palette {
+    pub(crate) canvas: u32,
+    pub(crate) surface: u32,
+    pub(crate) text: u32,
+    pub(crate) muted: u32,
+    pub(crate) line: u32,
+    pub(crate) accent: u32,
+    pub(crate) on_accent: u32,
+    pub(crate) focus: u32,
     surface_elevated: u32,
     danger: u32,
     warning: u32,
@@ -60,7 +60,7 @@ pub struct Palette {
 }
 
 impl Palette {
-    pub fn from_colors(c: &crowbar_theme::ThemeColors) -> Self {
+    pub(crate) fn from_colors(c: &crowbar_theme::ThemeColors) -> Self {
         let is_dark =
             crowbar_theme::contrast_ratio(0xffffff, c.canvas) >= crowbar_theme::contrast_ratio(0x000000, c.canvas);
         Self {
@@ -81,7 +81,7 @@ impl Palette {
         }
     }
 
-    pub fn for_preferences(p: &Preferences) -> Self {
+    pub(crate) fn for_preferences(p: &Preferences) -> Self {
         if p.studio {
             Self::from_colors(&crowbar_theme::ThemeColors::studio_neutral())
         } else {
@@ -95,33 +95,33 @@ impl Palette {
     }
 
     /// A surface raised over `surface`: a list above the message box.
-    pub fn elevated(&self) -> u32 {
+    pub(crate) fn elevated(&self) -> u32 {
         self.surface_elevated
     }
 
-    pub fn danger(&self) -> u32 {
+    pub(crate) fn danger(&self) -> u32 {
         self.danger
     }
 
-    pub fn warning(&self) -> u32 {
+    pub(crate) fn warning(&self) -> u32 {
         self.warning
     }
 
-    pub fn success(&self) -> u32 {
+    pub(crate) fn success(&self) -> u32 {
         self.success
     }
 
-    pub fn is_dark(&self) -> bool {
+    pub(crate) fn is_dark(&self) -> bool {
         self.is_dark
     }
 
     /// One of the theme's eight terminal colours, as a terminal numbers
     /// them: 1 red, 2 green, 3 yellow, 4 blue, 5 magenta, 6 cyan.
-    pub fn terminal(&self, colour: usize) -> u32 {
+    pub(crate) fn terminal(&self, colour: usize) -> u32 {
         self.ansi[colour % 8]
     }
 
-    pub fn to_ui_palette(self) -> crowbar_ui::UiPalette {
+    pub(crate) fn to_ui_palette(self) -> crowbar_ui::UiPalette {
         crowbar_ui::UiPalette {
             canvas: self.canvas,
             surface: self.surface,

@@ -60,24 +60,33 @@ fn limits() -> image::Limits {
     limits
 }
 
-fn reader(bytes: &[u8]) -> Result<ImageReader<Cursor<&[u8]>>, String> {
+struct BoundedReader<'a> {
+    reader: ImageReader<Cursor<&'a [u8]>>,
+    format: ImageFormat,
+}
+
+fn reader(bytes: &[u8]) -> Result<BoundedReader<'_>, String> {
     let mut reader = ImageReader::new(Cursor::new(bytes))
         .with_guessed_format()
         .map_err(|e| format!("Cannot read image header: {e}"))?;
-    if !matches!(
-        reader.format(),
-        Some(ImageFormat::Png | ImageFormat::Jpeg | ImageFormat::WebP | ImageFormat::Bmp | ImageFormat::Tiff)
-    ) {
-        return Err("Supported images are PNG, JPEG, WebP, BMP, TIFF, and SVG.".into());
-    }
+    let format = reader
+        .format()
+        .filter(|f| {
+            matches!(
+                f,
+                ImageFormat::Png | ImageFormat::Jpeg | ImageFormat::WebP | ImageFormat::Bmp | ImageFormat::Tiff
+            )
+        })
+        .ok_or_else(|| "Supported images are PNG, JPEG, WebP, BMP, TIFF, and SVG.".to_string())?;
     reader.limits(limits());
-    Ok(reader)
+    Ok(BoundedReader { reader, format })
 }
 
 /// Inspect at most 256 KiB; this function never decodes a pixel buffer.
 pub fn header_dimensions(bytes: &[u8]) -> Result<(u32, u32), String> {
     let head = &bytes[..bytes.len().min(HEADER_BYTES as usize)];
     let dimensions = reader(head)?
+        .reader
         .into_dimensions()
         .map_err(|e| format!("Cannot safely read image dimensions from its header: {e}"))?;
     check_dimensions(dimensions.0, dimensions.1)?;
@@ -111,8 +120,7 @@ pub fn load_image(path: &Path) -> Result<LoadedImage, String> {
     if bytes.len() as u64 > MAX_FILE_BYTES {
         return Err("This image exceeds the 64 MiB file limit.".into());
     }
-    let reader = reader(&bytes)?;
-    let format = reader.format().expect("reader() permits only known formats");
+    let BoundedReader { reader, format } = reader(&bytes)?;
     let mut decoder = reader.into_decoder().map_err(|e| format!("Cannot decode image: {e}"))?;
     // Re-validate full bytes and bit depth in case the file changed after the header read.
     check_dimensions(decoder.dimensions().0, decoder.dimensions().1)?;

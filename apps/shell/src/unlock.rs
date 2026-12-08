@@ -9,12 +9,12 @@ use std::{os::unix::net::UnixStream, path::PathBuf, time::Duration};
 use crate::events::{Event, Sender};
 
 #[derive(Clone, Debug, Default)]
-pub struct UnlockClient {
+pub(crate) struct UnlockClient {
     socket: Option<PathBuf>,
 }
 
 impl UnlockClient {
-    pub fn from_env() -> Self {
+    pub(crate) fn from_env() -> Self {
         Self {
             socket: std::env::var_os("CROWBAR_UNLOCK_SOCKET").map(PathBuf::from),
         }
@@ -22,14 +22,14 @@ impl UnlockClient {
 
     /// Whether an unlock helper checks the person's password. Where one does,
     /// the compositor takes its word to unlock, and not the shell's.
-    pub fn unlocks_with_password(&self) -> bool {
+    pub(crate) fn unlocks_with_password(&self) -> bool {
         self.socket.is_some()
     }
 
     /// Sends the person's password to the unlock helper, which checks it and
     /// tells the compositor to unlock; the answer comes back as
     /// [`Event::Unlock`]. The password is not kept.
-    pub fn unlock_with_password(&self, password: String, tx: Sender) {
+    pub(crate) fn unlock_with_password(&self, password: String, tx: Sender) {
         let socket = self.socket.clone();
         std::thread::spawn(move || {
             let result = socket

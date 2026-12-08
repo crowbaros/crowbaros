@@ -8,7 +8,7 @@ use crate::displays::{
     format_refresh, format_scale, logical_size, project_diagram,
 };
 use crate::fulcrum::FulcrumControl;
-use crate::pages::common::{message_card, page_header, tab_focus, toggled, unavailable_card};
+use crate::pages::common::{PageHeader, message_card, page_header, tab_focus, toggled, unavailable_card};
 use crate::pages::{FooterMode, SettingsPage};
 use crate::theme::Palette;
 use crowbar_ui::{
@@ -18,14 +18,14 @@ use gpui::{Context, Div, FocusHandle, FontWeight, Role, Window, div, prelude::*,
 use std::sync::Arc;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct DisplaysData {
-    pub outputs: Vec<OutputInfo>,
-    pub drafts: Vec<OutputDraft>,
-    pub selected: usize,
+pub(crate) struct DisplaysData {
+    pub(crate) outputs: Vec<OutputInfo>,
+    pub(crate) drafts: Vec<OutputDraft>,
+    pub(crate) selected: usize,
 }
 
 impl DisplaysData {
-    pub fn from_outputs(outputs: Vec<OutputInfo>, previous_name: Option<&str>) -> Self {
+    pub(crate) fn from_outputs(outputs: Vec<OutputInfo>, previous_name: Option<&str>) -> Self {
         let selected = previous_name
             .and_then(|name| outputs.iter().position(|o| o.name == name))
             .unwrap_or(0);
@@ -37,7 +37,7 @@ impl DisplaysData {
         }
     }
 
-    pub fn dirty(&self) -> bool {
+    pub(crate) fn dirty(&self) -> bool {
         self.outputs.len() == self.drafts.len()
             && self
                 .outputs
@@ -46,39 +46,43 @@ impl DisplaysData {
                 .any(|(live, draft)| !draft.matches_output(live))
     }
 
-    pub fn selected_name(&self) -> Option<String> {
+    pub(crate) fn selected_name(&self) -> Option<String> {
         self.outputs.get(self.selected).map(|o| o.name.clone())
     }
 }
 
 /// Pure, GPUI-independent state machine for the Displays page.
-pub struct DisplaysState {
-    pub async_state: AsyncState<DisplaysData>,
+pub(crate) struct DisplaysState {
+    pub(crate) async_state: AsyncState<DisplaysData>,
 }
 
 impl DisplaysState {
-    pub fn new() -> Self {
+    pub(crate) fn new() -> Self {
         Self {
             async_state: AsyncState::new(),
         }
     }
 
-    pub fn dirty(&self) -> bool {
+    pub(crate) fn dirty(&self) -> bool {
         self.async_state.value().is_some_and(DisplaysData::dirty)
     }
 
-    pub fn can_apply(&self) -> bool {
+    pub(crate) fn can_apply(&self) -> bool {
         self.dirty() && !self.async_state.is_in_flight()
     }
 
-    pub fn begin_refresh(&mut self) -> Option<Option<String>> {
+    pub(crate) fn begin_refresh(&mut self) -> Option<Option<String>> {
         if !self.async_state.begin_refresh() {
             return None;
         }
         Some(self.async_state.value().and_then(DisplaysData::selected_name))
     }
 
-    pub fn finish_refresh(&mut self, result: Result<Vec<OutputInfo>, DisplayError>, previous_name: Option<&str>) {
+    pub(crate) fn finish_refresh(
+        &mut self,
+        result: Result<Vec<OutputInfo>, DisplayError>,
+        previous_name: Option<&str>,
+    ) {
         match result {
             Ok(outputs) => {
                 self.async_state
@@ -93,7 +97,7 @@ impl DisplaysState {
         }
     }
 
-    pub fn select_display(&mut self, index: usize) {
+    pub(crate) fn select_display(&mut self, index: usize) {
         if let Some(data) = self.async_state.value_mut()
             && index < data.outputs.len()
         {
@@ -101,7 +105,7 @@ impl DisplaysState {
         }
     }
 
-    pub fn set_scale(&mut self, selected: usize, scale: i32) -> bool {
+    pub(crate) fn set_scale(&mut self, selected: usize, scale: i32) -> bool {
         if self.async_state.is_in_flight() {
             return false;
         }
@@ -117,7 +121,7 @@ impl DisplaysState {
         false
     }
 
-    pub fn set_mode(&mut self, selected: usize, mode: DisplayMode) -> bool {
+    pub(crate) fn set_mode(&mut self, selected: usize, mode: DisplayMode) -> bool {
         if self.async_state.is_in_flight() {
             return false;
         }
@@ -135,7 +139,7 @@ impl DisplaysState {
         false
     }
 
-    pub fn arrange_selected(&mut self, side: RelativeSide) -> bool {
+    pub(crate) fn arrange_selected(&mut self, side: RelativeSide) -> bool {
         if self.async_state.is_in_flight() {
             return false;
         }
@@ -152,7 +156,7 @@ impl DisplaysState {
         true
     }
 
-    pub fn begin_apply(&mut self) -> Option<(Vec<OutputInfo>, Vec<OutputDraft>, Option<String>)> {
+    pub(crate) fn begin_apply(&mut self) -> Option<(Vec<OutputInfo>, Vec<OutputDraft>, Option<String>)> {
         if !self.dirty() || !self.async_state.begin_mutation("Applying…") {
             return None;
         }
@@ -160,7 +164,7 @@ impl DisplaysState {
         Some((data.outputs.clone(), data.drafts.clone(), data.selected_name()))
     }
 
-    pub fn finish_apply(
+    pub(crate) fn finish_apply(
         &mut self,
         result: Result<(Vec<String>, Vec<OutputInfo>), DisplayError>,
         previous_name: Option<&str>,
@@ -182,7 +186,7 @@ impl DisplaysState {
         }
     }
 
-    pub fn undo(&mut self) -> bool {
+    pub(crate) fn undo(&mut self) -> bool {
         if self.async_state.is_in_flight() || !self.dirty() {
             return false;
         }
@@ -194,7 +198,7 @@ impl DisplaysState {
         true
     }
 
-    pub fn footer_status(&self) -> String {
+    pub(crate) fn footer_status(&self) -> String {
         if !self.async_state.status.is_empty() {
             self.async_state.status.clone()
         } else if self.async_state.unavailable().is_some() {
@@ -209,14 +213,14 @@ impl DisplaysState {
     }
 }
 
-pub struct DisplaysPage {
-    pub state: DisplaysState,
+pub(crate) struct DisplaysPage {
+    pub(crate) state: DisplaysState,
     fulcrum: Arc<dyn FulcrumControl>,
     refresh_focus: FocusHandle,
 }
 
 impl DisplaysPage {
-    pub fn new(fulcrum: Arc<dyn FulcrumControl>, cx: &mut Context<Settings>) -> Self {
+    pub(crate) fn new(fulcrum: Arc<dyn FulcrumControl>, cx: &mut Context<Settings>) -> Self {
         Self {
             state: DisplaysState::new(),
             fulcrum,
@@ -349,19 +353,21 @@ impl SettingsPage for DisplaysPage {
     fn render(&self, p: Palette, window: &Window, cx: &Context<Settings>) -> Div {
         let in_flight = self.state.async_state.is_in_flight();
         let mut page = div().flex().flex_col().gap_4().child(page_header(
-            "Displays",
-            "Resolution, scale, and layout for connected monitors.",
-            "displays-refresh",
-            &self.refresh_focus,
-            self.state.async_state.is_loading(),
-            self.state.async_state.busy,
-            None,
-            p,
+            PageHeader {
+                title: "Displays",
+                subtitle: "Resolution, scale, and layout for connected monitors.",
+                refresh_id: "displays-refresh",
+                refresh_focus: &self.refresh_focus,
+                loading: self.state.async_state.is_loading(),
+                disabled: self.state.async_state.busy,
+                status_badge: None,
+                p,
+            },
             window,
+            cx,
             |this, _, cx| {
                 this.pages.displays.refresh(cx);
             },
-            cx,
         ));
 
         if self.state.async_state.is_initial_loading() {

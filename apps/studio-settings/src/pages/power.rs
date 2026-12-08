@@ -7,7 +7,7 @@
 use crate::Settings;
 use crate::async_state::{AsyncData, AsyncState};
 use crate::pages::SettingsPage;
-use crate::pages::common::{message_card, page_header, tab_focus, toggled};
+use crate::pages::common::{PageHeader, message_card, page_header, tab_focus, toggled};
 use crate::theme::Palette;
 use crowbar_actions::fulcrum::FulcrumBridge;
 use crowbar_actions::power::{
@@ -19,9 +19,9 @@ use gpui::{Context, Div, FocusHandle, Role, Window, div, prelude::*};
 use std::sync::Arc;
 
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
-pub struct PowerData {
-    pub settings: PowerSettings,
-    pub live: bool,
+pub(crate) struct PowerData {
+    pub(crate) settings: PowerSettings,
+    pub(crate) live: bool,
 }
 
 impl From<Power> for PowerData {
@@ -34,32 +34,32 @@ impl From<Power> for PowerData {
 }
 
 /// Pure, GPUI-independent state machine for the Power & Lock page.
-pub struct PowerState {
-    pub async_state: AsyncState<PowerData>,
+pub(crate) struct PowerState {
+    pub(crate) async_state: AsyncState<PowerData>,
     pending_external_snapshot: Option<PowerSnapshot>,
 }
 
 impl PowerState {
-    pub fn new() -> Self {
+    pub(crate) fn new() -> Self {
         Self {
             async_state: AsyncState::new(),
             pending_external_snapshot: None,
         }
     }
 
-    pub fn current(&self) -> PowerSettings {
+    pub(crate) fn current(&self) -> PowerSettings {
         self.async_state.value().map(|d| d.settings.clone()).unwrap_or_default()
     }
 
-    pub fn is_live(&self) -> bool {
+    pub(crate) fn is_live(&self) -> bool {
         self.async_state.value().is_some_and(|d| d.live)
     }
 
-    pub fn begin_refresh(&mut self) -> bool {
+    pub(crate) fn begin_refresh(&mut self) -> bool {
         self.async_state.begin_refresh()
     }
 
-    pub fn finish_refresh(&mut self, result: Result<Power, String>) {
+    pub(crate) fn finish_refresh(&mut self, result: Result<Power, String>) {
         match result {
             Ok(loaded) => {
                 self.async_state.finish_ready(PowerData::from(loaded));
@@ -71,11 +71,11 @@ impl PowerState {
         }
     }
 
-    pub fn begin_apply(&mut self) -> bool {
+    pub(crate) fn begin_apply(&mut self) -> bool {
         self.async_state.begin_mutation("Updating power timers…")
     }
 
-    pub fn finish_apply(&mut self, result: Result<Power, String>) -> Result<Power, String> {
+    pub(crate) fn finish_apply(&mut self, result: Result<Power, String>) -> Result<Power, String> {
         match result {
             Ok(applied) => {
                 let status = if applied.live {
@@ -108,7 +108,7 @@ impl PowerState {
     /// - If a refresh or apply is currently in flight, remembers the latest
     ///   snapshot so [`Self::take_needs_external_refresh`] can trigger a
     ///   follow-up `power get` once the in-flight operation finishes.
-    pub fn should_refresh_for_external_snapshot(&mut self, snapshot: PowerSnapshot) -> bool {
+    pub(crate) fn should_refresh_for_external_snapshot(&mut self, snapshot: PowerSnapshot) -> bool {
         if self.async_state.is_idle() {
             return false;
         }
@@ -122,7 +122,7 @@ impl PowerState {
     /// Returns `true` when a watcher snapshot arrived while a refresh or apply
     /// was in flight and disagrees with the now-committed state (or failed to
     /// parse), indicating the page should re-read `power get`.
-    pub fn take_needs_external_refresh(&mut self) -> bool {
+    pub(crate) fn take_needs_external_refresh(&mut self) -> bool {
         let Some(snapshot) = self.pending_external_snapshot.take() else {
             return false;
         };
@@ -146,7 +146,7 @@ impl PowerState {
         }
     }
 
-    pub fn footer_status(&self) -> String {
+    pub(crate) fn footer_status(&self) -> String {
         if !self.async_state.status.is_empty() {
             self.async_state.status.clone()
         } else if self.async_state.is_loading() {
@@ -162,15 +162,15 @@ impl PowerState {
     }
 }
 
-pub struct PowerPage {
-    pub state: PowerState,
+pub(crate) struct PowerPage {
+    pub(crate) state: PowerState,
     paths: PowerPaths,
     bridge: Arc<dyn FulcrumBridge>,
     refresh_focus: FocusHandle,
 }
 
 impl PowerPage {
-    pub fn new(paths: PowerPaths, bridge: Arc<dyn FulcrumBridge>, cx: &mut Context<Settings>) -> Self {
+    pub(crate) fn new(paths: PowerPaths, bridge: Arc<dyn FulcrumBridge>, cx: &mut Context<Settings>) -> Self {
         Self {
             state: PowerState::new(),
             paths,
@@ -274,19 +274,21 @@ impl SettingsPage for PowerPage {
     fn render(&self, p: Palette, window: &Window, cx: &Context<Settings>) -> Div {
         let live = self.state.is_live();
         let page = div().flex().flex_col().gap_4().child(page_header(
-            "Power & Lock",
-            "Automatic screen lock and sleep timers.",
-            "power-refresh",
-            &self.refresh_focus,
-            self.state.async_state.is_loading(),
-            self.state.async_state.busy,
-            Some((if live { "Live via Fulcrum" } else { "Saved locally" }, live)),
-            p,
+            PageHeader {
+                title: "Power & Lock",
+                subtitle: "Automatic screen lock and sleep timers.",
+                refresh_id: "power-refresh",
+                refresh_focus: &self.refresh_focus,
+                loading: self.state.async_state.is_loading(),
+                disabled: self.state.async_state.busy,
+                status_badge: Some((if live { "Live via Fulcrum" } else { "Saved locally" }, live)),
+                p,
+            },
             window,
+            cx,
             |this, _, cx| {
                 this.pages.power.refresh(cx);
             },
-            cx,
         ));
 
         if self.state.async_state.is_initial_loading() {
