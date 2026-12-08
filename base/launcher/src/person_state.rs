@@ -4,7 +4,9 @@
 use crate::sys::Account;
 use base64::Engine;
 use crowbar_actions::appearance::AppearancePaths;
-use crowbar_fs::{ReadError, open_dir_beneath_nofollow, open_regular_beneath_nofollow};
+use crowbar_fs::{
+    PERSON_CONFIG_DIR, ReadError, open_dir_beneath_nofollow, open_regular_beneath_nofollow, person_config_dir,
+};
 use crowbar_protocol::launcher::{MAX_DOCK_PINS, Reply, Themes, WallpaperData, is_dock_pin_id};
 use crowbar_protocol::lever::DrawerPlace;
 use crowbar_theme::wallpaper;
@@ -95,8 +97,8 @@ pub(super) fn save_dock_pins(person: &Account, pins: &[String]) -> Result<Value,
 /// and never by a request, through the folder's own descriptor so the file
 /// lands in the folder that was opened and no other.
 fn save(person: &Account, filename: &str, body: &Value) -> Result<Value, String> {
-    std::fs::create_dir_all(person.dir.join(".config/crowbaros")).map_err(|e| e.to_string())?;
-    let folder = open_dir_beneath_nofollow(&person.dir, Path::new(".config/crowbaros")).map_err(|e| e.to_string())?;
+    std::fs::create_dir_all(person_config_dir(&person.dir)).map_err(|e| e.to_string())?;
+    let folder = open_dir_beneath_nofollow(&person.dir, Path::new(PERSON_CONFIG_DIR)).map_err(|e| e.to_string())?;
     let path = PathBuf::from(format!("/proc/self/fd/{}/{filename}", folder.as_raw_fd()));
     let options = crowbar_fs::WriteOptions {
         refuse_symlink_ancestors: false,
@@ -110,7 +112,7 @@ fn save(person: &Account, filename: &str, body: &Value) -> Result<Value, String>
 /// A request never chooses this filename. O_NONBLOCK lets us reject a FIFO
 /// without waiting for its writer.
 fn person_file(home: &Path, uid: u32, filename: &str) -> Result<Option<File>, String> {
-    let relative = Path::new(".config/crowbaros").join(filename);
+    let relative = Path::new(PERSON_CONFIG_DIR).join(filename);
     let (file, info) = match open_regular_beneath_nofollow(home, &relative, None) {
         Ok(found) => found,
         Err(ReadError::NotFound(_)) => return Ok(None),
@@ -163,7 +165,7 @@ pub(super) fn wallpaper_data(home: &Path, uid: u32, revision: &str) -> Result<Va
 
 fn appearance_paths(person: &Account) -> AppearancePaths {
     AppearancePaths::in_dir(
-        person.dir.join(".config/crowbaros"),
+        person_config_dir(&person.dir),
         PathBuf::from(crowbar_theme::store::SYSTEM_THEMES_DIR),
     )
 }

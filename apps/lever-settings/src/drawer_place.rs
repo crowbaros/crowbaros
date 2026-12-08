@@ -28,11 +28,7 @@ pub(crate) fn preset_matches(place: DrawerPlace, preset: Option<f64>) -> bool {
 /// `XDG_CONFIG_HOME` is overridden.
 pub(crate) fn default_drawer_path() -> Option<PathBuf> {
     if let Some(home) = std::env::var_os("HOME").filter(|h| !h.is_empty()) {
-        return Some(
-            PathBuf::from(home)
-                .join(".config/crowbaros")
-                .join(DrawerPlace::FILE_NAME),
-        );
+        return Some(config::person_config_dir(Path::new(&home)).join(DrawerPlace::FILE_NAME));
     }
     config::crowbar_config_path(DrawerPlace::FILE_NAME).ok()
 }

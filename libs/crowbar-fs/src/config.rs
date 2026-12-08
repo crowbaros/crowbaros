@@ -81,6 +81,15 @@ pub fn crowbar_config_dir() -> io::Result<PathBuf> {
     Ok(xdg_config_dir()?.join("crowbaros"))
 }
 
+/// The person's CrowbarOS settings folder, relative to their home directory.
+pub const PERSON_CONFIG_DIR: &str = ".config/crowbaros";
+
+/// The CrowbarOS settings folder of the person whose home directory is `home`:
+/// `<home>/.config/crowbaros`. No environment variable is read.
+pub fn person_config_dir(home: &Path) -> PathBuf {
+    home.join(PERSON_CONFIG_DIR)
+}
+
 /// Resolve `<xdg_config_dir>/crowbaros/<filename>`.
 pub fn crowbar_config_path(filename: &str) -> io::Result<PathBuf> {
     Ok(crowbar_config_dir()?.join(filename))
@@ -236,6 +245,20 @@ mod tests {
         ));
         fs::create_dir_all(&dir).unwrap();
         dir
+    }
+
+    #[test]
+    fn the_persons_settings_folder_is_dot_config_crowbaros_in_the_home_it_is_given() {
+        assert_eq!(PERSON_CONFIG_DIR, ".config/crowbaros");
+        for (home, folder) in [
+            ("/home/alex", "/home/alex/.config/crowbaros"),
+            ("/home/alex/", "/home/alex/.config/crowbaros"),
+            ("/", "/.config/crowbaros"),
+            ("relative/home", "relative/home/.config/crowbaros"),
+            ("", ".config/crowbaros"),
+        ] {
+            assert_eq!(person_config_dir(Path::new(home)).as_os_str(), folder, "{home:?}");
+        }
     }
 
     #[test]

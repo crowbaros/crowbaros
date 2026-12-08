@@ -15,8 +15,9 @@ pub mod screenshot;
 pub mod uri;
 
 pub use config::{
-    WriteOptions, create_private_temp, crowbar_config_dir, crowbar_config_path, ensure_dir, refuse_symlink_ancestors,
-    sync_parent_dir, write_atomic, write_atomic_preserving_mode, write_private_atomic, xdg_config_dir,
+    PERSON_CONFIG_DIR, WriteOptions, create_private_temp, crowbar_config_dir, crowbar_config_path, ensure_dir,
+    person_config_dir, refuse_symlink_ancestors, sync_parent_dir, write_atomic, write_atomic_preserving_mode,
+    write_private_atomic, xdg_config_dir,
 };
 pub use read::{
     ReadError, open_at_nofollow, open_dir_beneath_nofollow, open_regular_beneath_nofollow,
