@@ -9,9 +9,9 @@ use anyhow::{Context, Result, bail};
 use crowbar_ipc::line::{LineError, line_exchange_with_timeouts};
 pub(crate) use crowbar_protocol::launcher::PersonEntry;
 use crowbar_protocol::launcher::{
-    self as wire, AudioReply, BluetoothReply, BrightnessReply, Done, LauncherEntries, MAX_ENTRIES_REPLY_BYTES,
-    MAX_REPLY_BYTES, MAX_THEMES_REPLY_BYTES, PowerAction, Reply, Request, SOCKET_ENV, SavedDockPins, SavedDrawerPlace,
-    SavedPreferences, ScreenshotSaved, WallpaperData, WallpaperInfo, WifiReply,
+    self as wire, AGENT_SIGN_IN_DESKTOP, AudioReply, BluetoothReply, BrightnessReply, Done, LauncherEntries,
+    MAX_ENTRIES_REPLY_BYTES, MAX_REPLY_BYTES, MAX_THEMES_REPLY_BYTES, PowerAction, Reply, Request, SOCKET_ENV,
+    SavedDockPins, SavedDrawerPlace, SavedPreferences, ScreenshotSaved, WallpaperData, WallpaperInfo, WifiReply,
 };
 use serde::de::DeserializeOwned;
 use serde_json::Value;
@@ -31,8 +31,6 @@ use crate::quick_settings::{
     clamp_volume_percent, parse_audio, parse_bluetooth, parse_brightness, parse_quick_status, parse_wifi,
 };
 
-/// Base's desktop entry that opens OpenCode's sign-in in foot.
-pub(crate) const AGENT_SIGN_IN_DESKTOP: &str = "/usr/share/applications/com.crowbaros.AgentSignIn.desktop";
 pub(crate) const LEVER_SETTINGS_DESKTOP: &str = "/usr/share/applications/com.crowbaros.LeverSettings.desktop";
 /// Base's desktop entry for Theme Studio.
 pub(crate) const THEME_STUDIO_DESKTOP: &str = "/usr/share/applications/com.crowbaros.ThemeStudio.desktop";

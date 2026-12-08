@@ -84,6 +84,11 @@ pub const MAX_ENTRIES_REPLY_BYTES: usize = 4 << 20;
 /// many pixels on a side, as straight RGBA.
 pub const ICON_EDGE: u32 = 48;
 
+/// Base's desktop entry that opens a harness's sign-in in a terminal. The
+/// shell and Lever Settings hand it to the launcher service to start, as any
+/// app's.
+pub const AGENT_SIGN_IN_DESKTOP: &str = "/usr/share/applications/com.crowbaros.AgentSignIn.desktop";
+
 /// The most file or link arguments one launch request passes.
 pub const MAX_LAUNCH_ARGS: usize = 64;
 
@@ -1174,6 +1179,14 @@ mod tests {
         assert_eq!(MAX_LAUNCH_ARG_BYTES, 4096);
         assert_eq!(LAUNCH_TIMEOUT, Duration::from_secs(8));
         assert_eq!(MAX_DOCK_PINS, 32);
+    }
+
+    #[test]
+    fn the_sign_in_desktop_entry_is_the_one_base_installs() {
+        assert_eq!(
+            AGENT_SIGN_IN_DESKTOP,
+            "/usr/share/applications/com.crowbaros.AgentSignIn.desktop"
+        );
     }
 
     #[test]

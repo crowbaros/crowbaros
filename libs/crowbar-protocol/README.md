@@ -33,7 +33,9 @@ links none of what is here (`xtask` checks it,
   `MAX_THEMES_REPLY_BYTES`, `MAX_ENTRIES_REPLY_BYTES`), the icon square
   (`ICON_EDGE`), a launch's arguments and time (`MAX_LAUNCH_ARGS`,
   `MAX_LAUNCH_ARG_BYTES`, `LAUNCH_TIMEOUT`), and the dock's pins
-  (`MAX_DOCK_PINS`). Its tests hold each request to the line its client
+  (`MAX_DOCK_PINS`). `AGENT_SIGN_IN_DESKTOP` is Base's desktop entry for a
+  harness's sign-in, which the shell and Lever Settings hand the service to
+  start. Its tests hold each request to the line its client
   wrote before the types were shared.
 
   The service writes its replies from the types here and the shell reads

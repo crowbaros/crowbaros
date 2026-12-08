@@ -7,6 +7,7 @@ use crate::drawer_place::{
 };
 use crowbar_actions::vendor_apps::VendorAppDetails;
 use crowbar_ipc::frames::{FramedStream, LARGE_MAX_FRAME, VERSION_1};
+use crowbar_protocol::launcher::AGENT_SIGN_IN_DESKTOP;
 use crowbar_protocol::lever::{
     ClientRequest, EffortInfo, Event, HarnessInstanceConfig, HarnessInstanceStatus, InstancesSnapshot, NewThreadStart,
     Offer, Reply, SecretValue, ServerMessage, StatusInfo, TitleModel,
@@ -20,7 +21,6 @@ use std::time::{Duration, Instant};
 const REQUEST_TIMEOUT: Duration = Duration::from_secs(15);
 const WATCH_POLL_TIMEOUT: Duration = Duration::from_millis(400);
 const RECONNECT_DELAY: Duration = Duration::from_secs(1);
-const AGENT_SIGN_IN_DESKTOP: &str = "/usr/share/applications/com.crowbaros.AgentSignIn.desktop";
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) enum BackendError {
