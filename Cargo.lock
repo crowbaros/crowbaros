@@ -1688,7 +1688,7 @@ dependencies = [
  "gpui-kit-assets",
  "gpui-pre",
  "gpui-pre-platform",
- "libc",
+ "rustix",
  "serde",
  "serde_json",
 ]

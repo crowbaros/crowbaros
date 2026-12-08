@@ -12,7 +12,7 @@ ui = ["dep:gpui", "dep:gpui_platform", "dep:gpui-component", "dep:gpui-kit-asset
 
 [dependencies]
 crowbar-actions = { path = "../../libs/crowbar-actions" }
-libc = { workspace = true }
+rustix = { workspace = true, features = ["fs", "param", "process"] }
 serde = { workspace = true }
 serde_json = { workspace = true }
 gpui = { workspace = true, optional = true }
