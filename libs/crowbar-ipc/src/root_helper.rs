@@ -18,13 +18,15 @@
 //! password as hex so that no JSON escaping, and no parser's scratch copy,
 //! ever holds it.
 //!
-//! The answer to each typed OS action is one type here, which the root helper
-//! writes and its callers read.
+//! Each typed OS action has one definition here that both ends use: its name
+//! ([`RootAction`]), the request for it (the constructors of [`RootAct`]),
+//! the keys of its arguments, and the type of its answer.
 
 mod actions;
 
 pub use actions::{
-    PowerActResult, ServiceActResult, Snapshot, SnapshotChange, SnapshotInventory, SoftwareResult, SoftwareUpdateResult,
+    ARG_LABEL, ARG_NAME, ARG_PACKAGES, ARG_SYNC, PowerAct, PowerActResult, RootAction, ServiceAct, ServiceActResult,
+    Snapshot, SnapshotChange, SnapshotInventory, SoftwareResult, SoftwareUpdateResult,
 };
 
 use crate::frames;
@@ -171,7 +173,7 @@ pub fn kept_up_service(name: &str) -> Option<&'static str> {
 /// up may be started, never stopped or restarted.
 pub fn service_act_refusal(act: &str, name: &str) -> Option<String> {
     let what = kept_up_service(name)?;
-    matches!(act, "stop" | "restart").then(|| {
+    matches!(ServiceAct::named(act), Some(ServiceAct::Stop | ServiceAct::Restart)).then(|| {
         format!("Base keeps '{name}' up: it is {what}. It may be started from here, never stopped or restarted.")
     })
 }

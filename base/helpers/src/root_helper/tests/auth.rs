@@ -1,4 +1,4 @@
-use super::super::acts::{ResolvedAct, ServiceVerb};
+use super::super::acts::{ResolvedAct, ServiceAct};
 use super::super::fulcrum::AskOutcome;
 use super::super::session::{serve_connection, serve_one};
 use super::super::{AtomicSlot, MAX_THREAD_ACTS, parse_args};
@@ -564,7 +564,7 @@ fn a_service_base_keeps_up_is_refused_before_the_ask_and_never_runs() {
         assert_eq!(
             backend.executed(),
             vec![ResolvedAct::Service {
-                verb: ServiceVerb::Start,
+                verb: ServiceAct::Start,
                 name: "crowbar-lever".into()
             }]
         );

@@ -12,8 +12,8 @@ use crowbar_ipc::peer::PeerCred;
 #[cfg(test)]
 use crowbar_ipc::peer::peer_cred;
 use crowbar_ipc::root_helper::{
-    CallerIdentity, MAX_PASSWORD_FRAME, MAX_REQUEST_FRAME, OutputStream, PROTOCOL_VERSION, RootAct, RootErrorCode,
-    RootReply, RootRequest, password_from_frame,
+    CallerIdentity, MAX_PASSWORD_FRAME, MAX_REQUEST_FRAME, OutputStream, PROTOCOL_VERSION, RootAct, RootAction,
+    RootErrorCode, RootReply, RootRequest, password_from_frame,
 };
 use serde_json::Value;
 use std::cell::RefCell;
@@ -105,7 +105,9 @@ fn handle_request(
             "ok".to_string(),
         ),
         RootRequest::Act { act, .. } => match act {
-            RootAct::Action { thing, act, args } if thing == "snapshots" && act == "list" => {
+            RootAct::Action { thing, act, args }
+                if RootAction::named(&thing, &act) == Some(RootAction::SnapshotsList) =>
+            {
                 let valid_args = match &args {
                     Value::Null => true,
                     Value::Object(map) => map.is_empty(),

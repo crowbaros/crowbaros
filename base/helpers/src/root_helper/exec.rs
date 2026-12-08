@@ -1,8 +1,9 @@
 use super::Backend;
-use super::acts::{PowerAct, ResolvedAct, ResolvedPlan, SoftwareAct};
+use super::acts::{ResolvedAct, ResolvedPlan, SoftwareAct};
 use crate::sys;
 use crowbar_ipc::root_helper::{
-    OutputStream, PowerActResult, RootErrorCode, RootReply, ServiceActResult, SoftwareResult, SoftwareUpdateResult,
+    OutputStream, PowerActResult, RootAction, RootErrorCode, RootReply, ServiceActResult, SoftwareResult,
+    SoftwareUpdateResult,
 };
 use serde::Serialize;
 use serde_json::{Value, json};
@@ -333,29 +334,25 @@ pub(super) fn run_root_act_within(
 pub(super) fn ran_result(act: &ResolvedAct) -> Result<Value, (RootErrorCode, String)> {
     match act {
         ResolvedAct::Software(SoftwareAct::Install { packages, .. }) => result_value(&SoftwareResult {
-            action: "install".into(),
+            action: RootAction::SoftwareInstall.act().into(),
             packages: packages.clone(),
             exit_code: 0,
         }),
         ResolvedAct::Software(SoftwareAct::Remove { packages }) => result_value(&SoftwareResult {
-            action: "remove".into(),
+            action: RootAction::SoftwareRemove.act().into(),
             packages: packages.clone(),
             exit_code: 0,
         }),
         ResolvedAct::Software(SoftwareAct::Update) => result_value(&SoftwareUpdateResult {
-            action: "update".into(),
+            action: RootAction::SoftwareUpdate.act().into(),
             exit_code: 0,
         }),
         ResolvedAct::Power(act) => result_value(&PowerActResult {
-            action: match act {
-                PowerAct::Restart => "restart".into(),
-                PowerAct::Off => "off".into(),
-                PowerAct::Sleep => "sleep".into(),
-            },
+            action: act.name().into(),
             exit_code: 0,
         }),
         ResolvedAct::Service { verb, name } => result_value(&ServiceActResult {
-            action: verb.as_str().into(),
+            action: verb.name().into(),
             service: name.clone(),
             exit_code: 0,
         }),

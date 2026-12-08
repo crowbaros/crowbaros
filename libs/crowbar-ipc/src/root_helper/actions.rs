@@ -1,12 +1,205 @@
 // SPDX-License-Identifier: MIT
-//! The root helper's typed OS actions: what it answers for each, as both ends
-//! of its socket read and write it. The root helper serializes one of these
-//! into the `result` of [`super::RootReply::Ok`], and a caller reads the same
-//! type back.
+//! The root helper's typed OS actions, as both ends of its socket read and
+//! write them: each action's name, the arguments it takes, and what the root
+//! helper answers for it.
 //!
-//! Each struct declares its fields in the order they go on the wire.
+//! A caller makes its request with one of [`RootAct`]'s constructors, and the
+//! root helper finds the action with [`RootAction::named`] and reads its
+//! arguments by the same keys. The root helper serializes its answer into
+//! the `result` of [`super::RootReply::Ok`], and the caller reads the same
+//! type back. Each answer declares its fields in the order they go on the
+//! wire.
 
+use super::RootAct;
 use serde::{Deserialize, Serialize};
+use serde_json::{Map, Value};
+
+/// The package names of `software install` and `software remove`: an array
+/// of strings.
+pub const ARG_PACKAGES: &str = "packages";
+
+/// Whether `software install` syncs XBPS's repository index first: a
+/// boolean. Left out, the root helper syncs when an index is missing.
+pub const ARG_SYNC: &str = "sync";
+
+/// The snapshot's label for `snapshots create` and `snapshots restore`: a
+/// string.
+pub const ARG_LABEL: &str = "label";
+
+/// The service's name for `services start`, `services stop`, and `services
+/// restart`: a string.
+pub const ARG_NAME: &str = "name";
+
+/// One of the machine's power acts, each carried out as root behind the ask.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum PowerAct {
+    Restart,
+    Off,
+    Sleep,
+}
+
+impl PowerAct {
+    /// The act's word in its action name: `power restart`, `power off`, `power sleep`.
+    pub const fn name(self) -> &'static str {
+        match self {
+            Self::Restart => "restart",
+            Self::Off => "off",
+            Self::Sleep => "sleep",
+        }
+    }
+}
+
+/// One of the three acts on a service, each carried out as root behind the ask.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum ServiceAct {
+    Start,
+    Stop,
+    Restart,
+}
+
+impl ServiceAct {
+    /// The act's word in its action name: `services start`, and so on.
+    pub const fn name(self) -> &'static str {
+        match self {
+            Self::Start => "start",
+            Self::Stop => "stop",
+            Self::Restart => "restart",
+        }
+    }
+
+    /// The act whose word is `name`, or `None` when it is none of the three.
+    pub fn named(name: &str) -> Option<Self> {
+        [Self::Start, Self::Stop, Self::Restart]
+            .into_iter()
+            .find(|act| act.name() == name)
+    }
+}
+
+/// A typed OS action the root helper knows, by its two-word name
+/// (`<thing> <act>`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum RootAction {
+    SoftwareInstall,
+    SoftwareRemove,
+    SoftwareUpdate,
+    Power(PowerAct),
+    SnapshotsList,
+    SnapshotsCreate,
+    SnapshotsRestore,
+    Service(ServiceAct),
+}
+
+impl RootAction {
+    /// Every action the root helper knows.
+    pub const ALL: [Self; 12] = [
+        Self::SoftwareInstall,
+        Self::SoftwareRemove,
+        Self::SoftwareUpdate,
+        Self::Power(PowerAct::Restart),
+        Self::Power(PowerAct::Off),
+        Self::Power(PowerAct::Sleep),
+        Self::SnapshotsList,
+        Self::SnapshotsCreate,
+        Self::SnapshotsRestore,
+        Self::Service(ServiceAct::Start),
+        Self::Service(ServiceAct::Stop),
+        Self::Service(ServiceAct::Restart),
+    ];
+
+    /// The first word of the action's name: what it acts on.
+    pub const fn thing(self) -> &'static str {
+        match self {
+            Self::SoftwareInstall | Self::SoftwareRemove | Self::SoftwareUpdate => "software",
+            Self::Power(_) => "power",
+            Self::SnapshotsList | Self::SnapshotsCreate | Self::SnapshotsRestore => "snapshots",
+            Self::Service(_) => "services",
+        }
+    }
+
+    /// The second word of the action's name: what it does.
+    pub const fn act(self) -> &'static str {
+        match self {
+            Self::SoftwareInstall => "install",
+            Self::SoftwareRemove => "remove",
+            Self::SoftwareUpdate => "update",
+            Self::Power(act) => act.name(),
+            Self::SnapshotsList => "list",
+            Self::SnapshotsCreate => "create",
+            Self::SnapshotsRestore => "restore",
+            Self::Service(act) => act.name(),
+        }
+    }
+
+    /// The action named `<thing> <act>`, or `None` when the root helper
+    /// knows none by that name.
+    pub fn named(thing: &str, act: &str) -> Option<Self> {
+        Self::ALL
+            .into_iter()
+            .find(|action| action.thing() == thing && action.act() == act)
+    }
+
+    fn with(self, args: Map<String, Value>) -> RootAct {
+        RootAct::Action {
+            thing: self.thing().to_string(),
+            act: self.act().to_string(),
+            args: Value::Object(args),
+        }
+    }
+}
+
+fn one_argument(key: &str, value: Value) -> Map<String, Value> {
+    let mut args = Map::new();
+    args.insert(key.to_string(), value);
+    args
+}
+
+impl RootAct {
+    /// `software install` of `packages`. With `sync` left out, the root
+    /// helper syncs XBPS's repository index when one is missing.
+    pub fn software_install(packages: &[String], sync: Option<bool>) -> Self {
+        let mut args = one_argument(ARG_PACKAGES, Value::from(packages));
+        if let Some(sync) = sync {
+            args.insert(ARG_SYNC.to_string(), Value::Bool(sync));
+        }
+        RootAction::SoftwareInstall.with(args)
+    }
+
+    /// `software remove` of `packages`.
+    pub fn software_remove(packages: &[String]) -> Self {
+        RootAction::SoftwareRemove.with(one_argument(ARG_PACKAGES, Value::from(packages)))
+    }
+
+    /// `software update`, which takes no arguments.
+    pub fn software_update() -> Self {
+        RootAction::SoftwareUpdate.with(Map::new())
+    }
+
+    /// `power restart`, `power off`, or `power sleep`, which take no arguments.
+    pub fn power(act: PowerAct) -> Self {
+        RootAction::Power(act).with(Map::new())
+    }
+
+    /// `snapshots list`, which takes no arguments.
+    pub fn snapshots_list() -> Self {
+        RootAction::SnapshotsList.with(Map::new())
+    }
+
+    /// `snapshots create` of a snapshot named `label`.
+    pub fn snapshots_create(label: &str) -> Self {
+        RootAction::SnapshotsCreate.with(one_argument(ARG_LABEL, Value::from(label)))
+    }
+
+    /// `snapshots restore` of the snapshot named `label`.
+    pub fn snapshots_restore(label: &str) -> Self {
+        RootAction::SnapshotsRestore.with(one_argument(ARG_LABEL, Value::from(label)))
+    }
+
+    /// `services start`, `services stop`, or `services restart` of the
+    /// service named `name`.
+    pub fn service(act: ServiceAct, name: &str) -> Self {
+        RootAction::Service(act).with(one_argument(ARG_NAME, Value::from(name)))
+    }
+}
 
 /// One read-only Btrfs system snapshot reported by Base's root helper.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -69,6 +262,115 @@ pub struct SoftwareUpdateResult {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::root_helper::RootRequest;
+
+    fn request(act: RootAct) -> String {
+        serde_json::to_string(&RootRequest::Act { act, thread_id: None }).unwrap()
+    }
+
+    #[test]
+    fn each_request_is_written_as_callers_have_always_sent_it() {
+        let ripgrep = ["ripgrep".to_string()];
+        for (act, written) in [
+            (
+                RootAct::software_install(&ripgrep, None),
+                r#"{"op":"act","act":{"kind":"action","thing":"software","act":"install","args":{"packages":["ripgrep"]}}}"#,
+            ),
+            (
+                RootAct::software_install(&ripgrep, Some(false)),
+                r#"{"op":"act","act":{"kind":"action","thing":"software","act":"install","args":{"packages":["ripgrep"],"sync":false}}}"#,
+            ),
+            (
+                RootAct::software_remove(&["tree".to_string(), "jq".to_string()]),
+                r#"{"op":"act","act":{"kind":"action","thing":"software","act":"remove","args":{"packages":["tree","jq"]}}}"#,
+            ),
+            (
+                RootAct::software_update(),
+                r#"{"op":"act","act":{"kind":"action","thing":"software","act":"update","args":{}}}"#,
+            ),
+            (
+                RootAct::power(PowerAct::Restart),
+                r#"{"op":"act","act":{"kind":"action","thing":"power","act":"restart","args":{}}}"#,
+            ),
+            (
+                RootAct::power(PowerAct::Off),
+                r#"{"op":"act","act":{"kind":"action","thing":"power","act":"off","args":{}}}"#,
+            ),
+            (
+                RootAct::power(PowerAct::Sleep),
+                r#"{"op":"act","act":{"kind":"action","thing":"power","act":"sleep","args":{}}}"#,
+            ),
+            (
+                RootAct::snapshots_list(),
+                r#"{"op":"act","act":{"kind":"action","thing":"snapshots","act":"list","args":{}}}"#,
+            ),
+            (
+                RootAct::snapshots_create("before-update"),
+                r#"{"op":"act","act":{"kind":"action","thing":"snapshots","act":"create","args":{"label":"before-update"}}}"#,
+            ),
+            (
+                RootAct::snapshots_restore("before-update"),
+                r#"{"op":"act","act":{"kind":"action","thing":"snapshots","act":"restore","args":{"label":"before-update"}}}"#,
+            ),
+            (
+                RootAct::service(ServiceAct::Start, "sshd"),
+                r#"{"op":"act","act":{"kind":"action","thing":"services","act":"start","args":{"name":"sshd"}}}"#,
+            ),
+            (
+                RootAct::service(ServiceAct::Stop, "sshd"),
+                r#"{"op":"act","act":{"kind":"action","thing":"services","act":"stop","args":{"name":"sshd"}}}"#,
+            ),
+            (
+                RootAct::service(ServiceAct::Restart, "sshd"),
+                r#"{"op":"act","act":{"kind":"action","thing":"services","act":"restart","args":{"name":"sshd"}}}"#,
+            ),
+        ] {
+            assert_eq!(request(act), written);
+        }
+    }
+
+    #[test]
+    fn every_action_is_found_by_its_own_name_and_no_other() {
+        let names: Vec<String> = RootAction::ALL
+            .iter()
+            .map(|action| format!("{} {}", action.thing(), action.act()))
+            .collect();
+        assert_eq!(
+            names,
+            [
+                "software install",
+                "software remove",
+                "software update",
+                "power restart",
+                "power off",
+                "power sleep",
+                "snapshots list",
+                "snapshots create",
+                "snapshots restore",
+                "services start",
+                "services stop",
+                "services restart",
+            ]
+        );
+        for action in RootAction::ALL {
+            assert_eq!(RootAction::named(action.thing(), action.act()), Some(action));
+        }
+        for (thing, act) in [
+            ("software", "search"),
+            ("power", "start"),
+            ("services", "list"),
+            ("snapshots", "delete"),
+            ("Software", "install"),
+            ("software", "install "),
+            ("", ""),
+        ] {
+            assert_eq!(RootAction::named(thing, act), None, "{thing} {act}");
+        }
+        for act in [ServiceAct::Start, ServiceAct::Stop, ServiceAct::Restart] {
+            assert_eq!(ServiceAct::named(act.name()), Some(act));
+        }
+        assert_eq!(ServiceAct::named("reload"), None);
+    }
 
     #[test]
     fn a_snapshot_inventory_is_written_as_the_root_helper_sends_it() {

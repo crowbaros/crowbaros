@@ -16,7 +16,8 @@ pub use crate::settings_model::power::{
     validate_suspend_after_secs,
 };
 use crate::settings_store::{self, StoreSpec};
-pub use crowbar_ipc::root_helper::PowerActResult;
+use crowbar_ipc::root_helper::RootAct;
+pub use crowbar_ipc::root_helper::{PowerAct, PowerActResult};
 use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
 
@@ -270,25 +271,6 @@ pub fn set_with(paths: &PowerPaths, args: &PowerSetArgs, bridge: &dyn FulcrumBri
     Ok(Power::from_settings(&next, live))
 }
 
-/// One of the machine's power acts, each carried out as root behind the ask.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum PowerAct {
-    Restart,
-    Off,
-    Sleep,
-}
-
-impl PowerAct {
-    /// The act's word in its action name: `power restart`, `power off`, `power sleep`.
-    pub const fn name(self) -> &'static str {
-        match self {
-            Self::Restart => "restart",
-            Self::Off => "off",
-            Self::Sleep => "sleep",
-        }
-    }
-}
-
 /// Empty arguments object for `power restart`, `power off`, and `power sleep`.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -303,7 +285,7 @@ pub fn run_act(act: PowerAct) -> Result<PowerActResult, ActionError> {
 
 /// Same as [`run_act`] targeting an explicit root helper socket path.
 pub fn run_act_at(socket: &Path, act: PowerAct) -> Result<PowerActResult, ActionError> {
-    let value = root_helper::run_action_streaming(socket, "power", act.name(), serde_json::json!({}), |_, _| {})?;
+    let value = root_helper::run_acts_streaming(socket, &[RootAct::power(act)], |_, _| {})?;
     serde_json::from_value(value).map_err(|e| {
         ActionError::corrupt_state(format!("Unreadable power {} result from root helper: {e}", act.name()))
     })

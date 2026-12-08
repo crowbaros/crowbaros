@@ -1,5 +1,5 @@
 use super::super::acts::{
-    PowerAct, ResolvedAct, ResolvedPlan, SERVICE_ACT_DEADLINE, ServiceVerb, SnapshotAct, SoftwareAct,
+    PowerAct, ResolvedAct, ResolvedPlan, SERVICE_ACT_DEADLINE, ServiceAct, SnapshotAct, SoftwareAct,
 };
 use super::super::exec::{StderrScanner, Utf8ChunkDecoder, failure_detail, run_root_act, run_root_act_within};
 use crowbar_ipc::root_helper::{MAX_COMMAND_ARGS, RootAct, RootErrorCode};
@@ -133,7 +133,7 @@ fn a_root_command_runs_in_its_directory_with_a_plain_environment_and_fails_on_it
 #[test]
 fn an_act_past_its_deadline_is_ended_with_its_process_group() {
     let service = ResolvedAct::Service {
-        verb: ServiceVerb::Start,
+        verb: ServiceAct::Start,
         name: "sshd".into(),
     };
     assert_eq!(service.deadline(), Some(SERVICE_ACT_DEADLINE));
@@ -184,7 +184,7 @@ fn an_act_past_its_deadline_is_ended_with_its_process_group() {
 #[test]
 fn a_service_act_gives_svs_reason_before_its_check_programs_words() {
     let service = ResolvedAct::Service {
-        verb: ServiceVerb::Stop,
+        verb: ServiceAct::Stop,
         name: "sshd".into(),
     };
     let sv_said = "timeout: run: /var/service/sshd: (pid 9) 40s, want down";
@@ -330,7 +330,7 @@ fn stderr_scanner_detects_error_past_4kib_and_retains_tail() {
 #[test]
 fn a_service_act_runs_sv_on_the_services_own_directory() {
     let act = ResolvedAct::Service {
-        verb: ServiceVerb::Restart,
+        verb: ServiceAct::Restart,
         name: "sshd".into(),
     };
     assert_eq!(

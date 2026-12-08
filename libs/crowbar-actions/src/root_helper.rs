@@ -313,69 +313,18 @@ fn call_streaming_with(
     }
 }
 
-/// Invokes a named typed OS action (`<thing> <act>`) through the root helper at
-/// `socket`, forwarding `CROWBAR_THREAD_ID` when set and non-empty.
-pub fn run_action(socket: &Path, thing: &str, act: &str, args: Value) -> Result<Value, ActionError> {
-    run_action_with_thread(socket, thing, act, args, thread_id_from_env())
+/// Asks the root helper at `socket` for one read-only act, which it answers
+/// with no ask, within the 10 s of [`call`], forwarding `CROWBAR_THREAD_ID`
+/// when set and non-empty.
+pub fn run_query(socket: &Path, act: RootAct) -> Result<Value, ActionError> {
+    run_query_with_thread(socket, act, thread_id_from_env())
 }
 
-/// Same as [`run_action`] with an explicit optional `thread_id` tag.
-pub fn run_action_with_thread(
-    socket: &Path,
-    thing: &str,
-    act: &str,
-    args: Value,
-    thread_id: Option<String>,
-) -> Result<Value, ActionError> {
+/// Same as [`run_query`] with an explicit optional `thread_id` tag.
+pub fn run_query_with_thread(socket: &Path, act: RootAct, thread_id: Option<String>) -> Result<Value, ActionError> {
     let thread_id = thread_id.filter(|s| !s.is_empty());
-    let req = RootRequest::Act {
-        act: RootAct::Action {
-            thing: thing.to_string(),
-            act: act.to_string(),
-            args,
-        },
-        thread_id,
-    };
+    let req = RootRequest::Act { act, thread_id };
     match call(socket, &req)? {
-        RootReply::Ok { result } => Ok(result),
-        RootReply::Error { code, message } => Err(ActionError::new(map_error_code(code), message)),
-        RootReply::Status { .. } | RootReply::Output { .. } | RootReply::Running | RootReply::Password { .. } => {
-            Err(ActionError::internal("Unexpected reply from the root helper."))
-        }
-    }
-}
-
-/// Invokes a named typed mutating OS action through the root helper at
-/// `socket`, streaming command output chunks to `on_output` with no reply timeout.
-pub fn run_action_streaming(
-    socket: &Path,
-    thing: &str,
-    act: &str,
-    args: Value,
-    on_output: impl FnMut(OutputStream, &str),
-) -> Result<Value, ActionError> {
-    run_action_streaming_with_thread(socket, thing, act, args, thread_id_from_env(), on_output)
-}
-
-/// Same as [`run_action_streaming`] with an explicit optional `thread_id` tag.
-pub fn run_action_streaming_with_thread(
-    socket: &Path,
-    thing: &str,
-    act: &str,
-    args: Value,
-    thread_id: Option<String>,
-    on_output: impl FnMut(OutputStream, &str),
-) -> Result<Value, ActionError> {
-    let thread_id = thread_id.filter(|s| !s.is_empty());
-    let req = RootRequest::Act {
-        act: RootAct::Action {
-            thing: thing.to_string(),
-            act: act.to_string(),
-            args,
-        },
-        thread_id,
-    };
-    match call_streaming(socket, &req, on_output)? {
         RootReply::Ok { result } => Ok(result),
         RootReply::Error { code, message } => Err(ActionError::new(map_error_code(code), message)),
         RootReply::Status { .. } | RootReply::Output { .. } | RootReply::Running | RootReply::Password { .. } => {

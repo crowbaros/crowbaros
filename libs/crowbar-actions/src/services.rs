@@ -17,13 +17,12 @@
 
 use crate::error::ActionError;
 use crate::root_helper;
-pub use crowbar_ipc::root_helper::ServiceActResult;
 use crowbar_ipc::root_helper::{
-    OutputStream, SERVICE_DIR, is_valid_service_name, kept_up_service, service_act_refusal,
+    OutputStream, RootAct, SERVICE_DIR, is_valid_service_name, kept_up_service, service_act_refusal,
 };
+pub use crowbar_ipc::root_helper::{ServiceAct, ServiceActResult};
 use crowbar_protocol::service_report::{self, StateWord};
 use serde::{Deserialize, Serialize};
-use serde_json::json;
 use std::io::Read;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
@@ -119,25 +118,6 @@ pub struct ServiceList {
     pub report_age_secs: u64,
 }
 
-/// One of the three acts on a service, each carried out as root behind the ask.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
-pub enum ServiceAct {
-    Start,
-    Stop,
-    Restart,
-}
-
-impl ServiceAct {
-    /// The act's word in its action name: `services start`, and so on.
-    pub const fn name(self) -> &'static str {
-        match self {
-            Self::Start => "start",
-            Self::Stop => "stop",
-            Self::Restart => "restart",
-        }
-    }
-}
-
 /// Lists every enabled service from Base's report.
 pub fn list() -> Result<ServiceList, ActionError> {
     list_from(&report_path())
@@ -202,7 +182,7 @@ pub fn run_act_at(
     if let Some(reason) = refusal(act, name) {
         return Err(ActionError::permission_denied(reason));
     }
-    let value = root_helper::run_action_streaming(socket, "services", act.name(), json!({ "name": name }), on_output)?;
+    let value = root_helper::run_acts_streaming(socket, &[RootAct::service(act, name)], on_output)?;
     serde_json::from_value(value).map_err(|e| {
         ActionError::corrupt_state(format!(
             "Unreadable services {} result from root helper: {e}",
@@ -430,7 +410,8 @@ mod tests {
     use super::*;
     use crate::error::ErrorKind;
     use crowbar_ipc::frames::{self, FramedStream};
-    use crowbar_ipc::root_helper::{MAX_REQUEST_FRAME, PROTOCOL_VERSION, RootAct, RootReply, RootRequest};
+    use crowbar_ipc::root_helper::{MAX_REQUEST_FRAME, PROTOCOL_VERSION, RootReply, RootRequest};
+    use serde_json::json;
     use std::fs::File;
     use std::os::unix::net::UnixListener;
     use std::sync::atomic::{AtomicUsize, Ordering};

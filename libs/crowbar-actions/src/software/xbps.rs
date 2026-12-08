@@ -4,8 +4,7 @@ use super::{
 };
 use crate::error::ActionError;
 use crate::root_helper;
-use crowbar_ipc::root_helper::{OutputStream, is_valid_xbps_package_name};
-use serde_json::{Map, Value, json};
+use crowbar_ipc::root_helper::{OutputStream, RootAct, is_valid_xbps_package_name};
 use std::collections::HashMap;
 use std::io;
 use std::path::{Path, PathBuf};
@@ -371,12 +370,7 @@ pub fn install_at(
     on_output: impl FnMut(OutputStream, &str),
 ) -> Result<SoftwareResult, ActionError> {
     validate_packages(packages, "software install")?;
-    let mut map = Map::new();
-    map.insert("packages".into(), json!(packages));
-    if let Some(sync) = sync {
-        map.insert("sync".into(), Value::Bool(sync));
-    }
-    let value = root_helper::run_action_streaming(socket, "software", "install", Value::Object(map), on_output)?;
+    let value = root_helper::run_acts_streaming(socket, &[RootAct::software_install(packages, sync)], on_output)?;
     serde_json::from_value(value)
         .map_err(|e| ActionError::corrupt_state(format!("Unreadable software install result from root helper: {e}")))
 }
@@ -394,8 +388,7 @@ pub fn remove_at(
     on_output: impl FnMut(OutputStream, &str),
 ) -> Result<SoftwareResult, ActionError> {
     validate_packages(packages, "software remove")?;
-    let value =
-        root_helper::run_action_streaming(socket, "software", "remove", json!({ "packages": packages }), on_output)?;
+    let value = root_helper::run_acts_streaming(socket, &[RootAct::software_remove(packages)], on_output)?;
     serde_json::from_value(value)
         .map_err(|e| ActionError::corrupt_state(format!("Unreadable software remove result from root helper: {e}")))
 }
@@ -408,7 +401,7 @@ pub fn update(on_output: impl FnMut(OutputStream, &str)) -> Result<SoftwareResul
 
 /// Same as [`update`] targeting an explicit root helper socket path.
 pub fn update_at(socket: &Path, on_output: impl FnMut(OutputStream, &str)) -> Result<SoftwareResult, ActionError> {
-    let value = root_helper::run_action_streaming(socket, "software", "update", json!({}), on_output)?;
+    let value = root_helper::run_acts_streaming(socket, &[RootAct::software_update()], on_output)?;
     serde_json::from_value(value)
         .map_err(|e| ActionError::corrupt_state(format!("Unreadable software update result from root helper: {e}")))
 }

@@ -1,9 +1,11 @@
 use super::Backend;
 use crate::snapshots::Change;
 use crowbar_ipc::root_helper::{
-    MAX_COMMAND_ARG_BYTES, MAX_COMMAND_ARGS, MAX_PACKAGES_PER_ACT, RootAct, RootErrorCode, SERVICE_DIR, SnapshotChange,
-    is_valid_service_name, is_valid_snapshot_label, is_valid_xbps_package_name, service_act_refusal,
+    ARG_LABEL, ARG_NAME, ARG_PACKAGES, ARG_SYNC, MAX_COMMAND_ARG_BYTES, MAX_COMMAND_ARGS, MAX_PACKAGES_PER_ACT,
+    RootAct, RootAction, RootErrorCode, SERVICE_DIR, SnapshotChange, is_valid_service_name, is_valid_snapshot_label,
+    is_valid_xbps_package_name, service_act_refusal,
 };
+pub(super) use crowbar_ipc::root_helper::{PowerAct, ServiceAct};
 use serde_json::Value;
 use std::path::Path;
 use std::time::Duration;
@@ -32,7 +34,7 @@ pub(super) enum ResolvedAct {
     Snapshots(SnapshotAct),
     /// A runit service in [`SERVICE_DIR`] started, stopped, or restarted.
     Service {
-        verb: ServiceVerb,
+        verb: ServiceAct,
         name: String,
     },
     /// An explicit root command: the absolute program it runs, its arguments,
@@ -49,13 +51,6 @@ pub(super) enum SoftwareAct {
     Install { packages: Vec<String>, sync: bool },
     Remove { packages: Vec<String> },
     Update,
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(super) enum PowerAct {
-    Restart,
-    Off,
-    Sleep,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -83,38 +78,10 @@ impl SnapshotAct {
     pub(super) fn result(&self) -> SnapshotChange {
         SnapshotChange {
             action: match self {
-                Self::Create { .. } => "create".into(),
-                Self::Restore { .. } => "restore".into(),
+                Self::Create { .. } => RootAction::SnapshotsCreate.act().into(),
+                Self::Restore { .. } => RootAction::SnapshotsRestore.act().into(),
             },
             label: self.label().to_string(),
-        }
-    }
-}
-
-/// What a service act does: `sv`'s own word for it.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(super) enum ServiceVerb {
-    Start,
-    Stop,
-    Restart,
-}
-
-impl ServiceVerb {
-    /// The act's word, in its action name (`services start`) and to `sv`.
-    pub(super) const fn as_str(self) -> &'static str {
-        match self {
-            Self::Start => "start",
-            Self::Stop => "stop",
-            Self::Restart => "restart",
-        }
-    }
-
-    fn from_act(act: &str) -> Option<Self> {
-        match act {
-            "start" => Some(Self::Start),
-            "stop" => Some(Self::Stop),
-            "restart" => Some(Self::Restart),
-            _ => None,
         }
     }
 }
@@ -144,10 +111,7 @@ impl ResolvedAct {
             Self::Power(PowerAct::Off) => ("/usr/bin/poweroff", Vec::new()),
             Self::Power(PowerAct::Sleep) => ("/usr/bin/zzz", Vec::new()),
             // sv waits up to 7s for the service to reach its target state and exits nonzero otherwise.
-            Self::Service { verb, name } => (
-                "/usr/bin/sv",
-                vec![verb.as_str().into(), format!("{SERVICE_DIR}/{name}")],
-            ),
+            Self::Service { verb, name } => ("/usr/bin/sv", vec![verb.name().into(), format!("{SERVICE_DIR}/{name}")]),
             Self::Snapshots(_) => return None,
         };
         Some((program.to_string(), args))
@@ -178,9 +142,9 @@ impl ResolvedAct {
             Self::Snapshots(SnapshotAct::Create { .. }) => "act:snapshots.create",
             Self::Snapshots(SnapshotAct::Restore { .. }) => "act:snapshots.restore",
             Self::Service { verb, .. } => match verb {
-                ServiceVerb::Start => "act:services.start",
-                ServiceVerb::Stop => "act:services.stop",
-                ServiceVerb::Restart => "act:services.restart",
+                ServiceAct::Start => "act:services.start",
+                ServiceAct::Stop => "act:services.stop",
+                ServiceAct::Restart => "act:services.restart",
             },
             Self::Command { .. } => "act:command",
         }
@@ -239,14 +203,14 @@ impl ResolvedAct {
                 "effect: the system files return to this snapshot at the next boot; home stays as it is".into(),
             ],
             Self::Service { verb, name } => vec![
-                format!("action: services {}", verb.as_str()),
+                format!("action: services {}", verb.name()),
                 format!("service: {name}"),
                 match verb {
-                    ServiceVerb::Start => "effect: runit starts the service".into(),
-                    ServiceVerb::Stop => {
+                    ServiceAct::Start => "effect: runit starts the service".into(),
+                    ServiceAct::Stop => {
                         "effect: the service stops until it is started again or the machine restarts".into()
                     }
-                    ServiceVerb::Restart => "effect: the service stops and starts again".into(),
+                    ServiceAct::Restart => "effect: the service stops and starts again".into(),
                 },
                 format!("command: {command}"),
             ],
@@ -256,8 +220,12 @@ impl ResolvedAct {
     /// Validates a [`RootAct`] into a [`ResolvedAct`], or returns an error before
     /// any ask is raised.
     pub(super) fn resolve(act: &RootAct, needs_index: &dyn Fn() -> bool) -> Result<Self, (RootErrorCode, String)> {
-        match act {
-            RootAct::Action { thing, act, args } if thing == "software" && act == "install" => {
+        let (thing, act, args) = match act {
+            RootAct::Action { thing, act, args } => (thing, act, args),
+            RootAct::Command { argv, cwd } => return resolve_command(argv, cwd),
+        };
+        match RootAction::named(thing, act) {
+            Some(RootAction::SoftwareInstall) => {
                 let obj = args.as_object().ok_or_else(|| {
                     (
                         RootErrorCode::InvalidInput,
@@ -265,27 +233,27 @@ impl ResolvedAct {
                     )
                 })?;
                 for key in obj.keys() {
-                    if !matches!(key.as_str(), "packages" | "sync") {
+                    if !matches!(key.as_str(), ARG_PACKAGES | ARG_SYNC) {
                         return Err((
                             RootErrorCode::InvalidInput,
                             format!("Action 'software install' does not accept argument '{key}'."),
                         ));
                     }
                 }
-                let packages = parse_package_list(obj.get("packages"), "software install")?;
-                let sync = match obj.get("sync") {
+                let packages = parse_package_list(obj.get(ARG_PACKAGES), "software install")?;
+                let sync = match obj.get(ARG_SYNC) {
                     None => needs_index(),
                     Some(Value::Bool(b)) => *b,
                     Some(_) => {
                         return Err((
                             RootErrorCode::InvalidInput,
-                            "Argument 'sync' for 'software install' must be a boolean.".into(),
+                            format!("Argument '{ARG_SYNC}' for 'software install' must be a boolean."),
                         ));
                     }
                 };
                 Ok(Self::Software(SoftwareAct::Install { packages, sync }))
             }
-            RootAct::Action { thing, act, args } if thing == "software" && act == "remove" => {
+            Some(RootAction::SoftwareRemove) => {
                 let obj = args.as_object().ok_or_else(|| {
                     (
                         RootErrorCode::InvalidInput,
@@ -293,17 +261,17 @@ impl ResolvedAct {
                     )
                 })?;
                 for key in obj.keys() {
-                    if key != "packages" {
+                    if key != ARG_PACKAGES {
                         return Err((
                             RootErrorCode::InvalidInput,
                             format!("Action 'software remove' does not accept argument '{key}'."),
                         ));
                     }
                 }
-                let packages = parse_package_list(obj.get("packages"), "software remove")?;
+                let packages = parse_package_list(obj.get(ARG_PACKAGES), "software remove")?;
                 Ok(Self::Software(SoftwareAct::Remove { packages }))
             }
-            RootAct::Action { thing, act, args } if thing == "software" && act == "update" => {
+            Some(RootAction::SoftwareUpdate) => {
                 if !no_arguments(args) {
                     return Err((
                         RootErrorCode::InvalidInput,
@@ -312,46 +280,36 @@ impl ResolvedAct {
                 }
                 Ok(Self::Software(SoftwareAct::Update))
             }
-            RootAct::Action { thing, act, args }
-                if thing == "power" && matches!(act.as_str(), "restart" | "off" | "sleep") =>
-            {
+            Some(RootAction::Power(power)) => {
                 if !no_arguments(args) {
                     return Err((
                         RootErrorCode::InvalidInput,
                         format!("Action 'power {act}' takes no arguments."),
                     ));
                 }
-                Ok(Self::Power(match act.as_str() {
-                    "restart" => PowerAct::Restart,
-                    "off" => PowerAct::Off,
-                    _ => PowerAct::Sleep,
-                }))
+                Ok(Self::Power(power))
             }
-            RootAct::Action { thing, act, args }
-                if thing == "snapshots" && matches!(act.as_str(), "create" | "restore") =>
-            {
+            Some(RootAction::SnapshotsCreate) => {
                 let label = parse_snapshot_label(args, act)?;
-                Ok(Self::Snapshots(if act == "create" {
-                    SnapshotAct::Create { label }
-                } else {
-                    SnapshotAct::Restore { label }
-                }))
+                Ok(Self::Snapshots(SnapshotAct::Create { label }))
             }
-            RootAct::Action { thing, act, args } if thing == "services" && ServiceVerb::from_act(act).is_some() => {
-                let verb = ServiceVerb::from_act(act).unwrap_or(ServiceVerb::Start);
+            Some(RootAction::SnapshotsRestore) => {
+                let label = parse_snapshot_label(args, act)?;
+                Ok(Self::Snapshots(SnapshotAct::Restore { label }))
+            }
+            Some(RootAction::Service(verb)) => {
                 let name = parse_service_name(args, act)?;
                 if let Some(reason) = service_act_refusal(act, &name) {
                     return Err((RootErrorCode::PermissionDenied, reason));
                 }
                 Ok(Self::Service { verb, name })
             }
-            RootAct::Action { thing, act, .. } => Err((
+            Some(RootAction::SnapshotsList) | None => Err((
                 RootErrorCode::PermissionDenied,
                 format!(
                     "The root helper does not carry out system-changing or unsupported action '{thing} {act}' yet; only read-only root queries and the software, power, snapshot, and service actions are allowed."
                 ),
             )),
-            RootAct::Command { argv, cwd } => resolve_command(argv, cwd),
         }
     }
 }
@@ -461,15 +419,15 @@ fn parse_snapshot_label(args: &Value, act: &str) -> Result<String, (RootErrorCod
     let obj = args
         .as_object()
         .ok_or_else(|| invalid(format!("Action 'snapshots {act}' requires a JSON object of arguments.")))?;
-    if let Some(key) = obj.keys().find(|key| *key != "label") {
+    if let Some(key) = obj.keys().find(|key| *key != ARG_LABEL) {
         return Err(invalid(format!(
             "Action 'snapshots {act}' does not accept argument '{key}'."
         )));
     }
     let label = obj
-        .get("label")
+        .get(ARG_LABEL)
         .and_then(Value::as_str)
-        .ok_or_else(|| invalid(format!("Action 'snapshots {act}' requires a 'label' string.")))?;
+        .ok_or_else(|| invalid(format!("Action 'snapshots {act}' requires a '{ARG_LABEL}' string.")))?;
     if !is_valid_snapshot_label(label) {
         return Err(invalid(format!(
             "Invalid snapshot label '{}': use 1 to 48 letters, digits, hyphens, or underscores, starting with a letter or digit.",
@@ -484,15 +442,15 @@ fn parse_service_name(args: &Value, act: &str) -> Result<String, (RootErrorCode,
     let obj = args
         .as_object()
         .ok_or_else(|| invalid(format!("Action 'services {act}' requires a JSON object of arguments.")))?;
-    if let Some(key) = obj.keys().find(|key| *key != "name") {
+    if let Some(key) = obj.keys().find(|key| *key != ARG_NAME) {
         return Err(invalid(format!(
             "Action 'services {act}' does not accept argument '{key}'."
         )));
     }
     let name = obj
-        .get("name")
+        .get(ARG_NAME)
         .and_then(Value::as_str)
-        .ok_or_else(|| invalid(format!("Action 'services {act}' requires a 'name' string.")))?;
+        .ok_or_else(|| invalid(format!("Action 'services {act}' requires a '{ARG_NAME}' string.")))?;
     if !is_valid_service_name(name) {
         return Err(invalid(format!(
             "Invalid service name '{}': use 1 to 64 letters, digits, dots, hyphens, underscores, or '@', starting with any of them but a dot or a hyphen.",
@@ -518,9 +476,9 @@ pub(super) fn refused_before_ask(act: &RootAct, code: RootErrorCode, unsupported
     match act {
         RootAct::Action { thing, act, args }
             if code == RootErrorCode::PermissionDenied
-                && thing == "services"
+                && matches!(RootAction::named(thing, act), Some(RootAction::Service(_)))
                 && args
-                    .get("name")
+                    .get(ARG_NAME)
                     .and_then(Value::as_str)
                     .is_some_and(|name| service_act_refusal(act, name).is_some()) =>
         {
@@ -535,7 +493,7 @@ fn parse_package_list(value: Option<&Value>, action_name: &str) -> Result<Vec<St
     let Some(arr) = value.and_then(Value::as_array) else {
         return Err((
             RootErrorCode::InvalidInput,
-            format!("Action '{action_name}' requires a non-empty 'packages' array."),
+            format!("Action '{action_name}' requires a non-empty '{ARG_PACKAGES}' array."),
         ));
     };
     if arr.is_empty() || arr.len() > MAX_PACKAGES_PER_ACT {

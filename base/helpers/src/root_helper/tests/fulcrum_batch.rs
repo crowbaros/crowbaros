@@ -1,4 +1,4 @@
-use super::super::acts::{PowerAct, ResolvedAct, ResolvedPlan, ServiceVerb, SnapshotAct, SoftwareAct};
+use super::super::acts::{PowerAct, ResolvedAct, ResolvedPlan, ServiceAct, SnapshotAct, SoftwareAct};
 use super::super::fulcrum::AskOutcome;
 use super::super::session::serve_connection;
 use super::{
@@ -908,15 +908,15 @@ fn a_service_act_runs_only_on_fulcrums_yes_to_its_exact_act() {
         gid: PERSON_UID,
     };
     for (act, verb, effect) in [
-        ("start", ServiceVerb::Start, "effect: runit starts the service"),
+        ("start", ServiceAct::Start, "effect: runit starts the service"),
         (
             "stop",
-            ServiceVerb::Stop,
+            ServiceAct::Stop,
             "effect: the service stops until it is started again or the machine restarts",
         ),
         (
             "restart",
-            ServiceVerb::Restart,
+            ServiceAct::Restart,
             "effect: the service stops and starts again",
         ),
     ] {

@@ -1,4 +1,4 @@
-use super::super::acts::{PowerAct, ResolvedAct, ServiceVerb, SnapshotAct, SoftwareAct};
+use super::super::acts::{PowerAct, ResolvedAct, ServiceAct, SnapshotAct, SoftwareAct};
 use super::super::exec::ran_result;
 use serde_json::Value;
 
@@ -30,12 +30,12 @@ fn a_snapshot_change_answers_with_what_it_did_and_the_label() {
 fn a_service_act_answers_with_its_word_the_service_and_svs_exit_code() {
     for (verb, text) in [
         (
-            ServiceVerb::Start,
+            ServiceAct::Start,
             r#"{"action":"start","service":"sshd","exit_code":0}"#,
         ),
-        (ServiceVerb::Stop, r#"{"action":"stop","service":"sshd","exit_code":0}"#),
+        (ServiceAct::Stop, r#"{"action":"stop","service":"sshd","exit_code":0}"#),
         (
-            ServiceVerb::Restart,
+            ServiceAct::Restart,
             r#"{"action":"restart","service":"sshd","exit_code":0}"#,
         ),
     ] {
