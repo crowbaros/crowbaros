@@ -8,7 +8,9 @@ use crate::render::{
     Answer, Subagents, answers_of, message_line, refused, show_act, show_note, show_queued, show_request,
     show_subagent, show_subagent_act, show_subagent_answer, write_answer,
 };
-use crowbar_protocol::lever::{ClientRequest, ErrorCode, Event, Reply, RequestQuestion, RequestWire, ServerMessage};
+use crowbar_protocol::lever::{
+    ClientRequest, ErrorCode, Event, Reply, RequestQuestion, RequestWire, ServerMessage, TurnOrigin,
+};
 use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
 use std::io::{ErrorKind, IsTerminal, Result, Write, stderr};
 
@@ -570,9 +572,9 @@ fn watch(
             ..
         } = &event
         {
-            if (only_requests || origin.as_deref() == Some("harness")) && (turn.is_none() || ended.is_some()) {
+            if (only_requests || origin.as_ref() == Some(&TurnOrigin::Harness)) && (turn.is_none() || ended.is_some()) {
                 answer.end()?;
-                answer.write(&format!("\n{}\n", message_line(origin.as_deref(), text)))?;
+                answer.write(&format!("\n{}\n", message_line(origin.as_ref(), text)))?;
                 turn = Some(*msg_turn);
                 ended = None;
             }
@@ -684,7 +686,7 @@ fn resume(lever: &mut Connection, thread: &str) -> Result<Option<Resumed>> {
         }
     }
     for turn in &resumed.turns {
-        answer.write(&format!("{}\n", message_line(turn.origin.as_deref(), &turn.message)))?;
+        answer.write(&format!("{}\n", message_line(turn.origin.as_ref(), &turn.message)))?;
         for act in &turn.acts {
             show_act(&mut answer, act)?;
         }
@@ -880,7 +882,7 @@ pub(crate) fn repl(
                                 origin,
                                 ..
                             } => {
-                                answer.write(&format!("\n{}\n", message_line(origin.as_deref(), &text)))?;
+                                answer.write(&format!("\n{}\n", message_line(origin.as_ref(), &text)))?;
                                 let watched = watch(
                                     lever,
                                     &tid,

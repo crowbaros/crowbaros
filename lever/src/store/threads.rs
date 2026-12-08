@@ -5,6 +5,7 @@ use super::records::*;
 use crate::harness::{STARTING_MODE, SessionHistory};
 use crate::settings::OPENCODE_INSTANCE_ID;
 use crate::sys;
+use crowbar_protocol::lever::TurnOrigin;
 use rusqlite::{OptionalExtension, params};
 use std::collections::{HashMap, HashSet};
 
@@ -481,7 +482,7 @@ impl Store {
                             turn_number,
                             safe_message.as_ref(),
                             safe_answer.as_ref(),
-                            turn.origin.as_deref(),
+                            turn.origin.as_ref().map(TurnOrigin::as_str),
                             created_at,
                             turn_time,
                         ],
@@ -899,7 +900,7 @@ impl Store {
                     mode: r.get(7)?,
                     started: r.get(8)?,
                     ended: r.get(9)?,
-                    origin: r.get(10)?,
+                    origin: r.get::<_, Option<String>>(10)?.map(TurnOrigin::from),
                     acts: Vec::new(),
                     requests: Vec::new(),
                     share_requests: Vec::new(),

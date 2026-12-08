@@ -1034,7 +1034,7 @@ fn main() -> ExitCode {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crowbar_protocol::lever::WaitMessage;
+    use crowbar_protocol::lever::{TurnOrigin, WaitMessage};
     use serde_json::{Value, json};
 
     #[test]
@@ -1055,7 +1055,7 @@ mod tests {
             turn: 1,
             text: "hello".to_string(),
             context: None,
-            origin: "wait".to_string(),
+            origin: TurnOrigin::Wait,
             wait: "w-1".to_string(),
         });
 

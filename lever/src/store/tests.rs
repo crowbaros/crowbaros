@@ -1,5 +1,6 @@
 use super::*;
 use crate::harness::{STARTING_MODE, SessionHistory};
+use crowbar_protocol::lever::TurnOrigin;
 
 #[test]
 fn opens_and_migrates_v2_database_without_threads_model_column() {
@@ -287,7 +288,7 @@ fn a_v6_database_takes_subagents_and_harness_turns_and_keeps_no_half_subagent() 
         "the person's turn is not reopened"
     );
     let rec = store.get_thread("t-v6").unwrap().unwrap();
-    assert_eq!(rec.turns[1].origin.as_deref(), Some("harness"));
+    assert_eq!(rec.turns[1].origin.as_ref().map(TurnOrigin::as_str), Some("harness"));
     assert_eq!(rec.turns[1].message, "");
 
     store

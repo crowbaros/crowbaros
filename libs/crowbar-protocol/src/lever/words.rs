@@ -118,6 +118,18 @@ wire_word! {
     }
 }
 
+wire_word! {
+    /// What began a turn that the person's own message did not: the `origin`
+    /// of a turn and of its `message` event. A turn the person began has none.
+    TurnOrigin {
+        /// The harness began the turn itself, as when a subagent's report
+        /// wakes its thread.
+        Harness => "harness",
+        /// A wait the thread set came (ADR 0052).
+        Wait => "wait",
+    }
+}
+
 impl std::ops::Deref for ErrorCode {
     type Target = str;
 

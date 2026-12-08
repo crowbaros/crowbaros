@@ -5,6 +5,7 @@ use super::serde_helpers::{
     default_act_title, default_done, default_idle, default_other, default_pending, default_subagent_title,
     default_waiting, deserialize_lenient_context, deserialize_lenient_vec, is_false,
 };
+use super::words::TurnOrigin;
 use serde::{Deserialize, Serialize};
 
 /// One thread summary entry in a `list` reply or `threads` event.
@@ -273,7 +274,7 @@ pub struct TurnWire {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub mode: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub origin: Option<String>,
+    pub origin: Option<TurnOrigin>,
     #[serde(
         default,
         skip_serializing_if = "Option::is_none",

@@ -1,6 +1,6 @@
 //! Record and patch DTOs persisted in Lever's SQLite store.
 
-use crowbar_protocol::lever::{RequestQuestion, ShareAudit, ShareRequestWire};
+use crowbar_protocol::lever::{RequestQuestion, ShareAudit, ShareRequestWire, TurnOrigin};
 
 #[derive(Debug, Clone)]
 pub struct ThreadSummary {
@@ -114,7 +114,7 @@ pub struct TurnRecord {
     /// `harness` for a turn the harness began itself, with no message from
     /// the person, as when a subagent's report wakes its thread; absent for
     /// the person's turns.
-    pub origin: Option<String>,
+    pub origin: Option<TurnOrigin>,
     /// When the turn began, and when it ended, if it has.
     pub started: i64,
     pub ended: Option<i64>,

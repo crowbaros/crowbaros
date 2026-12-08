@@ -5,7 +5,7 @@ use anyhow::Result;
 use crowbar_ipc::frames::{self, FrameError};
 use crowbar_protocol::lever::{
     ActWire, Event as WireEvent, NoteWire, QueuedWire, Reply as WireReply, RequestWire, ResumedWire, ServerMessage,
-    ShareRequestWire, SteerWire, SubagentEventWire, SubagentWire, TurnWire,
+    ShareRequestWire, SteerWire, SubagentEventWire, SubagentWire, TurnOrigin, TurnWire,
 };
 use std::os::unix::net::UnixStream;
 
@@ -260,8 +260,8 @@ pub(super) fn agent_event(msg: ServerMessage) -> Option<AgentEvent> {
                 turn,
                 text,
                 context,
-                from_harness: origin.as_deref() == Some("harness"),
-                from_wait: origin.as_deref() == Some("wait"),
+                from_harness: origin == Some(TurnOrigin::Harness),
+                from_wait: origin == Some(TurnOrigin::Wait),
             }),
             WireEvent::TurnContext { thread, turn, context } => Some(AgentEvent::TurnContext { thread, turn, context }),
             WireEvent::TurnShares { thread, turn, shares } => Some(AgentEvent::TurnShares { thread, turn, shares }),
@@ -483,8 +483,8 @@ fn turn_from_wire(t: TurnWire) -> Turn {
         state,
         started: t.started,
         ended: t.ended,
-        from_harness: t.origin.as_deref() == Some("harness"),
-        from_wait: t.origin.as_deref() == Some("wait"),
+        from_harness: t.origin == Some(TurnOrigin::Harness),
+        from_wait: t.origin == Some(TurnOrigin::Wait),
         steered: t.steered.into_iter().map(|s| steer_from_wire(s, answer_len)).collect(),
         queued: t.queued.into_iter().map(queued_from_wire).collect(),
     }

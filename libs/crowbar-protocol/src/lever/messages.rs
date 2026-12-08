@@ -13,7 +13,7 @@ use super::thread::{
     ActWire, DirListing, NoteWire, QueuedWire, RequestWire, ResumedWire, SteerWire, SubagentEventWire, ThreadSummary,
     WaitWire,
 };
-use super::words::ErrorCode;
+use super::words::{ErrorCode, TurnOrigin};
 use serde::{Deserialize, Deserializer, Serialize};
 use serde_json::Value;
 use std::collections::BTreeMap;
@@ -428,7 +428,7 @@ pub struct WaitMessage {
         deserialize_with = "deserialize_lenient_context"
     )]
     pub context: Option<DesktopContext>,
-    pub origin: String,
+    pub origin: TurnOrigin,
     pub wait: String,
 }
 
@@ -517,7 +517,7 @@ pub enum Event {
         )]
         context: Option<DesktopContext>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
-        origin: Option<String>,
+        origin: Option<TurnOrigin>,
     },
     TurnContext {
         thread: String,

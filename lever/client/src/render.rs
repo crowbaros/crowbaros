@@ -5,8 +5,8 @@
 
 use crate::connection::plain;
 use crowbar_protocol::lever::{
-    ActWire, ErrorCode, Event, NoteWire, QueuedWire, Reply, RequestWire, SubagentEventWire, SubagentWire, TurnWire,
-    canonical_mode_name, steer_offset,
+    ActWire, ErrorCode, Event, NoteWire, QueuedWire, Reply, RequestWire, SubagentEventWire, SubagentWire, TurnOrigin,
+    TurnWire, canonical_mode_name, steer_offset,
 };
 use std::collections::HashMap;
 use std::io::{IsTerminal, Result, Write, stderr};
@@ -398,8 +398,8 @@ pub(crate) fn write_answer(answer: &mut Answer, turn: &TurnWire) -> Result<()> {
 
 /// The line a turn begins with: the person's message, or, for a turn the
 /// harness began itself, as when a subagent reported, a mark saying so.
-pub(crate) fn message_line(origin: Option<&str>, text: &str) -> String {
-    if origin == Some("harness") {
+pub(crate) fn message_line(origin: Option<&TurnOrigin>, text: &str) -> String {
+    if origin == Some(&TurnOrigin::Harness) {
         "[the Agent went on after a subagent reported]".to_string()
     } else {
         format!("> {}", plain(text))

@@ -40,7 +40,7 @@ use super::wire::{
 use crate::log::Log;
 use crate::store::WaitRecord;
 use crate::sys::{self, PidFd, ProcessExitStatus};
-use crowbar_protocol::lever::{ErrorCode, Event as WireEvent, Reply as WireReply, WaitMessage, WaitWire};
+use crowbar_protocol::lever::{ErrorCode, Event as WireEvent, Reply as WireReply, TurnOrigin, WaitMessage, WaitWire};
 use serde_json::{Value, json};
 use std::collections::{HashMap, HashSet};
 use std::time::{Duration, Instant};
@@ -619,7 +619,7 @@ impl Service {
                             turn,
                             text,
                             context,
-                            origin: "wait".to_string(),
+                            origin: TurnOrigin::Wait,
                             wait: id.clone(),
                         }),
                     },

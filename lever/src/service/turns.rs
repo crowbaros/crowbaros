@@ -12,7 +12,7 @@ use super::{HarnessKey, Service};
 use crate::fulcrum::DesktopContext;
 use crate::log::Log;
 use crate::store::{QueuedRecord, RequestRecord, StreamingPngRedactor, ThreadMeta};
-use crowbar_protocol::lever::{ErrorCode, Event as WireEvent, NoteWire, ShareAudit, StoppedAll};
+use crowbar_protocol::lever::{ErrorCode, Event as WireEvent, NoteWire, ShareAudit, StoppedAll, TurnOrigin};
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::time::{Duration, Instant};
 
@@ -1528,7 +1528,7 @@ impl Service {
                 turn,
                 text: String::new(),
                 context: None,
-                origin: Some("harness".to_string()),
+                origin: Some(TurnOrigin::Harness),
             }
             .into(),
         });

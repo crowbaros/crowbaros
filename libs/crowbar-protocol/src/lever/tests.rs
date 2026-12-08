@@ -1136,3 +1136,23 @@ fn every_error_code_keeps_its_word_and_an_unknown_one_is_carried_through() {
     assert_eq!(&*ErrorCode::NotShared, "not-shared");
     assert_eq!(Some(ErrorCode::from("later")).as_deref(), Some("later"));
 }
+
+#[test]
+fn every_origin_keeps_its_word_and_an_unknown_one_is_carried_through() {
+    words_keep_their_wire_form(TurnOrigin::KNOWN, &["harness", "wait"]);
+    for origin in ["harness", "wait", "a-word-of-a-later-build"] {
+        frame_is_written_as_it_was_read::<Event>(&format!(
+            r#"{{"event":"message","thread":"t-1","turn":2,"text":"","origin":"{origin}"}}"#
+        ));
+        frame_is_written_as_it_was_read::<WaitMessage>(&format!(
+            r#"{{"event":"message","thread":"t-1","turn":2,"text":"","origin":"{origin}","wait":"w-1"}}"#
+        ));
+        let turn: TurnWire = serde_json::from_value(json!({ "turn": 2, "message": "", "origin": origin })).unwrap();
+        assert_eq!(turn.origin, Some(TurnOrigin::from(origin)));
+        assert_eq!(serde_json::to_value(&turn).unwrap()["origin"], json!(origin));
+    }
+    frame_is_written_as_it_was_read::<Event>(r#"{"event":"message","thread":"t-1","turn":2,"text":"hello"}"#);
+    let persons: TurnWire = serde_json::from_value(json!({ "turn": 1, "message": "hello" })).unwrap();
+    assert_eq!(persons.origin, None);
+    assert!(serde_json::to_value(&persons).unwrap().get("origin").is_none());
+}

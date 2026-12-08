@@ -6,6 +6,7 @@ use crate::harness::{ImportedAct, ImportedSubagent, ImportedTurn, SessionHistory
 use crate::store::ANSWER_BREAK;
 use agent_client_protocol_schema::MaybeUndefined;
 use agent_client_protocol_schema::v1::{IdleStopReason, SessionUpdate, StateUpdate, ToolCallStatus};
+use crowbar_protocol::lever::TurnOrigin;
 use serde_json::Value;
 use std::collections::{HashMap, HashSet};
 
@@ -54,7 +55,7 @@ impl HistoryBuilder {
                 acts: Vec::new(),
                 notes: Vec::new(),
                 subagents: Vec::new(),
-                origin: Some("harness".to_string()),
+                origin: Some(TurnOrigin::Harness),
             });
         }
         let idx = self.turns.len() - 1;

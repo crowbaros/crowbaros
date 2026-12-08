@@ -6,6 +6,7 @@
 //! names, or internal IDs cross this boundary into Lever's service or store.
 
 use crate::mcp::McpServerSpec;
+use crowbar_protocol::lever::TurnOrigin;
 use std::os::fd::RawFd;
 use std::path::PathBuf;
 
@@ -244,7 +245,7 @@ pub struct ImportedTurn {
     pub acts: Vec<ImportedAct>,
     pub notes: Vec<(String, String)>,
     pub subagents: Vec<ImportedSubagent>,
-    pub origin: Option<String>,
+    pub origin: Option<TurnOrigin>,
 }
 
 /// Harness-agnostic history read when opening an externally-started thread.

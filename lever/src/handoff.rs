@@ -10,6 +10,7 @@
 //! turn exceeds the remaining room.
 
 use crate::store::{ActRecord, ThreadRecord, TurnRecord};
+use crowbar_protocol::lever::TurnOrigin;
 
 /// Maximum UTF-8 byte length of the rendered `<thread-history>` context block
 /// handed to a fresh harness session when a thread moves to a project folder.
@@ -191,7 +192,7 @@ pub(crate) fn render_thread_handoff(
 fn format_turn_parts(turn: &TurnRecord, max_prompt_bytes: Option<usize>) -> (String, String) {
     let mut head = Vec::new();
     head.push(format!("[Turn {}]", turn.turn));
-    if turn.origin.as_deref() == Some("harness") {
+    if turn.origin == Some(TurnOrigin::Harness) {
         head.push("Origin: harness continuation".to_string());
     } else if !turn.message.trim().is_empty() {
         let text = neutralize_tags(turn.message.trim());
