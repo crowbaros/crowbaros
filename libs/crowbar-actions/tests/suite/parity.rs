@@ -119,7 +119,7 @@ const EXCEPTIONS: &[Exception] = &[
     Exception {
         surface: "The shell",
         rule: "Studio Settings — Appearance",
-        file: "apps/shell/src/appearance/wallpaper.rs",
+        file: "apps/shell/src/wallpaper.rs",
         token: "wallpaper::FILE_NAME",
         bypasses: "It reads the custom wallpaper in a development session that has no launcher, and writes nothing.",
     },
