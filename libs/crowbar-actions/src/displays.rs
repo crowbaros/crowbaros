@@ -7,40 +7,15 @@
 //! reads or changes displays.
 
 use crate::fulcrum::{FulcrumError, exchange_at};
-use serde::{Deserialize, Serialize};
-use serde_json::{Map, Value, json};
+use crowbar_protocol::settings_bridge::{ConfigureOutput, Outputs, ReplyKind, Request};
+pub use crowbar_protocol::settings_bridge::{DisplayMode, OutputInfo};
+use serde_json::{Value, json};
 use std::path::Path;
 
 const MAX_OUTPUTS_REPLY: usize = 1024 * 1024;
 const MAX_ACK_REPLY: usize = 4096;
 const UNAVAILABLE: &str = "Display controls are currently unavailable on this session.";
 const REFUSED: &str = "Display request was refused.";
-
-/// One mode a display offers: its size in pixels and its refresh rate in
-/// millihertz.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize, Serialize)]
-pub struct DisplayMode {
-    pub width: i32,
-    pub height: i32,
-    pub refresh: i32,
-}
-
-/// A connected display as Fulcrum reports it: its current mode, its place in
-/// the layout, its scale in 120ths, and the modes it offers.
-#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
-pub struct OutputInfo {
-    pub name: String,
-    #[serde(default)]
-    pub identity: String,
-    pub width: i32,
-    pub height: i32,
-    pub refresh: i32,
-    pub x: i32,
-    pub y: i32,
-    pub scale: i32,
-    #[serde(default)]
-    pub modes: Vec<DisplayMode>,
-}
 
 /// The mode, place, and scale a caller wants a display to have.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -92,42 +67,34 @@ impl OutputDraft {
         if self.matches_output(live) {
             return None;
         }
-        let mut obj = Map::new();
-        obj.insert("op".into(), Value::String("configure_output".into()));
-        obj.insert("name".into(), Value::String(live.name.clone()));
-        if self.width != live.width || self.height != live.height || self.refresh != live.refresh {
-            obj.insert("width".into(), json!(self.width));
-            obj.insert("height".into(), json!(self.height));
-            obj.insert("refresh".into(), json!(self.refresh));
-        }
-        if self.x != live.x || self.y != live.y {
-            obj.insert("x".into(), json!(self.x));
-            obj.insert("y".into(), json!(self.y));
-        }
-        if self.scale != live.scale {
-            obj.insert("scale".into(), json!(self.scale));
-        }
-        Some(Value::Object(obj))
+        let mode_differs = self.width != live.width || self.height != live.height || self.refresh != live.refresh;
+        let place_differs = self.x != live.x || self.y != live.y;
+        let scale_differs = self.scale != live.scale;
+        Some(json!(Request::ConfigureOutput(ConfigureOutput {
+            name: live.name.clone(),
+            width: mode_differs.then_some(i64::from(self.width)),
+            height: mode_differs.then_some(i64::from(self.height)),
+            refresh: mode_differs.then_some(i64::from(self.refresh)),
+            x: place_differs.then_some(i64::from(self.x)),
+            y: place_differs.then_some(i64::from(self.y)),
+            scale: scale_differs.then_some(i64::from(self.scale)),
+        })))
     }
 }
 
 /// The `outputs` request, which asks Fulcrum for the connected displays.
 pub fn outputs_request() -> Value {
-    json!({ "op": "outputs" })
+    json!(Request::Outputs)
 }
 
 /// Reads the displays out of Fulcrum's reply to an `outputs` request.
 pub fn parse_outputs_reply(reply: Value) -> Result<Vec<OutputInfo>, FulcrumError> {
-    if reply["reply"].as_str() != Some("outputs") {
+    if ReplyKind::of(&reply) != Some(ReplyKind::Outputs) {
         return Err(FulcrumError::Failed("Unexpected reply when reading displays.".into()));
     }
-    #[derive(Deserialize)]
-    struct OutputsReply {
-        outputs: Vec<OutputInfo>,
-    }
-    let parsed: OutputsReply = serde_json::from_value(reply)
+    let Outputs { outputs } = serde_json::from_value(reply)
         .map_err(|e| FulcrumError::Failed(format!("Could not parse display list: {e}")))?;
-    Ok(parsed.outputs)
+    Ok(outputs)
 }
 
 /// Asks the settings bridge at `socket` for the connected displays.
@@ -150,7 +117,7 @@ pub fn apply_outputs(socket: &Path, live: &[OutputInfo], drafts: &[OutputDraft])
     for (output, draft) in live.iter().zip(drafts.iter()) {
         if let Some(request) = draft.to_configure_request(output) {
             let reply = exchange_at(socket, &request, MAX_ACK_REPLY, UNAVAILABLE, REFUSED)?;
-            if reply["reply"].as_str() != Some("ok") {
+            if ReplyKind::of(&reply) != Some(ReplyKind::Ok) {
                 return Err(FulcrumError::Failed(format!(
                     "Unexpected reply while configuring {}.",
                     output.name
@@ -297,6 +264,54 @@ mod tests {
                 "refresh": 59951,
                 "scale": 150
             }))
+        );
+    }
+
+    #[test]
+    fn a_display_request_is_the_line_its_op_and_then_each_field_in_the_contracts_order_make() {
+        assert_eq!(outputs_request().to_string(), json!({ "op": "outputs" }).to_string());
+
+        let live = OutputInfo {
+            name: "Virtual-1".into(),
+            identity: "EDID-Virtual-1".into(),
+            width: 1280,
+            height: 720,
+            refresh: 60000,
+            x: 0,
+            y: 0,
+            scale: 120,
+            modes: vec![mode(1280, 720, 60000), mode(1920, 1080, 59951)],
+        };
+        let everything = OutputDraft {
+            width: 1920,
+            height: 1080,
+            refresh: 59951,
+            x: -1920,
+            y: 360,
+            scale: 150,
+        };
+        assert_eq!(
+            everything.to_configure_request(&live).unwrap().to_string(),
+            json!({
+                "op": "configure_output",
+                "name": "Virtual-1",
+                "width": 1920,
+                "height": 1080,
+                "refresh": 59951,
+                "x": -1920,
+                "y": 360,
+                "scale": 150,
+            })
+            .to_string()
+        );
+
+        let moved = OutputDraft {
+            y: 360,
+            ..OutputDraft::from_output(&live)
+        };
+        assert_eq!(
+            moved.to_configure_request(&live).unwrap().to_string(),
+            json!({ "op": "configure_output", "name": "Virtual-1", "x": 0, "y": 360 }).to_string()
         );
     }
 
