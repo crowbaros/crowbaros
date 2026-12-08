@@ -2,11 +2,11 @@
 //! Center pane views (List, Grid, Miller Columns), inline rename/new-folder prompt bar, and footer
 //! notice bar. Reads strictly from cached state snapshots with zero paint-time disk I/O.
 
-use super::{GRID_GAP, GRID_PADDING, GRID_TILE};
 use crate::{
     FilesApp,
     assets::{elide_end, icon},
     fs_model::{self, Entry},
+    layout::{GRID_GAP, GRID_PADDING, GRID_TILE},
     state::{ClipboardOp, Location, PromptMode, ViewMode},
     theme::{FONT_MONO, Palette, TEXT_BODY, TEXT_LABEL, TEXT_SUPPORTING, TEXT_TECHNICAL},
 };

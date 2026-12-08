@@ -8,12 +8,44 @@ pub(crate) mod overlays;
 pub(crate) mod panes;
 pub(crate) mod sidebar;
 
-pub(crate) const GRID_PADDING: f32 = 14.;
-pub(crate) const GRID_TILE: f32 = 124.;
-pub(crate) const GRID_GAP: f32 = 10.;
+use crate::FilesApp;
+use gpui::{Context, Render, Window, div, prelude::*, px};
 
-/// How many tiles a row of Grid holds in a pane `width` wide, as its layout wraps them.
-pub(crate) fn grid_columns(width: f32) -> usize {
-    let room = width - 2. * GRID_PADDING + GRID_GAP;
-    ((room / (GRID_TILE + GRID_GAP)).floor() as usize).max(1)
+impl Render for FilesApp {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let p = self.prepare_frame(window, cx);
+        let center_bar = panes::render_center_bars(self, p, cx);
+        let footer_notice = panes::render_footer_notice(self, p, cx);
+        let overlay = overlays::render_overlay(self, p, cx);
+
+        let mut panes_row = div().flex_1().min_h(px(0.)).flex();
+        for idx in 0..self.controller.panes.len() {
+            panes_row = panes_row.child(panes::render_pane(self, idx, p, cx));
+        }
+
+        self.root_element(p, cx)
+            .child(header::render_header(self, p, cx))
+            .child(
+                div()
+                    .flex_1()
+                    .min_h(px(0.))
+                    .flex()
+                    .child(sidebar::render_sidebar(self, p, cx))
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w(px(0.))
+                            .h_full()
+                            .flex()
+                            .flex_col()
+                            .when_some(center_bar, gpui::ParentElement::child)
+                            .child(panes_row)
+                            .when_some(footer_notice, gpui::ParentElement::child),
+                    )
+                    .when(self.controller.saved.show_inspector, |d| {
+                        d.child(inspector::render_inspector(self, p, cx))
+                    }),
+            )
+            .when_some(overlay, gpui::ParentElement::child)
+    }
 }

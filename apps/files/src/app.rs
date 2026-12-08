@@ -16,15 +16,15 @@ use crate::{
         archive::{Action as ArchiveAction, Format},
     },
     launcher::SystemLauncher,
-    root_key_context,
+    layout, root_key_context,
     state::{Location, Overlay, PromptMode, SavedState, ViewMode},
     theme::{ActiveTheme, FONT_UI, Palette},
-    transfer, views,
+    transfer,
 };
 use crowbar_ui::{TextInput, TextInputEvent, TextInputStyle, spawn_theme_watcher};
 use gpui::{
-    Context, Entity, FocusHandle, Focusable, ImgResourceLoader, Resource, ScrollHandle, Subscription, Window, div,
-    prelude::*, px, rgb,
+    Context, Div, Entity, FocusHandle, Focusable, ImgResourceLoader, Resource, ScrollHandle, Subscription, Window, div,
+    prelude::*, rgb,
 };
 use std::{
     path::{Path, PathBuf},
@@ -862,7 +862,7 @@ impl FilesApp {
             self.controller.saved.view_mode,
             self.pane_scrolls.get(self.controller.active_pane),
         ) {
-            (ViewMode::Grid, Some(scroll)) => views::grid_columns(f32::from(scroll.bounds().size.width)),
+            (ViewMode::Grid, Some(scroll)) => layout::grid_columns(f32::from(scroll.bounds().size.width)),
             _ => 1,
         }
     }
@@ -1175,10 +1175,8 @@ impl FilesApp {
             self.dismiss_notice(cx);
         }
     }
-}
 
-impl Render for FilesApp {
-    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    pub(crate) fn prepare_frame(&mut self, window: &mut Window, cx: &mut Context<Self>) -> Palette {
         if self.controller.active_pane != self.controller.prompt_pane {
             self.end_prompt(window, cx);
         }
@@ -1187,16 +1185,10 @@ impl Render for FilesApp {
         }
         self.sync_title(window);
         self.release_images_off_screen(window, cx);
-        let p = self.palette();
-        let center_bar = views::panes::render_center_bars(self, p, cx);
-        let footer_notice = views::panes::render_footer_notice(self, p, cx);
-        let overlay = views::overlays::render_overlay(self, p, cx);
+        self.palette()
+    }
 
-        let mut panes_row = div().flex_1().min_h(px(0.)).flex();
-        for idx in 0..self.controller.panes.len() {
-            panes_row = panes_row.child(views::panes::render_pane(self, idx, p, cx));
-        }
-
+    pub(crate) fn root_element(&self, p: Palette, cx: &mut Context<Self>) -> Div {
         div()
             .relative()
             .size_full()
@@ -1288,28 +1280,5 @@ impl Render for FilesApp {
             .on_action(cx.listener(|this, _: &Refresh, _, cx| this.reload_all(None, cx)))
             .on_action(cx.listener(Self::on_cancel_overlay))
             .on_action(cx.listener(Self::on_quit))
-            .child(views::header::render_header(self, p, cx))
-            .child(
-                div()
-                    .flex_1()
-                    .min_h(px(0.))
-                    .flex()
-                    .child(views::sidebar::render_sidebar(self, p, cx))
-                    .child(
-                        div()
-                            .flex_1()
-                            .min_w(px(0.))
-                            .h_full()
-                            .flex()
-                            .flex_col()
-                            .when_some(center_bar, gpui::ParentElement::child)
-                            .child(panes_row)
-                            .when_some(footer_notice, gpui::ParentElement::child),
-                    )
-                    .when(self.controller.saved.show_inspector, |d| {
-                        d.child(views::inspector::render_inspector(self, p, cx))
-                    }),
-            )
-            .when_some(overlay, gpui::ParentElement::child)
     }
 }

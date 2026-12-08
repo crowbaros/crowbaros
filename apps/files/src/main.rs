@@ -5,6 +5,7 @@ mod cache;
 mod controller;
 mod fs_model;
 mod launcher;
+mod layout;
 mod state;
 mod theme;
 mod transfer;
@@ -231,13 +232,13 @@ mod tests {
 
     #[test]
     fn grid_steps_by_the_columns_its_pane_shows() {
-        assert_eq!(views::grid_columns(28. + 124.), 1);
-        assert_eq!(views::grid_columns(28. + 124. * 2. + 10.), 2);
-        assert_eq!(views::grid_columns(28. + 124. * 2. + 10. - 1.), 1);
-        assert_eq!(views::grid_columns(28. + 124. * 4. + 30.), 4);
-        assert_eq!(views::grid_columns(28. + 124. * 7. + 60.), 7);
-        assert_eq!(views::grid_columns(0.), 1);
-        assert_eq!(views::grid_columns(60.), 1);
+        assert_eq!(layout::grid_columns(28. + 124.), 1);
+        assert_eq!(layout::grid_columns(28. + 124. * 2. + 10.), 2);
+        assert_eq!(layout::grid_columns(28. + 124. * 2. + 10. - 1.), 1);
+        assert_eq!(layout::grid_columns(28. + 124. * 4. + 30.), 4);
+        assert_eq!(layout::grid_columns(28. + 124. * 7. + 60.), 7);
+        assert_eq!(layout::grid_columns(0.), 1);
+        assert_eq!(layout::grid_columns(60.), 1);
     }
 
     #[test]
@@ -294,8 +295,9 @@ mod tests {
 
     #[test]
     fn interface_text_uses_manrope_and_reserves_mono_for_technical_data() {
-        let ui_files: [(&str, &str); 6] = [
+        let ui_files: [(&str, &str); 7] = [
             ("app.rs", include_str!("app.rs")),
+            ("views/mod.rs", include_str!("views/mod.rs")),
             ("views/header.rs", include_str!("views/header.rs")),
             ("views/sidebar.rs", include_str!("views/sidebar.rs")),
             ("views/panes.rs", include_str!("views/panes.rs")),
@@ -336,7 +338,8 @@ mod tests {
 
     #[test]
     fn views_and_render_perform_no_disk_io_or_process_spawning() {
-        let view_files: [(&str, &str); 5] = [
+        let view_files: [(&str, &str); 6] = [
+            ("views/mod.rs", include_str!("views/mod.rs")),
             ("views/header.rs", include_str!("views/header.rs")),
             ("views/sidebar.rs", include_str!("views/sidebar.rs")),
             ("views/panes.rs", include_str!("views/panes.rs")),
