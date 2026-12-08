@@ -31,7 +31,7 @@
 use std::time::Duration;
 
 pub use crate::model::lock::LOCK_NAMESPACE;
-use crate::{State, log};
+use crate::{State, event_loop::TimerKey, log};
 
 /// What a locked display shows where no lock screen is: Nightwatch Void ground
 /// (`#030B13`), matching the lock screen's wallpaper edge.
@@ -126,7 +126,13 @@ impl State {
     /// Sets the idle timer in place of the one there was, or none while the
     /// session is locked: there is nothing left for it to do until unlock.
     fn arm_idle_timer(&mut self) {
-        self.lock.arm_idle_timer(&mut self.event_loop);
+        if let Some(timer) = self.lock.take_idle_timer() {
+            self.cancel_timer(timer);
+        }
+        if let Some(deadline) = self.lock.idle_deadline() {
+            let timer = self.set_timer(deadline, TimerKey::IdleLock);
+            self.lock.set_idle_timer(timer);
+        }
     }
 
     /// The idle timer ran out: the session locks if nothing happened since,

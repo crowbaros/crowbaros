@@ -1,9 +1,6 @@
 use std::time::{Duration, Instant};
 
-use crate::{
-    event_loop::{EventLoop, TimerKey},
-    model::output::Output,
-};
+use crate::{event_loop::TimerId, model::output::Output};
 
 #[derive(Debug)]
 pub(crate) struct Lock {
@@ -16,7 +13,7 @@ pub(crate) struct Lock {
     /// Optional suspend timeout in seconds (emits `idle_suspend` to the shell).
     suspend_after: Option<Duration>,
     last_input: Instant,
-    timer: Option<crate::event_loop::TimerId>,
+    timer: Option<TimerId>,
 }
 
 impl Default for Lock {
@@ -93,19 +90,24 @@ impl Lock {
         self.last_input = Instant::now();
     }
 
-    /// Sets the idle timer in place of the one there was, or none while the
-    /// session is locked: there is nothing left for it to do until unlock.
-    pub(crate) fn arm_idle_timer(&mut self, event_loop: &mut EventLoop) {
-        if let Some(timer) = self.timer.take() {
-            event_loop.cancel_timer(timer);
-        }
+    /// The idle timer there was, which the lock keeps no longer.
+    pub(crate) fn take_idle_timer(&mut self) -> Option<TimerId> {
+        self.timer.take()
+    }
+
+    /// When the session locks itself if the person does nothing more, or
+    /// `None` while it is locked, as there is nothing left for the timer to
+    /// do until unlock, or while it never locks itself.
+    pub(crate) fn idle_deadline(&self) -> Option<Instant> {
         if self.locked {
-            return;
+            return None;
         }
-        if let Some(after) = self.idle_after {
-            let deadline = self.last_input + after;
-            self.timer = Some(event_loop.set_timer(deadline, TimerKey::IdleLock));
-        }
+        self.idle_after.map(|after| self.last_input + after)
+    }
+
+    /// Keeps the timer set for [`Lock::idle_deadline`].
+    pub(crate) fn set_idle_timer(&mut self, timer: TimerId) {
+        self.timer = Some(timer);
     }
 
     /// Whether the time without input has run out, or `None` when the
