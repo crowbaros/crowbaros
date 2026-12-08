@@ -2,25 +2,16 @@
 
 use super::Service;
 use super::decode::SendRequest;
+use super::ops::PendingTurnInput;
 use super::shares::AttachedSharePayload;
-use super::turns::{PendingSteer, TurnDispatch, Wanted};
+use super::turns::{PendingSteer, TurnDispatch};
 use super::wire::{
     Broadcast, Effects, PeerReply, ReplyFrame, RequestOutcome, STEER_CHANGES_MESSAGE, error_outcome, error_reply,
     ok_reply, queued_event, store_failed, to_wire, unix_now,
 };
 use crate::log::{Event, Log};
-use crate::store::{QueuedRecord, ThreadMeta};
-use crowbar_protocol::lever::{Event as WireEvent, Reply as WireReply, SendShare, SteerWire};
-
-pub(super) struct PendingTurnInput<'a> {
-    pub(super) request: &'a SendRequest,
-    pub(super) thread_id: &'a str,
-    pub(super) meta: &'a ThreadMeta,
-    pub(super) text: &'a str,
-    pub(super) shares: &'a [SendShare],
-    pub(super) pre_attached: Option<AttachedSharePayload>,
-    pub(super) wanted: Wanted<'a>,
-}
+use crate::store::QueuedRecord;
+use crowbar_protocol::lever::{Event as WireEvent, Reply as WireReply, SteerWire};
 
 pub(super) struct QueuedMessage<'a> {
     pub(super) peer_id: Option<u64>,

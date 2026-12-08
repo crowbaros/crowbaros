@@ -16,7 +16,7 @@ use crate::channel::PeerProcess;
 use crate::fulcrum;
 use crate::handoff;
 use crate::log::Log;
-use crate::store::NewThread;
+use crate::store::{NewThread, ThreadMeta};
 use crate::sys;
 use crate::version::LEVER_VERSION;
 use crowbar_protocol::lever::{ClientRequest, Event as WireEvent, Reply as WireReply, SendShare, ThreadSummary};
@@ -27,6 +27,16 @@ pub(super) struct SendOrigin {
     pub(super) peer_id: u64,
     pub(super) is_person: bool,
     pub(super) from_queue: bool,
+}
+
+pub(super) struct PendingTurnInput<'a> {
+    pub(super) request: &'a SendRequest,
+    pub(super) thread_id: &'a str,
+    pub(super) meta: &'a ThreadMeta,
+    pub(super) text: &'a str,
+    pub(super) shares: &'a [SendShare],
+    pub(super) pre_attached: Option<AttachedSharePayload>,
+    pub(super) wanted: Wanted<'a>,
 }
 
 /// Computed ambient desktop context for one surface turn or steer.
@@ -615,7 +625,7 @@ impl Service {
             return Err(self.queue_message(
                 peer_id,
                 is_person,
-                super::queue::PendingTurnInput {
+                PendingTurnInput {
                     request,
                     thread_id: tid,
                     meta: &meta,
@@ -636,7 +646,7 @@ impl Service {
                     is_person,
                     turn,
                     &session_id,
-                    super::queue::PendingTurnInput {
+                    PendingTurnInput {
                         request,
                         thread_id: tid,
                         meta: &meta,
@@ -652,7 +662,7 @@ impl Service {
                 return Err(self.queue_message(
                     peer_id,
                     is_person,
-                    super::queue::PendingTurnInput {
+                    PendingTurnInput {
                         request,
                         thread_id: tid,
                         meta: &meta,
