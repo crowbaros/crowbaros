@@ -1133,8 +1133,6 @@ fn every_error_code_keeps_its_word_and_an_unknown_one_is_carried_through() {
             thread: None,
         }
     );
-    assert_eq!(&*ErrorCode::NotShared, "not-shared");
-    assert_eq!(Some(ErrorCode::from("later")).as_deref(), Some("later"));
 }
 
 #[test]
@@ -1213,4 +1211,65 @@ fn every_subagent_state_keeps_its_word_and_an_unknown_one_is_carried_through() {
     assert_eq!(stateless.state, SubagentState::Done);
     let stateless: SubagentEventWire = serde_json::from_value(json!({ "subagent": "sub-1" })).unwrap();
     assert_eq!(stateless.state, SubagentState::Done);
+}
+
+#[test]
+fn every_act_state_keeps_its_word_and_an_unknown_one_is_carried_through() {
+    let words = ["pending", "working", "done", "failed"];
+    words_keep_their_wire_form(ActState::KNOWN, &words);
+    for state in words.into_iter().chain(["a-word-of-a-later-build"]) {
+        frame_is_written_as_it_was_read::<ActWire>(&format!(
+            r#"{{"act":"act-1","kind":"read","title":"README.md","state":"{state}"}}"#
+        ));
+        frame_is_written_as_it_was_read::<Event>(&format!(
+            r#"{{"event":"act","thread":"t-1","turn":1,"act":"act-1","kind":"read","title":"README.md","state":"{state}"}}"#
+        ));
+        frame_is_written_as_it_was_read::<Event>(&format!(
+            r#"{{"event":"subagent-act","thread":"t-1","turn":1,"subagent":"sub-1","act":"act-1","kind":"read","title":"README.md","state":"{state}"}}"#
+        ));
+        let act: ActWire = serde_json::from_value(json!({ "act": "act-1", "state": state })).unwrap();
+        assert_eq!(act.state, ActState::from(state));
+    }
+    let stateless: ActWire = serde_json::from_value(json!({ "act": "act-1" })).unwrap();
+    assert_eq!(stateless.state, ActState::Pending);
+}
+
+#[test]
+fn every_request_state_keeps_its_word_and_an_unknown_one_is_carried_through() {
+    let words = ["waiting", "answered", "withdrawn"];
+    words_keep_their_wire_form(RequestState::KNOWN, &words);
+    for state in words.into_iter().chain(["a-word-of-a-later-build"]) {
+        frame_is_written_as_it_was_read::<RequestWire>(&format!(
+            r#"{{"request":"r-1","kind":"command","title":"ls","answers":[],"state":"{state}"}}"#
+        ));
+        frame_is_written_as_it_was_read::<Event>(&format!(
+            r#"{{"event":"request","thread":"t-1","turn":1,"request":"r-1","kind":"command","title":"ls","answers":[],"state":"{state}"}}"#
+        ));
+        let request: RequestWire = serde_json::from_value(json!({ "request": "r-1", "state": state })).unwrap();
+        assert_eq!(request.state, RequestState::from(state));
+    }
+    let stateless: RequestWire = serde_json::from_value(json!({ "request": "r-1" })).unwrap();
+    assert_eq!(stateless.state, RequestState::Waiting);
+    let share: ShareRequestWire = serde_json::from_value(json!({ "request": "s-1", "kind": "clipboard" })).unwrap();
+    assert_eq!(share.state, "waiting");
+}
+
+#[test]
+fn every_queued_state_keeps_its_word_and_an_unknown_one_is_carried_through() {
+    let words = ["queued", "steering", "going", "dropped", "sent", "removed"];
+    words_keep_their_wire_form(QueuedState::KNOWN, &words);
+    for state in words.into_iter().chain(["a-word-of-a-later-build"]) {
+        let frame = format!(r#"{{"queued":"q-1","text":"and then","state":"{state}"}}"#);
+        frame_is_written_as_it_was_read::<QueuedWire>(&frame);
+        frame_is_written_as_it_was_read::<Event>(&format!(
+            r#"{{"event":"queued","thread":"t-1","turn":1,"queued":"q-1","text":"and then","state":"{state}"}}"#
+        ));
+        let queued: QueuedWire = serde_json::from_str(&frame).unwrap();
+        assert_eq!(queued.state, QueuedState::from(state));
+        assert!(
+            queued.state == state,
+            "a queued message's state still compares with its word"
+        );
+    }
+    assert!(serde_json::from_value::<QueuedWire>(json!({ "queued": "q-1", "text": "and then" })).is_err());
 }

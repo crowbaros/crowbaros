@@ -4,9 +4,10 @@
 use anyhow::Result;
 use crowbar_ipc::frames::{self, FrameError};
 use crowbar_protocol::lever::{
-    ActWire, Event as WireEvent, NoteWire, QueuedWire, Reply as WireReply, RequestWire, ResumedWire, ServerMessage,
-    ShareRequestWire, SteerWire, SubagentEventWire, SubagentState as WireSubagentState, SubagentWire, TurnOrigin,
-    TurnState as WireTurnState, TurnWire,
+    ActState as WireActState, ActWire, Event as WireEvent, NoteWire, QueuedWire, Reply as WireReply,
+    RequestState as WireRequestState, RequestWire, ResumedWire, ServerMessage, ShareRequestWire, SteerWire,
+    SubagentEventWire, SubagentState as WireSubagentState, SubagentWire, TurnOrigin, TurnState as WireTurnState,
+    TurnWire,
 };
 use std::os::unix::net::UnixStream;
 
@@ -193,7 +194,11 @@ pub(super) fn agent_event(msg: ServerMessage) -> Option<AgentEvent> {
             } => None,
             WireReply::Error {
                 code, message, request, ..
-            } => Some(AgentEvent::Error { code, message, request }),
+            } => Some(AgentEvent::Error {
+                code: code.into(),
+                message,
+                request,
+            }),
             WireReply::Waits { waits } => Some(AgentEvent::Waits(waits)),
             WireReply::Transcript { thread, markdown } => Some(AgentEvent::Transcript { thread, markdown }),
             WireReply::ThreadRefused { thread, message, .. } => Some(AgentEvent::RowRefused { thread, message }),
@@ -364,11 +369,11 @@ fn steer_from_wire(s: SteerWire, fallback_at: usize) -> Steer {
 }
 
 fn act_from_wire(a: ActWire) -> Act {
-    let state = match a.state.as_str() {
-        "working" => ActState::Working,
-        "done" => ActState::Done,
-        "failed" => ActState::Failed,
-        _ => ActState::Pending,
+    let state = match a.state {
+        WireActState::Working => ActState::Working,
+        WireActState::Done => ActState::Done,
+        WireActState::Failed => ActState::Failed,
+        WireActState::Pending | WireActState::Other(_) => ActState::Pending,
     };
     Act {
         id: a.id,
@@ -385,10 +390,10 @@ fn note_from_wire(n: NoteWire) -> Note {
 }
 
 fn request_from_wire(r: RequestWire) -> Request {
-    let state = match r.state.as_str() {
-        "answered" => RequestState::Answered,
-        "withdrawn" => RequestState::Withdrawn,
-        _ => RequestState::Waiting,
+    let state = match r.state {
+        WireRequestState::Answered => RequestState::Answered,
+        WireRequestState::Withdrawn => RequestState::Withdrawn,
+        WireRequestState::Waiting | WireRequestState::Other(_) => RequestState::Waiting,
     };
     Request {
         id: r.id,
@@ -534,10 +539,7 @@ mod tests {
         let other = br#"{"reply":"error","code":"no-thread","message":"This thread no longer exists."}"#;
         assert!(matches!(
             decode_agent_event(other).unwrap(),
-            Some(AgentEvent::Error {
-                code: ErrorCode::NoThread,
-                ..
-            })
+            Some(AgentEvent::Error { code, .. }) if ErrorCode::from(code.as_str()) == ErrorCode::NoThread
         ));
     }
 }

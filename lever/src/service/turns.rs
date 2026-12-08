@@ -12,7 +12,9 @@ use super::{HarnessKey, Service};
 use crate::fulcrum::DesktopContext;
 use crate::log::Log;
 use crate::store::{QueuedRecord, RequestRecord, StreamingPngRedactor, ThreadMeta};
-use crowbar_protocol::lever::{ErrorCode, Event as WireEvent, NoteWire, ShareAudit, StoppedAll, TurnOrigin, TurnState};
+use crowbar_protocol::lever::{
+    ActState, ErrorCode, Event as WireEvent, NoteWire, ShareAudit, StoppedAll, TurnOrigin, TurnState,
+};
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::time::{Duration, Instant};
 
@@ -587,12 +589,12 @@ impl TurnTracker {
     }
 
     /// A turn the harness began is not quiet while an act of it works.
-    pub(super) fn note_harness_act(&mut self, thread_id: &str, turn: u64, act_id: &str, state: &str) {
+    pub(super) fn note_harness_act(&mut self, thread_id: &str, turn: u64, act_id: &str, state: &ActState) {
         if let Some(active) = self.working_turns.get_mut(thread_id)
             && active.turn == turn
             && let TurnDispatch::HarnessStarted { open_acts, .. } = &mut active.dispatch
         {
-            if matches!(state, "pending" | "working") {
+            if matches!(state, ActState::Pending | ActState::Working) {
                 open_acts.insert(act_id.to_string());
             } else {
                 open_acts.remove(act_id);

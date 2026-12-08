@@ -17,14 +17,14 @@ use crate::fulcrum::{FulcrumError, InputDonePayload};
 use crate::mcp;
 use crate::store::{ActPatch, SubagentActPatch};
 use crate::sys;
-use crowbar_protocol::lever::ErrorCode;
+use crowbar_protocol::lever::{ActState, ErrorCode};
 use serde_json::Value;
 use std::time::Duration;
 
 struct WaitActUpdate<'a> {
     call_id: &'a str,
     title: &'a str,
-    state: &'a str,
+    state: ActState,
     detail: Option<&'a str>,
 }
 
@@ -336,7 +336,7 @@ impl Service {
         detail: &str,
     ) -> Vec<Broadcast> {
         let call_id = format!("wait-{}", sys::random_hex(6));
-        let state = if ok { "done" } else { "failed" };
+        let state = if ok { ActState::Done } else { ActState::Failed };
         self.upsert_wait_act(
             thread_id,
             turn,
@@ -368,7 +368,7 @@ impl Service {
             WaitActUpdate {
                 call_id: &call_id,
                 title: &matcher.act_title_in_progress(),
-                state: "working",
+                state: ActState::Working,
                 detail: None,
             },
         );
@@ -376,7 +376,7 @@ impl Service {
     }
 
     pub(super) fn record_wait_ended(&mut self, wait: &ActiveWait, ok: bool, detail: &str) -> Vec<Broadcast> {
-        let state = if ok { "done" } else { "failed" };
+        let state = if ok { ActState::Done } else { ActState::Failed };
         self.upsert_wait_act(
             &wait.thread_id,
             wait.turn,
@@ -410,7 +410,7 @@ impl Service {
                 harness_call_id: call_id,
                 kind: Some("wait"),
                 title: Some(title),
-                state: Some(state),
+                state: Some(&state),
                 detail,
                 replace_detail: true,
             };
@@ -429,7 +429,7 @@ impl Service {
             is_new: true,
             kind: Some("wait"),
             title: Some(title),
-            state: Some(state),
+            state: Some(&state),
             detail,
             replace_detail: true,
         };

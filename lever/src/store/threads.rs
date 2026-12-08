@@ -5,7 +5,7 @@ use super::records::*;
 use crate::harness::{STARTING_MODE, SessionHistory};
 use crate::settings::OPENCODE_INSTANCE_ID;
 use crate::sys;
-use crowbar_protocol::lever::{SubagentState, ThreadState, TurnOrigin, TurnState};
+use crowbar_protocol::lever::{ActState, SubagentState, ThreadState, TurnOrigin, TurnState};
 use rusqlite::{OptionalExtension, params};
 use std::collections::{HashMap, HashSet};
 
@@ -933,7 +933,7 @@ impl Store {
                         id: r.get(1)?,
                         kind: r.get(2)?,
                         title: r.get(3)?,
-                        state: r.get(4)?,
+                        state: ActState::from(r.get::<_, String>(4)?),
                         detail: r.get(5)?,
                         at: r.get::<_, Option<i64>>(6)?.map(|at| at as u64),
                     },

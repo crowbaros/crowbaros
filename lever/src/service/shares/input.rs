@@ -12,7 +12,7 @@ use crate::mcp;
 use crate::store::{ActPatch, SubagentActPatch};
 use crate::sys;
 use crate::wayland::UnchangedCapture;
-use crowbar_protocol::lever::{McpImageBlock, ShareAudit, ShareRequestWire};
+use crowbar_protocol::lever::{ActState, McpImageBlock, ShareAudit, ShareRequestWire};
 use std::time::{Duration, Instant};
 
 /// A parsed input or zoom tool call stored while waiting on an inline Share card.
@@ -726,7 +726,7 @@ impl Service {
             .unwrap_or_else(|| op.window_id().to_string());
         let (title, detail) = format_input_act_record(op, &win_label, error_text);
         let call_id = format!("input-{}", sys::random_hex(6));
-        let state = if ok { "done" } else { "failed" };
+        let state = if ok { ActState::Done } else { ActState::Failed };
         if let Some(sub_id) = subagent_id {
             let patch = SubagentActPatch {
                 subagent_id: sub_id,
@@ -734,7 +734,7 @@ impl Service {
                 harness_call_id: &call_id,
                 kind: Some("input"),
                 title: Some(&title),
-                state: Some(state),
+                state: Some(&state),
                 detail: detail.as_deref(),
                 replace_detail: true,
             };
@@ -753,7 +753,7 @@ impl Service {
             is_new: true,
             kind: Some("input"),
             title: Some(&title),
-            state: Some(state),
+            state: Some(&state),
             detail: detail.as_deref(),
             replace_detail: true,
         };
@@ -785,7 +785,7 @@ impl Service {
                 harness_call_id: &call_id,
                 kind: Some("input"),
                 title: Some(&title),
-                state: Some("failed"),
+                state: Some(&ActState::Failed),
                 detail: Some(error_text),
                 replace_detail: true,
             };
@@ -804,7 +804,7 @@ impl Service {
             is_new: true,
             kind: Some("input"),
             title: Some(&title),
-            state: Some("failed"),
+            state: Some(&ActState::Failed),
             detail: Some(error_text),
             replace_detail: true,
         };

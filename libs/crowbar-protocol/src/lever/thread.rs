@@ -2,10 +2,10 @@
 
 use super::desktop::{DesktopContext, ShareAudit, ShareRequestWire};
 use super::serde_helpers::{
-    default_act_title, default_idle, default_other, default_pending, default_subagent_done, default_subagent_title,
-    default_turn_done, default_waiting, deserialize_lenient_context, deserialize_lenient_vec, is_false,
+    default_act_title, default_idle, default_other, default_pending, default_request_waiting, default_subagent_done,
+    default_subagent_title, default_turn_done, deserialize_lenient_context, deserialize_lenient_vec, is_false,
 };
-use super::words::{SubagentState, ThreadState, TurnOrigin, TurnState};
+use super::words::{ActState, QueuedState, RequestState, SubagentState, ThreadState, TurnOrigin, TurnState};
 use serde::{Deserialize, Serialize};
 
 /// One thread summary entry in a `list` reply or `threads` event.
@@ -60,7 +60,7 @@ pub struct ActWire {
     #[serde(default = "default_act_title")]
     pub title: String,
     #[serde(default = "default_pending")]
-    pub state: String,
+    pub state: ActState,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub detail: Option<String>,
     /// How many bytes of the turn's answer had come when the act began: where
@@ -157,8 +157,8 @@ pub struct RequestWire {
         deserialize_with = "deserialize_lenient_vec"
     )]
     pub questions: Vec<RequestQuestion>,
-    #[serde(default = "default_waiting")]
-    pub state: String,
+    #[serde(default = "default_request_waiting")]
+    pub state: RequestState,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub answer: Option<String>,
 }
@@ -227,7 +227,7 @@ pub struct QueuedWire {
     #[serde(rename = "queued")]
     pub id: String,
     pub text: String,
-    pub state: String,
+    pub state: QueuedState,
     #[serde(
         default,
         skip_serializing_if = "Option::is_none",

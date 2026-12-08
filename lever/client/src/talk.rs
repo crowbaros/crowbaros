@@ -9,8 +9,8 @@ use crate::render::{
     show_subagent, show_subagent_act, show_subagent_answer, write_answer,
 };
 use crowbar_protocol::lever::{
-    ClientRequest, ErrorCode, Event, Reply, RequestQuestion, RequestWire, ServerMessage, SubagentState, TurnOrigin,
-    TurnState,
+    ClientRequest, ErrorCode, Event, QueuedState, Reply, RequestQuestion, RequestState, RequestWire, ServerMessage,
+    SubagentState, TurnOrigin, TurnState,
 };
 use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
 use std::io::{ErrorKind, IsTerminal, Result, Write, stderr};
@@ -237,17 +237,17 @@ fn wait_to_go(lever: &mut Connection, thread: &str, queued_id: &str) -> Result<O
             }
             Event::Queued {
                 thread: tid, queued, ..
-            } if tid == thread && queued.id == queued_id => match queued.state.as_str() {
-                "sent" => went = true,
-                "dropped" => {
+            } if tid == thread && queued.id == queued_id => match queued.state {
+                QueuedState::Sent => went = true,
+                QueuedState::Dropped => {
                     eprintln!("Not sent: the turn before it was stopped.");
                     return Ok(None);
                 }
-                "removed" => {
+                QueuedState::Removed => {
                     eprintln!("Taken back.");
                     return Ok(None);
                 }
-                _ => {}
+                QueuedState::Queued | QueuedState::Steering | QueuedState::Going | QueuedState::Other(_) => {}
             },
             Event::Message { thread: tid, turn, .. } if went && tid == thread => return Ok(Some(turn)),
             _ => {}
@@ -542,7 +542,7 @@ fn watch(
         {
             let id = plain(&request.id).into_owned();
             let sub_title = subagents.title_for_request(&request);
-            if request.state == "waiting" {
+            if request.state == RequestState::Waiting {
                 if !open.contains(&id) {
                     open.push(id);
                 }
@@ -705,7 +705,7 @@ fn resume(lever: &mut Connection, thread: &str) -> Result<Option<Resumed>> {
         }
         for request in &turn.requests {
             // Skip waiting requests here; `watch` prints and prompts them via `Resumed::waiting`.
-            if request.state != "waiting" {
+            if request.state != RequestState::Waiting {
                 let sub_title = request
                     .subagent
                     .as_deref()
@@ -761,7 +761,7 @@ fn resume(lever: &mut Connection, thread: &str) -> Result<Option<Resumed>> {
             let number = turn.turn;
             turn.requests
                 .into_iter()
-                .filter(|request| request.state == "waiting")
+                .filter(|request| request.state == RequestState::Waiting)
                 .map(move |request| (number, request))
         })
         .collect();
@@ -915,7 +915,7 @@ pub(crate) fn repl(
                                 thread: asked,
                                 turn: req_turn,
                                 request,
-                            } if request.state == "waiting" && prompted => {
+                            } if request.state == RequestState::Waiting && prompted => {
                                 eprintln!();
                                 let watched = watch(
                                     lever,

@@ -144,6 +144,55 @@ wire_word! {
 }
 
 wire_word! {
+    /// Where an act is: the `state` of an act in a turn, in a subagent, and
+    /// of an `act` or `subagent-act` event.
+    ActState {
+        Pending => "pending",
+        Working => "working",
+        Done => "done",
+        Failed => "failed",
+    }
+}
+
+wire_word! {
+    /// Where a request is: the `state` of a request in a turn and of a
+    /// `request` event.
+    RequestState {
+        /// It waits for the person.
+        Waiting => "waiting",
+        Answered => "answered",
+        /// The harness took it back, or its turn ended.
+        Withdrawn => "withdrawn",
+    }
+}
+
+wire_word! {
+    /// Where a message sent while a turn worked is: the `state` of a queued
+    /// message in a turn and of a `queued` event.
+    QueuedState {
+        /// It waits behind the turn.
+        Queued => "queued",
+        /// The harness was asked to take it into the turn, and has yet to
+        /// answer.
+        Steering => "steering",
+        /// Lever is beginning its turn.
+        Going => "going",
+        /// A Stop dropped it.
+        Dropped => "dropped",
+        /// It went as a turn of its own.
+        Sent => "sent",
+        /// The person took it back.
+        Removed => "removed",
+    }
+}
+
+impl PartialEq<&str> for QueuedState {
+    fn eq(&self, word: &&str) -> bool {
+        self.as_str() == *word
+    }
+}
+
+wire_word! {
     /// Where a subagent is: the `state` of a subagent in a turn and of a
     /// `subagent` event.
     SubagentState {
@@ -180,13 +229,5 @@ impl From<&TurnState> for ThreadState {
 impl PartialEq<&str> for ThreadState {
     fn eq(&self, word: &&str) -> bool {
         self.as_str() == *word
-    }
-}
-
-impl std::ops::Deref for ErrorCode {
-    type Target = str;
-
-    fn deref(&self) -> &str {
-        self.as_str()
     }
 }

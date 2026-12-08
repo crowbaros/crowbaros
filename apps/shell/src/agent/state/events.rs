@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: MIT
 use super::super::types::{
-    AgentEvent, DISCONNECTED, ErrorCode, LastPick, Mark, RequestState, SubagentMessage, SubagentState, Turn, TurnState,
-    calm_turn_error, unix_now,
+    AgentEvent, DISCONNECTED, ErrorCode, LastPick, Mark, QueuedState, RequestState, SubagentMessage, SubagentState,
+    Turn, TurnState, calm_turn_error, unix_now,
 };
 use super::AgentState;
 use crowbar_protocol::lever::InstanceState;
@@ -17,7 +17,7 @@ impl AgentState {
             AgentEvent::EndRefused { thread, code, message } => {
                 if self.thread.as_deref() == Some(thread.as_str()) {
                     AgentEvent::Error {
-                        code,
+                        code: code.into(),
                         message,
                         request: None,
                     }
@@ -335,7 +335,7 @@ impl AgentState {
                 let Some(existing) = self.turns.iter_mut().find(|t| t.turn == turn) else {
                     return false;
                 };
-                let gone = matches!(queued.state.as_str(), "sent" | "removed");
+                let gone = matches!(queued.state, QueuedState::Sent | QueuedState::Removed);
                 match existing.queued.iter().position(|q| q.id == queued.id) {
                     Some(at) if gone => {
                         existing.queued.remove(at);
@@ -948,6 +948,7 @@ impl AgentState {
                 self.apply(placed, drawer_up)
             }
             AgentEvent::Error { code, message, request } => {
+                let code = ErrorCode::from(code);
                 // Request-scoped `answer-share` errors return early so unrelated loading/sending state stays intact.
                 if let Some(req_id) = request.as_deref() {
                     let card_error = if code == ErrorCode::NoRequest {

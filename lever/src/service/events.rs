@@ -12,7 +12,9 @@ use super::{HarnessKey, Service};
 use crate::harness::{EffortOption, HarnessCommand, HarnessEvent, ModelCatalog, TurnOutcome};
 use crate::log::{Event, Log};
 use crate::store::{ActPatch, SubagentActPatch};
-use crowbar_protocol::lever::{ErrorCode, Event as WireEvent, Reply as WireReply, SubagentState, TurnState};
+use crowbar_protocol::lever::{
+    ActState, ErrorCode, Event as WireEvent, Reply as WireReply, RequestState, SubagentState, TurnState,
+};
 
 impl Service {
     pub(super) fn apply_harness_event(&mut self, key: &HarnessKey, event: HarnessEvent, log: &mut Log) -> Effects {
@@ -143,7 +145,7 @@ impl Service {
                 super::shares::ShareActFields {
                     kind: kind.as_deref(),
                     title: title.as_deref(),
-                    state: state.as_deref(),
+                    state: state.map(ActState::from).as_ref(),
                     detail: detail.as_deref(),
                 },
                 log,
@@ -164,7 +166,7 @@ impl Service {
                 super::shares::ShareActFields {
                     kind: kind.as_deref(),
                     title: title.as_deref(),
-                    state: state.as_deref(),
+                    state: state.map(ActState::from).as_ref(),
                     detail: detail.as_deref(),
                 },
                 log,
@@ -912,7 +914,7 @@ impl Service {
             .map(|(id, _)| id.clone());
         let mut effects = Effects::default();
         if let Some(id) = id {
-            effects.broadcasts = self.end_request(&id, "withdrawn", None, log);
+            effects.broadcasts = self.end_request(&id, RequestState::Withdrawn, None, log);
         }
         effects
     }

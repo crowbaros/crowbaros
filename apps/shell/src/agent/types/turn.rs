@@ -3,7 +3,7 @@ use serde::{Deserialize, Serialize};
 
 use super::formatting::format_context_summary;
 use super::requests::{Request, RequestState, RequestView, ShareRequest, format_share_audit_line, window_short_label};
-use super::{DesktopContext, ShareAudit, SubagentMessage};
+use super::{DesktopContext, QueuedState, ShareAudit, SubagentMessage};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
@@ -420,7 +420,7 @@ pub(crate) struct Queued {
     pub(crate) id: String,
     pub(crate) text: String,
     /// `queued`, `dropped`, or, in an event alone, `sent` or `removed`.
-    pub(crate) state: String,
+    pub(crate) state: QueuedState,
 }
 
 /// A message the harness took into a turn under way.

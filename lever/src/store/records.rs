@@ -1,7 +1,8 @@
 //! Record and patch DTOs persisted in Lever's SQLite store.
 
 use crowbar_protocol::lever::{
-    RequestQuestion, ShareAudit, ShareRequestWire, SubagentState, ThreadState, TurnOrigin, TurnState,
+    ActState, QueuedState, RequestQuestion, RequestState, ShareAudit, ShareRequestWire, SubagentState, ThreadState,
+    TurnOrigin, TurnState,
 };
 
 #[derive(Debug, Clone)]
@@ -153,7 +154,7 @@ pub struct QueuedRecord {
     /// cleared on Lever restart).
     pub had_shares: bool,
     /// `queued`, or `dropped` once a Stop withdrew it.
-    pub state: String,
+    pub state: QueuedState,
 }
 
 /// A message the harness took into a turn under way.
@@ -210,7 +211,7 @@ pub struct SubagentActPatch<'a> {
     pub harness_call_id: &'a str,
     pub kind: Option<&'a str>,
     pub title: Option<&'a str>,
-    pub state: Option<&'a str>,
+    pub state: Option<&'a ActState>,
     pub detail: Option<&'a str>,
     /// When true, replaces any previously stored `detail` even with `None`
     /// (used so late share-tool identification retroactively clears raw detail).
@@ -241,7 +242,7 @@ pub struct RequestRecord {
     pub answers: Vec<(String, String)>,
     pub questions: Vec<RequestQuestion>,
     /// `waiting`, `answered`, or `withdrawn`.
-    pub state: String,
+    pub state: RequestState,
     pub answer: Option<String>,
 }
 
@@ -264,7 +265,7 @@ pub struct ActRecord {
     pub id: String,
     pub kind: String,
     pub title: String,
-    pub state: String,
+    pub state: ActState,
     pub detail: Option<String>,
     /// How much of the turn's answer, in bytes, had come when the act began:
     /// where in the answer it falls. A subagent's act falls so in what the
@@ -282,7 +283,7 @@ pub struct ActPatch<'a> {
     pub is_new: bool,
     pub kind: Option<&'a str>,
     pub title: Option<&'a str>,
-    pub state: Option<&'a str>,
+    pub state: Option<&'a ActState>,
     pub detail: Option<&'a str>,
     /// When true, replaces any previously stored `detail` even with `None`
     /// (used so late share-tool identification retroactively clears raw detail).

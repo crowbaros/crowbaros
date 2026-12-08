@@ -5,7 +5,7 @@
 
 use super::wire::unix_now;
 use crate::store::{Store, SubagentRecord, ThreadRecord, ThreadSummary};
-use crowbar_protocol::lever::{SubagentState, ThreadState, TurnState};
+use crowbar_protocol::lever::{RequestState, SubagentState, ThreadState, TurnState};
 use std::time::Duration;
 
 /// How long Lever waits before it tries again to save how a turn ended.
@@ -31,7 +31,7 @@ pub(super) struct SubagentEnding {
 pub(super) struct RequestEnd {
     pub(super) request_id: String,
     pub(super) thread_id: String,
-    pub(super) state: &'static str,
+    pub(super) state: RequestState,
     pub(super) answer: Option<String>,
 }
 
@@ -90,7 +90,7 @@ impl WriteBehindJournal {
         &mut self,
         request_id: &str,
         thread_id: &str,
-        state: &'static str,
+        state: RequestState,
         answer: Option<&str>,
     ) {
         self.unsaved_request_ends.push(RequestEnd {
@@ -105,7 +105,7 @@ impl WriteBehindJournal {
         let now = unix_now();
         self.unsaved_request_ends.retain(|end| {
             store
-                .end_request(&end.request_id, end.state, end.answer.as_deref(), now)
+                .end_request(&end.request_id, &end.state, end.answer.as_deref(), now)
                 .is_err()
         });
         self.unsaved_subagent_endings.retain(|ending| {
@@ -178,7 +178,7 @@ impl WriteBehindJournal {
         for end in self.unsaved_request_ends.iter().filter(|e| e.thread_id == thread_id) {
             for turn in &mut record.turns {
                 if let Some(request) = turn.requests.iter_mut().find(|r| r.id == end.request_id) {
-                    request.state = end.state.to_string();
+                    request.state = end.state.clone();
                     request.answer = end.answer.clone();
                 }
             }

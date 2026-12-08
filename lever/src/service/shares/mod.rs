@@ -20,7 +20,7 @@ use super::wire::{
 };
 use crate::fulcrum::{self, FulcrumError};
 use crate::mcp;
-use crowbar_protocol::lever::{ErrorCode, ShareRequestWire};
+use crowbar_protocol::lever::{ActState, ErrorCode, ShareRequestWire};
 use std::time::{Duration, Instant};
 
 pub(super) struct ShareActTarget<'a> {
@@ -35,7 +35,7 @@ pub(super) struct ShareActTarget<'a> {
 pub(super) struct ShareActFields<'a> {
     pub(super) kind: Option<&'a str>,
     pub(super) title: Option<&'a str>,
-    pub(super) state: Option<&'a str>,
+    pub(super) state: Option<&'a ActState>,
     pub(super) detail: Option<&'a str>,
 }
 
@@ -787,7 +787,7 @@ impl Service {
             // Preserve already-saved `ShareAudit` rows (`replace_detail=false`) unless redacting a fingerprint-only echo.
             return (None, fingerprint_only_redaction);
         }
-        if state == Some("done") {
+        if state == Some(&ActState::Done) {
             entry.audit_consumed = true;
             let is_ambiguous = entry.ambiguous_audit;
             let audit = entry.pending_audit.take().or_else(|| {

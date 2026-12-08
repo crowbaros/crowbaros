@@ -5,8 +5,8 @@
 
 use crate::connection::plain;
 use crowbar_protocol::lever::{
-    ActWire, ErrorCode, Event, NoteWire, QueuedWire, Reply, RequestWire, SubagentEventWire, SubagentState,
-    SubagentWire, TurnOrigin, TurnWire, canonical_mode_name, steer_offset,
+    ActWire, ErrorCode, Event, NoteWire, QueuedState, QueuedWire, Reply, RequestState, RequestWire, SubagentEventWire,
+    SubagentState, SubagentWire, TurnOrigin, TurnWire, canonical_mode_name, steer_offset,
 };
 use std::collections::HashMap;
 use std::io::{IsTerminal, Result, Write, stderr};
@@ -163,7 +163,7 @@ impl Subagents {
 pub(crate) fn show_act(answer: &mut Answer, act: &ActWire) -> Result<()> {
     answer.make_way()?;
     let title = plain(&act.title);
-    let state = plain(&act.state);
+    let state = plain(act.state.as_str());
     let detail = act.detail.as_deref().map(plain).unwrap_or_default();
     if detail.is_empty() {
         eprintln!("[act] {title} ({state})");
@@ -211,7 +211,7 @@ pub(crate) fn show_subagent_act(answer: &mut Answer, subagent_title: Option<&str
     answer.make_way()?;
     let who = subagent_title.filter(|s| !s.is_empty()).unwrap_or("subagent");
     let title = plain(&act.title);
-    let state = plain(&act.state);
+    let state = plain(act.state.as_str());
     let detail = act.detail.as_deref().map(plain).unwrap_or_default();
     if detail.is_empty() {
         eprintln!("[subagent: {who}] [act] {title} ({state})");
@@ -257,8 +257,8 @@ pub(crate) fn show_request(
         (None, _) => "[request]".to_string(),
     };
     let detail = request.detail.as_deref().map(plain).unwrap_or_default();
-    match request.state.as_str() {
-        "waiting" => {
+    match &request.state {
+        RequestState::Waiting => {
             if request.kind == "command" {
                 let command = if detail.is_empty() {
                     plain(&request.title)
@@ -344,27 +344,27 @@ pub(crate) fn show_request(
                 );
             }
         }
-        "answered" => {
+        RequestState::Answered => {
             let chosen = request.answer.as_deref().map(plain).unwrap_or_default();
             eprintln!("{tag} answered: {chosen}");
         }
-        _ => eprintln!("{tag} withdrawn"),
+        RequestState::Withdrawn | RequestState::Other(_) => eprintln!("{tag} withdrawn"),
     }
     Ok(())
 }
 
 /// Prints a queued message's state change to standard error.
 pub(crate) fn show_queued(answer: &mut Answer, queued: &QueuedWire, thread: &str) -> Result<()> {
-    let line = match queued.state.as_str() {
-        "queued" => format!(
+    let line = match &queued.state {
+        QueuedState::Queued => format!(
             "[waiting] {} (`crowbar-agent --resume {} --unqueue {}` takes it back)",
             plain(&queued.text),
             plain(thread),
             plain(&queued.id)
         ),
-        "dropped" => format!("[not sent] {}", plain(&queued.text)),
-        "removed" => format!("[taken back] {}", plain(&queued.text)),
-        _ => return Ok(()),
+        QueuedState::Dropped => format!("[not sent] {}", plain(&queued.text)),
+        QueuedState::Removed => format!("[taken back] {}", plain(&queued.text)),
+        QueuedState::Steering | QueuedState::Going | QueuedState::Sent | QueuedState::Other(_) => return Ok(()),
     };
     answer.make_way()?;
     eprintln!("{line}");

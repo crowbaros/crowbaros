@@ -8,7 +8,7 @@ use super::wire::{
 };
 use crate::log::Log;
 use crate::store::{ActPatch, NewRequest, SubagentActPatch};
-use crowbar_protocol::lever::{ErrorCode, RequestQuestion, SubagentState};
+use crowbar_protocol::lever::{ErrorCode, RequestQuestion, RequestState, SubagentState};
 use std::collections::BTreeMap;
 
 pub(super) struct RecordedRequest<'a> {
@@ -83,7 +83,7 @@ impl Service {
             (ok, stored)
         };
         if !answered {
-            let broadcasts = self.end_request(request_id, "withdrawn", None, log);
+            let broadcasts = self.end_request(request_id, RequestState::Withdrawn, None, log);
             return RequestOutcome {
                 reply: Some(error_reply(ErrorCode::NoRequest, "That request no longer waits.")),
                 subscribe: None,
@@ -93,7 +93,7 @@ impl Service {
         RequestOutcome {
             reply: Some(ok_reply()),
             subscribe: None,
-            broadcasts: self.end_request(request_id, "answered", Some(&stored_answer), log),
+            broadcasts: self.end_request(request_id, RequestState::Answered, Some(&stored_answer), log),
         }
     }
 
@@ -103,7 +103,7 @@ impl Service {
     pub(super) fn end_request(
         &mut self,
         request_id: &str,
-        state: &'static str,
+        state: RequestState,
         answer: Option<&str>,
         log: &mut Log,
     ) -> Vec<Broadcast> {
@@ -111,15 +111,15 @@ impl Service {
             return Vec::new();
         };
         self.turns.heard_from(&waiting.thread_id);
-        let (thread_id, turn, record) = match self.store.end_request(request_id, state, answer, unix_now()) {
+        let (thread_id, turn, record) = match self.store.end_request(request_id, &state, answer, unix_now()) {
             Ok(Some(ended)) => ended,
             Ok(None) => return Vec::new(),
             Err(err) => {
                 store_failed(log, &err);
                 self.journal
-                    .push_request_end(request_id, &waiting.thread_id, state, answer);
+                    .push_request_end(request_id, &waiting.thread_id, state.clone(), answer);
                 let mut record = waiting.record;
-                record.state = state.to_string();
+                record.state = state;
                 record.answer = answer.map(str::to_string);
                 (waiting.thread_id, waiting.turn, record)
             }
@@ -148,7 +148,7 @@ impl Service {
             {
                 harness.answer_permission(handle, None);
             }
-            broadcasts.extend(self.end_request(&id, "withdrawn", None, log));
+            broadcasts.extend(self.end_request(&id, RequestState::Withdrawn, None, log));
         }
         broadcasts
     }

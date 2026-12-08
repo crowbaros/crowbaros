@@ -1,6 +1,6 @@
 use super::*;
 use crate::harness::{STARTING_MODE, SessionHistory};
-use crowbar_protocol::lever::{SubagentState, TurnOrigin, TurnState};
+use crowbar_protocol::lever::{ActState, RequestState, SubagentState, TurnOrigin, TurnState};
 
 #[test]
 fn opens_and_migrates_v2_database_without_threads_model_column() {
@@ -166,7 +166,7 @@ fn opens_a_v4_database_with_no_modes_or_requests_and_keeps_both_after() {
         .unwrap();
     assert!(store.list_threads().unwrap()[0].waiting);
     let (thread, turn_number, ended) = store
-        .end_request(&request.id, "answered", Some("once"), 5)
+        .end_request(&request.id, &RequestState::Answered, Some("once"), 5)
         .unwrap()
         .unwrap();
     assert_eq!(
@@ -174,13 +174,15 @@ fn opens_a_v4_database_with_no_modes_or_requests_and_keeps_both_after() {
         ("t-v4", 2, Some("once"))
     );
     assert_eq!(
-        store.end_request(&request.id, "withdrawn", None, 6).unwrap(),
+        store
+            .end_request(&request.id, &RequestState::Withdrawn, None, 6)
+            .unwrap(),
         None,
         "it ends once"
     );
     let rec = store.get_thread("t-v4").unwrap().unwrap();
     assert_eq!(rec.turns[1].mode.as_deref(), Some("plan"));
-    assert_eq!(rec.turns[1].requests[0].state, "answered");
+    assert_eq!(rec.turns[1].requests[0].state.as_str(), "answered");
 
     store
         .conn
@@ -251,7 +253,7 @@ fn a_v6_database_takes_subagents_and_harness_turns_and_keeps_no_half_subagent() 
     let store = Store::open(&db, 200).unwrap();
     let rec = store.get_thread("t-v6").unwrap().unwrap();
     assert_eq!(rec.turns[0].origin, None, "a turn from before is the person's");
-    assert_eq!(rec.turns[0].requests[0].state, "withdrawn");
+    assert_eq!(rec.turns[0].requests[0].state.as_str(), "withdrawn");
     assert_eq!(rec.turns[0].requests[0].subagent, None);
 
     let patch = SubagentPatch {
@@ -649,7 +651,7 @@ fn store_redacts_base64_png_payloads_on_live_acts_and_history_import() {
                 is_new: true,
                 kind: Some("command"),
                 title: Some("echo"),
-                state: Some("done"),
+                state: Some(&ActState::Done),
                 detail: Some(&format!("leaked {png_b64}")),
                 replace_detail: false,
             },
@@ -665,7 +667,7 @@ fn store_redacts_base64_png_payloads_on_live_acts_and_history_import() {
                 is_new: true,
                 kind: Some("read"),
                 title: Some("docs"),
-                state: Some("done"),
+                state: Some(&ActState::Done),
                 detail: Some("PNG magic in base64 starts with iVBORw0KGgo"),
                 replace_detail: false,
             },
@@ -845,7 +847,7 @@ fn sqlite_redacts_json_escaped_wrapped_pngs_in_notes_and_harness_titles() {
                 is_new: true,
                 kind: Some("other"),
                 title: Some(&format!("tool {png_wrapped}")),
-                state: Some("done"),
+                state: Some(&ActState::Done),
                 detail: Some(&raw_note),
                 replace_detail: false,
             },
@@ -882,7 +884,7 @@ fn sqlite_redacts_json_escaped_wrapped_pngs_in_notes_and_harness_titles() {
                 harness_call_id: "sub-call-1",
                 kind: Some("other"),
                 title: Some(&format!("sub-act {png_wrapped}")),
-                state: Some("done"),
+                state: Some(&ActState::Done),
                 detail: Some(&raw_note),
                 replace_detail: false,
             },
@@ -964,7 +966,7 @@ fn sqlite_redacts_json_escaped_wrapped_pngs_in_notes_and_harness_titles() {
                 is_new: true,
                 kind: Some("other"),
                 title: Some(&format!("tool {png_lit_escaped}")),
-                state: Some("done"),
+                state: Some(&ActState::Done),
                 detail: None,
                 replace_detail: false,
             },
@@ -1172,7 +1174,7 @@ fn requests_table_persists_structured_questions() {
         .as_deref()
         .unwrap_or("");
     assert!(!reloaded_preview.contains("iVBORw0KGgo"), "{reloaded_preview}");
-    assert_eq!(rec.turns[0].requests[0].state, "withdrawn");
+    assert_eq!(rec.turns[0].requests[0].state.as_str(), "withdrawn");
     reopened.close().unwrap();
     let _ = std::fs::remove_dir_all(&dir);
 }
@@ -1310,7 +1312,7 @@ fn an_act_is_kept_where_the_answer_stood_and_the_words_after_it_begin_a_paragrap
                     is_new: true,
                     kind: Some("command"),
                     title: Some("ls"),
-                    state: Some("working"),
+                    state: Some(&ActState::Working),
                     detail: None,
                     replace_detail: false,
                 },
@@ -1336,7 +1338,7 @@ fn an_act_is_kept_where_the_answer_stood_and_the_words_after_it_begin_a_paragrap
                 is_new: false,
                 kind: None,
                 title: None,
-                state: Some("done"),
+                state: Some(&ActState::Done),
                 detail: Some("ok"),
                 replace_detail: false,
             },
@@ -1414,6 +1416,7 @@ fn a_subagents_act_is_kept_where_its_answer_stood_and_its_words_after_begin_a_pa
         )
         .unwrap();
     let act = |call: &'static str, state: &'static str| {
+        let state = ActState::from(state);
         store
             .upsert_subagent_act(
                 &SubagentActPatch {
@@ -1422,7 +1425,7 @@ fn a_subagents_act_is_kept_where_its_answer_stood_and_its_words_after_begin_a_pa
                     harness_call_id: call,
                     kind: Some("read"),
                     title: Some("README.md"),
-                    state: Some(state),
+                    state: Some(&state),
                     detail: None,
                     replace_detail: false,
                 },

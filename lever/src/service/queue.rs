@@ -11,7 +11,7 @@ use super::wire::{
 };
 use crate::log::{Event, Log};
 use crate::store::QueuedRecord;
-use crowbar_protocol::lever::{ErrorCode, Event as WireEvent, Reply as WireReply, SteerWire};
+use crowbar_protocol::lever::{ErrorCode, Event as WireEvent, QueuedState, Reply as WireReply, SteerWire};
 
 pub(super) struct QueuedMessage<'a> {
     pub(super) peer_id: Option<u64>,
@@ -118,7 +118,7 @@ impl Service {
             context: None,
             from_surface: !is_person,
             had_shares: has_explicit_shares,
-            state: "steering",
+            state: QueuedState::Steering,
             now: unix_now(),
         }) {
             Ok(queued) => queued,
@@ -298,12 +298,19 @@ impl Service {
             mut queued,
             ..
         } = pending;
-        let to = if stopped { "dropped" } else { "queued" };
+        let to = if stopped {
+            QueuedState::Dropped
+        } else {
+            QueuedState::Queued
+        };
         // Drop cached capture sessions so the active turn never gets a false "unchanged" against queued FreshBaseline frames.
         if !share_images.is_empty() {
             self.drop_thread_capture_sessions(&thread_id);
         }
-        if let Err(err) = self.store.set_queued_state(&thread_id, &queued.id, "steering", to) {
+        if let Err(err) = self
+            .store
+            .set_queued_state(&thread_id, &queued.id, &QueuedState::Steering, &to)
+        {
             store_failed(log, &err);
             return Effects {
                 broadcasts: Vec::new(),
@@ -333,7 +340,7 @@ impl Service {
                 },
             );
         }
-        queued.state = to.to_string();
+        queued.state = to;
         self.announce_queued(peer_id, &thread_id, turn, &queued)
     }
 
@@ -362,7 +369,7 @@ impl Service {
             context: None,
             from_surface,
             had_shares,
-            state: "queued",
+            state: QueuedState::Queued,
             now: unix_now(),
         }) {
             Ok(queued) => queued,
@@ -392,7 +399,7 @@ impl Service {
     /// Tells who watches a thread of a message that now waits behind `turn`,
     /// or was dropped there, and answers `peer_id` with `queued`.
     fn announce_queued(&mut self, peer_id: Option<u64>, thread_id: &str, turn: u64, queued: &QueuedRecord) -> Effects {
-        if queued.state == "queued" && !self.turns.working_turns.contains_key(thread_id) {
+        if queued.state == QueuedState::Queued && !self.turns.working_turns.contains_key(thread_id) {
             self.turns.drain_wanted.insert(thread_id.to_string());
         }
         Effects {
@@ -479,7 +486,7 @@ impl Service {
         {
             self.drop_thread_capture_sessions(thread_id);
         }
-        queued.state = "removed".to_string();
+        queued.state = QueuedState::Removed;
         RequestOutcome {
             reply: Some(ok_reply()),
             subscribe: None,
@@ -525,7 +532,10 @@ impl Service {
                 continue;
             };
             // Mark "going" before sending so a later store failure cannot replay the message.
-            match self.store.set_queued_state(&thread_id, &queued.id, "queued", "going") {
+            match self
+                .store
+                .set_queued_state(&thread_id, &queued.id, &QueuedState::Queued, &QueuedState::Going)
+            {
                 Ok(true) => {}
                 Ok(false) => continue,
                 Err(err) => {
@@ -557,7 +567,10 @@ impl Service {
                 if let Some(share) = queued_share {
                     self.turns.queued_shares.insert(queued.id.clone(), share);
                 }
-                if let Err(err) = self.store.set_queued_state(&thread_id, &queued.id, "going", "queued") {
+                if let Err(err) =
+                    self.store
+                        .set_queued_state(&thread_id, &queued.id, &QueuedState::Going, &QueuedState::Queued)
+                {
                     store_failed(log, &err);
                 }
                 if self.turns.drain_stuck.insert(thread_id.clone()) {
@@ -571,7 +584,7 @@ impl Service {
                 store_failed(log, &err);
             }
             let mut sent = queued.clone();
-            sent.state = "sent".to_string();
+            sent.state = QueuedState::Sent;
             broadcasts.push(Broadcast {
                 thread_id: thread_id.clone(),
                 message: queued_event(&thread_id, behind, &sent),

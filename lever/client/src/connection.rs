@@ -6,7 +6,7 @@
 
 use crate::sys;
 use crowbar_ipc::frames::{FrameDecoder, LARGE_MAX_FRAME, VERSION_1, encode_frame, states_version};
-use crowbar_protocol::lever::{ClientRequest, Event, Reply, ServerMessage, default_person_socket_path};
+use crowbar_protocol::lever::{ClientRequest, Event, Reply, RequestState, ServerMessage, default_person_socket_path};
 use serde_json::json;
 use std::borrow::Cow;
 use std::collections::VecDeque;
@@ -239,11 +239,11 @@ impl Connection {
         let Event::Request { thread, turn, request } = event else {
             return false;
         };
-        if request.state != "waiting" {
+        if request.state != RequestState::Waiting {
             // Drop from set_aside on any end, but suppress only withdrawals (other terminals' answers still show).
             let before = self.set_aside.len();
             self.set_aside.retain(|r| r != &request.id);
-            return self.set_aside.len() < before && request.state == "withdrawn";
+            return self.set_aside.len() < before && request.state == RequestState::Withdrawn;
         }
         let withdrawn = self
             .stopping

@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: MIT
 
-use super::words::{ErrorCode, SubagentState, ThreadState, TurnState};
+use super::words::{ActState, ErrorCode, RequestState, SubagentState, ThreadState, TurnState};
 use serde::{Deserialize, Deserializer};
 use serde_json::Value;
 
@@ -28,12 +28,16 @@ pub(super) fn default_subagent_title() -> String {
     "Subagent".to_string()
 }
 
-pub(super) fn default_pending() -> String {
-    "pending".to_string()
+pub(super) fn default_pending() -> ActState {
+    ActState::Pending
 }
 
 pub(super) fn default_waiting() -> String {
     "waiting".to_string()
+}
+
+pub(super) fn default_request_waiting() -> RequestState {
+    RequestState::Waiting
 }
 
 pub(super) fn default_subagent_done() -> SubagentState {

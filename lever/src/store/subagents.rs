@@ -4,12 +4,12 @@ use super::Store;
 use super::records::*;
 use super::turns::ANSWER_BREAK;
 use crate::sys;
-use crowbar_protocol::lever::SubagentState;
+use crowbar_protocol::lever::{ActState, SubagentState};
 use rusqlite::{OptionalExtension, params};
 
 /// A subagent's act as the record has it: its ID, its kind, title, state,
 /// and detail, and where in what the subagent answered it falls.
-type ExistingSubagentAct = (String, String, String, String, Option<String>, Option<u64>);
+type ExistingSubagentAct = (String, String, String, ActState, Option<String>, Option<u64>);
 
 impl Store {
     pub(super) fn subagent_messages(&self, subagent_id: &str) -> Result<Vec<SubagentMessageRecord>, String> {
@@ -42,7 +42,7 @@ impl Store {
                     id: r.get(0)?,
                     kind: r.get(1)?,
                     title: r.get(2)?,
-                    state: r.get(3)?,
+                    state: ActState::from(r.get::<_, String>(3)?),
                     detail: r.get(4)?,
                     at: r.get::<_, Option<i64>>(5)?.map(|at| at as u64),
                 })
@@ -372,7 +372,7 @@ impl Store {
                         r.get(0)?,
                         r.get(1)?,
                         r.get(2)?,
-                        r.get(3)?,
+                        ActState::from(r.get::<_, String>(3)?),
                         r.get(4)?,
                         r.get::<_, Option<i64>>(5)?.map(|at| at as u64),
                     ))
@@ -387,7 +387,7 @@ impl Store {
         let record = if let Some((id, cur_kind, cur_title, cur_state, cur_detail, at)) = existing {
             let new_kind = patch.kind.map(str::to_string).unwrap_or(cur_kind);
             let new_title = safe_title.unwrap_or(cur_title);
-            let new_state = patch.state.map(str::to_string).unwrap_or(cur_state);
+            let new_state = patch.state.cloned().unwrap_or(cur_state);
             let new_detail = if patch.replace_detail || redact_existing {
                 safe_detail
             } else {
@@ -396,7 +396,7 @@ impl Store {
             self.conn
                 .execute(
                     "UPDATE subagent_acts SET kind = ?1, title = ?2, state = ?3, detail = ?4 WHERE id = ?5",
-                    params![new_kind, new_title, new_state, new_detail, id],
+                    params![new_kind, new_title, new_state.as_str(), new_detail, id],
                 )
                 .map_err(|e| format!("could not update subagent act: {e}"))?;
             ActRecord {
@@ -419,7 +419,7 @@ impl Store {
             let id = format!("act-{}", sys::random_hex(6));
             let new_kind = patch.kind.unwrap_or("other").to_string();
             let new_title = safe_title.unwrap_or_else(|| "Act".to_string());
-            let new_state = patch.state.unwrap_or("pending").to_string();
+            let new_state = patch.state.cloned().unwrap_or(ActState::Pending);
             let new_detail = safe_detail;
             let at = self.subagent_answered(patch.subagent_id)?;
             self.conn
@@ -433,7 +433,7 @@ impl Store {
                         patch.harness_call_id,
                         new_kind,
                         new_title,
-                        new_state,
+                        new_state.as_str(),
                         new_detail,
                         seq,
                         at
