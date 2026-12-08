@@ -817,3 +817,83 @@ fn each_request_is_written_with_its_op_first_and_its_fields_in_the_contracts_ord
         ]
     );
 }
+
+fn answered(reply: &'static str) -> (Compositor, std::thread::JoinHandle<()>) {
+    let (ours, mut theirs) = UnixStream::pair().unwrap();
+    let peer = std::thread::spawn(move || {
+        exchange_versions(&mut theirs);
+        read_frame(&mut theirs);
+        theirs.write_all(&framed(reply)).unwrap();
+    });
+    (Compositor::new(ours, None).unwrap(), peer)
+}
+
+#[test]
+fn a_refusal_gives_fulcrums_reason_as_it_is_written() {
+    for (reply, refusal) in [
+        (
+            r#"{"reply":"error","message":"no such window"}"#,
+            r#"The compositor refused: "no such window""#,
+        ),
+        (r#"{"reply":"error"}"#, "The compositor refused: null"),
+        (r#"{"reply":"error","message":null}"#, "The compositor refused: null"),
+        (
+            r#"{"message":{"why":"locked","code":7.0,"at":[1,-2]},"reply":"error","more":true}"#,
+            r#"The compositor refused: {"why":"locked","code":7.0,"at":[1,-2]}"#,
+        ),
+        (
+            r#"{"reply":"error","message":18446744073709551615}"#,
+            "The compositor refused: 18446744073709551615",
+        ),
+    ] {
+        let (compositor, peer) = answered(reply);
+        assert_eq!(compositor.launching().unwrap_err().to_string(), refusal);
+        assert!(!compositor.closed(), "{reply}");
+        peer.join().unwrap();
+    }
+}
+
+#[test]
+fn a_reply_that_is_no_refusal_is_taken_whatever_it_names() {
+    for reply in [
+        r#"{"reply":"ok"}"#,
+        r#"{"reply":"","message":"no"}"#,
+        r#"{"reply":"Error","message":"no"}"#,
+        r#"{"reply":"errors","message":"no"}"#,
+        r#"{"reply":"unheard_of","message":"no","more":[]}"#,
+    ] {
+        let (compositor, peer) = answered(reply);
+        assert_eq!(
+            compositor.outputs().unwrap(),
+            serde_json::from_str::<serde_json::Value>(reply).unwrap()
+        );
+        peer.join().unwrap();
+    }
+}
+
+#[test]
+fn a_clipboard_history_reply_is_read_for_its_items() {
+    for (reply, items) in [
+        (
+            r#"{"reply":"clipboard_history","items":["later","earlier"],"more":1}"#,
+            vec!["later", "earlier"],
+        ),
+        (r#"{"items":[],"reply":"ok"}"#, vec![]),
+    ] {
+        let (compositor, peer) = answered(reply);
+        assert_eq!(compositor.clipboard_history(false).unwrap(), items, "{reply}");
+        peer.join().unwrap();
+    }
+    for reply in [
+        r#"{"reply":"clipboard_history"}"#,
+        r#"{"reply":"clipboard_history","items":null}"#,
+        r#"{"reply":"clipboard_history","items":"later"}"#,
+        r#"{"reply":"clipboard_history","items":["later",1]}"#,
+        r#"{"reply":"clipboard_history","items":{"0":"later"}}"#,
+    ] {
+        let (compositor, peer) = answered(reply);
+        assert!(compositor.clipboard_history(false).is_err(), "{reply}");
+        assert!(!compositor.closed(), "{reply}");
+        peer.join().unwrap();
+    }
+}
