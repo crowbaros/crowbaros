@@ -13,7 +13,6 @@ use crowbar_protocol::launcher::{
     MAX_ENTRIES_REPLY_BYTES, MAX_REPLY_BYTES, MAX_THEMES_REPLY_BYTES, PowerAction, Reply, Request, SOCKET_ENV,
     SavedDockPins, SavedDrawerPlace, SavedPreferences, ScreenshotSaved, WallpaperData, WallpaperInfo, WifiReply,
 };
-use crowbar_theme::store::APPEARANCE_FILE_NAME;
 use serde::de::DeserializeOwned;
 use serde_json::Value;
 use std::{
@@ -170,16 +169,11 @@ impl LauncherClient {
     }
 
     /// Reads the person's saved appearance preferences through the launcher
-    /// socket on Base, or from `$XDG_CONFIG_HOME/crowbaros/appearance.json`
-    /// in same-user development sessions.
+    /// socket. None when nothing is saved, the saved value cannot be read,
+    /// or the launcher service does not answer.
     pub(crate) fn appearance(&self) -> Option<Preferences> {
-        if self.is_configured() {
-            let reply: SavedPreferences = self.request(&Request::Appearance {}).ok()?;
-            return Preferences::read_lenient_value(reply.preferences?, SAVED_APPEARANCE);
-        }
-        let path = crowbar_fs::crowbar_config_path(APPEARANCE_FILE_NAME).ok()?;
-        let bytes = crowbar_fs::read_regular_bounded(&path, 65_536).ok()?;
-        Preferences::read_lenient(&bytes, SAVED_APPEARANCE)
+        let reply: SavedPreferences = self.request(&Request::Appearance {}).ok()?;
+        Preferences::read_lenient_value(reply.preferences?, SAVED_APPEARANCE)
     }
 
     /// The person's launcher entries and the icons launcher entries name,
@@ -394,7 +388,6 @@ mod tests {
     use serde_json::json;
     use std::io::{BufRead, BufReader, Write};
     use std::os::unix::net::UnixListener;
-    use std::process::Command;
 
     #[test]
     fn a_launch_with_no_launcher_service_is_refused() {
@@ -1267,7 +1260,6 @@ mod tests {
         env!("CARGO_MANIFEST_DIR"),
         "/../../libs/crowbar-theme/tests/fixtures/saved-appearance/readers.json"
     ));
-    const READS_ITS_OWN_FILE: &str = "CROWBAROS_SHELL_TEST_READS_ITS_OWN_FILE";
 
     fn saved_appearance_rows() -> Vec<(Value, Option<Vec<u8>>)> {
         let rows: Vec<Value> = serde_json::from_str(SAVED_APPEARANCE_READERS).unwrap();
@@ -1340,43 +1332,8 @@ mod tests {
     }
 
     #[test]
-    fn the_shell_reads_its_own_file_as_the_readers_table_says() {
-        if std::env::var_os(READS_ITS_OWN_FILE).is_none() {
-            let config = PathBuf::from("/tmp").join(format!("crowbaros-shell-own-appearance-{}", std::process::id()));
-            std::fs::create_dir_all(&config).unwrap();
-            let ran = Command::new(std::env::current_exe().unwrap())
-                .args([
-                    "--exact",
-                    "launcher_client::tests::the_shell_reads_its_own_file_as_the_readers_table_says",
-                    "--nocapture",
-                ])
-                .env(READS_ITS_OWN_FILE, "1")
-                .env("XDG_CONFIG_HOME", &config)
-                .output()
-                .unwrap();
-            let _ = std::fs::remove_dir_all(config);
-            let said = format!(
-                "{}{}",
-                String::from_utf8_lossy(&ran.stdout),
-                String::from_utf8_lossy(&ran.stderr)
-            );
-            assert!(ran.status.success() && said.contains("1 passed"), "{said}");
-            return;
-        }
-        let path = crowbar_fs::crowbar_config_path("appearance.json").unwrap();
-        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
-        let client = LauncherClient::default();
-        let differences: Vec<String> = saved_appearance_rows()
-            .iter()
-            .filter_map(|(row, file)| {
-                let _ = std::fs::remove_file(&path);
-                if let Some(bytes) = file {
-                    std::fs::write(&path, bytes).unwrap();
-                }
-                difference(row, "shell_own_file", what_the_shell_shows(client.appearance()))
-            })
-            .collect();
-        assert!(differences.is_empty(), "\n{}", differences.join("\n"));
+    fn with_no_launcher_service_no_saved_appearance_is_read() {
+        assert_eq!(LauncherClient::default().appearance(), None);
     }
 
     #[test]
