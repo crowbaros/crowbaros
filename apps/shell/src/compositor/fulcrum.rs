@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: MIT
 use anyhow::{Context, Result, bail};
 use crowbar_ipc::shell_control::AdoptError;
+use crowbar_protocol::settings_bridge::Op;
 use rustix::event::{PollFd, PollFlags, Timespec, poll};
 use std::{io::Write, os::unix::net::UnixStream, sync::Mutex, time::Duration};
 
@@ -239,7 +240,7 @@ impl Adapter for Compositor {
     }
 
     fn outputs(&self) -> Result<serde_json::Value> {
-        self.request(serde_json::json!({ "op": "outputs" }))
+        self.request(serde_json::json!({ "op": Op::Outputs.name() }))
     }
 
     fn configure_output(&self, request: serde_json::Value) -> Result<()> {
@@ -247,7 +248,7 @@ impl Adapter for Compositor {
     }
 
     fn input_config(&self) -> Result<serde_json::Value> {
-        self.request(serde_json::json!({ "op": "input_config" }))
+        self.request(serde_json::json!({ "op": Op::InputConfig.name() }))
     }
 
     fn configure_input(&self, request: serde_json::Value) -> Result<()> {
@@ -255,7 +256,7 @@ impl Adapter for Compositor {
     }
 
     fn power_config(&self) -> Result<serde_json::Value> {
-        self.request(serde_json::json!({ "op": "power_config" }))
+        self.request(serde_json::json!({ "op": Op::PowerConfig.name() }))
     }
 
     fn configure_power(&self, request: serde_json::Value) -> Result<()> {
