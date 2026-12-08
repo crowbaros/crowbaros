@@ -979,3 +979,56 @@ fn terminal_text_and_the_two_ok_replies_that_say_more_keep_their_wire_form() {
         ServerMessage::Reply(Reply::Ok)
     );
 }
+
+#[test]
+fn a_refusal_that_names_no_thread_and_the_message_a_wait_started_keep_their_wire_form() {
+    let refused = UnnamedThreadRefused {
+        code: "invalid-request".into(),
+        message: "Expected a non-empty thread ID.".into(),
+    };
+    assert_eq!(
+        serde_json::to_string(&refused).unwrap(),
+        r#"{"reply":"thread-refused","code":"invalid-request","message":"Expected a non-empty thread ID."}"#
+    );
+    let refused_value = serde_json::to_value(&refused).unwrap();
+    assert_eq!(
+        serde_json::from_value::<UnnamedThreadRefused>(refused_value.clone()).unwrap(),
+        refused
+    );
+    assert_eq!(
+        serde_json::from_value::<ServerMessage>(refused_value).unwrap(),
+        ServerMessage::Reply(Reply::ThreadRefused {
+            thread: String::new(),
+            code: "invalid-request".into(),
+            message: "Expected a non-empty thread ID.".into(),
+        })
+    );
+
+    let started = WaitMessage {
+        thread: "t-1".into(),
+        turn: 3,
+        text: "The build finished.".into(),
+        context: None,
+        origin: "wait".into(),
+        wait: "w-1".into(),
+    };
+    assert_eq!(
+        serde_json::to_string(&started).unwrap(),
+        r#"{"event":"message","thread":"t-1","turn":3,"text":"The build finished.","origin":"wait","wait":"w-1"}"#
+    );
+    let started_value = serde_json::to_value(&started).unwrap();
+    assert_eq!(
+        serde_json::from_value::<WaitMessage>(started_value.clone()).unwrap(),
+        started
+    );
+    assert_eq!(
+        serde_json::from_value::<ServerMessage>(started_value).unwrap(),
+        ServerMessage::Event(Event::Message {
+            thread: "t-1".into(),
+            turn: 3,
+            text: "The build finished.".into(),
+            context: None,
+            origin: Some("wait".into()),
+        })
+    );
+}

@@ -400,6 +400,37 @@ pub struct TerminalTextTaken {
     pub accepted: bool,
 }
 
+/// A `thread-refused` reply to a request that named no thread: it has no
+/// `thread` field. Read as a [`Reply`], it is [`Reply::ThreadRefused`] with an
+/// empty `thread`.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "reply", rename = "thread-refused")]
+pub struct UnnamedThreadRefused {
+    #[serde(default = "default_error_code")]
+    pub code: String,
+    #[serde(default = "default_error_message")]
+    pub message: String,
+}
+
+/// The `message` event of a turn that a wait started (ADR 0052): its
+/// `origin` is `wait`, and `wait` names the wait. Read as an [`Event`], it is
+/// [`Event::Message`].
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "event", rename = "message")]
+pub struct WaitMessage {
+    pub thread: String,
+    pub turn: u64,
+    pub text: String,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "deserialize_lenient_context"
+    )]
+    pub context: Option<DesktopContext>,
+    pub origin: String,
+    pub wait: String,
+}
+
 /// Every Lever-to-client broadcast event frame (`{"event": ...}`).
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "event", rename_all = "kebab-case")]
