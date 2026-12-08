@@ -80,7 +80,7 @@ pub struct Effects {
 
 /// Result of handling one decoded client request on a [`Peer`].
 pub struct DispatchResult<B> {
-    pub reply: Option<Value>,
+    pub reply: Option<ReplyFrame>,
     pub subscribe: Option<String>,
     pub broadcasts: Vec<B>,
 }
@@ -232,7 +232,7 @@ impl Peer {
 
     /// Delivers a deferred reply from the harness to this peer and lets any
     /// further buffered requests proceed on the next pass.
-    pub fn deliver_reply(&mut self, msg: &Value, subscribe: Option<String>) {
+    pub fn deliver_reply(&mut self, msg: &ReplyFrame, subscribe: Option<String>) {
         self.waiting_reply = false;
         if let Some(thread_id) = subscribe {
             self.subscriptions.insert(thread_id);
@@ -255,29 +255,28 @@ impl Peer {
         self.handshaked && !self.closing && !self.lost && self.subscriptions.contains(thread_id)
     }
 
-    pub fn queue(&mut self, msg: &Value) {
-        if !self.closing {
-            let frame = frames::encode_frame(msg);
-            self.queued += frame.len() as u64;
-            self.write_buf.extend_from_slice(&frame);
+    fn queue<T: Serialize>(&mut self, msg: &T) -> Option<usize> {
+        if self.closing {
+            return None;
         }
+        let frame = frames::encode_frame(msg);
+        self.queued += frame.len() as u64;
+        self.write_buf.extend_from_slice(&frame);
+        Some(frame.len())
     }
 
     /// Queues an event of a thread this peer watches.
-    pub fn queue_event(&mut self, msg: &Value) {
-        if !self.closing {
-            let frame = frames::encode_frame(msg);
-            self.queued += frame.len() as u64;
+    pub fn queue_event(&mut self, msg: &EventFrame) {
+        if let Some(length) = self.queue(msg) {
             while self
                 .longest_events
                 .back()
-                .is_some_and(|(length, _)| *length <= frame.len())
+                .is_some_and(|(longest, _)| *longest <= length)
             {
                 self.longest_events.pop_back();
             }
-            self.longest_events.push_back((frame.len(), self.queued));
-            self.events_waiting += frame.len();
-            self.write_buf.extend_from_slice(&frame);
+            self.longest_events.push_back((length, self.queued));
+            self.events_waiting += length;
         }
     }
 
@@ -506,7 +505,9 @@ impl Peer {
             self.subscriptions.insert(thread_id);
         }
         match outcome.reply {
-            Some(reply) => self.queue(&reply),
+            Some(reply) => {
+                self.queue(&reply);
+            }
             None => self.waiting_reply = true,
         }
         broadcasts.extend(outcome.broadcasts);
@@ -520,7 +521,7 @@ mod tests {
 
     struct FakeDispatcher {
         seen: Vec<Value>,
-        reply_payload: Value,
+        reply_payload: ReplyFrame,
     }
 
     impl RequestDispatcher for FakeDispatcher {
@@ -568,7 +569,7 @@ mod tests {
         let mut peer = Peer::new(1, server, test_channel());
         let mut dispatcher = FakeDispatcher {
             seen: Vec::new(),
-            reply_payload: json!({ "reply": "ok" }),
+            reply_payload: wire::Reply::Ok.into(),
         };
         let (mut log, dir) = test_log("handshake");
 
@@ -610,7 +611,11 @@ mod tests {
             "peer should pause reads once WAITING_MARK is reached"
         );
 
-        let event = json!({ "event": "text", "thread": "t-1", "turn": 1, "text": "y".repeat(WAITING_MARK) });
+        let event = EventFrame::from(wire::Event::Text {
+            thread: "t-1".to_string(),
+            turn: 1,
+            text: "y".repeat(WAITING_MARK),
+        });
         for _ in 0..6 {
             peer.queue_event(&event);
         }

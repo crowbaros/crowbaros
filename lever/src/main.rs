@@ -6,20 +6,21 @@
 #![deny(unsafe_code)]
 
 use crowbar_lever::cgroup::{CgroupManager, DEFAULT_CGROUP_DIR};
-use crowbar_lever::channel::{Channel, Peer};
+use crowbar_lever::channel::{Broadcast, Channel, Effects, EventFrame, Peer, PeerReply};
 use crowbar_lever::factory::ProductionHarnessFactory;
 use crowbar_lever::keyring::{Keyring, KeyringSignal, SecretServiceKeyring};
 use crowbar_lever::log::{Event, Log};
 use crowbar_lever::mcp;
 use crowbar_lever::probe::SystemInstanceProber;
 use crowbar_lever::service::{
-    self, Broadcast, DEFAULT_DISCOVERY_DEBOUNCE, DEFAULT_IDLE_TIMEOUT, DEFAULT_STOP_TIMEOUT, DEFAULT_WAKE_QUIET,
-    Effects, HarnessKey, PeerReply, Service, unix_now,
+    self, DEFAULT_DISCOVERY_DEBOUNCE, DEFAULT_IDLE_TIMEOUT, DEFAULT_STOP_TIMEOUT, DEFAULT_WAKE_QUIET, HarnessKey,
+    Service, unix_now,
 };
 use crowbar_lever::settings::{self, SettingsManager};
 use crowbar_lever::store::Store;
 use crowbar_lever::sys::{self, SignalPipe};
 use crowbar_lever::version::LEVER_VERSION;
+use crowbar_protocol::lever::Event as WireEvent;
 use std::fs::OpenOptions;
 use std::io::{ErrorKind, Write};
 use std::os::fd::AsRawFd;
@@ -231,40 +232,51 @@ fn deliver_replies(replies: &[PeerReply], peers: &mut [Peer], keep: &[bool], log
     }
 }
 
+fn changes_thread_list(message: &EventFrame) -> bool {
+    match message {
+        EventFrame::WaitMessage(_) => true,
+        EventFrame::Event(event) => matches!(
+            event,
+            WireEvent::Request { .. }
+                | WireEvent::ShareRequest { .. }
+                | WireEvent::Message { .. }
+                | WireEvent::ThreadUpdated { .. }
+                | WireEvent::Subagent { .. }
+                | WireEvent::Done { .. }
+                | WireEvent::Stopped { .. }
+                | WireEvent::Failed { .. }
+                | WireEvent::Interrupted { .. }
+                | WireEvent::Archived { .. }
+                | WireEvent::Deleted { .. }
+        ),
+    }
+}
+
+fn finishes_work(message: &EventFrame) -> bool {
+    match message {
+        EventFrame::Event(
+            WireEvent::Done { .. }
+            | WireEvent::Stopped { .. }
+            | WireEvent::Failed { .. }
+            | WireEvent::Interrupted { .. },
+        ) => true,
+        EventFrame::Event(WireEvent::Subagent { subagent, .. }) => {
+            matches!(subagent.state.as_str(), "done" | "stopped" | "failed" | "interrupted")
+        }
+        _ => false,
+    }
+}
+
 fn deliver_broadcasts(broadcasts: &[Broadcast], peers: &mut [Peer], keep: &[bool], log: &mut Log, service: &Service) {
     if broadcasts.is_empty() {
         return;
     }
-    let list_changed = broadcasts.iter().any(|b| {
-        matches!(
-            b.message["event"].as_str(),
-            Some(
-                "request"
-                    | "share-request"
-                    | "message"
-                    | "thread-updated"
-                    | "subagent"
-                    | "done"
-                    | "stopped"
-                    | "failed"
-                    | "interrupted"
-                    | "archived"
-                    | "deleted"
-            )
-        )
-    });
+    let list_changed = broadcasts.iter().any(|b| changes_thread_list(&b.message));
     let snapshot = if list_changed && peers.iter().any(|p| p.is_subscribed(service::THREAD_LIST_SUBSCRIPTION)) {
         service.thread_list_event().map(|mut snapshot| {
-            snapshot["finished"] = serde_json::json!(broadcasts.iter().any(|b| {
-                matches!(
-                    b.message["event"].as_str(),
-                    Some("done" | "stopped" | "failed" | "interrupted")
-                ) || (b.message["event"].as_str() == Some("subagent")
-                    && matches!(
-                        b.message["state"].as_str(),
-                        Some("done" | "stopped" | "failed" | "interrupted")
-                    ))
-            }));
+            if let EventFrame::Event(WireEvent::Threads { finished, .. }) = &mut snapshot {
+                *finished = broadcasts.iter().any(|b| finishes_work(&b.message));
+            }
             snapshot
         })
     } else {
@@ -277,11 +289,11 @@ fn deliver_broadcasts(broadcasts: &[Broadcast], peers: &mut [Peer], keep: &[bool
         let mut queued = false;
         for b in broadcasts {
             if peer.is_subscribed(&b.thread_id) {
-                if !peer.is_person() && b.message["event"].as_str() == Some("instances") {
-                    let sanitized = service::sanitize_instances_event_for_surface(&b.message);
-                    peer.queue_event(&sanitized);
-                } else {
-                    peer.queue_event(&b.message);
+                match &b.message {
+                    EventFrame::Event(WireEvent::Instances(instances)) if !peer.is_person() => {
+                        peer.queue_event(&Service::instances_event_for_surface(instances));
+                    }
+                    message => peer.queue_event(message),
                 }
                 queued = true;
             }
@@ -626,7 +638,7 @@ fn run_service(options: Options, started: Instant, log: &mut Log) -> Result<(), 
         if let Some(sig) = signals.take_signal() {
             break sig;
         }
-        let woke = service.on_wake(log);
+        let woke = service.frames_on_wake(log);
         let everyone = vec![true; peers.len()];
         deliver_replies(&woke.replies, &mut peers, &everyone, log);
         deliver_broadcasts(&woke.broadcasts, &mut peers, &everyone, log, &service);
@@ -833,7 +845,7 @@ fn run_service(options: Options, started: Instant, log: &mut Log) -> Result<(), 
         for (key, i) in harness_stdout {
             let revents = pollfds[i].revents;
             if revents & (libc::POLLIN | libc::POLLHUP | libc::POLLERR) != 0 {
-                let got = service.on_harness_readable_for(&key, log);
+                let got = service.frames_on_harness_readable_for(&key, log);
                 effects.broadcasts.extend(got.broadcasts);
                 effects.replies.extend(got.replies);
             }
@@ -847,7 +859,7 @@ fn run_service(options: Options, started: Instant, log: &mut Log) -> Result<(), 
         for (key, i) in harness_stdin {
             let revents = pollfds[i].revents;
             if revents & (libc::POLLOUT | libc::POLLERR | libc::POLLHUP) != 0 {
-                let got = service.on_harness_writable_for(&key, log);
+                let got = service.frames_on_harness_writable_for(&key, log);
                 effects.broadcasts.extend(got.broadcasts);
                 effects.replies.extend(got.replies);
             }
@@ -859,7 +871,7 @@ fn run_service(options: Options, started: Instant, log: &mut Log) -> Result<(), 
         }
         for (inst_id, i) in discovery_idxs {
             if pollfds[i].revents & libc::POLLIN != 0 {
-                let got = service.on_discovery_ready_for(&inst_id, log);
+                let got = service.frames_on_discovery_ready_for(&inst_id, log);
                 effects.broadcasts.extend(got.broadcasts);
                 effects.replies.extend(got.replies);
             }
@@ -867,21 +879,21 @@ fn run_service(options: Options, started: Instant, log: &mut Log) -> Result<(), 
         if let Some(i) = settings_watcher_idx
             && pollfds[i].revents & libc::POLLIN != 0
         {
-            let got = service.on_settings_changed(log);
+            let got = service.frames_on_settings_changed(log);
             effects.broadcasts.extend(got.broadcasts);
             effects.replies.extend(got.replies);
         }
         if let Some(i) = probe_idx
             && pollfds[i].revents & libc::POLLIN != 0
         {
-            let got = service.on_probe_ready(log);
+            let got = service.frames_on_probe_ready(log);
             effects.broadcasts.extend(got.broadcasts);
             effects.replies.extend(got.replies);
         }
         if let Some(i) = keyring_idx
             && pollfds[i].revents & libc::POLLIN != 0
         {
-            let got = service.on_keyring_changed(log);
+            let got = service.frames_on_keyring_changed(log);
             effects.broadcasts.extend(got.broadcasts);
             effects.replies.extend(got.replies);
         }
@@ -893,7 +905,7 @@ fn run_service(options: Options, started: Instant, log: &mut Log) -> Result<(), 
         if let Some(i) = fulcrum_wayland_idx
             && pollfds[i].revents & (libc::POLLIN | libc::POLLRDHUP | libc::POLLHUP | libc::POLLERR) != 0
         {
-            let got = service.on_fulcrum_wayland_readable();
+            let got = service.frames_on_fulcrum_wayland_readable();
             effects.broadcasts.extend(got.broadcasts);
             effects.replies.extend(got.replies);
         }
@@ -901,7 +913,7 @@ fn run_service(options: Options, started: Instant, log: &mut Log) -> Result<(), 
             .iter()
             .any(|pfd| pfd.revents & (libc::POLLIN | libc::POLLRDHUP | libc::POLLHUP | libc::POLLERR) != 0)
         {
-            let got = service.on_wait_fds_ready();
+            let got = service.frames_on_wait_fds_ready();
             effects.broadcasts.extend(got.broadcasts);
             effects.replies.extend(got.replies);
         }
@@ -913,7 +925,7 @@ fn run_service(options: Options, started: Instant, log: &mut Log) -> Result<(), 
         if let Some(i) = capture_worker_idx
             && pollfds[i].revents & libc::POLLIN != 0
         {
-            let got = service.on_capture_ready(log);
+            let got = service.frames_on_capture_ready(log);
             effects.broadcasts.extend(got.broadcasts);
             effects.replies.extend(got.replies);
         }
@@ -955,7 +967,7 @@ fn run_service(options: Options, started: Instant, log: &mut Log) -> Result<(), 
                 peer.on_gone(log);
             }
             keep[idx] = alive;
-            let extra_replies = service.take_peer_replies();
+            let extra_replies = service.take_reply_frames();
             deliver_replies(&extra_replies, &mut peers, &keep, log);
             deliver_broadcasts(&broadcasts, &mut peers, &keep, log, &service);
         }
@@ -1022,6 +1034,78 @@ fn main() -> ExitCode {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crowbar_protocol::lever::WaitMessage;
+    use serde_json::{Value, json};
+
+    #[test]
+    fn the_thread_list_goes_out_again_after_the_events_that_change_it_and_says_when_work_finished() {
+        fn event(frame: Value) -> EventFrame {
+            let event: WireEvent = serde_json::from_value(frame).unwrap();
+            assert_ne!(event, WireEvent::Unknown, "the wire contract names this event");
+            event.into()
+        }
+        fn of_turn(name: &str) -> EventFrame {
+            event(json!({ "event": name, "thread": "t-1", "turn": 1 }))
+        }
+        fn subagent(state: &str) -> EventFrame {
+            event(json!({ "event": "subagent", "thread": "t-1", "turn": 1, "subagent": "s-1", "state": state }))
+        }
+        let from_a_wait = EventFrame::WaitMessage(WaitMessage {
+            thread: "t-1".to_string(),
+            turn: 1,
+            text: "hello".to_string(),
+            context: None,
+            origin: "wait".to_string(),
+            wait: "w-1".to_string(),
+        });
+
+        for (frame, changes, finishes) in [
+            (of_turn("done"), true, true),
+            (of_turn("stopped"), true, true),
+            (of_turn("failed"), true, true),
+            (of_turn("interrupted"), true, true),
+            (subagent("done"), true, true),
+            (subagent("stopped"), true, true),
+            (subagent("failed"), true, true),
+            (subagent("interrupted"), true, true),
+            (subagent("working"), true, false),
+            (
+                event(json!({ "event": "message", "thread": "t-1", "turn": 1, "text": "hello" })),
+                true,
+                false,
+            ),
+            (from_a_wait, true, false),
+            (
+                event(json!({ "event": "request", "thread": "t-1", "turn": 1, "request": "r-1" })),
+                true,
+                false,
+            ),
+            (
+                event(
+                    json!({ "event": "share-request", "thread": "t-1", "turn": 1, "request": "r-1", "kind": "clipboard" }),
+                ),
+                true,
+                false,
+            ),
+            (
+                event(json!({ "event": "thread-updated", "thread": "t-1" })),
+                true,
+                false,
+            ),
+            (event(json!({ "event": "archived", "thread": "t-1" })), true, false),
+            (event(json!({ "event": "deleted", "thread": "t-1" })), true, false),
+            (
+                event(json!({ "event": "text", "thread": "t-1", "turn": 1, "text": "hello" })),
+                false,
+                false,
+            ),
+            (event(json!({ "event": "instances" })), false, false),
+            (event(json!({ "event": "activity" })), false, false),
+        ] {
+            assert_eq!(changes_thread_list(&frame), changes, "{frame:?}");
+            assert_eq!(finishes_work(&frame), finishes, "{frame:?}");
+        }
+    }
 
     #[test]
     fn tool_socket_is_always_absolute_and_falls_back_when_state_path_is_long() {
