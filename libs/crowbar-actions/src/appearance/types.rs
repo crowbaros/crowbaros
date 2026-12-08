@@ -174,7 +174,7 @@ impl AppearancePaths {
 pub struct SaveResult {
     pub appearance: Appearance,
     pub active_theme: ActiveTheme,
-    /// Set if preferences committed, but clearing `wallpaper.raw` failed.
+    /// Set if preferences committed, but clearing `wallpaper.rgba` failed.
     pub custom_wallpaper_warning: Option<String>,
     /// Set if preferences committed, but syncing `current-theme.json`/Foot/GTK failed.
     pub theme_sync_warning: Option<String>,

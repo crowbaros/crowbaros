@@ -159,7 +159,7 @@ where
 }
 
 /// Event-driven watcher for the person's appearance files (`appearance.json`,
-/// `current-theme.json`, and `wallpaper.raw`).
+/// `current-theme.json`, and `wallpaper.rgba`).
 pub struct AppearanceWatcher {
     paths: AppearancePaths,
     watcher: DirFileWatcher,
