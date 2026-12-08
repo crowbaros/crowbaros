@@ -37,6 +37,12 @@ use std::path::{Path, PathBuf};
 pub use transport::sweep_stale_mcp_configs;
 use transport::{ClaudeTransport, prepare_spawn_env, probe_args, thread_args, unsaved_args, write_private_mcp_config};
 
+/// Oldest Claude Code version Lever supports (`2.1.49` effort levels, `2.1.111`
+/// `auto` mode without opt-in flag & `xhigh`, `<=2.1.144` `apply_flag_settings`,
+/// `2.1.211` `forwardSubagentText`, `2.1.285` background subagent `can_use_tool`
+/// stdio routing).
+pub const MIN_CLAUDE_CODE_VERSION: (u64, u64, u64) = (2, 1, 285);
+
 enum PendingControl {
     InitializeProbe,
     InitializeThread {

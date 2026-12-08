@@ -5,10 +5,12 @@
 //! version, and who is signed in where the harness exposes it, without ever
 //! blocking Lever's `poll(2)` loop or leaving a harness process running.
 
+pub use crate::claude::MIN_CLAUDE_CODE_VERSION;
 use crate::keyring::{KEYRING_LOCKED_DETAIL, Keyring, KeyringStatus, LockedKeyring};
 use crate::opencode;
 use crate::settings;
 use crate::sys::WakePipe;
+pub use crate::version::parse_semver;
 use crowbar_protocol::lever::{HarnessInstanceConfig, HarnessKind, InstanceState, expand_tilde};
 use rusqlite::{Connection, OpenFlags};
 use std::collections::HashMap;
@@ -22,11 +24,6 @@ use std::time::Duration;
 
 /// Oldest OpenCode version Lever supports.
 pub const MIN_OPENCODE_VERSION: (u64, u64, u64) = (2, 0, 0);
-/// Oldest Claude Code version Lever supports (`2.1.49` effort levels, `2.1.111`
-/// `auto` mode without opt-in flag & `xhigh`, `<=2.1.144` `apply_flag_settings`,
-/// `2.1.211` `forwardSubagentText`, `2.1.285` background subagent `can_use_tool`
-/// stdio routing).
-pub const MIN_CLAUDE_CODE_VERSION: (u64, u64, u64) = (2, 1, 285);
 /// Maximum time a `--version` check may run before Lever terminates it.
 const VERSION_TIMEOUT: Duration = Duration::from_secs(2);
 /// Maximum bytes read from a `--version` probe.
@@ -560,21 +557,6 @@ pub fn extract_version_string(output: &str) -> Option<String> {
     }
     let truncated: String = first_line.chars().take(64).collect();
     (!truncated.is_empty()).then_some(truncated)
-}
-
-/// Parses a `MAJOR.MINOR[.PATCH]` prefix from a version string.
-pub fn parse_semver(s: &str) -> Option<(u64, u64, u64)> {
-    let s = s.trim();
-    let s = s.strip_prefix('v').or_else(|| s.strip_prefix('V')).unwrap_or(s);
-    let core = s.split(['-', '+']).next().unwrap_or(s);
-    let mut parts = core.split('.');
-    let major: u64 = parts.next()?.parse().ok()?;
-    let minor: u64 = parts.next()?.parse().ok()?;
-    let patch: u64 = match parts.next() {
-        Some(p) => p.parse().ok()?,
-        None => 0,
-    };
-    Some((major, minor, patch))
 }
 
 /// Checks whether an OpenCode instance has any configured sign-in or provider

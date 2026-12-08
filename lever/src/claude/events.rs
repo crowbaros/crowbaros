@@ -1117,13 +1117,11 @@ fn is_missing_session_text(text: &str) -> bool {
 /// `probe_program_version` already enforces `--version` before launch.
 fn check_claude_version(body: &Value) -> Option<String> {
     let raw = body.get("claude_code_version").and_then(Value::as_str)?;
-    let parsed = crate::probe::parse_semver(raw)?;
-    (parsed < crate::probe::MIN_CLAUDE_CODE_VERSION).then(|| {
+    let parsed = crate::version::parse_semver(raw)?;
+    (parsed < MIN_CLAUDE_CODE_VERSION).then(|| {
         format!(
             "Version {raw} is older than Lever supports (requires {}.{}.{} or newer).",
-            crate::probe::MIN_CLAUDE_CODE_VERSION.0,
-            crate::probe::MIN_CLAUDE_CODE_VERSION.1,
-            crate::probe::MIN_CLAUDE_CODE_VERSION.2
+            MIN_CLAUDE_CODE_VERSION.0, MIN_CLAUDE_CODE_VERSION.1, MIN_CLAUDE_CODE_VERSION.2
         )
     })
 }
