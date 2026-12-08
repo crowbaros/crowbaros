@@ -24,7 +24,7 @@ use crate::store::RootAskRecord;
 use crate::sys;
 use crowbar_ipc::frames::{FrameError, FramedStream};
 use crowbar_ipc::root_helper::{
-    AskRefusal, MAX_REPLY_FRAME, PROTOCOL_VERSION, RootAct, RootReply, RootRequest, ask_refusal,
+    AskRefusal, BeginError, Exchange, MAX_REPLY_FRAME, RootAct, RootReply, RootRequest, ask_refusal,
 };
 use serde_json::{Value, json};
 use std::collections::HashMap;
@@ -250,19 +250,17 @@ impl RootAskCoordinator {
 /// limit, for its last word. Output is kept to its last [`MAX_OUTPUT_TAIL`]
 /// bytes.
 fn run_root_request(stream: UnixStream, request: &RootRequest, on_running: &mut dyn FnMut()) -> RootOutcome {
-    let mut framed = FramedStream::from_stream(stream, MAX_REPLY_FRAME);
+    let framed = FramedStream::from_stream(stream, MAX_REPLY_FRAME);
     let deadline = Instant::now() + HANDSHAKE_TIMEOUT;
     let lost = |e: FrameError, output: String| RootOutcome::Failed {
         message: format!("Lost the root helper before it answered: {e}"),
         output,
     };
-    if let Err(e) = framed.handshake_before(PROTOCOL_VERSION, deadline) {
-        return lost(e, String::new());
-    }
-    if let Err(e) = framed.write_frame_before(request, deadline) {
-        return lost(e, String::new());
-    }
-    if let Err(e) = framed.set_read_timeout(None) {
+    let mut exchange = match Exchange::begin(framed, request, deadline) {
+        Ok(exchange) => exchange,
+        Err(BeginError::Handshake(e) | BeginError::Request(e)) => return lost(e, String::new()),
+    };
+    if let Err(e) = exchange.wait_without_limit() {
         return RootOutcome::Failed {
             message: format!("Could not wait on the root helper: {e}"),
             output: String::new(),
@@ -270,7 +268,7 @@ fn run_root_request(stream: UnixStream, request: &RootRequest, on_running: &mut 
     }
     let mut output = String::new();
     loop {
-        match framed.read_frame::<RootReply>() {
+        match exchange.next_reply() {
             Ok(RootReply::Running) => on_running(),
             Ok(RootReply::Output { text, .. }) => {
                 output.push_str(&text);
