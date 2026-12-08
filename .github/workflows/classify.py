@@ -72,6 +72,7 @@ CONTRACT_READERS = {
     b"compositor/tests/fixtures/shell-control/": ("crowbaros-shell",),
     b"compositor/tests/fixtures/shell-layers/": ("crowbaros-shell",),
     b"compositor/tests/fixtures/thread-cgroup/": ("crowbar-ipc",),
+    b"compositor/tests/fixtures/tree-limits/": ("crowbar-lever",),
     b"compositor/tests/fixtures/unlock-authority/": ("crowbar-helpers",),
 }
 
@@ -94,20 +95,18 @@ DOCS_TESTS_READ = {
 
 # Rust sources a Python unit test under base/ or lab/void/ reads, to hold a value stated in several places together.
 SCRIPT_TEST_SOURCES = {
-    b"apps/studio-settings/src/storage.rs",
     b"base/helpers/src/ctrl_alt_del.rs",
     b"base/helpers/src/root_helper/mod.rs",
     b"base/helpers/src/shell_connect.rs",
-    b"base/helpers/src/snapshots.rs",
     b"base/helpers/src/unlock.rs",
     b"base/launcher/src/accessibility_bus.rs",
     b"base/notify/src/main.rs",
     b"base/person/src/account.rs",
     b"base/person/src/app_environment.rs",
     b"compositor/src/ask/mod.rs",
-    b"libs/crowbar-actions/src/fulcrum.rs",
     b"libs/crowbar-actions/src/windows/door.rs",
     b"libs/crowbar-ipc/src/root_helper.rs",
+    b"libs/crowbar-ipc/src/settings_bridge.rs",
     b"libs/crowbar-protocol/src/launcher.rs",
     b"libs/crowbar-protocol/src/lever/desktop.rs",
     b"libs/crowbar-theme/src/builtin.rs",
@@ -315,6 +314,7 @@ def classify(repo_root, env):
         if f == b"Cargo.toml" or f.endswith(b"/Cargo.toml"):
             if "xtask" in all_pkgs:
                 seed_pkgs.add("xtask")
+            lab_scripts = True
 
         if f == b".github/workflows/compositor.yml" or f.startswith(b"compositor/"):
             compositor = True

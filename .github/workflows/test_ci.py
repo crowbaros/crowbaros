@@ -197,10 +197,11 @@ class Changes(unittest.TestCase):
 
     def test_a_file_a_crate_embeds_from_outside_itself_runs_that_crate(self):
         mod = load_classify()
-        dir_to_pkg, _, _ = mod.load_workspace_graph(REPO_ROOT)
+        dir_to_pkg, rev_deps, _ = mod.load_workspace_graph(REPO_ROOT)
         members = sorted(dir_to_pkg, key=len, reverse=True)
         embed = re.compile(r'include_(?:str|bytes)!\(\s*"([^"]+)"')
         embedded = {}
+        unreached = []
         for member in members:
             for source in (REPO_ROOT / member).rglob('*.rs'):
                 relative = source.relative_to(REPO_ROOT).as_posix()
@@ -210,11 +211,17 @@ class Changes(unittest.TestCase):
                     continue
                 for path in embed.findall(source.read_text()):
                     target = os.path.normpath(os.path.join(os.path.dirname(relative), path))
-                    if any(target.startswith(f'{m}/') for m in members):
+                    owner = next((m for m in members if target.startswith(f'{m}/')), None)
+                    if owner is not None:
+                        runs_with_owner = mod.transitive_dependents({dir_to_pkg[owner]}, rev_deps)
+                        if dir_to_pkg[member] not in runs_with_owner:
+                            unreached.append(f'{relative} embeds {target}')
                         continue
                     if target.startswith(mod.CONTRACTS.decode()):
                         continue
                     embedded.setdefault(target.encode(), set()).add(dir_to_pkg[member])
+        self.assertEqual(unreached, [], 'a crate embeds a file of a crate it does not depend on, '
+                                        'so a change to that file would not run the crate that reads it')
         self.assertEqual({k: set(v) for k, v in mod.EMBEDDED_READERS.items()}, embedded)
         for path, readers in mod.EMBEDDED_READERS.items():
             with self.subTest(path=path):
@@ -279,6 +286,11 @@ class Changes(unittest.TestCase):
                 before = self.git('rev-parse', 'HEAD')
                 head = self.commit({path.decode(): '// changed\n'})
                 self.assertEqual(self.needs(base=before, head=head)['lab_scripts'], 'true')
+
+    def test_a_members_manifest_runs_the_lab_scripts_which_read_it(self):
+        before = self.git('rev-parse', 'HEAD')
+        head = self.commit({'lever/client/Cargo.toml': '[package]\nname = "crowbar-agent"\n'})
+        self.assertEqual(self.needs(base=before, head=head)['lab_scripts'], 'true')
 
     def test_a_dependency_for_one_target_alone_still_counts(self):
         mod = load_classify()
