@@ -7,6 +7,7 @@ use super::wire::{
 use super::{HarnessKey, Service};
 use crate::log::Log;
 use crate::store::{SubagentPatch, SubagentRecord};
+use crowbar_protocol::lever::TurnState;
 use std::time::Instant;
 
 pub(super) struct SubagentUpdate<'a> {
@@ -80,7 +81,7 @@ impl Service {
             return active.stop_asked.filter(|_| active.turn == recorded_turn);
         }
         match self.store.latest_turn(thread_id) {
-            Ok(Some((turn, state, _))) if turn == recorded_turn && state == "stopped" => Some(Instant::now()),
+            Ok(Some((turn, TurnState::Stopped, _))) if turn == recorded_turn => Some(Instant::now()),
             _ => None,
         }
     }

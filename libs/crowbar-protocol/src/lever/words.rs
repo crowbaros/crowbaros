@@ -130,6 +130,45 @@ wire_word! {
     }
 }
 
+wire_word! {
+    /// Where a turn is: the `state` of a turn in a `resumed` reply.
+    TurnState {
+        Working => "working",
+        Done => "done",
+        Failed => "failed",
+        /// The person stopped it.
+        Stopped => "stopped",
+        /// Lever or its harness went away while it worked.
+        Interrupted => "interrupted",
+    }
+}
+
+wire_word! {
+    /// Where a thread is, in the thread list: `working` while a turn or a
+    /// subagent of it works, and otherwise where its newest turn is.
+    ThreadState {
+        /// The thread has no turn yet.
+        Idle => "idle",
+        Working => "working",
+        Done => "done",
+        Failed => "failed",
+        Stopped => "stopped",
+        Interrupted => "interrupted",
+    }
+}
+
+impl From<&TurnState> for ThreadState {
+    fn from(state: &TurnState) -> Self {
+        Self::from(state.as_str())
+    }
+}
+
+impl PartialEq<&str> for ThreadState {
+    fn eq(&self, word: &&str) -> bool {
+        self.as_str() == *word
+    }
+}
+
 impl std::ops::Deref for ErrorCode {
     type Target = str;
 

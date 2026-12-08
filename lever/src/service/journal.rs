@@ -5,6 +5,7 @@
 
 use super::wire::unix_now;
 use crate::store::{Store, SubagentRecord, ThreadRecord, ThreadSummary};
+use crowbar_protocol::lever::{ThreadState, TurnState};
 use std::time::Duration;
 
 /// How long Lever waits before it tries again to save how a turn ended.
@@ -14,7 +15,7 @@ pub(super) const UNSAVED_RETRY: Duration = Duration::from_millis(250);
 pub(super) struct Ending {
     pub(super) thread_id: String,
     pub(super) turn: u64,
-    pub(super) state: &'static str,
+    pub(super) state: TurnState,
     pub(super) error: Option<String>,
 }
 
@@ -61,7 +62,7 @@ impl WriteBehindJournal {
             || self.unsaved_subagent_endings.iter().any(|e| e.thread_id == thread_id)
     }
 
-    pub(super) fn push_turn_ending(&mut self, thread_id: &str, turn: u64, state: &'static str, error: Option<&str>) {
+    pub(super) fn push_turn_ending(&mut self, thread_id: &str, turn: u64, state: TurnState, error: Option<&str>) {
         self.unsaved_endings.push(Ending {
             thread_id: thread_id.to_string(),
             turn,
@@ -126,7 +127,7 @@ impl WriteBehindJournal {
                 .finish_turn(
                     &ending.thread_id,
                     ending.turn,
-                    ending.state,
+                    &ending.state,
                     ending.error.as_deref(),
                     now,
                 )
@@ -148,18 +149,18 @@ impl WriteBehindJournal {
             .iter()
             .rfind(|ending| ending.thread_id == thread.id && ending.turn == thread.turns)
         {
-            thread.state = ending.state.to_string();
+            thread.state = ThreadState::from(&ending.state);
             thread.working = false;
         }
         if has_working_subagent {
             thread.working = true;
-            thread.state = "working".to_string();
+            thread.state = ThreadState::Working;
         } else if thread.working && !has_working_turn {
             // No working turn or subagent remains; DB shows working only because subagent endings are unsaved.
             if self.unsaved_subagent_endings.iter().any(|e| e.thread_id == thread.id) {
                 thread.working = false;
-                if thread.state == "working" {
-                    thread.state = "done".to_string();
+                if thread.state == ThreadState::Working {
+                    thread.state = ThreadState::Done;
                 }
             }
         }
@@ -170,7 +171,7 @@ impl WriteBehindJournal {
     pub(super) fn overlay_thread_record(&self, thread_id: &str, record: &mut ThreadRecord) {
         for ending in self.unsaved_endings.iter().filter(|e| e.thread_id == thread_id) {
             if let Some(turn) = record.turns.iter_mut().find(|turn| turn.turn == ending.turn) {
-                turn.state = ending.state.to_string();
+                turn.state = ending.state.clone();
                 turn.error = ending.error.clone();
             }
         }

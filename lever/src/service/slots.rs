@@ -6,6 +6,7 @@ use super::{HarnessKey, ManagedHarness, Service, session_owned_by_other_in};
 use crate::harness::{Harness, HarnessConfig, HarnessLaunchOptions, HarnessSpawnError};
 use crate::log::{Event, Log};
 use crate::store::SubagentRecord;
+use crowbar_protocol::lever::TurnState;
 use std::time::{Duration, Instant};
 
 /// Maximum idle time for the short-lived probe harness used for non-thread
@@ -508,9 +509,9 @@ impl Service {
 
         if let Some(active) = self.turns.working_turns.remove(tid) {
             let (state, end) = if active.stop_asked.is_some() {
-                ("stopped", TurnEnd::Stopped)
+                (TurnState::Stopped, TurnEnd::Stopped)
             } else {
-                ("interrupted", TurnEnd::Interrupted)
+                (TurnState::Interrupted, TurnEnd::Interrupted)
             };
             broadcasts.extend(self.end_turn(tid, active.turn, state, None, log));
             broadcasts.push(Broadcast {

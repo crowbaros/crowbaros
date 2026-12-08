@@ -5,7 +5,7 @@ use anyhow::Result;
 use crowbar_ipc::frames::{self, FrameError};
 use crowbar_protocol::lever::{
     ActWire, Event as WireEvent, NoteWire, QueuedWire, Reply as WireReply, RequestWire, ResumedWire, ServerMessage,
-    ShareRequestWire, SteerWire, SubagentEventWire, SubagentWire, TurnOrigin, TurnWire,
+    ShareRequestWire, SteerWire, SubagentEventWire, SubagentWire, TurnOrigin, TurnState as WireTurnState, TurnWire,
 };
 use std::os::unix::net::UnixStream;
 
@@ -461,12 +461,12 @@ fn subagent_from_event_wire(s: SubagentEventWire) -> Subagent {
 
 fn turn_from_wire(t: TurnWire) -> Turn {
     let answer_len = t.answer.len();
-    let state = match t.state.as_str() {
-        "working" => TurnState::Working,
-        "stopped" => TurnState::Stopped,
-        "interrupted" => TurnState::Interrupted,
-        "failed" => TurnState::Failed(calm_turn_error(t.error.as_deref().unwrap_or("The turn failed."))),
-        _ => TurnState::Done,
+    let state = match t.state {
+        WireTurnState::Working => TurnState::Working,
+        WireTurnState::Stopped => TurnState::Stopped,
+        WireTurnState::Interrupted => TurnState::Interrupted,
+        WireTurnState::Failed => TurnState::Failed(calm_turn_error(t.error.as_deref().unwrap_or("The turn failed."))),
+        WireTurnState::Done | WireTurnState::Other(_) => TurnState::Done,
     };
     Turn {
         turn: t.turn,

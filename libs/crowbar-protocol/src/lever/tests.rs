@@ -1156,3 +1156,41 @@ fn every_origin_keeps_its_word_and_an_unknown_one_is_carried_through() {
     assert_eq!(persons.origin, None);
     assert!(serde_json::to_value(&persons).unwrap().get("origin").is_none());
 }
+
+#[test]
+fn every_turn_state_keeps_its_word_and_an_unknown_one_is_carried_through() {
+    let words = ["working", "done", "failed", "stopped", "interrupted"];
+    words_keep_their_wire_form(TurnState::KNOWN, &words);
+    for state in words.into_iter().chain(["a-word-of-a-later-build"]) {
+        let frame = json!({
+            "turn": 1, "message": "hello", "answer": "", "state": state,
+            "acts": [], "requests": [], "notes": [], "subagents": [],
+        });
+        let turn: TurnWire = serde_json::from_value(frame.clone()).unwrap();
+        assert_eq!(turn.state, TurnState::from(state));
+        assert_eq!(serde_json::to_value(&turn).unwrap(), frame);
+    }
+    let stateless: TurnWire = serde_json::from_value(json!({ "turn": 1, "message": "hello" })).unwrap();
+    assert_eq!(stateless.state, TurnState::Done);
+}
+
+#[test]
+fn every_thread_state_keeps_its_word_and_an_unknown_one_is_carried_through() {
+    let words = ["idle", "working", "done", "failed", "stopped", "interrupted"];
+    words_keep_their_wire_form(ThreadState::KNOWN, &words);
+    for state in words.into_iter().chain(["a-word-of-a-later-build"]) {
+        let frame = format!(
+            r#"{{"archived":false,"thread":"t-1","title":"","cwd":"","started":0,"updated":0,"turns":0,"state":"{state}","working":false,"waiting":false,"subagents":0}}"#
+        );
+        frame_is_written_as_it_was_read::<ThreadSummary>(&frame);
+        let thread: ThreadSummary = serde_json::from_str(&frame).unwrap();
+        assert_eq!(thread.state, ThreadState::from(state));
+        assert!(thread.state == state, "a thread's state still compares with its word");
+    }
+    let stateless: ThreadSummary = serde_json::from_value(json!({ "thread": "t-1" })).unwrap();
+    assert_eq!(stateless.state, ThreadState::Idle);
+    for turn in TurnState::KNOWN {
+        assert_eq!(ThreadState::from(turn).as_str(), turn.as_str());
+    }
+    assert_eq!(ThreadState::from(&TurnState::from("later")), ThreadState::from("later"));
+}

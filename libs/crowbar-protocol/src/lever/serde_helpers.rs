@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: MIT
 
-use super::words::ErrorCode;
+use super::words::{ErrorCode, ThreadState, TurnState};
 use serde::{Deserialize, Deserializer};
 use serde_json::Value;
 
@@ -12,8 +12,8 @@ pub(super) fn is_false(b: &bool) -> bool {
     !*b
 }
 
-pub(super) fn default_idle() -> String {
-    "idle".to_string()
+pub(super) fn default_idle() -> ThreadState {
+    ThreadState::Idle
 }
 
 pub(super) fn default_other() -> String {
@@ -38,6 +38,10 @@ pub(super) fn default_waiting() -> String {
 
 pub(super) fn default_done() -> String {
     "done".to_string()
+}
+
+pub(super) fn default_turn_done() -> TurnState {
+    TurnState::Done
 }
 
 pub(super) fn default_answer_role() -> String {

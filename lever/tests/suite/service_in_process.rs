@@ -15,6 +15,7 @@ use crowbar_lever::service::{
     DEFAULT_DISCOVERY_DEBOUNCE, DEFAULT_IDLE_TIMEOUT, DEFAULT_STOP_TIMEOUT, DEFAULT_WAKE_QUIET, Service, unix_now,
 };
 use crowbar_lever::store::Store;
+use crowbar_protocol::lever::TurnState;
 use serde_json::json;
 use std::path::PathBuf;
 use std::time::Duration;
@@ -2755,7 +2756,7 @@ fn stop_before_dispatch_and_cancelled_turn_keep_desktop_context_truthful() {
     assert_eq!(stop_out.reply.unwrap()["reply"], "ok");
     let check_store = Store::open(&db_path, unix_now()).unwrap();
     let rec1 = check_store.get_thread(&tid).unwrap().unwrap();
-    assert_eq!(rec1.turns[0].state, "stopped");
+    assert_eq!(rec1.turns[0].state.as_str(), "stopped");
     assert!(
         rec1.turns[0].context.is_none(),
         "turn stopped before dispatch must leave turns.context NULL in SQLite"
@@ -12110,7 +12111,9 @@ fn a_wait_left_on_an_archived_thread_ends_and_starts_nothing() {
                 now - 100,
             )
             .unwrap();
-        store.finish_turn("t-0123456789ab", 1, "done", None, now - 90).unwrap();
+        store
+            .finish_turn("t-0123456789ab", 1, &TurnState::Done, None, now - 90)
+            .unwrap();
         store
             .insert_wait(&crowbar_lever::store::WaitRecord {
                 id: "w-0123456789ab".into(),
@@ -12241,7 +12244,7 @@ fn a_stop_outlasts_a_restart_and_a_thread_sets_no_wait_until_the_persons_message
             )
             .unwrap();
         store
-            .finish_turn("t-0123456789ad", 1, "stopped", None, now - 90)
+            .finish_turn("t-0123456789ad", 1, &TurnState::Stopped, None, now - 90)
             .unwrap();
         store.set_waits_stopped(Some("t-0123456789ad"), true).unwrap();
         store.close().unwrap();

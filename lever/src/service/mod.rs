@@ -58,7 +58,7 @@ use crate::probe::InstanceProber;
 use crate::settings::{self, LeverSettings, SettingsManager};
 use crate::store::Store;
 use crate::wayland::FulcrumWaylandManager;
-use crowbar_protocol::lever::{HarnessInstanceConfig, HarnessKind, InstanceModelsConfig};
+use crowbar_protocol::lever::{HarnessInstanceConfig, HarnessKind, InstanceModelsConfig, TurnState};
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::os::fd::RawFd;
 use std::path::{Path, PathBuf};
@@ -826,7 +826,7 @@ impl Service {
             self.turns.working_turns.remove(&thread_id);
             effects
                 .broadcasts
-                .extend(self.end_turn(&thread_id, turn, "stopped", None, log));
+                .extend(self.end_turn(&thread_id, turn, TurnState::Stopped, None, log));
             effects.broadcasts.push(wire::Broadcast {
                 thread_id: thread_id.clone(),
                 message: wire::turn_ended(wire::TurnEnd::Stopped, &thread_id, turn),

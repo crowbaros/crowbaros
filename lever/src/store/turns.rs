@@ -3,6 +3,7 @@
 use super::Store;
 use super::records::*;
 use crate::sys;
+use crowbar_protocol::lever::TurnState;
 use rusqlite::{OptionalExtension, params};
 
 /// What stands between the words before an act and the words after it in a
@@ -102,7 +103,7 @@ impl Store {
 
     /// A thread's newest turn: its number, its state, and whether the
     /// harness began it.
-    pub fn latest_turn(&self, thread_id: &str) -> Result<Option<(u64, String, bool)>, String> {
+    pub fn latest_turn(&self, thread_id: &str) -> Result<Option<(u64, TurnState, bool)>, String> {
         self.conn
             .query_row(
                 "SELECT turn_number, state, origin = 'harness' FROM turns WHERE thread_id = ?1 \
@@ -111,7 +112,7 @@ impl Store {
                 |r| {
                     Ok((
                         r.get::<_, i64>(0)? as u64,
-                        r.get(1)?,
+                        TurnState::from(r.get::<_, String>(1)?),
                         r.get::<_, Option<bool>>(2)?.unwrap_or(false),
                     ))
                 },
@@ -204,7 +205,7 @@ impl Store {
         &self,
         thread_id: &str,
         turn_number: u64,
-        state: &str,
+        state: &TurnState,
         error: Option<&str>,
         now: i64,
     ) -> Result<(), String> {
@@ -213,11 +214,17 @@ impl Store {
             .execute(
                 "UPDATE turns SET state = ?1, error = ?2, ended_at = ?3 \
                  WHERE thread_id = ?4 AND turn_number = ?5",
-                params![state, safe_error.as_deref(), now, thread_id, turn_number as i64],
+                params![
+                    state.as_str(),
+                    safe_error.as_deref(),
+                    now,
+                    thread_id,
+                    turn_number as i64
+                ],
             )
             .map_err(|e| format!("could not finish turn: {e}"))?;
         // Only autonomous turn completions/failures mark the thread unread.
-        if matches!(state, "done" | "failed") {
+        if matches!(state, TurnState::Done | TurnState::Failed) {
             self.conn
                 .execute("UPDATE threads SET unread = 1 WHERE id = ?1", params![thread_id])
                 .map_err(|e| format!("could not mark the thread unread: {e}"))?;

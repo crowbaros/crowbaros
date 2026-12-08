@@ -1,6 +1,6 @@
 use super::*;
 use crate::harness::{STARTING_MODE, SessionHistory};
-use crowbar_protocol::lever::TurnOrigin;
+use crowbar_protocol::lever::{TurnOrigin, TurnState};
 
 #[test]
 fn opens_and_migrates_v2_database_without_threads_model_column() {
@@ -267,17 +267,11 @@ fn a_v6_database_takes_subagents_and_harness_turns_and_keeps_no_half_subagent() 
 
     let woke = store.begin_harness_turn("t-v6", 103).unwrap();
     assert_eq!(woke, 2);
-    assert_eq!(
-        store.latest_turn("t-v6").unwrap(),
-        Some((2, "working".to_string(), true))
-    );
-    store.finish_turn("t-v6", 2, "done", None, 104).unwrap();
+    assert_eq!(store.latest_turn("t-v6").unwrap(), Some((2, TurnState::Working, true)));
+    store.finish_turn("t-v6", 2, &TurnState::Done, None, 104).unwrap();
     assert!(store.reopen_harness_turn("t-v6", 2, 105).unwrap());
-    assert_eq!(
-        store.latest_turn("t-v6").unwrap(),
-        Some((2, "working".to_string(), true))
-    );
-    store.finish_turn("t-v6", 2, "done", None, 106).unwrap();
+    assert_eq!(store.latest_turn("t-v6").unwrap(), Some((2, TurnState::Working, true)));
+    store.finish_turn("t-v6", 2, &TurnState::Done, None, 106).unwrap();
     store.begin_turn("t-v6", None, "next", None, None, 107).unwrap();
     assert!(
         !store.reopen_harness_turn("t-v6", 2, 108).unwrap(),
@@ -302,7 +296,9 @@ fn a_v6_database_takes_subagents_and_harness_turns_and_keeps_no_half_subagent() 
     );
     store.conn.execute_batch("DROP TRIGGER refused").unwrap();
     let woke_again = store.begin_harness_turn("t-v6", 111).unwrap();
-    store.finish_turn("t-v6", woke_again, "done", None, 112).unwrap();
+    store
+        .finish_turn("t-v6", woke_again, &TurnState::Done, None, 112)
+        .unwrap();
     store
         .conn
         .execute_batch("CREATE TRIGGER refused BEFORE UPDATE ON threads BEGIN SELECT RAISE(ABORT, 'refused'); END")
@@ -310,7 +306,7 @@ fn a_v6_database_takes_subagents_and_harness_turns_and_keeps_no_half_subagent() 
     assert!(store.reopen_harness_turn("t-v6", woke_again, 113).is_err());
     assert_eq!(
         store.latest_turn("t-v6").unwrap(),
-        Some((woke_again, "done".to_string(), true)),
+        Some((woke_again, TurnState::Done, true)),
         "a reopen the database takes only part of leaves the turn ended"
     );
     let partial = SubagentPatch {
@@ -1279,7 +1275,7 @@ fn a_thread_is_unread_from_a_turns_end_until_the_person_looks() {
     let turn = begin_thread(&store, "t-a", "hello");
     assert!(!summary_of(&store, "t-a").unread, "a thread just begun is read");
 
-    store.finish_turn("t-a", turn, "done", None, 20).unwrap();
+    store.finish_turn("t-a", turn, &TurnState::Done, None, 20).unwrap();
     assert!(summary_of(&store, "t-a").unread);
     assert!(store.set_thread_unread("t-a", false).unwrap());
     assert!(!summary_of(&store, "t-a").unread);
@@ -1288,13 +1284,15 @@ fn a_thread_is_unread_from_a_turns_end_until_the_person_looks() {
     assert!(summary_of(&store, "t-a").unread);
     assert!(!store.set_thread_unread("t-a", true).unwrap());
 
-    for (state, id) in [("stopped", "t-s"), ("interrupted", "t-i")] {
+    for (state, id) in [(TurnState::Stopped, "t-s"), (TurnState::Interrupted, "t-i")] {
         let turn = begin_thread(&store, id, "hello");
-        store.finish_turn(id, turn, state, None, 20).unwrap();
+        store.finish_turn(id, turn, &state, None, 20).unwrap();
         assert!(!summary_of(&store, id).unread, "{state}");
     }
     let turn = begin_thread(&store, "t-f", "hello");
-    store.finish_turn("t-f", turn, "failed", Some("no Model"), 20).unwrap();
+    store
+        .finish_turn("t-f", turn, &TurnState::Failed, Some("no Model"), 20)
+        .unwrap();
     assert!(summary_of(&store, "t-f").unread);
 }
 

@@ -3,9 +3,9 @@
 use super::desktop::{DesktopContext, ShareAudit, ShareRequestWire};
 use super::serde_helpers::{
     default_act_title, default_done, default_idle, default_other, default_pending, default_subagent_title,
-    default_waiting, deserialize_lenient_context, deserialize_lenient_vec, is_false,
+    default_turn_done, default_waiting, deserialize_lenient_context, deserialize_lenient_vec, is_false,
 };
-use super::words::TurnOrigin;
+use super::words::{ThreadState, TurnOrigin, TurnState};
 use serde::{Deserialize, Serialize};
 
 /// One thread summary entry in a `list` reply or `threads` event.
@@ -33,7 +33,7 @@ pub struct ThreadSummary {
     #[serde(default)]
     pub turns: u64,
     #[serde(default = "default_idle")]
-    pub state: String,
+    pub state: ThreadState,
     #[serde(default)]
     pub working: bool,
     #[serde(default)]
@@ -263,8 +263,8 @@ pub struct TurnWire {
     pub message: String,
     #[serde(default)]
     pub answer: String,
-    #[serde(default = "default_done")]
-    pub state: String,
+    #[serde(default = "default_turn_done")]
+    pub state: TurnState,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub error: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]

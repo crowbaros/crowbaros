@@ -5,7 +5,7 @@ use super::records::*;
 use crate::harness::{STARTING_MODE, SessionHistory};
 use crate::settings::OPENCODE_INSTANCE_ID;
 use crate::sys;
-use crowbar_protocol::lever::TurnOrigin;
+use crowbar_protocol::lever::{ThreadState, TurnOrigin, TurnState};
 use rusqlite::{OptionalExtension, params};
 use std::collections::{HashMap, HashSet};
 
@@ -748,10 +748,12 @@ impl Store {
             .map_err(|e| format!("could not prepare thread list query: {e}"))?;
         let rows = stmt
             .query_map([], |r| {
-                let turn_state: String = r.get::<_, Option<String>>(7)?.unwrap_or_else(|| "idle".to_string());
+                let turn_state = r
+                    .get::<_, Option<String>>(7)?
+                    .map_or(ThreadState::Idle, ThreadState::from);
                 let subagent_working: bool = r.get(12)?;
-                let working = turn_state == "working" || subagent_working;
-                let state = if working { "working".to_string() } else { turn_state };
+                let working = turn_state == ThreadState::Working || subagent_working;
+                let state = if working { ThreadState::Working } else { turn_state };
                 Ok(ThreadSummary {
                     archived: r.get(10)?,
                     id: r.get(0)?,
@@ -895,7 +897,7 @@ impl Store {
                     context,
                     shares,
                     answer: r.get(4)?,
-                    state: r.get(5)?,
+                    state: TurnState::from(r.get::<_, String>(5)?),
                     error: r.get(6)?,
                     mode: r.get(7)?,
                     started: r.get(8)?,
@@ -1043,7 +1045,7 @@ impl Store {
             }
         }
 
-        let working = turns.last().is_some_and(|t| t.state == "working")
+        let working = turns.last().is_some_and(|t| t.state == TurnState::Working)
             || turns.iter().any(|t| t.subagents.iter().any(|s| s.state == "working"));
         Ok(Some(ThreadRecord {
             id,

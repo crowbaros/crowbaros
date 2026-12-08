@@ -12,7 +12,7 @@ use super::{HarnessKey, Service};
 use crate::fulcrum::DesktopContext;
 use crate::log::Log;
 use crate::store::{QueuedRecord, RequestRecord, StreamingPngRedactor, ThreadMeta};
-use crowbar_protocol::lever::{ErrorCode, Event as WireEvent, NoteWire, ShareAudit, StoppedAll, TurnOrigin};
+use crowbar_protocol::lever::{ErrorCode, Event as WireEvent, NoteWire, ShareAudit, StoppedAll, TurnOrigin, TurnState};
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::time::{Duration, Instant};
 
@@ -688,14 +688,14 @@ impl Service {
             .remove(thread_id)
             .is_some_and(|active| active.unsaved);
         if unsaved {
-            broadcasts.extend(self.end_turn(thread_id, turn, "failed", Some(UNSAVED_MESSAGE), log));
+            broadcasts.extend(self.end_turn(thread_id, turn, TurnState::Failed, Some(UNSAVED_MESSAGE), log));
             broadcasts.push(Broadcast {
                 thread_id: thread_id.to_string(),
                 message: turn_failed(thread_id, turn, UNSAVED_MESSAGE),
             });
             return broadcasts;
         }
-        broadcasts.extend(self.end_turn(thread_id, turn, "done", None, log));
+        broadcasts.extend(self.end_turn(thread_id, turn, TurnState::Done, None, log));
         broadcasts.push(Broadcast {
             thread_id: thread_id.to_string(),
             message: turn_ended(TurnEnd::Done, thread_id, turn),
@@ -711,7 +711,7 @@ impl Service {
         let mut effects = Effects::default();
         effects
             .broadcasts
-            .extend(self.end_turn(thread_id, turn, "stopped", None, log));
+            .extend(self.end_turn(thread_id, turn, TurnState::Stopped, None, log));
         effects.broadcasts.push(Broadcast {
             thread_id: thread_id.to_string(),
             message: turn_ended(TurnEnd::Stopped, thread_id, turn),
@@ -896,7 +896,7 @@ impl Service {
                 self.catalog
                     .modes_in_flight
                     .push((thread_id.to_string(), Instant::now()));
-                let mut ended = self.end_turn(thread_id, turn, "stopped", None, log);
+                let mut ended = self.end_turn(thread_id, turn, TurnState::Stopped, None, log);
                 self.refresh_idle_timers();
                 ended.push(Broadcast {
                     thread_id: thread_id.to_string(),
@@ -925,7 +925,7 @@ impl Service {
                         in_flight_on_session: true,
                     });
                 }
-                let mut ended = self.end_turn(thread_id, turn, "stopped", None, log);
+                let mut ended = self.end_turn(thread_id, turn, TurnState::Stopped, None, log);
                 self.refresh_idle_timers();
                 ended.push(Broadcast {
                     thread_id: thread_id.to_string(),
@@ -1209,7 +1209,7 @@ impl Service {
         self.turns.working_turns.remove(thread_id);
         self.turns.forget_desktop_context(thread_id);
         self.drop_thread_capture_sessions(thread_id);
-        broadcasts.extend(self.end_turn(thread_id, turn, "failed", Some(message), log));
+        broadcasts.extend(self.end_turn(thread_id, turn, TurnState::Failed, Some(message), log));
         self.refresh_idle_timers();
         broadcasts.push(Broadcast {
             thread_id: thread_id.to_string(),
@@ -1226,7 +1226,7 @@ impl Service {
         &mut self,
         thread_id: &str,
         turn: u64,
-        state: &'static str,
+        state: TurnState,
         error: Option<&str>,
         log: &mut Log,
     ) -> Vec<Broadcast> {
@@ -1267,10 +1267,10 @@ impl Service {
         self.turns.clear_pending_share_audits_for_thread(thread_id);
         self.end_turn_in_fulcrum(thread_id);
         // Drain queued messages only after done/failed turns; stopped/interrupted turns wait for the user.
-        if matches!(state, "done" | "failed") && self.has_queued(thread_id) {
+        if matches!(state, TurnState::Done | TurnState::Failed) && self.has_queued(thread_id) {
             self.turns.drain_wanted.insert(thread_id.to_string());
         }
-        if let Err(err) = self.store.finish_turn(thread_id, turn, state, error, unix_now()) {
+        if let Err(err) = self.store.finish_turn(thread_id, turn, &state, error, unix_now()) {
             store_failed(log, &err);
             self.journal.push_turn_ending(thread_id, turn, state, error);
         }
@@ -1394,7 +1394,7 @@ impl Service {
                 }
                 _ => {}
             }
-            broadcasts.extend(self.end_turn(thread_id, turn, "failed", Some(NOT_SENT_MESSAGE), log));
+            broadcasts.extend(self.end_turn(thread_id, turn, TurnState::Failed, Some(NOT_SENT_MESSAGE), log));
             broadcasts.push(Broadcast {
                 thread_id: thread_id.to_string(),
                 message: turn_failed(thread_id, turn, NOT_SENT_MESSAGE),
@@ -1457,7 +1457,7 @@ impl Service {
         // Do not reopen a prior done turn when a held Stop catches new harness work; start a separate turn.
         let held = self.turns.held_stops.contains(thread_id);
         let reopened = match self.store.latest_turn(thread_id) {
-            Ok(Some((turn, state, true))) if state == "done" && !held => {
+            Ok(Some((turn, TurnState::Done, true))) if !held => {
                 match self.store.reopen_harness_turn(thread_id, turn, now) {
                     Ok(true) => Some(turn),
                     Ok(false) => None,

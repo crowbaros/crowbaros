@@ -10,7 +10,7 @@
 //! turn exceeds the remaining room.
 
 use crate::store::{ActRecord, ThreadRecord, TurnRecord};
-use crowbar_protocol::lever::TurnOrigin;
+use crowbar_protocol::lever::{TurnOrigin, TurnState};
 
 /// Maximum UTF-8 byte length of the rendered `<thread-history>` context block
 /// handed to a fresh harness session when a thread moves to a project folder.
@@ -252,15 +252,17 @@ fn format_turn_parts(turn: &TurnRecord, max_prompt_bytes: Option<usize>) -> (Str
             ));
         }
     }
-    match turn.state.as_str() {
-        "done" | "working" => {}
-        "failed" => match turn.error.as_deref() {
+    match &turn.state {
+        TurnState::Done | TurnState::Working => {}
+        TurnState::Failed => match turn.error.as_deref() {
             Some(err) if !err.trim().is_empty() => {
                 body.push(format!("State: failed ({})", neutralize_tags(err.trim())));
             }
             _ => body.push("State: failed".to_string()),
         },
-        other => body.push(format!("State: {other}")),
+        other @ (TurnState::Stopped | TurnState::Interrupted | TurnState::Other(_)) => {
+            body.push(format!("State: {other}"));
+        }
     }
     (head.join("\n"), body.join("\n"))
 }
@@ -380,7 +382,7 @@ mod tests {
             context: None,
             shares: Vec::new(),
             answer: answer.to_string(),
-            state: "done".to_string(),
+            state: TurnState::Done,
             error: None,
             mode: Some("ask-first".to_string()),
             origin: None,

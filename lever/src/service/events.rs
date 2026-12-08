@@ -12,7 +12,7 @@ use super::{HarnessKey, Service};
 use crate::harness::{EffortOption, HarnessCommand, HarnessEvent, ModelCatalog, TurnOutcome};
 use crate::log::{Event, Log};
 use crate::store::{ActPatch, SubagentActPatch};
-use crowbar_protocol::lever::{ErrorCode, Event as WireEvent, Reply as WireReply};
+use crowbar_protocol::lever::{ErrorCode, Event as WireEvent, Reply as WireReply, TurnState};
 
 impl Service {
     pub(super) fn apply_harness_event(&mut self, key: &HarnessKey, event: HarnessEvent, log: &mut Log) -> Effects {
@@ -1216,7 +1216,7 @@ impl Service {
         self.pending_peer_replies.extend(cancelled_actions);
         match outcome {
             TurnOutcome::Done => {
-                broadcasts.extend(self.end_turn(thread_id, turn, "done", None, log));
+                broadcasts.extend(self.end_turn(thread_id, turn, TurnState::Done, None, log));
                 broadcasts.push(Broadcast {
                     thread_id: thread_id.to_string(),
                     message: turn_ended(TurnEnd::Done, thread_id, turn),
@@ -1233,7 +1233,7 @@ impl Service {
                 // Drop cached ambient/capture baselines so the next turn re-baselines if the prompt was never ingested.
                 self.turns.forget_desktop_context(thread_id);
                 self.drop_thread_capture_sessions(thread_id);
-                broadcasts.extend(self.end_turn(thread_id, turn, "stopped", None, log));
+                broadcasts.extend(self.end_turn(thread_id, turn, TurnState::Stopped, None, log));
                 broadcasts.push(Broadcast {
                     thread_id: thread_id.to_string(),
                     message: turn_ended(TurnEnd::Stopped, thread_id, turn),
@@ -1243,7 +1243,7 @@ impl Service {
                 // Drop cached ambient/capture baselines so a retry re-baselines cleanly.
                 self.turns.forget_desktop_context(thread_id);
                 self.drop_thread_capture_sessions(thread_id);
-                broadcasts.extend(self.end_turn(thread_id, turn, "failed", Some(&msg), log));
+                broadcasts.extend(self.end_turn(thread_id, turn, TurnState::Failed, Some(&msg), log));
                 broadcasts.push(Broadcast {
                     thread_id: thread_id.to_string(),
                     message: turn_failed(thread_id, turn, &msg),

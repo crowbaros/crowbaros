@@ -20,7 +20,7 @@ use crate::store::{NewThread, ThreadMeta};
 use crate::sys;
 use crate::version::LEVER_VERSION;
 use crowbar_protocol::lever::{
-    ClientRequest, ErrorCode, Event as WireEvent, Reply as WireReply, SendShare, ThreadSummary,
+    ClientRequest, ErrorCode, Event as WireEvent, Reply as WireReply, SendShare, ThreadSummary, TurnState,
 };
 use serde_json::Value;
 
@@ -469,7 +469,7 @@ impl Service {
         match self.store.get_thread(thread_id) {
             Ok(Some(mut record)) => {
                 self.journal.overlay_thread_record(thread_id, &mut record);
-                record.working = record.turns.last().is_some_and(|turn| turn.state == "working")
+                record.working = record.turns.last().is_some_and(|turn| turn.state == TurnState::Working)
                     || record
                         .turns
                         .iter()

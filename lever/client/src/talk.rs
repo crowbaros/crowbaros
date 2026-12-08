@@ -9,7 +9,7 @@ use crate::render::{
     show_subagent, show_subagent_act, show_subagent_answer, write_answer,
 };
 use crowbar_protocol::lever::{
-    ClientRequest, ErrorCode, Event, Reply, RequestQuestion, RequestWire, ServerMessage, TurnOrigin,
+    ClientRequest, ErrorCode, Event, Reply, RequestQuestion, RequestWire, ServerMessage, TurnOrigin, TurnState,
 };
 use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
 use std::io::{ErrorKind, IsTerminal, Result, Write, stderr};
@@ -723,32 +723,32 @@ fn resume(lever: &mut Connection, thread: &str) -> Result<Option<Resumed>> {
         for queued in &turn.queued {
             show_queued(&mut answer, queued, thread)?;
         }
-        match turn.state.as_str() {
+        match &turn.state {
             // Keep the open output line intact so live events append directly to it.
-            "working" => break,
-            "stopped" => {
+            TurnState::Working => break,
+            TurnState::Stopped => {
                 answer.end()?;
                 eprintln!("(stopped)");
             }
-            "interrupted" => {
+            TurnState::Interrupted => {
                 answer.end()?;
                 eprintln!("(interrupted)");
             }
-            "failed" => {
+            TurnState::Failed => {
                 answer.end()?;
                 let err = turn.error.as_deref().map(plain).unwrap_or_default();
                 eprintln!("(the Agent gave no answer: {err})");
             }
-            _ => answer.end()?,
+            TurnState::Done | TurnState::Other(_) => answer.end()?,
         }
     }
-    let newest = resumed.turns.last().map(|turn| turn.state.as_str()).unwrap_or_default();
+    let newest = resumed.turns.last().map(|turn| &turn.state);
     let working = resumed
         .turns
         .last()
-        .filter(|_| newest == "working")
+        .filter(|_| newest == Some(&TurnState::Working))
         .map(|turn| turn.turn);
-    let last = if matches!(newest, "failed" | "interrupted") {
+    let last = if matches!(newest, Some(TurnState::Failed | TurnState::Interrupted)) {
         Ended::Failed
     } else {
         Ended::Done

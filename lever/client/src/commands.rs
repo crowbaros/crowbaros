@@ -7,7 +7,7 @@ use crate::ended::Ended;
 use crate::render::{mode_name, refused};
 use crowbar_protocol::lever::{
     ClientRequest, HarnessInstanceConfig, HarnessInstanceStatus, HarnessKind, InstanceModelsConfig, InstanceState,
-    InstancesSnapshot, NewThreadStart, Reply,
+    InstancesSnapshot, NewThreadStart, Reply, ThreadState,
 };
 use std::collections::BTreeMap;
 use std::io::Result;
@@ -504,14 +504,14 @@ pub(crate) fn list(lever: &mut Connection) -> Result<Ended> {
             1 => "  (1 subagent)".to_string(),
             n => format!("  ({n} subagents)"),
         };
-        let badge = match thread.state.as_str() {
+        let badge = match &thread.state {
             _ if thread.waiting => "  (waiting for you)",
             _ if thread.working => "  (working)",
-            "working" => "  (working)",
-            "failed" => "  (failed)",
-            "stopped" => "  (stopped)",
-            "interrupted" => "  (interrupted)",
-            _ => "",
+            ThreadState::Working => "  (working)",
+            ThreadState::Failed => "  (failed)",
+            ThreadState::Stopped => "  (stopped)",
+            ThreadState::Interrupted => "  (interrupted)",
+            ThreadState::Idle | ThreadState::Done | ThreadState::Other(_) => "",
         };
         println!(
             "{}  {:<14}  {} turn{}  {}{sub_note}{badge}",

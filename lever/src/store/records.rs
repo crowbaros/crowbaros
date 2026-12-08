@@ -1,6 +1,6 @@
 //! Record and patch DTOs persisted in Lever's SQLite store.
 
-use crowbar_protocol::lever::{RequestQuestion, ShareAudit, ShareRequestWire, TurnOrigin};
+use crowbar_protocol::lever::{RequestQuestion, ShareAudit, ShareRequestWire, ThreadState, TurnOrigin, TurnState};
 
 #[derive(Debug, Clone)]
 pub struct ThreadSummary {
@@ -15,7 +15,7 @@ pub struct ThreadSummary {
     pub started: i64,
     pub updated: i64,
     pub turns: u64,
-    pub state: String,
+    pub state: ThreadState,
     pub working: bool,
     /// A request of this thread waits for the person.
     pub waiting: bool,
@@ -107,7 +107,7 @@ pub struct TurnRecord {
     /// Lightweight audit metadata for Shares attached to this turn (never raw content).
     pub shares: Vec<ShareAudit>,
     pub answer: String,
-    pub state: String,
+    pub state: TurnState,
     pub error: Option<String>,
     /// The mode the turn began in, absent for turns recorded before modes.
     pub mode: Option<String>,
