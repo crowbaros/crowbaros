@@ -1,10 +1,9 @@
-use std::time::Instant;
-
 use super::*;
 use crate::{
     State, log,
     model::{
-        agent_input::{FocusHolder, HumanInput, ProcessKey},
+        agent_input::FocusHolder,
+        human_holds::HumanInput,
         ids::{ClientId, SurfaceId},
         shares::UseAuthorization,
     },
@@ -18,17 +17,9 @@ impl State {
     /// `input` is `None` for a drop at the end of the person's drag, which
     /// holds as a press does.
     pub(crate) fn note_human_window_press(&mut self, surface: SurfaceId, input: Option<HumanInput>) {
-        let deadline = Instant::now() + self.agent_input.human_hold_duration;
-        let Some(pkey) = self.app_surface_process_key(surface) else {
-            if let Some(input) = input {
-                self.agent_input.human_presses.remove(&input);
-            }
+        let Some(pkey) = self.hold_for_human_press(surface, input) else {
             return;
         };
-        if let Some(input) = input {
-            self.agent_input.human_presses.insert(input, pkey);
-        }
-        self.agent_input.human_holds.insert(pkey, deadline);
 
         let paced_ids: Vec<u64> = self
             .agent_input
@@ -71,32 +62,6 @@ impl State {
         }
         self.reconcile_agent_hold_events();
         self.schedule_human_hold_timer();
-    }
-
-    /// Records the person letting go of a key or button: the quiet period
-    /// starts again in the process the matching press went to, however long
-    /// it was held, wherever focus is now. A release whose press went
-    /// elsewhere (such as the Escape that put the Agent's drawer away) holds
-    /// nothing.
-    pub(crate) fn note_human_release(&mut self, input: HumanInput) {
-        if let Some(pkey) = self.agent_input.human_presses.remove(&input) {
-            let deadline = Instant::now() + self.agent_input.human_hold_duration;
-            self.agent_input.human_holds.insert(pkey, deadline);
-            self.schedule_human_hold_timer();
-        }
-    }
-
-    /// Forgets which processes the person's held buttons went to, when a move
-    /// or resize takes them over, and reschedules the hold expiry timer so
-    /// `hold(window, 0)` still fires promptly on an idle desktop.
-    pub(crate) fn forget_human_button_presses(&mut self) {
-        let before = self.agent_input.human_presses.len();
-        self.agent_input
-            .human_presses
-            .retain(|input, _| !matches!(input, HumanInput::Button(_)));
-        if self.agent_input.human_presses.len() < before {
-            self.schedule_human_hold_timer();
-        }
     }
 
     /// Holds all Agent input across every thread and window immediately while
@@ -179,14 +144,7 @@ impl State {
         self.agent_input.client_pointer_focus.remove(&client_id);
         self.agent_input.client_selection_holder.remove(&client_id);
         self.agent_input.client_keymap.remove(&client_id);
-        let live_pkeys: std::collections::HashSet<ProcessKey> = self
-            .connected_clients()
-            .map(|(id, _)| *id)
-            .filter(|&cid| cid != client_id)
-            .map(|cid| self.process_key_for_client(cid))
-            .collect();
-        self.agent_input.human_holds.retain(|pk, _| live_pkeys.contains(pk));
-        self.agent_input.human_presses.retain(|_, pk| live_pkeys.contains(pk));
+        self.forget_human_holds_without(client_id);
     }
 
     /// Releases window ownership and cancels waits when a window closes.

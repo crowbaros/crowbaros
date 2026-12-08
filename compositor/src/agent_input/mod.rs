@@ -7,7 +7,7 @@
 //! `foot` always receives `enter` before any key, and no Agent key ever triggers
 //! a compositor binding, the summon gesture, or the confirm chord.
 
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 use fulcrum_sys::xkb::KeyStroke;
 use fulcrum_wire::{Fixed, ObjectId};
@@ -15,7 +15,7 @@ use fulcrum_wire::{Fixed, ObjectId};
 use crate::{
     geometry::Rect,
     model::{
-        agent_input::{AgentInput, ProcessKey},
+        agent_input::AgentInput,
         agent_ops::AgentOpReplyTarget,
         ids::{ClientId, SurfaceId},
         shares::UseAuthorization,
@@ -120,29 +120,6 @@ impl AgentInput {
 
     pub(crate) fn is_human_serial(&self, serial: u32) -> bool {
         self.human_serials.iter().rev().any(|&s| s == serial)
-    }
-
-    /// Prunes expired human holds and returns the set of process keys currently
-    /// held by real human input.
-    pub(crate) fn active_human_hold_keys(&mut self, now: Instant) -> std::collections::HashSet<ProcessKey> {
-        let mut active: std::collections::HashSet<ProcessKey> = self.human_presses.values().copied().collect();
-        self.human_holds
-            .retain(|pkey, until| active.contains(pkey) || *until > now);
-        active.extend(self.human_holds.keys().copied());
-        active
-    }
-
-    /// Earliest quiet-period expiry among processes that have no key or button
-    /// currently held down. Processes with an active press stay held until the
-    /// release arrives (which refreshes the deadline and reschedules the timer),
-    /// so excluding them avoids re-arming a past deadline in a busy loop.
-    pub(crate) fn next_human_hold_expiry(&self) -> Option<Instant> {
-        let pressed: std::collections::HashSet<ProcessKey> = self.human_presses.values().copied().collect();
-        self.human_holds
-            .iter()
-            .filter(|(pkey, _)| !pressed.contains(pkey))
-            .map(|(_, until)| *until)
-            .min()
     }
 
     /// Deterministic JSON array of windows currently owned by an Agent thread's

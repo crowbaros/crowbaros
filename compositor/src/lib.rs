@@ -44,6 +44,7 @@ pub mod geometry;
 mod globals;
 mod grabs;
 mod hit;
+mod human_holds;
 pub mod identity;
 mod idle_inhibit;
 pub mod image;
@@ -86,7 +87,7 @@ mod xdg;
 mod xdg_foreign;
 
 pub use ask::{ASK_DWELL, AskTestState};
-pub use model::agent_input::HUMAN_HOLD_DURATION;
+pub use model::human_holds::HUMAN_HOLD_DURATION;
 pub use model::output::Output;
 pub use model::shares::InputSource;
 pub use model::xdg::ToplevelRequests;

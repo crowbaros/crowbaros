@@ -2,7 +2,7 @@ use std::{
     collections::{HashMap, VecDeque},
     os::fd::OwnedFd,
     sync::Arc,
-    time::{Duration, Instant},
+    time::Duration,
 };
 
 use fulcrum_sys::xkb::{KeyStroke, Keyboard, Modifiers};
@@ -15,26 +15,6 @@ use crate::{
         ids::{ClientId, PrimarySourceId, SourceId, SurfaceId},
     },
 };
-
-/// How long Agent input stays held in a window (and its app process) after the
-/// person's last key or pointer button there (ADR 0046).
-pub const HUMAN_HOLD_DURATION: Duration = Duration::from_secs(2);
-
-/// Identifies an app process for the "person wins" human-input hold (ADR 0046).
-/// External processes group by kernel PID so multiple Wayland connections from
-/// one process share a hold; in-process test clients group by `ClientId`.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
-pub(crate) enum ProcessKey {
-    Pid(u32),
-    Client(ClientId),
-}
-
-/// A key or pointer button the person pressed, by its evdev code.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
-pub(crate) enum HumanInput {
-    Key(u32),
-    Button(u32),
-}
 
 /// A keymap a thread's virtual keyboard gave, as libxkbcommon wrote it again
 /// into a sealed memfd (`fulcrum_sys::xkb::recompile_keymap`).
@@ -159,6 +139,7 @@ pub(crate) struct PendingInputWait {
     pub(crate) timer: TimerId,
 }
 
+#[derive(Default)]
 pub(crate) struct AgentInput {
     pub(crate) threads: HashMap<String, AgentThread>,
     /// Which thread currently has its hands in a given window toplevel.
@@ -169,13 +150,6 @@ pub(crate) struct AgentInput {
     pub(crate) client_pointer_focus: HashMap<ClientId, (SurfaceId, FocusHolder)>,
     /// Which side's clipboard/primary selection was last offered to each client.
     pub(crate) client_selection_holder: HashMap<ClientId, FocusHolder>,
-    /// Per-process quiet deadlines while the person stepped in with a key or click.
-    pub(crate) human_holds: HashMap<ProcessKey, Instant>,
-    /// The app process each key or button the person holds down went to, so
-    /// its release starts the quiet period there however long it was held.
-    pub(crate) human_presses: HashMap<HumanInput, ProcessKey>,
-    /// Quiet period duration for human-input holds (defaults to [`HUMAN_HOLD_DURATION`]).
-    pub(crate) human_hold_duration: Duration,
     /// Global stop latch set by `Super+Escape` or the shell mark's stop control.
     /// Refuses Agent input across every thread and window while keeping shares intact.
     pub(crate) global_stop: bool,
@@ -190,27 +164,4 @@ pub(crate) struct AgentInput {
     /// The virtual keyboard keymap each client's `wl_keyboard`s were last
     /// sent. A client with no entry has the person's keymap.
     pub(crate) client_keymap: HashMap<ClientId, Arc<SealedKeymap>>,
-}
-
-impl Default for AgentInput {
-    fn default() -> Self {
-        Self {
-            threads: HashMap::new(),
-            window_owner: HashMap::new(),
-            client_keyboard_focus: HashMap::new(),
-            client_pointer_focus: HashMap::new(),
-            client_selection_holder: HashMap::new(),
-            human_holds: HashMap::new(),
-            human_presses: HashMap::new(),
-            human_hold_duration: HUMAN_HOLD_DURATION,
-            global_stop: false,
-            agent_serials: VecDeque::new(),
-            human_serials: VecDeque::new(),
-            next_wait: 0,
-            pending_waits: HashMap::new(),
-            next_pace: 0,
-            pending_paced: HashMap::new(),
-            client_keymap: HashMap::new(),
-        }
-    }
 }

@@ -1,56 +1,14 @@
-use std::time::Instant;
-
 use super::*;
 use crate::{
     State,
     model::{
-        agent_input::{FocusHolder, ProcessKey},
+        agent_input::FocusHolder,
         ids::{ClientId, SurfaceId, parse_window_id},
         shares::UseAuthorization,
     },
 };
 
 impl State {
-    pub(crate) fn process_key_for_client(&self, client_id: ClientId) -> ProcessKey {
-        match self.client(client_id).and_then(|c| c.pid) {
-            Some(pid) if pid > 0 && pid != std::process::id() => ProcessKey::Pid(pid),
-            _ => ProcessKey::Client(client_id),
-        }
-    }
-
-    /// Returns the process key for `surface` if it belongs to a non-Agent app window.
-    pub(crate) fn app_surface_process_key(&self, surface: SurfaceId) -> Option<ProcessKey> {
-        let root = self.root_of(surface);
-        let toplevel = self.toplevel_of(root).unwrap_or(root);
-        if !self
-            .windows
-            .iter()
-            .any(|w| w.surface == toplevel && !self.is_agent_window(w.surface))
-        {
-            return None;
-        }
-        let client_id = self.surface(toplevel).map(|s| s.client)?;
-        Some(self.process_key_for_client(client_id))
-    }
-
-    /// Returns whether the person currently holds `pkey` via an active key/button
-    /// or an unexpired quiet period.
-    pub(crate) fn is_process_held_by_human(&mut self, pkey: ProcessKey) -> bool {
-        let now = Instant::now();
-        if self.agent_input.human_presses.values().any(|held| *held == pkey) {
-            let deadline = now + self.agent_input.human_hold_duration;
-            self.agent_input.human_holds.insert(pkey, deadline);
-            return true;
-        }
-        if let Some(&until) = self.agent_input.human_holds.get(&pkey) {
-            if until > now {
-                return true;
-            }
-            self.agent_input.human_holds.remove(&pkey);
-        }
-        false
-    }
-
     /// Validates authorization, lock state, visibility, display-use rules,
     /// protected surfaces, and single-thread exclusivity for one Agent input op.
     /// Does not claim `window_owner` until `claim_window_owner` is called so a
@@ -262,11 +220,6 @@ impl State {
     /// is locked (ADR 0046).
     pub(crate) fn locked_for(&self, thread: &str, surface: SurfaceId) -> bool {
         self.locked() && !self.thread_owns_window(thread, surface)
-    }
-
-    /// Overrides the human-input hold quiet period (for tests).
-    pub fn set_human_hold_duration(&mut self, duration: Duration) {
-        self.agent_input.human_hold_duration = duration;
     }
 
     /// Gives every client with a window titled `title` the peer process ID

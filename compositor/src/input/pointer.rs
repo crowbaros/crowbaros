@@ -2,7 +2,7 @@ use fulcrum_wire::{Fixed, protocol::wayland::wl_pointer};
 
 use crate::{
     State,
-    model::{agent_input::HumanInput, layer::LayerSurface, shares::InputSource},
+    model::{human_holds::HumanInput, layer::LayerSurface, shares::InputSource},
     seat::{BTN_LEFT, BTN_RIGHT, SUPER, pointer_speed_multiplier},
 };
 
