@@ -708,3 +708,59 @@ fn a_save_writes_the_saved_appearance_byte_for_byte() {
         "{\n  \"schema_version\": 1,\n  \"theme\": \"warm-paper\",\n  \"wallpaper\": \"quiet-signal\",\n  \"studio\": true,\n  \"reduced_motion\": false\n}\n"
     );
 }
+
+#[test]
+fn paths_made_from_a_theme_store_give_that_store_back() {
+    use crowbar_theme::ThemeStore;
+    let root = PathBuf::from("/nonexistent/crowbaros-test");
+    let system = root.join("system");
+    let mut stores = vec![
+        ThemeStore::new(root.join("xdg/crowbaros"), system.clone()),
+        ThemeStore::new(root.join("xdg/crowbaros/"), system.clone()),
+        ThemeStore::new(root.join("not-named-for-the-desktop"), system.clone()),
+        ThemeStore::new(root.join("xdg/crowbaros"), system.clone()).with_xdg_config_dir(root.join("elsewhere")),
+        ThemeStore::new(root.join("plain"), system.clone()).with_xdg_config_dir(root.join("xdg")),
+        ThemeStore::new(PathBuf::from("/crowbaros"), system.clone()),
+        ThemeStore::new(PathBuf::from("crowbaros"), system),
+    ];
+    stores.extend(ThemeStore::for_user().ok());
+    for (at, store) in stores.iter().enumerate() {
+        let paths = AppearancePaths::from(store);
+        let through = paths.theme_store();
+        assert!(
+            through == *store
+                && format!("{through:?}") == format!("{store:?}")
+                && paths.config_dir() == store.config_dir()
+                && paths.system_themes_dir() == store.system_dir()
+                && paths.xdg_config_dir() == store.xdg_config_dir(),
+            "store {at} reaches the actions with other directories"
+        );
+    }
+}
+
+#[test]
+fn paths_in_a_folder_keep_the_per_app_theme_files_where_a_theme_store_does() {
+    let root = PathBuf::from("/nonexistent/crowbaros-test");
+    let system = root.join("system");
+    for (config_dir, xdg_config_dir) in [
+        (root.join("xdg/crowbaros"), root.join("xdg")),
+        (root.join("xdg/crowbaros/"), root.join("xdg")),
+        (root.join("plain"), root.join("plain")),
+        (PathBuf::from("/crowbaros"), PathBuf::from("/")),
+        (PathBuf::from("crowbaros"), PathBuf::from("")),
+    ] {
+        let paths = AppearancePaths::in_dir(config_dir.clone(), system.clone());
+        assert_eq!(
+            paths.xdg_config_dir().as_os_str(),
+            xdg_config_dir.as_os_str(),
+            "{config_dir:?}"
+        );
+        assert_eq!(paths.config_dir().as_os_str(), config_dir.as_os_str());
+        assert_eq!(paths.system_themes_dir(), system);
+        assert_eq!(paths.appearance_path(), config_dir.join("appearance.json"));
+        assert_eq!(paths.custom_wallpaper_path(), config_dir.join("wallpaper.rgba"));
+        let moved = paths.with_xdg_config_dir(root.join("elsewhere"));
+        assert_eq!(moved.xdg_config_dir(), root.join("elsewhere"));
+        assert_eq!(moved.config_dir().as_os_str(), config_dir.as_os_str());
+    }
+}

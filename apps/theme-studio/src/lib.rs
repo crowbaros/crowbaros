@@ -3,22 +3,17 @@ use crowbar_actions::appearance::AppearancePaths;
 use crowbar_theme::{ActiveTheme, Appearance, ThemeStore, extract, images};
 use std::path::PathBuf;
 
-fn appearance_paths(store: &ThemeStore) -> AppearancePaths {
-    AppearancePaths::in_dir(store.config_dir().to_path_buf(), store.system_dir().to_path_buf())
-        .with_xdg_config_dir(store.xdg_config_dir().to_path_buf())
-}
-
 /// Applies the theme `id` of `store` with one of its backgrounds or, with none
 /// named, the one it already shows or its first, through the appearance
 /// actions' library (ADR 0049).
 pub fn apply_theme(store: &ThemeStore, id: &str, background: Option<&str>) -> Result<ActiveTheme, String> {
-    crowbar_actions::appearance::apply_theme(&appearance_paths(store), id, background)
+    crowbar_actions::appearance::apply_theme(&AppearancePaths::from(store), id, background)
 }
 
 /// Moves the active theme of `store` on to its next background, through the
 /// appearance actions' library (ADR 0049).
 pub fn cycle_background(store: &ThemeStore) -> Result<ActiveTheme, String> {
-    crowbar_actions::appearance::cycle_background(&appearance_paths(store))
+    crowbar_actions::appearance::cycle_background(&AppearancePaths::from(store))
 }
 
 /// Headless commands use the same store and bounded image pipeline as the UI.
@@ -71,32 +66,6 @@ mod tests {
                 .unwrap()
                 .contains("nullkeel-dark")
         );
-    }
-
-    #[test]
-    fn the_appearance_actions_work_on_the_store_theme_studio_was_given() {
-        let root = PathBuf::from("/nonexistent/crowbaros-test");
-        let system = root.join("system");
-        let mut stores = vec![
-            ThemeStore::new(root.join("xdg/crowbaros"), system.clone()),
-            ThemeStore::new(root.join("xdg/crowbaros/"), system.clone()),
-            ThemeStore::new(root.join("not-named-for-the-desktop"), system.clone()),
-            ThemeStore::new(root.join("xdg/crowbaros"), system.clone()).with_xdg_config_dir(root.join("elsewhere")),
-            ThemeStore::new(root.join("plain"), system.clone()).with_xdg_config_dir(root.join("xdg")),
-            ThemeStore::new(PathBuf::from("/crowbaros"), system.clone()),
-            ThemeStore::new(PathBuf::from("crowbaros"), system),
-        ];
-        stores.extend(ThemeStore::for_user().ok());
-        for (at, store) in stores.iter().enumerate() {
-            let through = appearance_paths(store).theme_store();
-            assert!(
-                through.config_dir() == store.config_dir()
-                    && through.system_dir() == store.system_dir()
-                    && through.xdg_config_dir() == store.xdg_config_dir()
-                    && format!("{through:?}") == format!("{store:?}"),
-                "store {at} reaches the actions with other directories"
-            );
-        }
     }
 
     struct Home {

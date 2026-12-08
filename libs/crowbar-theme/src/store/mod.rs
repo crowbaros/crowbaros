@@ -41,7 +41,7 @@ const SAVED_APPEARANCE: Leniency = Leniency {
 };
 
 /// Manages built-in, system, and user themes plus live activation on disk.
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ThemeStore {
     config_dir: PathBuf,
     system_dir: PathBuf,

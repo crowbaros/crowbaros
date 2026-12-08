@@ -6,7 +6,6 @@ use crowbar_theme::preferences::InvalidName;
 pub use crowbar_theme::preferences::{AppearancePreferences, Theme, Wallpaper};
 use crowbar_theme::{ActiveTheme, ThemeStore};
 use serde::{Deserialize, Serialize};
-use std::ffi::OsStr;
 use std::path::{Path, PathBuf};
 
 /// Schema version of `$XDG_CONFIG_HOME/crowbaros/appearance.json`.
@@ -94,9 +93,7 @@ impl Motion for NoAnimations {
 /// Filesystem roots for appearance preferences and `crowbar-theme`.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct AppearancePaths {
-    config_dir: PathBuf,
-    system_themes_dir: PathBuf,
-    xdg_config_dir: PathBuf,
+    store: ThemeStore,
 }
 
 impl AppearancePaths {
@@ -104,67 +101,57 @@ impl AppearancePaths {
     /// falling back to `$HOME/.config/crowbaros`).
     pub fn for_user() -> Result<Self, ActionError> {
         let config_dir = settings_store::user_crowbar_config_dir()?;
-        let xdg_config_dir = config_dir
-            .parent()
-            .map(Path::to_path_buf)
-            .unwrap_or_else(|| config_dir.clone());
-        Ok(Self {
+        Ok(Self::in_dir(
             config_dir,
-            system_themes_dir: PathBuf::from(crowbar_theme::store::SYSTEM_THEMES_DIR),
-            xdg_config_dir,
-        })
+            PathBuf::from(crowbar_theme::store::SYSTEM_THEMES_DIR),
+        ))
     }
 
-    /// Construct isolated paths rooted in `config_dir` and `system_themes_dir`.
-    ///
-    /// Matches [`ThemeStore::new`]: when `config_dir` ends with `"crowbaros"`,
-    /// generated per-app theme files (`foot/`, `gtk-3.0/`, `gtk-4.0/`) live
-    /// under its parent directory; otherwise they live inside `config_dir`.
+    /// Construct isolated paths rooted in `config_dir` and `system_themes_dir`,
+    /// with the generated per-app theme files (`foot/`, `gtk-3.0/`, `gtk-4.0/`)
+    /// where [`ThemeStore::new`] puts them.
     pub fn in_dir(config_dir: PathBuf, system_themes_dir: PathBuf) -> Self {
-        let xdg_config_dir = if config_dir.file_name() == Some(OsStr::new("crowbaros")) {
-            config_dir
-                .parent()
-                .map(Path::to_path_buf)
-                .unwrap_or_else(|| config_dir.clone())
-        } else {
-            config_dir.clone()
-        };
         Self {
-            config_dir,
-            system_themes_dir,
-            xdg_config_dir,
+            store: ThemeStore::new(config_dir, system_themes_dir),
         }
     }
 
     /// Override the XDG config directory holding `foot/`, `gtk-3.0/`, `gtk-4.0/`.
     pub fn with_xdg_config_dir(mut self, xdg_config_dir: PathBuf) -> Self {
-        self.xdg_config_dir = xdg_config_dir;
+        self.store = self.store.with_xdg_config_dir(xdg_config_dir);
         self
     }
 
     pub fn config_dir(&self) -> &Path {
-        &self.config_dir
+        self.store.config_dir()
     }
 
     pub fn system_themes_dir(&self) -> &Path {
-        &self.system_themes_dir
+        self.store.system_dir()
     }
 
     pub fn xdg_config_dir(&self) -> &Path {
-        &self.xdg_config_dir
+        self.store.xdg_config_dir()
     }
 
     pub fn appearance_path(&self) -> PathBuf {
-        self.config_dir.join(crowbar_theme::store::APPEARANCE_FILE_NAME)
+        self.store.appearance_path()
     }
 
     pub fn custom_wallpaper_path(&self) -> PathBuf {
-        self.config_dir.join(crowbar_theme::wallpaper::FILE_NAME)
+        self.store.config_dir().join(crowbar_theme::wallpaper::FILE_NAME)
     }
 
     pub fn theme_store(&self) -> ThemeStore {
-        ThemeStore::new(self.config_dir.clone(), self.system_themes_dir.clone())
-            .with_xdg_config_dir(self.xdg_config_dir.clone())
+        self.store.clone()
+    }
+}
+
+/// The paths of a theme store, so that the appearance actions work on the
+/// directories that store was given.
+impl From<&ThemeStore> for AppearancePaths {
+    fn from(store: &ThemeStore) -> Self {
+        Self { store: store.clone() }
     }
 }
 
