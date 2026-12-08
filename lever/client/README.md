@@ -180,16 +180,19 @@ cargo test --locked -p crowbar-agent -p crowbar-lever
 
 `src/` holds unit tests of the command line and connection handling (framing
 tests live in `libs/crowbar-ipc` and wire-protocol tests in
-`libs/crowbar-protocol`). The tests of the client as a program are in Lever's
-suite, [`../tests/suite/terminal_client.rs`](../tests/suite/terminal_client.rs):
-they run it against `crowbar-lever` and `crowbar-stub-harness` over a real
-person socket, and verify every message documented in `lever/README.md`.
-`crowbar-lever` takes this crate as a dev-dependency and builds the client for
-those tests as its example
+`libs/crowbar-protocol`). The tests of the client as a program are a test
+target of Lever's package,
+[`../tests/terminal_client.rs`](../tests/terminal_client.rs): they run it
+against `crowbar-lever` and `crowbar-stub-harness` over a real person socket,
+and verify every message documented in `lever/README.md`. They are a program
+of their own, apart from Lever's suite, because they wait for the clients they
+start, and tests in the suite that run Lever's service in their own process
+take every child of that process that has ended. `crowbar-lever` takes this
+crate as a dev-dependency and builds the client for those tests as its example
 [`terminal-client`](../examples/terminal-client.rs), so
 `cargo test -p crowbar-lever` builds every program they start. A run that
-names one test target (`--test suite`) builds no example: build it first with
-`cargo build -p crowbar-lever --example terminal-client`.
+names the one test target (`--test terminal_client`) builds no example: build
+it first with `cargo build -p crowbar-lever --example terminal-client`.
 
 | Path | Contents |
 | --- | --- |

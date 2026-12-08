@@ -2,6 +2,13 @@
 //! scripted ACP stub harness (`crowbar-stub-harness`), over a real person
 //! socket in a temporary directory. No OpenCode and no network needed.
 
+#![expect(clippy::unwrap_used, reason = "integration test helpers")]
+#![expect(clippy::expect_used, reason = "integration test helpers")]
+#![expect(
+    unsafe_code,
+    reason = "tests read the uid, open and poll a pseudo-terminal, and signal the client they start through libc"
+)]
+
 use serde_json::{Value, json};
 use std::fs;
 use std::io::{Read, Write};
