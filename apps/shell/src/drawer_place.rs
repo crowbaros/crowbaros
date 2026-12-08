@@ -1,13 +1,10 @@
 // SPDX-License-Identifier: MIT
 //! Where the Agent's surface shows and how wide: the drawer at the width the
-//! person dragged it to, or a window of its own. On Base the launcher service
+//! person dragged it to, or a window of its own. Base's launcher service
 //! keeps both with the person's other preferences, so they outlast a restart
-//! of the machine. With no launcher service, as in a same-user session, the
-//! shell keeps them beside the active thread in its runtime directory.
+//! of the machine, and it alone writes them.
 
 pub(crate) use crowbar_protocol::lever::DrawerPlace;
-
-use std::path::{Path, PathBuf};
 
 use crate::launcher_client::LauncherClient;
 
@@ -65,21 +62,12 @@ pub(crate) fn fraction_for(display_width: f32, width: f32) -> Option<f64> {
     Some(f64::from(clamp_width(display_width, width) / display_width))
 }
 
-/// Where the shell keeps the place.
-pub(crate) fn path() -> Option<PathBuf> {
-    std::env::var_os("XDG_RUNTIME_DIR")
-        .filter(|v| !v.is_empty())
-        .map(|dir| PathBuf::from(dir).join("crowbaros-shell").join("drawer-place"))
-}
-
 /// Where the place is kept between one summon and the next.
 #[derive(Clone, Default)]
 pub(crate) enum Keeper {
     /// Nowhere: each start is at the default.
     #[default]
     Nowhere,
-    /// A file of the shell's own.
-    File(PathBuf),
     /// The launcher service, with the person's other preferences.
     Launcher(LauncherClient, Saver),
 }
@@ -137,20 +125,15 @@ impl Saver {
 }
 
 impl Keeper {
-    /// Where the shell keeps the place: with the launcher service where
-    /// there is one, and in its runtime directory otherwise.
+    /// Where the shell keeps the place: with the launcher service.
     pub(crate) fn for_shell(launcher: &LauncherClient) -> Self {
-        if launcher.is_configured() {
-            let saving = launcher.clone();
-            let saver = Saver::new(move |place| {
-                if let Err(error) = saving.save_drawer_place(place.fraction, place.popped) {
-                    log::warn!("SHELL agent-surface place not kept: {error}");
-                }
-            });
-            Keeper::Launcher(launcher.clone(), saver)
-        } else {
-            path().map_or(Keeper::Nowhere, Keeper::File)
-        }
+        let saving = launcher.clone();
+        let saver = Saver::new(move |place| {
+            if let Err(error) = saving.save_drawer_place(place.fraction, place.popped) {
+                log::warn!("SHELL agent-surface place not kept: {error}");
+            }
+        });
+        Keeper::Launcher(launcher.clone(), saver)
     }
 
     /// The place as it was last kept, or the default.
@@ -164,7 +147,6 @@ impl Keeper {
     pub(crate) fn try_read(&self) -> Option<DrawerPlace> {
         match self {
             Keeper::Nowhere => None,
-            Keeper::File(path) => Some(read(Some(path))),
             Keeper::Launcher(launcher, _) => launcher.drawer_place().ok().map(|value| from_value(&value)),
         }
     }
@@ -173,7 +155,7 @@ impl Keeper {
     pub(crate) fn is_saving(&self) -> bool {
         match self {
             Keeper::Launcher(_, saver) => saver.is_saving(),
-            Keeper::Nowhere | Keeper::File(_) => false,
+            Keeper::Nowhere => false,
         }
     }
 
@@ -182,7 +164,7 @@ impl Keeper {
     pub(crate) fn save_generation(&self) -> u64 {
         match self {
             Keeper::Launcher(_, saver) => saver.generation(),
-            Keeper::Nowhere | Keeper::File(_) => 0,
+            Keeper::Nowhere => 0,
         }
     }
 
@@ -192,32 +174,15 @@ impl Keeper {
     pub(crate) fn keep(&self, place: DrawerPlace) {
         match self {
             Keeper::Nowhere => {}
-            Keeper::File(path) => write(Some(path), place),
             Keeper::Launcher(_, saver) => saver.save(place),
         }
     }
-}
-
-pub(crate) fn read(path: Option<&Path>) -> DrawerPlace {
-    path.and_then(|path| crowbar_fs::read_regular_bounded(path, DrawerPlace::MAX_FILE_BYTES).ok())
-        .and_then(|raw| DrawerPlace::from_slice_lenient(&raw))
-        .unwrap_or_default()
 }
 
 /// The place a saved value says, with anything it says wrongly left at the
 /// default.
 pub(crate) fn from_value(value: &serde_json::Value) -> DrawerPlace {
     DrawerPlace::from_value(value)
-}
-
-pub(crate) fn write(path: Option<&Path>, place: DrawerPlace) {
-    let Some(path) = path else {
-        return;
-    };
-    let Ok(body) = serde_json::to_string(&place.normalized()) else {
-        return;
-    };
-    let _ = crowbar_fs::write_private_atomic(path, body.as_bytes());
 }
 
 #[cfg(test)]
@@ -325,22 +290,21 @@ mod tests {
     }
 
     #[test]
-    fn the_place_is_read_back_as_it_was_written_and_a_bad_file_is_the_default() {
-        let dir = std::env::temp_dir().join(format!("crowbaros-drawer-place-{}", std::process::id()));
-        std::fs::create_dir_all(&dir).unwrap();
-        let file = dir.join("drawer-place");
-        assert_eq!(read(Some(&file)), DrawerPlace::default());
-        let place = DrawerPlace {
+    fn with_no_launcher_service_the_place_is_the_default_and_is_kept_nowhere() {
+        let keeper = Keeper::for_shell(&LauncherClient::default());
+        assert!(matches!(keeper, Keeper::Launcher(..)));
+        assert_eq!(keeper.try_read(), None);
+        assert_eq!(keeper.read(), DrawerPlace::default());
+        keeper.keep(DrawerPlace {
             fraction: Some(0.5),
             popped: true,
-        };
-        write(Some(&file), place);
-        assert_eq!(read(Some(&file)), place);
-        std::fs::write(&file, br#"{"fraction": 40, "popped": "yes"}"#).unwrap();
-        assert_eq!(read(Some(&file)), DrawerPlace::default());
-        std::fs::write(&file, b"not json").unwrap();
-        assert_eq!(read(Some(&file)), DrawerPlace::default());
-        assert_eq!(read(None), DrawerPlace::default());
-        let _ = std::fs::remove_dir_all(&dir);
+        });
+        assert_eq!(keeper.save_generation(), 1);
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+        while keeper.is_saving() && std::time::Instant::now() < deadline {
+            std::thread::yield_now();
+        }
+        assert!(!keeper.is_saving());
+        assert_eq!(keeper.read(), DrawerPlace::default());
     }
 }
