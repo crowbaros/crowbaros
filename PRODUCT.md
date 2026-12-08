@@ -76,7 +76,6 @@ recovery screen.
   powerbox, and what a "yes" requires.
 - `docs/branding/crowbaros-brand-kit/`: approved assets, tokens and visual studies.
 - `apps/shell/`, `apps/files/`, `apps/studio-settings/`: the implemented native surfaces.
-- `apps/gpui-probe/`: the published GPUI (`gpui-pre` 0.3.15) with no patches, as a rendering and input baseline.
 - `docs/development/`: lab workflow, validation records, and Intel hardware Vulkan evidence.
 - `docs/archive/fedora-blueprint/`: the superseded Fedora plan. Not current.
 

@@ -34,17 +34,15 @@ fn between<'a>(text: &'a str, start: &str, end: &str) -> &'a str {
 /// crate (rust-lang/rust#127909). No app of ours may build it.
 #[test]
 fn no_app_builds_proc_macro_error2() {
-    for app in ["../../Cargo.lock", "../gpui-probe/Cargo.lock"] {
-        let lock = read(&shell().join(app));
-        assert!(
-            !lock.contains("name = \"proc-macro-error2\""),
-            "{app} names proc-macro-error2"
-        );
-        assert!(
-            lock.contains("name = \"gpui-pre\""),
-            "{app} names no gpui-pre: is this still GPUI's lockfile?"
-        );
-    }
+    let lock = read(&shell().join("../../Cargo.lock"));
+    assert!(
+        !lock.contains("name = \"proc-macro-error2\""),
+        "Cargo.lock names proc-macro-error2"
+    );
+    assert!(
+        lock.contains("name = \"gpui-pre\""),
+        "Cargo.lock names no gpui-pre: is this still GPUI's lockfile?"
+    );
 }
 
 /// `patches/gpui-pre-0.3.15-layer-shell-stretch.patch`: an axis a layer

@@ -35,8 +35,6 @@ and clipboard code with GPUI's real types. A test that needs GPUI's test
 window, as `libs/crowbar-ui/tests/pointer_leave.rs` does, is in
 `libs/crowbar-ui`, whose tests build GPUI with it.
 
-The gpui-probe builds the published crates with no patches.
-
 ## What became of the patches the 0.2.2 copy carried
 
 The copy before this one was the crates.io `gpui` 0.2.2 with ten patches.

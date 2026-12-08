@@ -259,7 +259,6 @@ pub fn check_repo(repo_root: &Path) -> Result<(), Vec<String>> {
     check_single_rustfmt(repo_root, &mut errors);
     check_identical_clippy_configs(repo_root, &mut errors);
     check_root_excludes(repo_root, &mut errors);
-    check_gpui_probe_lints(repo_root, &mut errors);
 
     if errors.is_empty() { Ok(()) } else { Err(errors) }
 }
@@ -498,45 +497,8 @@ fn check_root_excludes(repo_root: &Path, errors: &mut Vec<String>) {
         .and_then(toml::Value::as_array)
         .map(|arr| arr.iter().filter_map(toml::Value::as_str).collect())
         .unwrap_or_default();
-    for required in ["compositor", "apps/gpui-probe"] {
-        if !excludes.contains(&required) {
-            errors.push(format!("root Cargo.toml `workspace.exclude` must contain `{required}`"));
-        }
-    }
-}
-
-fn check_gpui_probe_lints(repo_root: &Path, errors: &mut Vec<String>) {
-    let root_table = match read_toml(&repo_root.join("Cargo.toml")) {
-        Ok(table) => table,
-        Err(err) => {
-            errors.push(err);
-            return;
-        }
-    };
-    let probe_table = match read_toml(&repo_root.join("apps/gpui-probe/Cargo.toml")) {
-        Ok(table) => table,
-        Err(err) => {
-            errors.push(err);
-            return;
-        }
-    };
-
-    let ws_lints = root_table
-        .get("workspace")
-        .and_then(toml::Value::as_table)
-        .and_then(|ws| ws.get("lints"))
-        .and_then(toml::Value::as_table);
-    let probe_lints = probe_table.get("lints").and_then(toml::Value::as_table);
-
-    for section in ["rust", "clippy"] {
-        let expected = ws_lints.and_then(|l| l.get(section));
-        let actual = probe_lints.and_then(|l| l.get(section));
-        match (expected, actual) {
-            (Some(exp), Some(act)) if exp == act => {}
-            _ => errors.push(format!(
-                "apps/gpui-probe/Cargo.toml `[lints.{section}]` must match root Cargo.toml `[workspace.lints.{section}]`"
-            )),
-        }
+    if !excludes.contains(&"compositor") {
+        errors.push("root Cargo.toml `workspace.exclude` must contain `compositor`".to_owned());
     }
 }
 

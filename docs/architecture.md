@@ -1,7 +1,6 @@
 # Workspace architecture
 
-CrowbarOS organizes its Rust crates into two Cargo workspaces and one excluded
-native probe crate:
+CrowbarOS organizes its Rust crates into two Cargo workspaces:
 
 1. **Root workspace** ([`Cargo.toml`](../Cargo.toml)): shared libraries (`libs/`),
    Base services (`base/`), Lever and its client (`lever/`), desktop apps
@@ -12,9 +11,6 @@ native probe crate:
    (`crowbar-probe`). Excluded from the root workspace with its own `Cargo.lock`
    and CI workflow per [ADR 0028](adr/0028-the-compositor-is-written-from-the-ground-up.md)
    and [ADR 0031](adr/0031-the-compositor-is-built-in-this-repository-again.md).
-3. **Excluded GPUI probe** ([`apps/gpui-probe/Cargo.toml`](../apps/gpui-probe/Cargo.toml)):
-   builds against published unpatched `gpui-pre` crates without the root
-   workspace's `[patch.crates-io]`.
 
 ## Layer map
 
@@ -72,7 +68,7 @@ native probe crate:
 
 - **Workspace lints** (`[workspace.lints]` in `Cargo.toml` and
   `compositor/Cargo.toml`, opted into via `[lints] workspace = true` by every
-  member, and mirrored in `apps/gpui-probe/Cargo.toml`): deny `unreachable_pub`,
+  member): deny `unreachable_pub`,
   `unsafe_op_in_unsafe_fn`, `unused_must_use`, `unused_lifetimes`,
   `unused_macro_rules`, `clippy::all`, `clippy::dbg_macro`, `clippy::todo`,
   `clippy::unimplemented`, `clippy::unwrap_used`, `clippy::expect_used`,
