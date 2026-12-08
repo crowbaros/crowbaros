@@ -7,7 +7,7 @@ use crate::{
 };
 use gpui::{
     App, Div, ElementId, FocusHandle, FontWeight, IntoElement, KeyDownEvent, MouseButton, Role, SharedString, Stateful,
-    Window, div, prelude::*, px, rgb, rgba, transparent_black,
+    Window, div, prelude::*, px, rgb, transparent_black,
 };
 use std::rc::Rc;
 
@@ -268,25 +268,6 @@ pub fn badge(label: impl Into<SharedString>, palette: UiPalette, accent: bool) -
         .font_weight(FontWeight::SEMIBOLD)
         .text_color(rgb(if accent { palette.on_accent } else { palette.muted }))
         .child(label.into())
-}
-
-/// Horizontal row of crisp circular color swatches for theme cards and color pickers.
-pub fn swatch_strip(colors: &[u32], size_px: f32) -> Div {
-    let size_px = size_px.max(4.0);
-    let gap = (size_px * 0.3).clamp(3.0, 8.0);
-    div()
-        .flex()
-        .items_center()
-        .gap(px(gap))
-        .children(colors.iter().copied().map(|color| {
-            div()
-                .size(px(size_px))
-                .flex_shrink_0()
-                .rounded_full()
-                .bg(rgb(color & 0x00ff_ffff))
-                .border_1()
-                .border_color(rgba(0x80808055))
-        }))
 }
 
 /// Full-width 1px hairline divider using the palette's line role.

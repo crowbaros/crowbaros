@@ -19,9 +19,6 @@ use gpui::{
 
 use crate::{TextBuffer, UiPalette};
 
-/// Backwards-compatible alias for single-line [`TextBuffer`] state.
-pub type TextInputState = TextBuffer;
-
 actions!(
     crowbar_text_input,
     [

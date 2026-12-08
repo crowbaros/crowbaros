@@ -21,12 +21,12 @@ pub mod tree_check;
 pub use component_input::component_input;
 pub use components::{
     ButtonVariant, action_button, action_chip, badge, bind_activate, button, card, confirm_bar, divider,
-    is_activate_key, prompt_bar, section_header, sidebar, status_footer, swatch_strip, titlebar, toggle_pill,
+    is_activate_key, prompt_bar, section_header, sidebar, status_footer, titlebar, toggle_pill,
 };
 pub use draft::DraftGuard;
 pub use focus::FocusPool;
 pub use text_buffer::{OverflowPolicy, TextBuffer, TextBufferMode};
-pub use text_input::{TextInput, TextInputEvent, TextInputState, TextInputStyle, bind_text_input_keys};
+pub use text_input::{TextInput, TextInputEvent, TextInputStyle, bind_text_input_keys};
 pub use theme::{
     DEFAULT_WATCH_INTERVAL, ThemeWatcher, UiPalette, load_user_active_theme, spawn_theme_watcher,
     spawn_theme_watcher_with, watch_user_palette, watch_user_theme,
