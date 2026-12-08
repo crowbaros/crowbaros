@@ -17,6 +17,7 @@
 
 use crate::error::ActionError;
 use crate::root_helper;
+pub use crowbar_ipc::root_helper::ServiceActResult;
 use crowbar_ipc::root_helper::{
     OutputStream, SERVICE_DIR, is_valid_service_name, kept_up_service, service_act_refusal,
 };
@@ -135,15 +136,6 @@ impl ServiceAct {
             Self::Restart => "restart",
         }
     }
-}
-
-/// Answer after `sv` brought the service to its new state.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct ServiceActResult {
-    pub action: String,
-    pub service: String,
-    pub exit_code: i32,
 }
 
 /// Lists every enabled service from Base's report.

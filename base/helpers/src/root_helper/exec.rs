@@ -1,7 +1,7 @@
 use super::Backend;
 use super::acts::{PowerAct, ResolvedAct, ResolvedPlan, SoftwareAct};
 use crate::sys;
-use crowbar_ipc::root_helper::{OutputStream, RootErrorCode, RootReply};
+use crowbar_ipc::root_helper::{OutputStream, RootErrorCode, RootReply, ServiceActResult};
 use serde::Serialize;
 use serde_json::{Value, json};
 use std::io::{self, Read};
@@ -323,29 +323,33 @@ pub(super) fn run_root_act_within(
         };
         return Err((RootErrorCode::IoError, message));
     }
+    ran_result(act)
+}
 
-    let result = match act {
+/// What the root helper answers for an act whose command ran and exited
+/// with success.
+pub(super) fn ran_result(act: &ResolvedAct) -> Result<Value, (RootErrorCode, String)> {
+    match act {
         ResolvedAct::Software(SoftwareAct::Install { packages, .. }) => {
-            json!({ "action": "install", "packages": packages, "exit_code": 0 })
+            Ok(json!({ "action": "install", "packages": packages, "exit_code": 0 }))
         }
         ResolvedAct::Software(SoftwareAct::Remove { packages }) => {
-            json!({ "action": "remove", "packages": packages, "exit_code": 0 })
+            Ok(json!({ "action": "remove", "packages": packages, "exit_code": 0 }))
         }
-        ResolvedAct::Software(SoftwareAct::Update) => json!({ "action": "update", "exit_code": 0 }),
-        ResolvedAct::Power(PowerAct::Restart) => json!({ "action": "restart", "exit_code": 0 }),
-        ResolvedAct::Power(PowerAct::Off) => json!({ "action": "off", "exit_code": 0 }),
-        ResolvedAct::Power(PowerAct::Sleep) => json!({ "action": "sleep", "exit_code": 0 }),
-        ResolvedAct::Service { verb, name } => {
-            json!({ "action": verb.as_str(), "service": name, "exit_code": 0 })
-        }
-        ResolvedAct::Snapshots(_) => {
-            return Err((RootErrorCode::Internal, "This act runs no command.".into()));
-        }
-        ResolvedAct::Command { program, args, cwd } => {
-            json!({ "command": std::iter::once(program).chain(args).collect::<Vec<_>>(), "cwd": cwd, "exit_code": 0 })
-        }
-    };
-    Ok(result)
+        ResolvedAct::Software(SoftwareAct::Update) => Ok(json!({ "action": "update", "exit_code": 0 })),
+        ResolvedAct::Power(PowerAct::Restart) => Ok(json!({ "action": "restart", "exit_code": 0 })),
+        ResolvedAct::Power(PowerAct::Off) => Ok(json!({ "action": "off", "exit_code": 0 })),
+        ResolvedAct::Power(PowerAct::Sleep) => Ok(json!({ "action": "sleep", "exit_code": 0 })),
+        ResolvedAct::Service { verb, name } => result_value(&ServiceActResult {
+            action: verb.as_str().into(),
+            service: name.clone(),
+            exit_code: 0,
+        }),
+        ResolvedAct::Snapshots(_) => Err((RootErrorCode::Internal, "This act runs no command.".into())),
+        ResolvedAct::Command { program, args, cwd } => Ok(
+            json!({ "command": std::iter::once(program).chain(args).collect::<Vec<_>>(), "cwd": cwd, "exit_code": 0 }),
+        ),
+    }
 }
 
 /// What a failed act's error says it said: `sv` says why on stdout, so for a

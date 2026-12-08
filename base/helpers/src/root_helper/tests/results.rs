@@ -1,4 +1,10 @@
-use super::super::acts::SnapshotAct;
+use super::super::acts::{ResolvedAct, ServiceVerb, SnapshotAct};
+use super::super::exec::ran_result;
+use serde_json::Value;
+
+fn written(text: &str) -> Value {
+    serde_json::from_str(text).unwrap()
+}
 
 #[test]
 fn a_snapshot_change_answers_with_what_it_did_and_the_label() {
@@ -17,5 +23,26 @@ fn a_snapshot_change_answers_with_what_it_did_and_the_label() {
         ),
     ] {
         assert_eq!(serde_json::to_string(&act.result()).unwrap(), written);
+    }
+}
+
+#[test]
+fn a_service_act_answers_with_its_word_the_service_and_svs_exit_code() {
+    for (verb, text) in [
+        (
+            ServiceVerb::Start,
+            r#"{"action":"start","service":"sshd","exit_code":0}"#,
+        ),
+        (ServiceVerb::Stop, r#"{"action":"stop","service":"sshd","exit_code":0}"#),
+        (
+            ServiceVerb::Restart,
+            r#"{"action":"restart","service":"sshd","exit_code":0}"#,
+        ),
+    ] {
+        let act = ResolvedAct::Service {
+            verb,
+            name: "sshd".into(),
+        };
+        assert_eq!(ran_result(&act).unwrap(), written(text));
     }
 }

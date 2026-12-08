@@ -31,6 +31,15 @@ pub struct SnapshotChange {
     pub label: String,
 }
 
+/// Answer after `sv` brought the service to its new state.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ServiceActResult {
+    pub action: String,
+    pub service: String,
+    pub exit_code: i32,
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -102,6 +111,24 @@ mod tests {
         }
         assert!(
             serde_json::from_str::<SnapshotChange>(r#"{"action":"create","label":"before-update","exit_code":0}"#)
+                .is_err()
+        );
+    }
+
+    #[test]
+    fn a_service_acts_answer_is_written_as_the_root_helper_sends_it() {
+        for action in ["start", "stop", "restart"] {
+            let result = ServiceActResult {
+                action: action.into(),
+                service: "sshd".into(),
+                exit_code: 0,
+            };
+            let written = format!(r#"{{"action":"{action}","service":"sshd","exit_code":0}}"#);
+            assert_eq!(serde_json::to_string(&result).unwrap(), written);
+            assert_eq!(serde_json::from_str::<ServiceActResult>(&written).unwrap(), result);
+        }
+        assert!(
+            serde_json::from_str::<ServiceActResult>(r#"{"action":"stop","service":"sshd","exit_code":0,"pid":9}"#)
                 .is_err()
         );
     }

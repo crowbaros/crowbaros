@@ -23,7 +23,7 @@
 
 mod actions;
 
-pub use actions::{Snapshot, SnapshotChange, SnapshotInventory};
+pub use actions::{ServiceActResult, Snapshot, SnapshotChange, SnapshotInventory};
 
 use crate::frames;
 use crate::secret::Secret;
