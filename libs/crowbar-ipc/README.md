@@ -70,7 +70,14 @@ both, [the layers](../../docs/architecture.md)).
   pairs), the argument keys, the `RootAct` constructors that build each
   request, and the result each act answers with (`Snapshot`,
   `SnapshotInventory`, `SnapshotChange`, `ServiceActResult`,
-  `PowerActResult`, `SoftwareResult`, `SoftwareUpdateResult`).
+  `PowerActResult`, `SoftwareResult`, `SoftwareUpdateResult`). A caller's
+  end of the socket is here once as well: `Exchange` makes the handshake at
+  the contract's version, sends one request, and reads the replies one at a
+  time (`begin`, `next_reply`, `next_reply_before`, `wait_without_limit`,
+  `answer_password`), and `BeginError` says which of the first two steps
+  failed. What a caller does with a reply, how long it waits, who it takes
+  the peer to be, and what it reports are its own: `crowbar-actions` asks
+  for a password at a terminal, and Lever refuses one.
 - **`secret`**: `Secret`, a buffer for the person's password that has all the
   room it will ever have from the start, never moves, and is zeroed when
   dropped, and `wipe`, which zeroes bytes with writes the compiler may not
