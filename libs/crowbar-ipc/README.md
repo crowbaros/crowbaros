@@ -43,7 +43,7 @@ both, [the layers](../../docs/architecture.md)).
   `FrameDecoder`, version-1 handshakes, and monotonic deadline `FramedStream`
   I/O. (`compositor/src/frames.rs` stays independent and zero-`serde`.)
 - **`line`**: Bounded newline-delimited JSON request/reply exchange over Unix
-  stream sockets (`line_exchange`, `line_exchange_stream`, `write_json_line`,
+  stream sockets (`line_exchange_with_timeouts`, `line_exchange_stream`, `write_json_line`,
   `read_bounded_line`, `read_buffered_bounded_bytes`), with best-effort zeroing of serialized request buffers
   before drop, and the one line of JSON in and one out on the unlock helper's
   socket and the launcher's: the 4096-byte bound (`MAX_REQUEST`),
