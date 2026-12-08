@@ -1,13 +1,14 @@
 // SPDX-License-Identifier: MIT
-//! Lever person-socket client, live `watch` event stream, launcher sign-in
-//! bridge, and `LeverBackend` seam for displayless tests.
+//! Lever person-socket client, live `watch` event stream, the requests Lever
+//! Settings makes of Base's launcher service (a harness's sign-in, and saving
+//! where the Agent's surface shows), and `LeverBackend` seam for displayless
+//! tests.
 
-use crate::drawer_place::{
-    DrawerPlace, default_drawer_path, file_fingerprint, read_drawer_place_at, write_drawer_place_at,
-};
+use crate::drawer_place::{DrawerPlace, default_drawer_path, file_fingerprint, read_drawer_place_at};
 use crowbar_actions::vendor_apps::VendorAppDetails;
 use crowbar_ipc::frames::{FramedStream, LARGE_MAX_FRAME, VERSION_1};
-use crowbar_protocol::launcher::AGENT_SIGN_IN_DESKTOP;
+use crowbar_ipc::line::line_exchange_with_timeouts;
+use crowbar_protocol::launcher::{self, AGENT_SIGN_IN_DESKTOP, Done, PersonRequest};
 use crowbar_protocol::lever::{
     ClientRequest, EffortInfo, Event, HarnessInstanceConfig, HarnessInstanceStatus, InstancesSnapshot, NewThreadStart,
     Offer, Reply, SecretValue, ServerMessage, StatusInfo, TitleModel,
@@ -21,6 +22,8 @@ use std::time::{Duration, Instant};
 const REQUEST_TIMEOUT: Duration = Duration::from_secs(15);
 const WATCH_POLL_TIMEOUT: Duration = Duration::from_millis(400);
 const RECONNECT_DELAY: Duration = Duration::from_secs(1);
+const LAUNCHER_READ_TIMEOUT: Duration = Duration::from_secs(launcher::LAUNCH_TIMEOUT.as_secs() + 1);
+const LAUNCHER_WRITE_TIMEOUT: Duration = Duration::from_secs(2);
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) enum BackendError {
@@ -528,12 +531,34 @@ impl LeverBackend for LiveLeverBackend {
     }
 
     fn write_drawer_place(&self, place: DrawerPlace) -> Result<(), BackendError> {
-        let Some(path) = self.drawer_path.as_deref() else {
-            return Err(BackendError::Transport(
-                "Could not determine CrowbarOS config folder for drawer settings.".into(),
-            ));
+        place.validate().map_err(BackendError::Transport)?;
+        let request = PersonRequest::SaveDrawerPlace {
+            fraction: place.fraction,
+            popped: place.popped,
         };
-        write_drawer_place_at(path, place).map_err(BackendError::Transport)
+        let reply: launcher::Reply<Done> = line_exchange_with_timeouts(
+            &self.launcher_socket,
+            &request,
+            launcher::MAX_REPLY_BYTES,
+            LAUNCHER_READ_TIMEOUT,
+            LAUNCHER_WRITE_TIMEOUT,
+        )
+        .map_err(|e| {
+            BackendError::Transport(format!(
+                "Could not save drawer settings: Base's launcher service at {} is unavailable ({e}).",
+                self.launcher_socket.display()
+            ))
+        })?;
+        match reply {
+            launcher::Reply::Accepted(Done {}) => Ok(()),
+            launcher::Reply::Refused(error) => Err(BackendError::Transport(format!(
+                "Could not save drawer settings: {}",
+                error
+                    .as_str()
+                    .filter(|reason| !reason.is_empty())
+                    .unwrap_or("Base's launcher service refused the request.")
+            ))),
+        }
     }
 }
 
@@ -543,8 +568,141 @@ mod tests {
     use crowbar_ipc::frames::{encode_frame, read_frame_bytes};
     use crowbar_protocol::lever::{HarnessKind, InstanceModelsConfig, InstanceState, LastPick};
     use std::collections::BTreeMap;
-    use std::io::Write;
+    use std::io::{BufRead, BufReader, Write};
     use std::os::unix::net::UnixListener;
+
+    fn scripted_launcher(sock: &Path, replies: Vec<Option<&'static str>>) -> std::thread::JoinHandle<Vec<String>> {
+        let listener = UnixListener::bind(sock).unwrap();
+        std::thread::spawn(move || {
+            let mut seen = Vec::new();
+            for reply in replies {
+                let (mut stream, _) = listener.accept().unwrap();
+                let mut line = String::new();
+                BufReader::new(&stream).read_line(&mut line).unwrap();
+                seen.push(line);
+                if let Some(reply) = reply {
+                    stream.write_all(format!("{reply}\n").as_bytes()).unwrap();
+                }
+            }
+            seen
+        })
+    }
+
+    fn launcher_dir(name: &str) -> PathBuf {
+        let dir = std::env::temp_dir().join(format!("crowbar-ls-{name}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        dir
+    }
+
+    #[test]
+    fn the_drawers_place_is_saved_by_asking_the_launcher_and_lever_settings_writes_no_file() {
+        let dir = launcher_dir("drawer-saved");
+        let sock = dir.join("launcher.sock");
+        let file = dir.join(DrawerPlace::FILE_NAME);
+        let launcher = scripted_launcher(&sock, vec![Some(r#"{"ok":true}"#); 3]);
+        let backend = LiveLeverBackend::new(dir.join("missing.sock"), Some(file.clone()), sock);
+
+        for (fraction, popped) in [(Some(0.38), true), (None, false), (None, true)] {
+            assert_eq!(backend.write_drawer_place(DrawerPlace { fraction, popped }), Ok(()));
+        }
+
+        let seen = launcher.join().unwrap();
+        assert_eq!(
+            seen,
+            [
+                "{\"op\":\"save_drawer_place\",\"fraction\":0.38,\"popped\":true}\n",
+                "{\"op\":\"save_drawer_place\",\"fraction\":null,\"popped\":false}\n",
+                "{\"op\":\"save_drawer_place\",\"fraction\":null,\"popped\":true}\n",
+            ]
+        );
+        assert_eq!(
+            serde_json::from_str::<PersonRequest>(&seen[0]).unwrap(),
+            PersonRequest::SaveDrawerPlace {
+                fraction: Some(0.38),
+                popped: true,
+            }
+        );
+        assert!(!file.exists());
+        assert_eq!(std::fs::read_dir(&dir).unwrap().count(), 1);
+        assert_eq!(backend.read_drawer_place(), DrawerPlace::default());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_drawer_place_the_launcher_refuses_or_cannot_be_asked_for_is_reported_and_nothing_is_written() {
+        let dir = launcher_dir("drawer-refused");
+        let sock = dir.join("launcher.sock");
+        let file = dir.join(DrawerPlace::FILE_NAME);
+        let backend = LiveLeverBackend::new(dir.join("missing.sock"), Some(file.clone()), sock.clone());
+        let place = DrawerPlace {
+            fraction: Some(0.48),
+            popped: false,
+        };
+
+        let unreachable = backend.write_drawer_place(place).unwrap_err();
+        let BackendError::Transport(message) = &unreachable else {
+            panic!("expected a transport error, got {unreachable:?}");
+        };
+        assert!(
+            message.starts_with(&format!(
+                "Could not save drawer settings: Base's launcher service at {} is unavailable (",
+                sock.display()
+            )),
+            "{message}"
+        );
+
+        let launcher = scripted_launcher(
+            &sock,
+            vec![
+                Some(r#"{"ok":false,"error":"The width must be a part of the display's from 0.05 to 1"}"#),
+                Some(r#"{"ok":false,"error":"Only the person's account may make a request"}"#),
+                Some(r#"{"ok":false}"#),
+                None,
+            ],
+        );
+        for refused in [
+            "Could not save drawer settings: The width must be a part of the display's from 0.05 to 1",
+            "Could not save drawer settings: Only the person's account may make a request",
+            "Could not save drawer settings: Base's launcher service refused the request.",
+        ] {
+            assert_eq!(
+                backend.write_drawer_place(place),
+                Err(BackendError::Transport(refused.into()))
+            );
+        }
+        let closed = backend.write_drawer_place(place).unwrap_err();
+        assert_eq!(
+            closed,
+            BackendError::Transport(format!(
+                "Could not save drawer settings: Base's launcher service at {} is unavailable (peer returned an \
+                 incomplete reply).",
+                sock.display()
+            ))
+        );
+        assert_eq!(launcher.join().unwrap().len(), 4);
+
+        assert_eq!(
+            backend.write_drawer_place(DrawerPlace {
+                fraction: Some(0.0),
+                popped: true,
+            }),
+            Err(BackendError::Transport(
+                "drawer width fraction must be between 0.05 and 1".into()
+            ))
+        );
+        assert_eq!(
+            backend.write_drawer_place(DrawerPlace {
+                fraction: Some(f64::NAN),
+                popped: true,
+            }),
+            Err(BackendError::Transport(
+                "drawer width fraction must be between 0.05 and 1".into()
+            ))
+        );
+        assert!(!file.exists());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 
     fn sample_snapshot() -> InstancesSnapshot {
         InstancesSnapshot {

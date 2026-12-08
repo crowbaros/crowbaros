@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: MIT
-//! Reads and writes `~/.config/crowbaros/drawer.json`, shared with the launcher
-//! service and the shell's Agent surface.
+//! Reads `~/.config/crowbaros/drawer.json`, where the Agent's surface shows.
+//! Base's launcher service alone writes it, for the shell and for Lever
+//! Settings.
 
 use crowbar_fs::{config, read};
 pub(crate) use crowbar_protocol::lever::DrawerPlace;
@@ -23,8 +24,8 @@ pub(crate) fn preset_matches(place: DrawerPlace, preset: Option<f64>) -> bool {
     }
 }
 
-/// Matches Base's launcher service (`$HOME/.config/crowbaros/drawer.json`) so
-/// Lever Settings and the shell always read and write the same file even when
+/// Where Lever Settings reads the drawer's place: the file Base's launcher
+/// service writes (`$HOME/.config/crowbaros/drawer.json`), even when
 /// `XDG_CONFIG_HOME` is overridden.
 pub(crate) fn default_drawer_path() -> Option<PathBuf> {
     if let Some(home) = std::env::var_os("HOME").filter(|h| !h.is_empty()) {
@@ -38,12 +39,6 @@ pub(crate) fn read_drawer_place_at(path: &Path) -> DrawerPlace {
         return DrawerPlace::default();
     };
     DrawerPlace::from_slice_lenient(&bytes).unwrap_or_default()
-}
-
-pub(crate) fn write_drawer_place_at(path: &Path, place: DrawerPlace) -> Result<(), String> {
-    place.validate()?;
-    let body = serde_json::to_vec(&place).map_err(|e| format!("Could not encode drawer settings: {e}"))?;
-    config::write_private_atomic(path, &body).map_err(|e| format!("Could not save drawer settings: {e}"))
 }
 
 pub(crate) fn file_fingerprint(path: &Path) -> Option<(Option<SystemTime>, u64, u64)> {
@@ -62,44 +57,55 @@ mod tests {
     }
 
     #[test]
-    fn round_trips_drawer_place_atomically() {
-        let path = temp_path("roundtrip");
-        let place = DrawerPlace {
-            fraction: Some(0.38),
-            popped: true,
-        };
-        write_drawer_place_at(&path, place).expect("write");
-        assert_eq!(read_drawer_place_at(&path), place);
-        let _ = std::fs::remove_dir_all(path.parent().unwrap());
-    }
-
-    #[test]
-    fn the_drawers_place_is_saved_as_these_bytes_with_no_width_left_out() {
-        let path = temp_path("bytes");
-        for (fraction, popped, bytes) in [
-            (None, false, r#"{"popped":false}"#),
-            (None, true, r#"{"popped":true}"#),
-            (Some(0.05), false, r#"{"fraction":0.05,"popped":false}"#),
-            (Some(0.38), true, r#"{"fraction":0.38,"popped":true}"#),
-            (Some(1.0), true, r#"{"fraction":1.0,"popped":true}"#),
-        ] {
-            write_drawer_place_at(&path, DrawerPlace { fraction, popped }).expect("write");
-            assert_eq!(std::fs::read_to_string(&path).unwrap(), bytes);
-        }
-        assert_eq!(
-            write_drawer_place_at(
-                &path,
+    fn a_place_is_read_the_same_as_the_launcher_writes_it_and_as_lever_settings_once_wrote_it() {
+        let path = temp_path("both-forms");
+        for (file, place) in [
+            (
+                r#"{"fraction":null,"popped":false}"#,
                 DrawerPlace {
-                    fraction: Some(0.0),
-                    popped: true
-                }
+                    fraction: None,
+                    popped: false,
+                },
             ),
-            Err("drawer width fraction must be between 0.05 and 1".to_string())
-        );
-        assert_eq!(
-            std::fs::read_to_string(&path).unwrap(),
-            r#"{"fraction":1.0,"popped":true}"#
-        );
+            (
+                r#"{"popped":false}"#,
+                DrawerPlace {
+                    fraction: None,
+                    popped: false,
+                },
+            ),
+            (
+                r#"{"fraction":null,"popped":true}"#,
+                DrawerPlace {
+                    fraction: None,
+                    popped: true,
+                },
+            ),
+            (
+                r#"{"popped":true}"#,
+                DrawerPlace {
+                    fraction: None,
+                    popped: true,
+                },
+            ),
+            (
+                r#"{"fraction":0.38,"popped":true}"#,
+                DrawerPlace {
+                    fraction: Some(0.38),
+                    popped: true,
+                },
+            ),
+            (
+                r#"{"fraction":1.0,"popped":false}"#,
+                DrawerPlace {
+                    fraction: Some(1.0),
+                    popped: false,
+                },
+            ),
+        ] {
+            std::fs::write(&path, file).unwrap();
+            assert_eq!(read_drawer_place_at(&path), place, "{file}");
+        }
         let _ = std::fs::remove_dir_all(path.parent().unwrap());
     }
 
