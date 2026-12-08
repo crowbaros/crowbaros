@@ -61,4 +61,21 @@ impl State {
     pub(crate) fn record_human_serial(&mut self, serial: u32) {
         self.agent_input.record_human_serial(serial);
     }
+
+    /// Returns the active Agent drag icon surface for `thread`, if any.
+    pub(crate) fn agent_drag_icon(&self, thread: &str) -> Option<SurfaceId> {
+        self.agent_input
+            .threads
+            .get(thread)
+            .and_then(|st| st.active_drag.as_ref())
+            .and_then(|drag| drag.icon)
+    }
+
+    /// Returns the window an active Agent drag icon rides over, if `root` is one.
+    pub(crate) fn agent_drag_window_for_icon(&self, root: SurfaceId) -> Option<SurfaceId> {
+        self.agent_input.threads.values().find_map(|st| {
+            let drag = st.active_drag.as_ref()?;
+            (drag.icon == Some(root)).then_some(drag.window)
+        })
+    }
 }

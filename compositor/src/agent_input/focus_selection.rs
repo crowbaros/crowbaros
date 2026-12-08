@@ -12,28 +12,11 @@ use crate::{
 };
 
 impl State {
-    /// Returns the active Agent drag icon surface for `thread`, if any.
-    pub(crate) fn agent_drag_icon(&self, thread: &str) -> Option<SurfaceId> {
-        self.agent_input
-            .threads
-            .get(thread)
-            .and_then(|st| st.active_drag.as_ref())
-            .and_then(|drag| drag.icon)
-    }
-
     /// Returns whether `root` is currently an active Agent drag icon over a
     /// window on the visible workspace.
     pub(crate) fn is_visible_agent_drag_icon(&self, root: SurfaceId) -> bool {
         self.agent_drag_window_for_icon(root)
             .is_some_and(|window| self.window_is_shown(window))
-    }
-
-    /// Returns the window an active Agent drag icon rides over, if `root` is one.
-    pub(crate) fn agent_drag_window_for_icon(&self, root: SurfaceId) -> Option<SurfaceId> {
-        self.agent_input.threads.values().find_map(|st| {
-            let drag = st.active_drag.as_ref()?;
-            (drag.icon == Some(root)).then_some(drag.window)
-        })
     }
 
     /// Returns active Agent drag icon surfaces shown on `output` so their

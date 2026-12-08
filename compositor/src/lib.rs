@@ -32,6 +32,7 @@ mod default_scale;
 mod dispatch;
 mod dmabuf;
 mod drag;
+mod draws;
 mod edid;
 pub mod event_loop;
 mod evidence;
