@@ -571,3 +571,40 @@ fn a_threads_failed_launch_says_what_gio_said_in_the_apps_log() {
         "The application failed to launch: gio: Failed to execute child process \u{201c}gone\u{201d}"
     );
 }
+
+#[test]
+fn a_launch_that_exits_is_waited_for_and_one_still_running_at_the_deadline_is_killed_and_reaped() {
+    use std::os::unix::process::ExitStatusExt;
+    use std::process::{Command, Stdio};
+    use std::time::{Duration, Instant};
+
+    let run = |script: &str| {
+        Command::new("/bin/sh")
+            .args(["-c", script])
+            .stdin(Stdio::null())
+            .spawn()
+            .unwrap()
+    };
+
+    let mut done = run("exit 0");
+    let Ok(LaunchEnd::Exited(status)) = wait_for_launch(&mut done, Duration::from_secs(30)) else {
+        panic!("a launch that exits must be reported as exited");
+    };
+    assert!(status.success());
+
+    let mut failed = run("sleep 0.1; exit 3");
+    let Ok(LaunchEnd::Exited(status)) = wait_for_launch(&mut failed, Duration::from_secs(30)) else {
+        panic!("a launch that fails must be reported as exited");
+    };
+    assert_eq!(status.code(), Some(3));
+
+    let mut stuck = run("exec sleep 600");
+    let began = Instant::now();
+    assert_eq!(
+        wait_for_launch(&mut stuck, Duration::from_millis(60)).unwrap(),
+        LaunchEnd::TimedOut
+    );
+    assert!(began.elapsed() >= Duration::from_millis(60));
+    assert!(began.elapsed() < Duration::from_secs(30));
+    assert_eq!(stuck.try_wait().unwrap().and_then(|status| status.signal()), Some(9));
+}

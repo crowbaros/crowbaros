@@ -46,8 +46,8 @@ pub use desktop_entry::{
 #[cfg(test)]
 pub(crate) use launch::start_with;
 pub use launch::{
-    APPS_LOG, ENV_LAUNCH_SOCKET, MAX_START_ARG_BYTES, MAX_START_ARGS, default_launcher_socket_path, is_valid_uri,
-    launch_desktop_at, looks_like_cli_link, read_launch_diagnostic, start, start_as,
+    APPS_LOG, ENV_LAUNCH_SOCKET, LaunchEnd, MAX_START_ARG_BYTES, MAX_START_ARGS, default_launcher_socket_path,
+    is_valid_uri, launch_desktop_at, looks_like_cli_link, read_launch_diagnostic, start, start_as, wait_for_launch,
 };
 pub use types::{
     AppInfo, AppList, AppStartResult, AppsListArgs, AppsStartArgs, Caller, DesktopEntry, Launch, StartFor,

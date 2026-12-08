@@ -2,13 +2,13 @@
 //! and process launching in a new session.
 
 use crate::sys::{self, Account};
+use crowbar_actions::apps::{LaunchEnd, read_launch_diagnostic, wait_for_launch};
 #[cfg(test)]
 pub(super) use crowbar_person::app_environment::app_environment;
 pub(super) use crowbar_person::app_environment::{LOCALE, app_command, app_path, system_locale};
 use crowbar_protocol::launcher::{LAUNCH_TIMEOUT, MAX_LAUNCH_ARG_BYTES, MAX_LAUNCH_ARGS};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
-use std::time::{Duration, Instant};
 
 /// The desktop entry at this full path, if it is a file.
 pub(super) fn desktop_path(value: &str) -> Result<PathBuf, String> {
@@ -101,26 +101,16 @@ fn run_launch_with_log(command: &mut Command, log_path: &Path) -> Result<(), Str
     command.stdout(log.try_clone().map_err(|e| e.to_string())?).stderr(log);
     sys::new_session(command);
     let mut child = command.spawn().map_err(|e| e.to_string())?;
-    let deadline = Instant::now() + LAUNCH_TIMEOUT;
-    loop {
-        if let Some(status) = child.try_wait().map_err(|e| e.to_string())? {
-            return if status.success() {
-                Ok(())
-            } else if let Some(detail) = crowbar_actions::apps::read_launch_diagnostic(log_path, start_offset) {
-                Err(format!("The application failed to launch: {detail}"))
-            } else {
-                Err("The application failed to launch".into())
-            };
-        }
-        if Instant::now() >= deadline {
-            let _ = child.kill();
-            let _ = child.wait();
-            return Err(format!(
-                "The launch took longer than {} seconds",
-                LAUNCH_TIMEOUT.as_secs()
-            ));
-        }
-        std::thread::sleep(Duration::from_millis(20));
+    match wait_for_launch(&mut child, LAUNCH_TIMEOUT).map_err(|e| e.to_string())? {
+        LaunchEnd::Exited(status) if status.success() => Ok(()),
+        LaunchEnd::Exited(_) => match read_launch_diagnostic(log_path, start_offset) {
+            Some(detail) => Err(format!("The application failed to launch: {detail}")),
+            None => Err("The application failed to launch".into()),
+        },
+        LaunchEnd::TimedOut => Err(format!(
+            "The launch took longer than {} seconds",
+            LAUNCH_TIMEOUT.as_secs()
+        )),
     }
 }
 

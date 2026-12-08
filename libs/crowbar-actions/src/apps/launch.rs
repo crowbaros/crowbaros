@@ -3,7 +3,7 @@ use std::fs::{self, File};
 use std::io::{self, Read};
 use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
-use std::process::{Command, Stdio};
+use std::process::{Child, Command, ExitStatus, Stdio};
 use std::time::{Duration, Instant};
 
 use crowbar_ipc::line::{LineError, MAX_LAUNCH_REQUEST_BYTES, line_exchange_with_timeouts};
@@ -390,27 +390,45 @@ fn launch_for_thread(
     let mut child = command
         .spawn()
         .map_err(|e| ActionError::unavailable(format!("Could not run {} to start the app: {e}", gio.display())))?;
-    let deadline = Instant::now() + THREAD_LAUNCH_TIMEOUT;
+    match wait_for_launch(&mut child, THREAD_LAUNCH_TIMEOUT)
+        .map_err(|e| ActionError::io(format!("Failed waiting for {}: {e}", gio.display())))?
+    {
+        LaunchEnd::Exited(status) if status.success() => Ok(()),
+        LaunchEnd::Exited(_) => Err(ActionError::io(match read_launch_diagnostic(apps_log, start_offset) {
+            Some(detail) => format!("The application failed to launch: {detail}"),
+            None => "The application failed to launch.".to_string(),
+        })),
+        LaunchEnd::TimedOut => Err(ActionError::unavailable(format!(
+            "The launch took longer than {} seconds.",
+            THREAD_LAUNCH_TIMEOUT.as_secs()
+        ))),
+    }
+}
+
+/// How a launch that was waited for ended.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum LaunchEnd {
+    /// It exited, with this status.
+    Exited(ExitStatus),
+    /// It was still running when the wait ran out, and was killed and reaped.
+    TimedOut,
+}
+
+/// Waits at most `timeout` for a spawned launch to exit, looking every 20 ms.
+/// One still running then is killed and reaped. Base's launcher service waits
+/// for the person's launches the same way.
+///
+/// An error is the one `try_wait` gave, and leaves the launch as it was.
+pub fn wait_for_launch(child: &mut Child, timeout: Duration) -> io::Result<LaunchEnd> {
+    let deadline = Instant::now() + timeout;
     loop {
-        if let Some(status) = child
-            .try_wait()
-            .map_err(|e| ActionError::io(format!("Failed waiting for {}: {e}", gio.display())))?
-        {
-            if status.success() {
-                return Ok(());
-            }
-            return Err(ActionError::io(match read_launch_diagnostic(apps_log, start_offset) {
-                Some(detail) => format!("The application failed to launch: {detail}"),
-                None => "The application failed to launch.".to_string(),
-            }));
+        if let Some(status) = child.try_wait()? {
+            return Ok(LaunchEnd::Exited(status));
         }
         if Instant::now() >= deadline {
             let _ = child.kill();
             let _ = child.wait();
-            return Err(ActionError::unavailable(format!(
-                "The launch took longer than {} seconds.",
-                THREAD_LAUNCH_TIMEOUT.as_secs()
-            )));
+            return Ok(LaunchEnd::TimedOut);
         }
         std::thread::sleep(Duration::from_millis(20));
     }
