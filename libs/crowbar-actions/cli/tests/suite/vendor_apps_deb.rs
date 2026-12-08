@@ -14,7 +14,7 @@ use std::sync::{Arc, Mutex};
 
 use sha2::{Digest, Sha256};
 
-const GOOGLE_CHROME: &str = include_str!("../../../crowbar-actions/recipes/google-chrome.toml");
+const GOOGLE_CHROME: &str = include_str!("../../../recipes/google-chrome.toml");
 const REPOSITORY: &str = "https://dl.google.com/linux/chrome/deb";
 const PNG: &[u8] = b"\x89PNG\r\n\x1a\n";
 
@@ -279,7 +279,7 @@ impl Person {
     }
 
     fn run(&self, args: &[&str]) -> Output {
-        Command::new(env!("CARGO_BIN_EXE_crowbar-install"))
+        Command::new(env!("CARGO_BIN_EXE_crowbar"))
             .args(args)
             .env_clear()
             .env("HOME", &self.home)
@@ -355,7 +355,7 @@ const LAUNCHER_ENTRY: &str = ".local/share/applications/google-chrome.desktop";
 fn chrome_s_package_is_checked_against_the_index_unpacked_without_its_scripts_and_put_in_the_launcher() {
     let person = Person::new();
     let package = person.publish("158.0.8127.88");
-    let out = person.ok(&["google-chrome"]);
+    let out = person.ok(&["vendor-apps", "install", "google-chrome"]);
     let sha = hex(&Sha256::digest(&package));
     assert!(out.contains("Using CrowbarOS's recipe"), "{out}");
     assert!(
@@ -421,12 +421,12 @@ fn chrome_s_package_is_checked_against_the_index_unpacked_without_its_scripts_an
 
     assert!(
         person
-            .ok(&["--list"])
-            .contains("google-chrome  Google Chrome 158.0.8127.88")
+            .ok(&["vendor-apps", "list"])
+            .contains("google-chrome  installed (Google Chrome 158.0.8127.88)")
     );
     assert!(
         person
-            .ok(&["--update"])
+            .ok(&["vendor-apps", "update"])
             .contains("google-chrome is up to date: Google Chrome 158.0.8127.88")
     );
 }
@@ -435,9 +435,9 @@ fn chrome_s_package_is_checked_against_the_index_unpacked_without_its_scripts_an
 fn update_installs_the_newer_version_the_index_names() {
     let person = Person::new();
     person.publish("158.0.8127.88");
-    person.ok(&["google-chrome"]);
+    person.ok(&["vendor-apps", "install", "google-chrome"]);
     person.publish("158.0.8127.101");
-    let out = person.ok(&["--update"]);
+    let out = person.ok(&["vendor-apps", "update"]);
     assert!(
         out.contains("google-chrome reports Google Chrome 158.0.8127.88; the latest release is 158.0.8127.101-1."),
         "{out}"
@@ -448,8 +448,8 @@ fn update_installs_the_newer_version_the_index_names() {
     );
     assert!(
         person
-            .ok(&["--list"])
-            .contains("google-chrome  Google Chrome 158.0.8127.101")
+            .ok(&["vendor-apps", "list"])
+            .contains("google-chrome  installed (Google Chrome 158.0.8127.101)")
     );
     assert!(!person.mark().exists());
 }
@@ -458,7 +458,7 @@ fn update_installs_the_newer_version_the_index_names() {
 fn update_installs_a_new_debian_revision_with_the_same_version_output_and_skips_an_older_feed() {
     let person = Person::new();
     person.publish("158.0.8127.88");
-    person.ok(&["google-chrome"]);
+    person.ok(&["vendor-apps", "install", "google-chrome"]);
 
     // Revision -2 prints the exact same `--version` line, but carries a new file and SHA-256.
     let rev2_program = b"#!/bin/sh\n# rev2\necho 'Google Chrome 158.0.8127.88 '\n";
@@ -477,7 +477,7 @@ fn update_installs_a_new_debian_revision_with_the_same_version_output_and_skips_
     let rev2 = ar(&[("debian-binary", b"2.0\n"), ("data.tar.xz", &xz(&data))]);
     person.stand_in.publish_deb_version("158.0.8127.88-2", rev2, None);
 
-    let out = person.ok(&["--update"]);
+    let out = person.ok(&["vendor-apps", "update"]);
     assert!(out.contains("the latest release is 158.0.8127.88-2."), "{out}");
     assert!(
         std::fs::read_to_string(person.at(PROGRAM)).unwrap().contains("# rev2"),
@@ -485,7 +485,7 @@ fn update_installs_a_new_debian_revision_with_the_same_version_output_and_skips_
     );
 
     person.publish("158.0.8127.80");
-    let out = person.ok(&["--update"]);
+    let out = person.ok(&["vendor-apps", "update"]);
     assert!(
         out.contains(
             "has 158.0.8127.88-2 installed, which is newer than the repository's 158.0.8127.80-1; leaving it."
@@ -502,11 +502,11 @@ fn update_installs_a_new_debian_revision_with_the_same_version_output_and_skips_
 fn removing_chrome_takes_its_files_its_link_its_entry_and_icons_and_keeps_its_profile() {
     let person = Person::new();
     person.publish("158.0.8127.88");
-    person.ok(&["google-chrome"]);
+    person.ok(&["vendor-apps", "install", "google-chrome"]);
     let profile = person.at(".config/google-chrome/Default/Preferences");
     std::fs::create_dir_all(profile.parent().unwrap()).unwrap();
     std::fs::write(&profile, "the person's").unwrap();
-    let out = person.ok(&["--remove", "google-chrome"]);
+    let out = person.ok(&["vendor-apps", "remove", "google-chrome"]);
     assert!(out.contains("Removed its launcher entry and icons, 4 files."), "{out}");
     assert_eq!(person.files_in_local(), Vec::<String>::new());
     assert_eq!(std::fs::read_to_string(&profile).unwrap(), "the person's");
@@ -517,7 +517,7 @@ fn a_package_that_does_not_match_the_index_leaves_nothing_behind() {
     let person = Person::new();
     let package = package("158.0.8127.88", &person.mark());
     person.stand_in.publish("158.0.8127.88", package, Some(&"a".repeat(64)));
-    let out = person.fails(&["google-chrome"]);
+    let out = person.fails(&["vendor-apps", "install", "google-chrome"]);
     assert!(out.contains("does not match its SHA-256"), "{out}");
     assert_eq!(person.files_in_local(), Vec::<String>::new());
 }
@@ -525,13 +525,13 @@ fn a_package_that_does_not_match_the_index_leaves_nothing_behind() {
 #[test]
 fn a_repository_whose_index_lists_no_package_for_this_machine_installs_nothing() {
     let person = Person::new();
-    let out = person.fails(&["google-chrome"]);
+    let out = person.fails(&["vendor-apps", "install", "google-chrome"]);
     assert!(out.contains("answered with HTTP status 404"), "{out}");
     person.stand_in.routes.lock().unwrap().insert(
         format!("/linux/chrome/deb/dists/stable/main/binary-{}/Packages", architecture()),
         b"Package: google-chrome-beta\nVersion: 1.0-1\n".to_vec(),
     );
-    let out = person.fails(&["google-chrome"]);
+    let out = person.fails(&["vendor-apps", "install", "google-chrome"]);
     assert!(out.contains("lists no google-chrome-stable"), "{out}");
     assert_eq!(person.files_in_local(), Vec::<String>::new());
 }

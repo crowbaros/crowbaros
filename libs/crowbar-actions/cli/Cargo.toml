@@ -17,10 +17,17 @@ crowbar-vendor-apps = { path = "../../crowbar-vendor-apps" }
 serde_json = { workspace = true }
 
 [dev-dependencies]
+backhand = { version = "0.25", default-features = false, features = ["gzip"] }
 flate2 = { workspace = true }
 fulcrum-wire = { path = "../../../compositor/wire" }
+libc = { workspace = true }
+liblzma = { version = "0.4", default-features = false, features = ["static"] }
+ruzstd = "0.8"
 sha2 = { workspace = true }
 tar = { workspace = true }
+
+[features]
+test-stop-points = ["crowbar-vendor-apps/test-stop-points"]
 
 [lints]
 workspace = true

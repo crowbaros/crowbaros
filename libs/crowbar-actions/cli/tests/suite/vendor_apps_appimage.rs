@@ -1,8 +1,9 @@
-//! `crowbar-install t3-code` as a person runs it, against a stand-in for
-//! T3 Code's release on GitHub served on the loopback address. Its AppImage
-//! is a small one built here: a stand-in for the runtime's ELF header, then
-//! a squashfs with a launcher entry and icons, as the real one holds them.
-//! Nothing is downloaded from a vendor, and nothing in the AppImage runs.
+//! `crowbar vendor-apps install t3-code` as a person runs it, against a
+//! stand-in for T3 Code's release on GitHub served on the loopback address.
+//! Its AppImage is a small one built here: a stand-in for the runtime's ELF
+//! header, then a squashfs with a launcher entry and icons, as the real one
+//! holds them. Nothing is downloaded from a vendor, and nothing in the
+//! AppImage runs.
 
 use std::collections::HashMap;
 use std::io::{BufRead, BufReader, Cursor, Write};
@@ -17,7 +18,7 @@ use backhand::compression::Compressor;
 use backhand::{FilesystemCompressor, FilesystemWriter, NodeHeader};
 use sha2::{Digest, Sha256};
 
-const T3_CODE: &str = include_str!("../../../crowbar-actions/recipes/t3-code.toml");
+const T3_CODE: &str = include_str!("../../../recipes/t3-code.toml");
 const PNG: &[u8] = b"\x89PNG\r\n\x1a\n";
 
 fn asset() -> &'static str {
@@ -195,7 +196,7 @@ impl Person {
     }
 
     fn run(&self, args: &[&str]) -> Output {
-        Command::new(env!("CARGO_BIN_EXE_crowbar-install"))
+        Command::new(env!("CARGO_BIN_EXE_crowbar"))
             .args(args)
             .env_clear()
             .env("HOME", &self.home)
@@ -274,7 +275,7 @@ fn the_appimage_is_kept_at_a_fixed_name_and_its_entry_and_icons_put_it_in_the_la
     let person = Person::new();
     let file = appimage("0.1.13");
     person.stand_in.publish(file.clone(), None);
-    let out = person.ok(&["t3-code"]);
+    let out = person.ok(&["vendor-apps", "install", "t3-code"]);
     let sha: String = Sha256::digest(&file).iter().map(|b| format!("{b:02x}")).collect();
     assert!(out.contains("Using CrowbarOS's recipe"), "{out}");
     assert!(
@@ -311,12 +312,20 @@ fn the_appimage_is_kept_at_a_fixed_name_and_its_entry_and_icons_put_it_in_the_la
         ]
     );
 
-    assert!(person.ok(&["--list"]).contains("t3-code  0.1.13"));
-    std::fs::write(person.at(KEPT), appimage("0.1.14")).unwrap();
-    assert!(person.ok(&["--list"]).contains("t3-code  0.1.14"));
     assert!(
         person
-            .ok(&["--update"])
+            .ok(&["vendor-apps", "list"])
+            .contains("t3-code  installed (0.1.13)")
+    );
+    std::fs::write(person.at(KEPT), appimage("0.1.14")).unwrap();
+    assert!(
+        person
+            .ok(&["vendor-apps", "list"])
+            .contains("t3-code  installed (0.1.14)")
+    );
+    assert!(
+        person
+            .ok(&["vendor-apps", "update"])
             .contains("t3-code updates itself, so it is left to.")
     );
 }
@@ -325,12 +334,12 @@ fn the_appimage_is_kept_at_a_fixed_name_and_its_entry_and_icons_put_it_in_the_la
 fn removing_the_app_takes_the_appimage_its_entry_and_icons_and_keeps_its_data() {
     let person = Person::new();
     person.stand_in.publish(appimage("0.1.13"), None);
-    person.ok(&["t3-code"]);
+    person.ok(&["vendor-apps", "install", "t3-code"]);
     for data in [".t3/userdata/state.sqlite", ".config/T3 Code/Preferences"] {
         std::fs::create_dir_all(person.at(data).parent().unwrap()).unwrap();
         std::fs::write(person.at(data), "the person's").unwrap();
     }
-    let out = person.ok(&["--remove", "t3-code"]);
+    let out = person.ok(&["vendor-apps", "remove", "t3-code"]);
     assert!(out.contains("Removed its launcher entry and icons, 3 files."), "{out}");
     assert!(
         out.contains("t3-code's own settings and data in your home are kept."),
@@ -340,7 +349,7 @@ fn removing_the_app_takes_the_appimage_its_entry_and_icons_and_keeps_its_data() 
     for data in [".t3/userdata/state.sqlite", ".config/T3 Code/Preferences"] {
         assert_eq!(std::fs::read_to_string(person.at(data)).unwrap(), "the person's");
     }
-    assert!(person.ok(&["--list"]).contains("No vendor apps are installed."));
+    assert!(person.ok(&["vendor-apps", "list"]).contains("t3-code  available"));
 }
 
 #[test]
@@ -348,7 +357,7 @@ fn a_home_whose_path_the_exec_line_cannot_hold_is_refused_before_anything_is_wri
     for home in ["ho%me", "ho\"me", "ho$me", "ho\\me", "ho`me", "ho\nme"] {
         let person = Person::with_home(home);
         person.stand_in.publish(appimage("0.1.13"), None);
-        let out = person.fails(&["t3-code"]);
+        let out = person.fails(&["vendor-apps", "install", "t3-code"]);
         assert!(
             out.contains("cannot hold that path safely, so nothing is installed"),
             "{home:?}: {out}"
@@ -363,7 +372,7 @@ fn a_home_whose_path_the_exec_line_cannot_hold_is_refused_before_anything_is_wri
 fn a_home_with_a_space_is_quoted_on_the_exec_line() {
     let person = Person::with_home("my home");
     person.stand_in.publish(appimage("0.1.13"), None);
-    person.ok(&["t3-code"]);
+    person.ok(&["vendor-apps", "install", "t3-code"]);
     let entry = std::fs::read_to_string(person.at(ENTRY)).unwrap();
     let kept = person.at(KEPT);
     assert!(
@@ -377,7 +386,7 @@ fn a_home_with_a_space_is_quoted_on_the_exec_line() {
 fn an_appimage_that_does_not_match_its_digest_leaves_nothing_behind() {
     let person = Person::new();
     person.stand_in.publish(appimage("0.1.13"), Some(&"0".repeat(64)));
-    let out = person.fails(&["t3-code"]);
+    let out = person.fails(&["vendor-apps", "install", "t3-code"]);
     assert!(
         out.contains("does not match its SHA-256, so it is refused and deleted"),
         "{out}"
@@ -391,7 +400,7 @@ fn an_entry_or_icon_of_the_person_s_own_is_left_alone_and_nothing_installed() {
     person.stand_in.publish(appimage("0.1.13"), None);
     std::fs::create_dir_all(person.at(ENTRY).parent().unwrap()).unwrap();
     std::fs::write(person.at(ENTRY), "mine").unwrap();
-    let out = person.fails(&["t3-code"]);
+    let out = person.fails(&["vendor-apps", "install", "t3-code"]);
     assert!(
         out.contains("t3-code.desktop is there already and is not this app's"),
         "{out}"
@@ -404,8 +413,8 @@ fn an_entry_or_icon_of_the_person_s_own_is_left_alone_and_nothing_installed() {
 fn installing_again_replaces_the_app_s_own_entry_and_icons() {
     let person = Person::new();
     person.stand_in.publish(appimage("0.1.13"), None);
-    person.ok(&["t3-code"]);
-    let out = person.ok(&["t3-code"]);
+    person.ok(&["vendor-apps", "install", "t3-code"]);
+    let out = person.ok(&["vendor-apps", "install", "t3-code"]);
     assert!(out.contains("t3-code is installed already"), "{out}");
     assert_eq!(person.files_in_local().len(), 5);
 }
@@ -416,7 +425,7 @@ fn a_file_that_is_not_an_appimage_is_refused_and_nothing_left() {
     person
         .stand_in
         .publish(b"#!/bin/sh\necho not an AppImage\n".to_vec(), None);
-    let out = person.fails(&["t3-code"]);
+    let out = person.fails(&["vendor-apps", "install", "t3-code"]);
     assert!(out.contains("not an AppImage"), "{out}");
     assert_eq!(person.files_in_local(), Vec::<String>::new());
 }
@@ -425,7 +434,7 @@ fn a_file_that_is_not_an_appimage_is_refused_and_nothing_left() {
 fn an_app_that_links_no_program_says_nothing_of_path() {
     let person = Person::new();
     person.stand_in.publish(appimage("0.1.13"), None);
-    let out = person.ok(&["t3-code"]);
+    let out = person.ok(&["vendor-apps", "install", "t3-code"]);
     assert!(!out.contains("PATH"), "{out}");
 }
 
@@ -433,7 +442,7 @@ fn an_app_that_links_no_program_says_nothing_of_path() {
 fn an_icon_that_cannot_be_written_puts_back_the_entry_and_the_appimage_before() {
     let person = Person::new();
     person.stand_in.publish(appimage("0.1.13"), None);
-    person.ok(&["t3-code"]);
+    person.ok(&["vendor-apps", "install", "t3-code"]);
     let entry_before = std::fs::read_to_string(person.at(ENTRY)).unwrap();
     // Block the icon temp path with a directory so writing the icon fails after the entry is written.
     std::fs::create_dir_all(
@@ -444,12 +453,16 @@ fn an_icon_that_cannot_be_written_puts_back_the_entry_and_the_appimage_before() 
     )
     .unwrap();
     person.stand_in.publish(appimage("0.1.14"), None);
-    let out = person.fails(&["t3-code"]);
+    let out = person.fails(&["vendor-apps", "install", "t3-code"]);
     assert!(out.contains("cannot write"), "{out}");
     assert_eq!(std::fs::read_to_string(person.at(ENTRY)).unwrap(), entry_before);
     assert!(entry_before.contains("X-AppImage-Version=0.1.13"));
     assert_eq!(std::fs::read(person.at(ICON_64)).unwrap(), png(64));
-    assert!(person.ok(&["--list"]).contains("t3-code  0.1.13"));
+    assert!(
+        person
+            .ok(&["vendor-apps", "list"])
+            .contains("t3-code  installed (0.1.13)")
+    );
     let left: Vec<_> = person
         .files_in_local()
         .into_iter()
@@ -463,8 +476,8 @@ fn an_icon_that_cannot_be_written_puts_back_the_entry_and_the_appimage_before() 
 fn a_first_install_stopped_after_its_launcher_files_leaves_none_and_installs_next_time() {
     let person = Person::new();
     person.stand_in.publish(appimage("0.1.13"), None);
-    let out = Command::new(env!("CARGO_BIN_EXE_crowbar-install"))
-        .arg("t3-code")
+    let out = Command::new(env!("CARGO_BIN_EXE_crowbar"))
+        .args(["vendor-apps", "install", "t3-code"])
         .env_clear()
         .env("HOME", &person.home)
         .env("PATH", "/usr/bin:/bin")
@@ -475,9 +488,9 @@ fn a_first_install_stopped_after_its_launcher_files_leaves_none_and_installs_nex
         .unwrap();
     assert_eq!(out.status.code(), Some(137));
     assert!(person.at(ENTRY).exists(), "stopped after the entry was written");
-    assert!(person.ok(&["--list"]).contains("No vendor apps are installed."));
+    assert!(person.ok(&["vendor-apps", "list"]).contains("t3-code  available"));
     assert_eq!(person.files_in_local(), Vec::<String>::new());
-    person.ok(&["t3-code"]);
+    person.ok(&["vendor-apps", "install", "t3-code"]);
     assert!(person.at(ENTRY).exists());
 }
 
@@ -485,18 +498,22 @@ fn a_first_install_stopped_after_its_launcher_files_leaves_none_and_installs_nex
 fn a_folder_put_where_an_icon_was_is_left_when_a_release_drops_that_icon() {
     let person = Person::new();
     person.stand_in.publish(appimage("0.1.13"), None);
-    person.ok(&["t3-code"]);
+    person.ok(&["vendor-apps", "install", "t3-code"]);
     std::fs::remove_file(person.at(ICON_512)).unwrap();
     std::fs::create_dir_all(person.at(ICON_512)).unwrap();
     std::fs::write(person.at(ICON_512).join("unrelated"), "someone's").unwrap();
     person.stand_in.publish(appimage_with("0.1.14", &[64]), None);
-    let out = person.ok(&["t3-code"]);
+    let out = person.ok(&["vendor-apps", "install", "t3-code"]);
     assert!(out.contains("t3-code.png is not the file the app put there"), "{out}");
     assert_eq!(
         std::fs::read_to_string(person.at(ICON_512).join("unrelated")).unwrap(),
         "someone's"
     );
-    assert!(person.ok(&["--list"]).contains("t3-code  0.1.14"));
+    assert!(
+        person
+            .ok(&["vendor-apps", "list"])
+            .contains("t3-code  installed (0.1.14)")
+    );
 }
 
 /// Puts something of the person's at the 64 icon's place: a link to a file
@@ -519,11 +536,11 @@ fn a_link_or_a_folder_where_a_kept_icon_goes_refuses_the_reinstall_and_both_stay
     for as_link in [true, false] {
         let person = Person::new();
         person.stand_in.publish(appimage("0.1.13"), None);
-        person.ok(&["t3-code"]);
+        person.ok(&["vendor-apps", "install", "t3-code"]);
         let entry_before = std::fs::read_to_string(person.at(ENTRY)).unwrap();
         let theirs = persons_own_at_icon(&person, as_link);
         person.stand_in.publish(appimage("0.1.14"), None);
-        let out = person.fails(&["t3-code"]);
+        let out = person.fails(&["vendor-apps", "install", "t3-code"]);
         let now = if as_link { "a link" } else { "a folder" };
         assert!(
             out.contains(&format!("t3-code.png is {now} now, not the file this app put there")),
@@ -539,7 +556,12 @@ fn a_link_or_a_folder_where_a_kept_icon_goes_refuses_the_reinstall_and_both_stay
         }
         assert_eq!(std::fs::read_to_string(&theirs).unwrap(), "the person's");
         assert_eq!(std::fs::read_to_string(person.at(ENTRY)).unwrap(), entry_before);
-        assert!(person.ok(&["--list"]).contains("t3-code  0.1.13"), "{as_link}");
+        assert!(
+            person
+                .ok(&["vendor-apps", "list"])
+                .contains("t3-code  installed (0.1.13)"),
+            "{as_link}"
+        );
     }
 }
 
@@ -547,9 +569,9 @@ fn a_link_or_a_folder_where_a_kept_icon_goes_refuses_the_reinstall_and_both_stay
 fn remove_leaves_a_link_of_the_person_s_at_a_launcher_place() {
     let person = Person::new();
     person.stand_in.publish(appimage("0.1.13"), None);
-    person.ok(&["t3-code"]);
+    person.ok(&["vendor-apps", "install", "t3-code"]);
     let theirs = persons_own_at_icon(&person, true);
-    person.ok(&["--remove", "t3-code"]);
+    person.ok(&["vendor-apps", "remove", "t3-code"]);
     assert_eq!(std::fs::read_link(person.at(ICON_64)).unwrap(), theirs);
     assert_eq!(std::fs::read_to_string(&theirs).unwrap(), "the person's");
     assert!(!person.at(ENTRY).exists());

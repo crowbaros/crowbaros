@@ -28,3 +28,23 @@ cargo test --locked --all-features
 The tests run the built `crowbar` against homes, sockets, and a stand-in for
 Fulcrum of their own (`tests/suite/cli.rs`, `tests/suite/windows.rs`, and
 `tests/suite/vendor_apps_actions.rs`).
+
+The vendor-app installer's tests are here too, since this is the program
+that installs at a terminal: `tests/suite/vendor_apps_install.rs`,
+`vendor_apps_deb.rs`, and `vendor_apps_appimage.rs` serve a stand-in for each
+origin on the loopback address and run `crowbar vendor-apps` in a home of
+their own. They never reach the network. They build their stand-in releases
+with `backhand`, `liblzma`, and `ruzstd`, which are dependencies of the tests
+alone.
+
+### The `test-stop-points` feature
+
+The feature is off by default, and Base builds `crowbar` without it. It turns
+on [`crowbar-vendor-apps`](../../crowbar-vendor-apps/README.md)'s feature of
+the same name, which ends the command at once, as a kill would, at the point
+the environment variable `CROWBAR_INSTALL_TEST_STOP_AT` names. Five tests use
+it to prove that the next run puts right an install that died there. They are
+compiled only with the feature, which `--all-features` turns on.
+
+A build with the feature and a build without it write the same
+`target/debug/crowbar`, so never run the two at once.

@@ -1,4 +1,4 @@
-//! `crowbar-install` as a person runs it, against a stand-in for Codex's
+//! `crowbar vendor-apps` as a person runs it, against a stand-in for Codex's
 //! release on GitHub, and for Claude Code's own site, served on the
 //! loopback address. Nothing is downloaded
 //! from a vendor. Each test has a home of its own, and the command gets a
@@ -16,9 +16,9 @@ use flate2::Compression;
 use flate2::write::GzEncoder;
 use sha2::{Digest, Sha256, Sha512};
 
-const CODEX: &str = include_str!("../../../crowbar-actions/recipes/codex.toml");
-const CLAUDE_CODE: &str = include_str!("../../../crowbar-actions/recipes/claude-code.toml");
-const ANTIGRAVITY_CLI: &str = include_str!("../../../crowbar-actions/recipes/antigravity-cli.toml");
+const CODEX: &str = include_str!("../../../recipes/codex.toml");
+const CLAUDE_CODE: &str = include_str!("../../../recipes/claude-code.toml");
+const ANTIGRAVITY_CLI: &str = include_str!("../../../recipes/antigravity-cli.toml");
 const ARCH: &str = std::env::consts::ARCH;
 
 /// The program, in Codex's package, that `codex` is linked to.
@@ -248,7 +248,7 @@ impl Person {
     /// Runs the command with these variables besides.
     fn run_with(&self, args: &[&str], env: &[(&str, &Path)]) -> Output {
         let path = format!("{}:/usr/bin:/bin", self.root.join("commands").display());
-        Command::new(env!("CARGO_BIN_EXE_crowbar-install"))
+        Command::new(env!("CARGO_BIN_EXE_crowbar"))
             .args(args)
             .env_clear()
             .env("HOME", self.home())
@@ -282,6 +282,16 @@ impl Person {
         );
         assert!(!out.status.success(), "{args:?} passed:\n{text}");
         text
+    }
+
+    /// What the next run that speaks says of an install stopped partway.
+    /// `vendor-apps list` puts one right and says nothing of it, so this
+    /// removes an app that is not installed: it takes the installer's lock,
+    /// prints what the lock put right, and changes nothing else.
+    fn next_run_says(&self) -> String {
+        let out = self.fails(&["vendor-apps", "remove", "never-installed"]);
+        assert!(out.contains("never-installed is not installed"), "{out}");
+        out
     }
 
     fn link(&self) -> PathBuf {
@@ -326,7 +336,7 @@ fn installing_shows_the_origin_and_the_hash_checks_it_and_links_codex() {
     let person = Person::new();
     person.write_recipe(&person.shipped(), &person.recipe());
     person.stand_in.publish("0.1.0", None, None);
-    let out = person.ok(&["codex"]);
+    let out = person.ok(&["vendor-apps", "install", "codex"]);
     let sha = {
         let routes = person.stand_in.routes.lock().unwrap();
         hex(&Sha256::digest(&routes[&format!("/download/rust-v0.1.0/{}", asset())]))
@@ -384,7 +394,7 @@ fn a_person_s_recipe_takes_the_place_of_the_shipped_one_and_the_command_says_so(
     person.write_recipe(&person.shipped(), CODEX);
     person.write_recipe(&person.person_recipes(), &person.recipe());
     person.stand_in.publish("0.1.0", None, None);
-    let out = person.ok(&["codex"]);
+    let out = person.ok(&["vendor-apps", "install", "codex"]);
     assert!(
         out.contains(&format!(
             "Using your recipe {}/codex.toml, which takes the place of CrowbarOS's {}/codex.toml.",
@@ -401,7 +411,7 @@ fn a_download_that_does_not_match_is_refused_and_nothing_of_it_is_left() {
     let person = Person::new();
     person.write_recipe(&person.person_recipes(), &person.recipe());
     person.stand_in.publish("0.1.0", Some(&"ab".repeat(32)), None);
-    let out = person.fails(&["codex"]);
+    let out = person.fails(&["vendor-apps", "install", "codex"]);
     assert!(out.contains("does not match its SHA-256, so it is refused"), "{out}");
     assert!(out.contains(&format!("Expected: {}", "ab".repeat(32))), "{out}");
     assert_eq!(person.files_in_local(), Vec::<String>::new());
@@ -418,16 +428,16 @@ fn a_file_of_checksums_in_the_release_checks_the_download() {
     person.write_recipe(&person.person_recipes(), &recipe);
     // GitHub's digest is wrong, so only the file of checksums can pass it.
     person.stand_in.publish("0.1.0", Some(&"ab".repeat(32)), Some(None));
-    let out = person.ok(&["codex"]);
+    let out = person.ok(&["vendor-apps", "install", "codex"]);
     assert!(
         out.contains("(the release's file of checksums, codex_SHA256SUMS)"),
         "{out}"
     );
     assert_eq!(person.codex_says(), "codex-cli 0.1.0");
 
-    person.ok(&["--remove", "codex"]);
+    person.ok(&["vendor-apps", "remove", "codex"]);
     person.stand_in.publish("0.1.0", None, Some(Some(&"cd".repeat(32))));
-    let out = person.fails(&["codex"]);
+    let out = person.fails(&["vendor-apps", "install", "codex"]);
     assert!(out.contains("does not match its SHA-256"), "{out}");
     assert_eq!(person.files_in_local(), Vec::<String>::new());
 }
@@ -436,24 +446,32 @@ fn a_file_of_checksums_in_the_release_checks_the_download() {
 fn list_shows_the_version_the_app_reports_and_update_installs_a_newer_release() {
     let person = Person::new();
     person.write_recipe(&person.person_recipes(), &person.recipe());
-    assert!(person.ok(&["--list"]).contains("No vendor apps are installed."));
+    assert!(person.ok(&["vendor-apps", "list"]).contains("codex  available"));
     person.stand_in.publish("0.1.0", None, None);
-    person.ok(&["codex"]);
-    assert!(person.ok(&["--list"]).contains("codex  codex-cli 0.1.0"));
+    person.ok(&["vendor-apps", "install", "codex"]);
+    assert!(
+        person
+            .ok(&["vendor-apps", "list"])
+            .contains("codex  installed (codex-cli 0.1.0)")
+    );
 
-    let out = person.ok(&["--update"]);
+    let out = person.ok(&["vendor-apps", "update"]);
     assert!(out.contains("codex is up to date: codex-cli 0.1.0"), "{out}");
     assert!(!out.contains("Downloading"), "{out}");
 
     person.stand_in.publish("0.2.0", None, None);
-    let out = person.ok(&["--update"]);
+    let out = person.ok(&["vendor-apps", "update"]);
     assert!(
         out.contains("codex reports codex-cli 0.1.0; the latest release is rust-v0.2.0."),
         "{out}"
     );
     assert!(out.contains("No signature was checked"), "{out}");
     assert_eq!(person.codex_says(), "codex-cli 0.2.0");
-    assert!(person.ok(&["--list"]).contains("codex  codex-cli 0.2.0"));
+    assert!(
+        person
+            .ok(&["vendor-apps", "list"])
+            .contains("codex  installed (codex-cli 0.2.0)")
+    );
     let apps: Vec<_> = std::fs::read_dir(person.app().parent().unwrap())
         .unwrap()
         .flatten()
@@ -467,14 +485,14 @@ fn update_does_not_install_again_the_file_installed_when_the_tag_has_no_version(
     let person = Person::new();
     person.write_recipe(&person.person_recipes(), &person.recipe());
     person.stand_in.publish("0.1.0", None, None);
-    person.ok(&["codex"]);
+    person.ok(&["vendor-apps", "install", "codex"]);
     {
         let mut routes = person.stand_in.routes.lock().unwrap();
         let latest = "/repos/openai/codex/releases/latest".to_string();
         let text = String::from_utf8(routes[&latest].clone()).unwrap();
         routes.insert(latest, text.replace("\"rust-v0.1.0\"", "\"nightly\"").into_bytes());
     }
-    let out = person.ok(&["--update"]);
+    let out = person.ok(&["vendor-apps", "update"]);
     assert!(
         out.contains("codex is up to date: the release nightly is the one installed."),
         "{out}"
@@ -487,13 +505,13 @@ fn update_leaves_an_app_that_updates_itself() {
     let person = Person::new();
     person.write_recipe(&person.person_recipes(), &person.recipe());
     person.stand_in.publish("0.1.0", None, None);
-    person.ok(&["codex"]);
+    person.ok(&["vendor-apps", "install", "codex"]);
     let recipe = person
         .recipe()
         .replace("updates_itself = false", "updates_itself = true");
     person.write_recipe(&person.person_recipes(), &recipe);
     person.stand_in.publish("0.2.0", None, None);
-    let out = person.ok(&["--update"]);
+    let out = person.ok(&["vendor-apps", "update"]);
     assert!(out.contains("codex updates itself, so it is left to."), "{out}");
     assert_eq!(person.codex_says(), "codex-cli 0.1.0");
 }
@@ -503,11 +521,11 @@ fn remove_deletes_the_files_and_the_link_and_keeps_the_app_s_own_data() {
     let person = Person::new();
     person.write_recipe(&person.person_recipes(), &person.recipe());
     person.stand_in.publish("0.1.0", None, None);
-    person.ok(&["codex"]);
+    person.ok(&["vendor-apps", "install", "codex"]);
     let data = person.home().join(".codex");
     std::fs::create_dir_all(&data).unwrap();
     std::fs::write(data.join("auth.json"), "{\"signed-in\":true}").unwrap();
-    let out = person.ok(&["--remove", "codex"]);
+    let out = person.ok(&["vendor-apps", "remove", "codex"]);
     assert!(out.contains("Removed the link ~/.local/bin/codex."), "{out}");
     assert!(out.contains("Removed ~/.local/share/crowbaros/apps/codex."), "{out}");
     assert_eq!(person.files_in_local(), Vec::<String>::new());
@@ -516,8 +534,12 @@ fn remove_deletes_the_files_and_the_link_and_keeps_the_app_s_own_data() {
         std::fs::read_to_string(data.join("auth.json")).unwrap(),
         "{\"signed-in\":true}"
     );
-    assert!(person.fails(&["--remove", "codex"]).contains("codex is not installed"));
-    assert!(person.ok(&["--list"]).contains("No vendor apps are installed."));
+    assert!(
+        person
+            .fails(&["vendor-apps", "remove", "codex"])
+            .contains("codex is not installed")
+    );
+    assert!(person.ok(&["vendor-apps", "list"]).contains("codex  available"));
 }
 
 #[test]
@@ -527,7 +549,7 @@ fn a_program_of_the_person_s_own_in_the_link_s_place_is_left_and_nothing_install
     person.stand_in.publish("0.1.0", None, None);
     std::fs::create_dir_all(person.link().parent().unwrap()).unwrap();
     std::fs::write(person.link(), "#!/bin/sh\necho mine\n").unwrap();
-    let out = person.fails(&["codex"]);
+    let out = person.fails(&["vendor-apps", "install", "codex"]);
     assert!(
         out.contains("~/.local/bin/codex is there already and is not codex's link"),
         "{out}"
@@ -550,7 +572,7 @@ fn a_name_with_no_recipe_says_whether_void_carries_it() {
     .unwrap();
     std::fs::set_permissions(&query, std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
 
-    let out = person.fails(&["ripgrep"]);
+    let out = person.fails(&["vendor-apps", "install", "ripgrep"]);
     assert!(
         out.contains("there is no recipe for ripgrep in ~/.config/crowbaros/recipes or"),
         "{out}"
@@ -559,7 +581,7 @@ fn a_name_with_no_recipe_says_whether_void_carries_it() {
         out.contains("Void's repositories carry ripgrep: install it with `sudo xbps-install ripgrep`."),
         "{out}"
     );
-    let out = person.fails(&["nothing-like-it"]);
+    let out = person.fails(&["vendor-apps", "install", "nothing-like-it"]);
     assert!(
         out.contains("Void's repositories do not carry nothing-like-it either."),
         "{out}"
@@ -567,7 +589,7 @@ fn a_name_with_no_recipe_says_whether_void_carries_it() {
 
     // Overwrite rather than delete the stand-in so PATH does not fall through to Void's real xbps-query.
     std::fs::write(&query, "#!/bin/sh\necho 'no repository index' >&2\nexit 1\n").unwrap();
-    let out = person.fails(&["ripgrep"]);
+    let out = person.fails(&["vendor-apps", "install", "ripgrep"]);
     assert!(out.contains("no repository index"), "{out}");
     assert!(
         out.contains("Whether Void's repositories carry ripgrep is not known"),
@@ -582,13 +604,13 @@ fn a_recipe_with_an_unknown_or_missing_key_is_refused_by_the_key_s_name() {
         &person.person_recipes(),
         &format!("mirror = \"x\"\n{}", person.recipe()),
     );
-    let out = person.fails(&["codex"]);
+    let out = person.fails(&["vendor-apps", "install", "codex"]);
     assert!(out.contains("is refused") && out.contains("`mirror`"), "{out}");
     person.write_recipe(
         &person.person_recipes(),
         &person.recipe().replace("updates_itself = false\n", ""),
     );
-    let out = person.fails(&["codex"]);
+    let out = person.fails(&["vendor-apps", "install", "codex"]);
     assert!(out.contains("is refused") && out.contains("`updates_itself`"), "{out}");
     assert_eq!(person.files_in_local(), Vec::<String>::new());
 }
@@ -600,7 +622,7 @@ fn a_part_not_supported_yet_is_refused_before_anything_is_fetched() {
         &person.person_recipes(),
         &format!("{}\n[desktop]\nentry = \"codex.desktop\"\n", person.recipe()),
     );
-    let out = person.fails(&["codex"]);
+    let out = person.fails(&["vendor-apps", "install", "codex"]);
     assert!(out.contains("(`[desktop]`) is not supported yet"), "{out}");
     assert!(!out.contains("Origin:"), "{out}");
 }
@@ -615,7 +637,7 @@ fn an_origin_that_is_not_https_is_refused() {
             "github = \"openai/codex\"\napi = \"http://example.org\"",
         ),
     );
-    let out = person.fails(&["codex"]);
+    let out = person.fails(&["vendor-apps", "install", "codex"]);
     assert!(
         out.contains("http://example.org/repos/openai/codex/releases/latest is not an https address"),
         "{out}"
@@ -630,18 +652,22 @@ fn a_link_that_cannot_be_written_leaves_the_installed_release_whole() {
     let blocker = person.home().join(".local/bin/.codex.crowbar-install");
     std::fs::create_dir_all(blocker.join("in-the-way")).unwrap();
     person.stand_in.publish("0.1.0", None, None);
-    let out = person.fails(&["codex"]);
+    let out = person.fails(&["vendor-apps", "install", "codex"]);
     assert!(out.contains("cannot link"), "{out}");
-    assert!(person.ok(&["--list"]).contains("No vendor apps are installed."));
+    assert!(person.ok(&["vendor-apps", "list"]).contains("codex  available"));
     assert!(!person.app().exists());
 
     std::fs::remove_dir_all(&blocker).unwrap();
-    person.ok(&["codex"]);
+    person.ok(&["vendor-apps", "install", "codex"]);
     std::fs::create_dir_all(blocker.join("in-the-way")).unwrap();
     person.stand_in.publish("0.2.0", None, None);
-    let out = person.fails(&["codex"]);
+    let out = person.fails(&["vendor-apps", "install", "codex"]);
     assert!(out.contains("cannot link"), "{out}");
-    assert!(person.ok(&["--list"]).contains("codex  codex-cli 0.1.0"));
+    assert!(
+        person
+            .ok(&["vendor-apps", "list"])
+            .contains("codex  installed (codex-cli 0.1.0)")
+    );
     assert_eq!(person.codex_says(), "codex-cli 0.1.0");
 }
 
@@ -650,14 +676,15 @@ fn an_update_stopped_partway_is_put_right_by_the_next_run() {
     let person = Person::new();
     person.write_recipe(&person.person_recipes(), &person.recipe());
     person.stand_in.publish("0.1.0", None, None);
-    person.ok(&["codex"]);
+    person.ok(&["vendor-apps", "install", "codex"]);
     let backup = person.app().with_file_name(".backup-codex");
     std::fs::rename(person.app(), &backup).unwrap();
     std::fs::create_dir_all(person.app().join("bin")).unwrap();
     std::fs::write(person.app().join(program()), "#!/bin/sh\necho half\n").unwrap();
-    let out = person.ok(&["--list"]);
+    let out = person.next_run_says();
     assert!(out.contains("codex's last install was stopped partway"), "{out}");
-    assert!(out.contains("codex  codex-cli 0.1.0"), "{out}");
+    let out = person.ok(&["vendor-apps", "list"]);
+    assert!(out.contains("codex  installed (codex-cli 0.1.0)"), "{out}");
     assert_eq!(person.codex_says(), "codex-cli 0.1.0");
     assert!(!backup.exists());
 }
@@ -667,12 +694,12 @@ fn remove_refuses_a_bin_that_is_a_link_to_storage_elsewhere() {
     let person = Person::new();
     person.write_recipe(&person.person_recipes(), &person.recipe());
     person.stand_in.publish("0.1.0", None, None);
-    person.ok(&["codex"]);
+    person.ok(&["vendor-apps", "install", "codex"]);
     let bin = person.home().join(".local/bin");
     let shared = person.root.join("shared-bin");
     std::fs::rename(&bin, &shared).unwrap();
     std::os::unix::fs::symlink(&shared, &bin).unwrap();
-    let out = person.fails(&["--remove", "codex"]);
+    let out = person.fails(&["vendor-apps", "remove", "codex"]);
     assert!(out.contains("is a symbolic link"), "{out}");
     assert!(std::fs::symlink_metadata(shared.join("codex")).is_ok());
     assert!(person.app().exists());
@@ -690,7 +717,7 @@ fn platform() -> String {
 }
 
 /// What the stand-in Claude Code does after its install step's own work:
-/// nothing more, fail, or stop the crowbar-install that ran it.
+/// nothing more, fail, or stop the `crowbar` command that ran it.
 #[derive(Clone, Copy, PartialEq)]
 enum Step {
     Ends,
@@ -828,7 +855,7 @@ fn claude_code_compressed_with_zstd_is_checked_against_its_manifest_and_placed_b
     let person = Person::new();
     person.ship_claude_recipe();
     person.stand_in.publish_claude("2.1.0", Step::Ends, None);
-    let out = person.ok(&["claude-code"]);
+    let out = person.ok(&["vendor-apps", "install", "claude-code"]);
     let zst_sha = {
         let routes = person.stand_in.routes.lock().unwrap();
         hex(&Sha256::digest(
@@ -886,12 +913,14 @@ fn claude_code_compressed_with_zstd_is_checked_against_its_manifest_and_placed_b
     assert!(person.home().join(".cache/claude/staging").is_dir());
 
     assert!(
-        person.ok(&["--list"]).contains("claude-code  2.1.0 (Claude Code)"),
+        person
+            .ok(&["vendor-apps", "list"])
+            .contains("claude-code  installed (2.1.0 (Claude Code))"),
         "{}",
-        person.ok(&["--list"])
+        person.ok(&["vendor-apps", "list"])
     );
     person.stand_in.publish_claude("2.2.0", Step::Ends, None);
-    let out = person.ok(&["--update"]);
+    let out = person.ok(&["vendor-apps", "update"]);
     assert!(out.contains("claude-code updates itself, so it is left to."), "{out}");
     assert!(!out.contains("Downloading"), "{out}");
     assert_eq!(person.claude_says(), "2.1.0 (Claude Code)");
@@ -928,7 +957,7 @@ claude = "claude"
     std::fs::create_dir_all(person.person_recipes()).unwrap();
     std::fs::write(person.person_recipes().join("tool.toml"), recipe).unwrap();
     person.stand_in.publish_claude("1.0.0", Step::Ends, None);
-    let out = person.ok(&["tool"]);
+    let out = person.ok(&["vendor-apps", "install", "tool"]);
     assert!(
         out.contains(&format!(
             "(the field platforms.{}.checksum of the manifest 1.0.0/manifest.json)",
@@ -946,17 +975,17 @@ claude = "claude"
 
     assert!(
         person
-            .ok(&["--update"])
+            .ok(&["vendor-apps", "update"])
             .contains("tool is up to date: 1.0.0 (Claude Code)")
     );
     person.stand_in.publish_claude("1.1.0", Step::Ends, None);
-    let out = person.ok(&["--update"]);
+    let out = person.ok(&["vendor-apps", "update"]);
     assert!(
         out.contains("tool reports 1.0.0 (Claude Code); the latest release is 1.1.0."),
         "{out}"
     );
     assert_eq!(person.claude_says(), "1.1.0 (Claude Code)");
-    person.ok(&["--remove", "tool"]);
+    person.ok(&["vendor-apps", "remove", "tool"]);
     assert_eq!(person.files_in_local(), Vec::<String>::new());
 }
 
@@ -967,7 +996,7 @@ fn a_download_that_does_not_match_its_manifest_is_refused_and_its_step_never_run
     person
         .stand_in
         .publish_claude("2.1.0", Step::Ends, Some(&"ab".repeat(32)));
-    let out = person.fails(&["claude-code"]);
+    let out = person.fails(&["vendor-apps", "install", "claude-code"]);
     assert!(out.contains("does not match its SHA-256, so it is refused"), "{out}");
     assert!(!out.contains("Running"), "{out}");
     assert_eq!(person.files_in_local(), Vec::<String>::new());
@@ -979,7 +1008,7 @@ fn an_install_step_that_fails_partway_leaves_nothing_it_made_and_the_app_not_ins
     let person = Person::new();
     person.ship_claude_recipe();
     person.stand_in.publish_claude("2.1.0", Step::Fails, None);
-    let out = person.fails(&["claude-code"]);
+    let out = person.fails(&["vendor-apps", "install", "claude-code"]);
     assert!(out.contains("cannot finish"), "{out}");
     assert!(
         out.contains("claude-code 2.1.0's install step failed (exit status: 3), so claude-code is not installed"),
@@ -996,11 +1025,11 @@ fn an_install_step_that_fails_partway_leaves_nothing_it_made_and_the_app_not_ins
     assert_eq!(person.files_in_local(), Vec::<String>::new());
     assert!(!person.home().join(".cache/claude").exists());
     assert!(!person.home().join(".local/state/claude").exists());
-    assert!(person.ok(&["--list"]).contains("No vendor apps are installed."));
+    assert!(person.ok(&["vendor-apps", "list"]).contains("claude-code  available"));
     assert!(person.home().join(".claude.json").is_file());
 
     person.stand_in.publish_claude("2.1.1", Step::Ends, None);
-    person.ok(&["claude-code"]);
+    person.ok(&["vendor-apps", "install", "claude-code"]);
     assert_eq!(person.claude_says(), "2.1.1 (Claude Code)");
 }
 
@@ -1009,12 +1038,12 @@ fn a_run_stopped_while_its_install_step_ran_has_what_the_step_made_removed_by_th
     let person = Person::new();
     person.ship_claude_recipe();
     person.stand_in.publish_claude("2.0.0", Step::StopsTheCommand, None);
-    let out = person.run(&["claude-code"]);
+    let out = person.run(&["vendor-apps", "install", "claude-code"]);
     assert!(!out.status.success());
     assert!(person.home().join(".local/share/claude/versions/2.0.0").is_file());
 
     person.stand_in.publish_claude("2.1.0", Step::Ends, None);
-    person.ok(&["claude-code"]);
+    person.ok(&["vendor-apps", "install", "claude-code"]);
     assert_eq!(
         person.sorted_local(),
         [
@@ -1030,10 +1059,10 @@ fn removing_claude_code_deletes_what_its_step_made_and_keeps_its_settings_and_si
     let person = Person::new();
     person.ship_claude_recipe();
     person.stand_in.publish_claude("2.1.0", Step::Ends, None);
-    person.ok(&["claude-code"]);
+    person.ok(&["vendor-apps", "install", "claude-code"]);
     std::fs::write(person.home().join(".claude/settings.json"), "{\"theme\":\"dark\"}").unwrap();
     std::fs::write(person.home().join(".claude.json"), "{\"signed-in\":true}").unwrap();
-    let out = person.ok(&["--remove", "claude-code"]);
+    let out = person.ok(&["vendor-apps", "remove", "claude-code"]);
     for path in [
         ".local/bin/claude",
         ".local/share/claude",
@@ -1059,7 +1088,7 @@ fn removing_claude_code_deletes_what_its_step_made_and_keeps_its_settings_and_si
         std::fs::read_to_string(person.home().join(".claude.json")).unwrap(),
         "{\"signed-in\":true}"
     );
-    assert!(person.ok(&["--list"]).contains("No vendor apps are installed."));
+    assert!(person.ok(&["vendor-apps", "list"]).contains("claude-code  available"));
 }
 
 #[test]
@@ -1069,7 +1098,7 @@ fn a_claude_of_the_person_s_own_is_left_and_nothing_downloaded() {
     person.stand_in.publish_claude("2.1.0", Step::Ends, None);
     std::fs::create_dir_all(person.claude().parent().unwrap()).unwrap();
     std::fs::write(person.claude(), "#!/bin/sh\necho mine\n").unwrap();
-    let out = person.fails(&["claude-code"]);
+    let out = person.fails(&["vendor-apps", "install", "claude-code"]);
     assert!(
         out.contains("~/.local/bin/claude is there already, and crowbar-install did not make it"),
         "{out}"
@@ -1090,7 +1119,7 @@ fn the_install_step_makes_its_files_under_the_home_whatever_the_xdg_variables_sa
     let elsewhere = person.root.join("elsewhere");
     let (data, state, cache) = (elsewhere.join("data"), elsewhere.join("state"), elsewhere.join("cache"));
     let out = person.run_with(
-        &["claude-code"],
+        &["vendor-apps", "install", "claude-code"],
         &[
             ("XDG_DATA_HOME", &data),
             ("XDG_STATE_HOME", &state),
@@ -1110,8 +1139,8 @@ fn ctrl_c_while_the_install_step_runs_stops_it_with_what_it_started_and_the_next
     person.ship_claude_recipe();
     person.stand_in.publish_claude("2.0.0", Step::Hangs, None);
     let path = format!("{}:/usr/bin:/bin", person.root.join("commands").display());
-    let mut child = Command::new(env!("CARGO_BIN_EXE_crowbar-install"))
-        .arg("claude-code")
+    let mut child = Command::new(env!("CARGO_BIN_EXE_crowbar"))
+        .args(["vendor-apps", "install", "claude-code"])
         .env_clear()
         .env("HOME", person.home())
         .env("PATH", path)
@@ -1153,7 +1182,7 @@ fn ctrl_c_while_the_install_step_runs_stops_it_with_what_it_started_and_the_next
 
     std::fs::remove_file(&pid_file).unwrap();
     person.stand_in.publish_claude("2.1.0", Step::Ends, None);
-    person.ok(&["claude-code"]);
+    person.ok(&["vendor-apps", "install", "claude-code"]);
     assert_eq!(
         person.sorted_local(),
         [
@@ -1169,7 +1198,7 @@ fn a_step_that_ends_well_but_installs_nothing_leaves_the_release_installed_befor
     let person = Person::new();
     person.ship_claude_recipe();
     person.stand_in.publish_claude("2.1.0", Step::Ends, None);
-    person.ok(&["claude-code"]);
+    person.ok(&["vendor-apps", "install", "claude-code"]);
     let record = std::fs::read_to_string(
         person
             .home()
@@ -1177,10 +1206,14 @@ fn a_step_that_ends_well_but_installs_nothing_leaves_the_release_installed_befor
     )
     .unwrap();
     person.stand_in.publish_claude("2.2.0", Step::DoesNothing, None);
-    let out = person.fails(&["claude-code"]);
+    let out = person.fails(&["vendor-apps", "install", "claude-code"]);
     assert!(out.contains("so claude-code is not installed"), "{out}");
     assert_eq!(person.claude_says(), "2.1.0 (Claude Code)");
-    assert!(person.ok(&["--list"]).contains("claude-code  2.1.0 (Claude Code)"));
+    assert!(
+        person
+            .ok(&["vendor-apps", "list"])
+            .contains("claude-code  installed (2.1.0 (Claude Code))")
+    );
     assert_eq!(
         std::fs::read_to_string(
             person
@@ -1197,7 +1230,7 @@ fn a_record_whose_paths_reach_past_what_a_step_may_make_is_not_followed_on_remov
     let person = Person::new();
     person.ship_claude_recipe();
     person.stand_in.publish_claude("2.1.0", Step::Ends, None);
-    person.ok(&["claude-code"]);
+    person.ok(&["vendor-apps", "install", "claude-code"]);
     std::fs::create_dir_all(person.home().join(".cache/other-app")).unwrap();
     std::fs::write(person.home().join(".local/bin/other"), "mine").unwrap();
     let path = person
@@ -1212,7 +1245,7 @@ fn a_record_whose_paths_reach_past_what_a_step_may_make_is_not_followed_on_remov
         ".local/."
     ]);
     std::fs::write(&path, record.to_string()).unwrap();
-    let out = person.ok(&["--remove", "claude-code"]);
+    let out = person.ok(&["vendor-apps", "remove", "claude-code"]);
     assert_eq!(out.matches("is not followed here").count(), 4, "{out}");
     assert!(!person.claude().exists());
     assert_eq!(
@@ -1227,11 +1260,11 @@ fn remove_refuses_a_step_s_folder_reached_through_a_link() {
     let person = Person::new();
     person.ship_claude_recipe();
     person.stand_in.publish_claude("2.1.0", Step::Ends, None);
-    person.ok(&["claude-code"]);
+    person.ok(&["vendor-apps", "install", "claude-code"]);
     let shared = person.root.join("shared-cache");
     std::fs::rename(person.home().join(".cache"), &shared).unwrap();
     std::os::unix::fs::symlink(&shared, person.home().join(".cache")).unwrap();
-    let out = person.fails(&["--remove", "claude-code"]);
+    let out = person.fails(&["vendor-apps", "remove", "claude-code"]);
     assert!(out.contains("is a symbolic link"), "{out}");
     assert!(shared.join("claude/staging").is_dir());
 }
@@ -1246,11 +1279,11 @@ fn a_path_the_step_no_longer_makes_goes_when_it_is_installed_again() {
     std::fs::write(person.shipped().join("claude-code.toml"), &with_extra).unwrap();
     person.stand_in.publish_claude("2.1.0", Step::Ends, None);
     std::fs::create_dir_all(person.home().join(".local/share")).unwrap();
-    person.ok(&["claude-code"]);
+    person.ok(&["vendor-apps", "install", "claude-code"]);
     std::fs::create_dir_all(person.home().join(".local/share/claude-extra")).unwrap();
     person.ship_claude_recipe();
     person.stand_in.publish_claude("2.2.0", Step::Ends, None);
-    let out = person.ok(&["claude-code"]);
+    let out = person.ok(&["vendor-apps", "install", "claude-code"]);
     assert!(
         out.contains(
             "Removed ~/.local/share/claude-extra, which claude-code's install step made before and no longer does."
@@ -1265,7 +1298,7 @@ fn an_app_whose_step_makes_its_program_in_local_bin_is_told_when_local_bin_is_no
     let person = Person::new();
     person.ship_claude_recipe();
     person.stand_in.publish_claude("2.1.0", Step::Ends, None);
-    let out = person.ok(&["claude-code"]);
+    let out = person.ok(&["vendor-apps", "install", "claude-code"]);
     assert!(out.contains("~/.local/bin is not on this shell's PATH"), "{out}");
 }
 
@@ -1273,7 +1306,7 @@ fn an_app_whose_step_makes_its_program_in_local_bin_is_told_when_local_bin_is_no
 #[cfg(feature = "test-stop-points")]
 fn run_stopped_at(person: &Person, args: &[&str], point: &str) -> Output {
     let path = format!("{}:/usr/bin:/bin", person.root.join("commands").display());
-    Command::new(env!("CARGO_BIN_EXE_crowbar-install"))
+    Command::new(env!("CARGO_BIN_EXE_crowbar"))
         .args(args)
         .env_clear()
         .env("HOME", person.home())
@@ -1296,14 +1329,15 @@ fn an_update_stopped_after_its_link_moved_to_a_renamed_program_is_put_back_by_th
     };
     person.write_recipe(&person.person_recipes(), &recipe("codex-one"));
     person.stand_in.publish_named("1.0.0", "codex-one");
-    person.ok(&["codex"]);
+    person.ok(&["vendor-apps", "install", "codex"]);
     person.write_recipe(&person.person_recipes(), &recipe("codex-two"));
     person.stand_in.publish_named("2.0.0", "codex-two");
-    let out = run_stopped_at(&person, &["codex"], "before-record");
+    let out = run_stopped_at(&person, &["vendor-apps", "install", "codex"], "before-record");
     assert_eq!(out.status.code(), Some(137));
-    let out = person.ok(&["--list"]);
+    let out = person.next_run_says();
     assert!(out.contains("codex's last install was stopped partway"), "{out}");
-    assert!(out.contains("codex  codex-cli 1.0.0"), "{out}");
+    let out = person.ok(&["vendor-apps", "list"]);
+    assert!(out.contains("codex  installed (codex-cli 1.0.0)"), "{out}");
     assert_eq!(person.codex_says(), "codex-cli 1.0.0");
     assert_eq!(
         std::fs::read_link(person.home().join(".local/bin/codex")).unwrap(),
@@ -1317,11 +1351,11 @@ fn a_first_install_stopped_before_its_record_leaves_nothing_and_installs_next_ti
     let person = Person::new();
     person.write_recipe(&person.person_recipes(), &person.recipe());
     person.stand_in.publish("0.1.0", None, None);
-    let out = run_stopped_at(&person, &["codex"], "before-record");
+    let out = run_stopped_at(&person, &["vendor-apps", "install", "codex"], "before-record");
     assert_eq!(out.status.code(), Some(137));
-    assert!(person.ok(&["--list"]).contains("No vendor apps are installed."));
+    assert!(person.ok(&["vendor-apps", "list"]).contains("codex  available"));
     assert_eq!(person.files_in_local(), Vec::<String>::new());
-    person.ok(&["codex"]);
+    person.ok(&["vendor-apps", "install", "codex"]);
     assert_eq!(person.codex_says(), "codex-cli 0.1.0");
 }
 
@@ -1336,34 +1370,38 @@ fn a_put_back_that_cannot_finish_is_said_and_the_next_run_finishes_it() {
     };
     person.write_recipe(&person.person_recipes(), &recipe("codex-one"));
     person.stand_in.publish_named("1.0.0", "codex-one");
-    person.ok(&["codex"]);
+    person.ok(&["vendor-apps", "install", "codex"]);
     person.write_recipe(&person.person_recipes(), &recipe("codex-two"));
     person.stand_in.publish_named("2.0.0", "codex-two");
     assert_eq!(
-        run_stopped_at(&person, &["codex"], "before-record").status.code(),
+        run_stopped_at(&person, &["vendor-apps", "install", "codex"], "before-record")
+            .status
+            .code(),
         Some(137)
     );
     let bin = person.home().join(".local/bin");
     let away = person.root.join("bin-away");
     std::fs::rename(&bin, &away).unwrap();
     std::os::unix::fs::symlink(&away, &bin).unwrap();
-    let out = person.ok(&["--list"]);
+    let out = person.next_run_says();
     assert!(out.contains("could not all be put back"), "{out}");
     assert!(out.contains("is a symbolic link"), "{out}");
     assert!(!out.contains("is back in place"), "{out}");
-    let out = person.fails(&["codex"]);
+    person.ok(&["vendor-apps", "list"]);
+    let out = person.fails(&["vendor-apps", "install", "codex"]);
     assert!(out.contains(".journal-codex.json, is kept until it can be"), "{out}");
     assert!(!out.contains("Downloading"), "{out}");
-    let out = person.fails(&["--update", "codex"]);
+    let out = person.fails(&["vendor-apps", "update", "codex"]);
     assert!(out.contains("codex is not installed"), "{out}");
     assert!(!out.contains("Downloading"), "{out}");
-    let out = person.fails(&["--remove", "codex"]);
+    let out = person.fails(&["vendor-apps", "remove", "codex"]);
     assert!(out.contains("codex is not removed now"), "{out}");
     std::fs::remove_file(&bin).unwrap();
     std::fs::rename(&away, &bin).unwrap();
-    let out = person.ok(&["--list"]);
+    let out = person.next_run_says();
     assert!(out.contains("codex's last install was stopped partway"), "{out}");
-    assert!(out.contains("codex  codex-cli 1.0.0"), "{out}");
+    let out = person.ok(&["vendor-apps", "list"]);
+    assert!(out.contains("codex  installed (codex-cli 1.0.0)"), "{out}");
     assert_eq!(person.codex_says(), "codex-cli 1.0.0");
     assert!(!person.app().with_file_name(".journal-codex.json").exists());
 }
@@ -1374,13 +1412,13 @@ fn a_command_of_the_person_s_own_where_a_dropped_link_was_stays_on_reinstall() {
     let with_extra = format!("{}codex-extra = \"bin/codex\"\n", person.recipe());
     person.write_recipe(&person.person_recipes(), &with_extra);
     person.stand_in.publish("0.1.0", None, None);
-    person.ok(&["codex"]);
+    person.ok(&["vendor-apps", "install", "codex"]);
     let extra = person.home().join(".local/bin/codex-extra");
     std::fs::remove_file(&extra).unwrap();
     std::fs::write(&extra, "#!/bin/sh\necho mine\n").unwrap();
     person.write_recipe(&person.person_recipes(), &person.recipe());
     person.stand_in.publish("0.2.0", None, None);
-    person.ok(&["codex"]);
+    person.ok(&["vendor-apps", "install", "codex"]);
     assert_eq!(std::fs::read_to_string(&extra).unwrap(), "#!/bin/sh\necho mine\n");
     assert_eq!(person.codex_says(), "codex-cli 0.2.0");
 }
@@ -1390,12 +1428,12 @@ fn an_update_finds_the_app_removed_while_its_release_was_looked_up_and_leaves_it
     let person = Person::new();
     person.write_recipe(&person.person_recipes(), &person.recipe());
     person.stand_in.publish("0.1.0", None, None);
-    person.ok(&["codex"]);
+    person.ok(&["vendor-apps", "install", "codex"]);
     person.stand_in.publish("0.2.0", None, None);
     person.stand_in.held.store(true, Ordering::SeqCst);
     let path = format!("{}:/usr/bin:/bin", person.root.join("commands").display());
-    let update = Command::new(env!("CARGO_BIN_EXE_crowbar-install"))
-        .arg("--update")
+    let update = Command::new(env!("CARGO_BIN_EXE_crowbar"))
+        .args(["vendor-apps", "update"])
         .env_clear()
         .env("HOME", person.home())
         .env("PATH", path)
@@ -1413,7 +1451,7 @@ fn an_update_finds_the_app_removed_while_its_release_was_looked_up_and_leaves_it
         );
         std::thread::sleep(std::time::Duration::from_millis(10));
     }
-    person.ok(&["--remove", "codex"]);
+    person.ok(&["vendor-apps", "remove", "codex"]);
     person.stand_in.held.store(false, Ordering::SeqCst);
     let out = update.wait_with_output().unwrap();
     let said = format!(
@@ -1427,7 +1465,7 @@ fn an_update_finds_the_app_removed_while_its_release_was_looked_up_and_leaves_it
         "{said}"
     );
     assert!(!said.contains("Downloading"), "{said}");
-    assert!(person.ok(&["--list"]).contains("No vendor apps are installed."));
+    assert!(person.ok(&["vendor-apps", "list"]).contains("codex  available"));
     assert_eq!(person.files_in_local(), Vec::<String>::new());
 }
 
@@ -1436,7 +1474,7 @@ fn remove_leaves_an_app_whose_journal_is_kept() {
     let person = Person::new();
     person.write_recipe(&person.person_recipes(), &person.recipe());
     person.stand_in.publish("0.1.0", None, None);
-    person.ok(&["codex"]);
+    person.ok(&["vendor-apps", "install", "codex"]);
     let bin = person.home().join(".local/bin");
     let away = person.root.join("bin-away");
     std::fs::rename(&bin, &away).unwrap();
@@ -1447,7 +1485,7 @@ fn remove_leaves_an_app_whose_journal_is_kept() {
         "{\"id\":\"kept\",\"entries\":[{\"path\":\".local/bin/codex\",\"had\":true}]}",
     )
     .unwrap();
-    let out = person.fails(&["--remove", "codex"]);
+    let out = person.fails(&["vendor-apps", "remove", "codex"]);
     assert!(out.contains("codex is not removed now"), "{out}");
     assert!(out.contains(".journal-codex.json, is kept until it can be"), "{out}");
     assert!(journal.exists());
@@ -1460,14 +1498,14 @@ fn an_update_whose_old_release_cannot_be_cleared_is_not_brought_back_by_remove()
     let person = Person::new();
     person.write_recipe(&person.person_recipes(), &person.recipe());
     person.stand_in.publish("0.1.0", None, None);
-    person.ok(&["codex"]);
+    person.ok(&["vendor-apps", "install", "codex"]);
     let ro = person.app().join("runtime");
     std::fs::create_dir_all(ro.join("cache")).unwrap();
     std::fs::set_permissions(&ro, std::fs::Permissions::from_mode(0o555)).unwrap();
     person.stand_in.publish("0.2.0", None, None);
-    person.ok(&["codex"]);
-    let _ = person.run(&["--remove", "codex"]);
-    let out = person.ok(&["--list"]);
+    person.ok(&["vendor-apps", "install", "codex"]);
+    let _ = person.run(&["vendor-apps", "remove", "codex"]);
+    let out = person.ok(&["vendor-apps", "list"]);
     let backup = person.app().with_file_name(".backup-codex").join("runtime");
     let _ = std::fs::set_permissions(&backup, std::fs::Permissions::from_mode(0o755));
     let _ = std::fs::set_permissions(&ro, std::fs::Permissions::from_mode(0o755));
@@ -1480,7 +1518,7 @@ fn codex_s_package_is_unpacked_whole_at_its_root_and_codex_is_its_bin_codex() {
     let person = Person::new();
     person.write_recipe(&person.person_recipes(), &person.recipe());
     person.stand_in.publish("0.1.0", None, None);
-    person.ok(&["codex"]);
+    person.ok(&["vendor-apps", "install", "codex"]);
     let resolved = std::fs::canonicalize(person.link()).unwrap();
     assert_eq!(resolved, std::fs::canonicalize(person.app().join("bin/codex")).unwrap());
     for beside in ["codex-package.json", "codex-path/rg", "codex-resources/bwrap"] {
@@ -1490,9 +1528,9 @@ fn codex_s_package_is_unpacked_whole_at_its_root_and_codex_is_its_bin_codex() {
     assert_eq!(std::fs::metadata(&voice).unwrap().permissions().mode() & 0o777, 0o555);
     assert_eq!(person.codex_says(), "codex-cli 0.1.0");
     person.stand_in.publish("0.2.0", None, None);
-    person.ok(&["--update"]);
+    person.ok(&["vendor-apps", "update"]);
     assert_eq!(person.codex_says(), "codex-cli 0.2.0");
-    person.ok(&["--remove", "codex"]);
+    person.ok(&["vendor-apps", "remove", "codex"]);
     assert_eq!(person.files_in_local(), Vec::<String>::new());
 }
 
@@ -1501,13 +1539,17 @@ fn a_reinstall_whose_step_overwrites_the_program_and_then_fails_puts_back_the_on
     let person = Person::new();
     person.ship_claude_recipe();
     person.stand_in.publish_claude("2.1.0", Step::Ends, None);
-    person.ok(&["claude-code"]);
+    person.ok(&["vendor-apps", "install", "claude-code"]);
     std::fs::write(person.home().join(".cache/claude/kept"), "the cache before").unwrap();
     person.stand_in.publish_claude("2.2.0", Step::Fails, None);
-    let out = person.fails(&["claude-code"]);
+    let out = person.fails(&["vendor-apps", "install", "claude-code"]);
     assert!(out.contains("install step failed (exit status: 3)"), "{out}");
     assert_eq!(person.claude_says(), "2.1.0 (Claude Code)");
-    assert!(person.ok(&["--list"]).contains("claude-code  2.1.0 (Claude Code)"));
+    assert!(
+        person
+            .ok(&["vendor-apps", "list"])
+            .contains("claude-code  installed (2.1.0 (Claude Code))")
+    );
     assert!(!person.home().join(".local/share/claude/versions/2.2.0").exists());
     assert_eq!(
         std::fs::read_to_string(person.home().join(".cache/claude/kept")).unwrap(),
@@ -1527,11 +1569,15 @@ fn a_run_stopped_after_its_step_replaced_the_program_is_put_back_by_the_next_run
     let person = Person::new();
     person.ship_claude_recipe();
     person.stand_in.publish_claude("2.1.0", Step::Ends, None);
-    person.ok(&["claude-code"]);
+    person.ok(&["vendor-apps", "install", "claude-code"]);
     person.stand_in.publish_claude("2.2.0", Step::Ends, None);
-    let out = run_stopped_at(&person, &["claude-code"], "before-record");
+    let out = run_stopped_at(&person, &["vendor-apps", "install", "claude-code"], "before-record");
     assert_eq!(out.status.code(), Some(137));
-    assert!(person.ok(&["--list"]).contains("claude-code  2.1.0 (Claude Code)"));
+    assert!(
+        person
+            .ok(&["vendor-apps", "list"])
+            .contains("claude-code  installed (2.1.0 (Claude Code))")
+    );
     assert_eq!(person.claude_says(), "2.1.0 (Claude Code)");
 }
 
@@ -1541,8 +1587,8 @@ fn a_step_left_running_by_a_killed_run_is_stopped_before_what_it_made_is_put_bac
     person.ship_claude_recipe();
     person.stand_in.publish_claude("2.1.0", Step::WritesLate, None);
     let path = format!("{}:/usr/bin:/bin", person.root.join("commands").display());
-    let mut child = Command::new(env!("CARGO_BIN_EXE_crowbar-install"))
-        .arg("claude-code")
+    let mut child = Command::new(env!("CARGO_BIN_EXE_crowbar"))
+        .args(["vendor-apps", "install", "claude-code"])
         .env_clear()
         .env("HOME", person.home())
         .env("PATH", path)
@@ -1563,8 +1609,8 @@ fn a_step_left_running_by_a_killed_run_is_stopped_before_what_it_made_is_put_bac
     }
     child.kill().unwrap();
     child.wait().unwrap();
-    let out = person.ok(&["--list"]);
-    assert!(out.contains("No vendor apps are installed."), "{out}");
+    let out = person.ok(&["vendor-apps", "list"]);
+    assert!(out.contains("claude-code  available"), "{out}");
     std::thread::sleep(std::time::Duration::from_secs(3));
     assert!(
         !person.home().join(".local/share/claude/late").exists(),
@@ -1578,9 +1624,9 @@ fn a_failed_reinstall_stops_what_its_step_left_running_before_it_puts_back_the_o
     let person = Person::new();
     person.ship_claude_recipe();
     person.stand_in.publish_claude("2.1.0", Step::Ends, None);
-    person.ok(&["claude-code"]);
+    person.ok(&["vendor-apps", "install", "claude-code"]);
     person.stand_in.publish_claude("2.2.0", Step::FailsLeavingWorkers, None);
-    let out = person.fails(&["claude-code"]);
+    let out = person.fails(&["vendor-apps", "install", "claude-code"]);
     assert!(out.contains("install step failed (exit status: 3)"), "{out}");
     assert_eq!(person.claude_says(), "2.1.0 (Claude Code)");
     std::thread::sleep(std::time::Duration::from_millis(2500));
@@ -1600,9 +1646,9 @@ fn an_install_started_to_ignore_a_hang_up_keeps_ignoring_it() {
     person.ship_claude_recipe();
     person.stand_in.publish_claude("2.1.0", Step::WaitsForGo, None);
     let path = format!("{}:/usr/bin:/bin", person.root.join("commands").display());
-    let mut command = Command::new(env!("CARGO_BIN_EXE_crowbar-install"));
+    let mut command = Command::new(env!("CARGO_BIN_EXE_crowbar"));
     command
-        .arg("claude-code")
+        .args(["vendor-apps", "install", "claude-code"])
         .env_clear()
         .env("HOME", person.home())
         .env("PATH", path)
@@ -1633,7 +1679,11 @@ fn an_install_started_to_ignore_a_hang_up_keeps_ignoring_it() {
     std::thread::sleep(std::time::Duration::from_millis(300));
     std::fs::write(person.home().join("go"), "").unwrap();
     assert!(child.wait().unwrap().success());
-    assert!(person.ok(&["--list"]).contains("claude-code  2.1.0 (Claude Code)"));
+    assert!(
+        person
+            .ok(&["vendor-apps", "list"])
+            .contains("claude-code  installed (2.1.0 (Claude Code))")
+    );
 }
 
 #[test]
@@ -1641,7 +1691,7 @@ fn update_reports_existing_app_up_to_date_even_if_the_current_release_dropped_it
     let person = Person::new();
     person.write_recipe(&person.shipped(), &person.recipe());
     person.stand_in.publish("0.1.0", None, None);
-    person.ok(&["codex"]);
+    person.ok(&["vendor-apps", "install", "codex"]);
     let release = serde_json::json!({
         "tag_name": "rust-v0.1.0",
         "assets": [],
@@ -1650,7 +1700,7 @@ fn update_reports_existing_app_up_to_date_even_if_the_current_release_dropped_it
         "/repos/openai/codex/releases/latest".into(),
         release.to_string().into_bytes(),
     );
-    let out = person.ok(&["--update"]);
+    let out = person.ok(&["vendor-apps", "update"]);
     assert!(out.contains("codex is up to date: codex-cli 0.1.0"), "{out}");
 }
 
@@ -1711,7 +1761,7 @@ fn the_antigravity_cli_is_found_by_its_release_manifest_checked_by_its_sha512_an
     let tarball = person.stand_in.publish_agy("1.5.25", None, None);
     let sha256 = hex(&Sha256::digest(&tarball));
     let sha512 = hex(&Sha512::digest(&tarball));
-    let out = person.ok(&["antigravity-cli"]);
+    let out = person.ok(&["vendor-apps", "install", "antigravity-cli"]);
     assert!(
         out.contains(&format!("  Origin:  {}, release 1.5.25", person.stand_in.manifests())),
         "{out}"
@@ -1741,10 +1791,14 @@ fn the_antigravity_cli_is_found_by_its_release_manifest_checked_by_its_sha512_an
     assert_eq!(record["sha512"], sha512);
     assert_eq!(record["asset"], "cli_linux.tar.gz");
 
-    assert!(person.ok(&["--list"]).contains("antigravity-cli  1.5.25"));
-    let out = person.ok(&["--update"]);
+    assert!(
+        person
+            .ok(&["vendor-apps", "list"])
+            .contains("antigravity-cli  installed (1.5.25)")
+    );
+    let out = person.ok(&["vendor-apps", "update"]);
     assert!(out.contains("antigravity-cli updates itself"), "{out}");
-    person.ok(&["--remove", "antigravity-cli"]);
+    person.ok(&["vendor-apps", "remove", "antigravity-cli"]);
     assert_eq!(person.files_in_local(), Vec::<String>::new());
 }
 
@@ -1753,7 +1807,7 @@ fn a_download_that_does_not_match_its_manifest_s_sha512_is_refused_and_nothing_o
     let person = Person::new();
     person.ship_agy_recipe();
     person.stand_in.publish_agy("1.5.25", Some(&"ab".repeat(64)), None);
-    let out = person.fails(&["antigravity-cli"]);
+    let out = person.fails(&["vendor-apps", "install", "antigravity-cli"]);
     assert!(out.contains("does not match its SHA-512, so it is refused"), "{out}");
     assert!(out.contains(&format!("Expected: {}", "ab".repeat(64))), "{out}");
     assert_eq!(person.files_in_local(), Vec::<String>::new());
@@ -1767,7 +1821,7 @@ fn a_manifest_that_names_a_file_not_over_https_is_refused_before_anything_is_dow
     person
         .stand_in
         .publish_agy("1.5.25", None, Some("http://storage.example.org/cli_linux.tar.gz"));
-    let out = person.fails(&["antigravity-cli"]);
+    let out = person.fails(&["vendor-apps", "install", "antigravity-cli"]);
     assert!(out.contains("is not an https address"), "{out}");
     assert!(!out.contains("Downloading"), "{out}");
     assert_eq!(person.files_in_local(), Vec::<String>::new());

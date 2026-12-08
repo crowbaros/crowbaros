@@ -1460,11 +1460,15 @@ version = "0.1.0"
 name = "crowbar-cli"
 version = "0.1.0"
 dependencies = [
+ "backhand",
  "crowbar-actions",
  "crowbar-ipc",
  "crowbar-vendor-apps",
  "flate2",
  "fulcrum-wire",
+ "libc",
+ "liblzma",
+ "ruzstd",
  "serde_json",
  "sha2 0.10.9",
  "tar",
