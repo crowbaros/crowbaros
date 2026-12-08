@@ -27,8 +27,6 @@ use crate::{
 /// The `zwlr_layer_shell_v1` version Fulcrum offers.
 pub(crate) const LAYER_SHELL_VERSION: u32 = 4;
 
-/// The namespace of the shell's layer surface that is its screenshot
-/// capture.
 pub(crate) const CAPTURE_NAMESPACE: &str = "crowbaros-capture";
 
 use zwlr_layer_surface_v1::anchor as edge;

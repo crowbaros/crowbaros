@@ -191,8 +191,6 @@ pub fn init_at(state: &mut State, socket: &Path) -> io::Result<()> {
     Ok(())
 }
 
-/// Why a request was not queued, as the error it was before the session
-/// wrapped it.
 fn unsent(error: SendError) -> io::Error {
     match error {
         SendError::TooLong(error) => io::Error::other(error),

@@ -22,7 +22,7 @@ use std::{
 };
 
 use fulcrum_wire::{
-    Arg, ArgReader, ConnectionError, DynamicNewId, Encode, NewId, ObjectId,
+    Arg, ArgReader, ConnectionError, DynamicNewId, Encode, NewId,
     client::{self, Connect, DISPLAY_ID, Received, SendError, Session},
     protocol::{
         self,
@@ -67,19 +67,16 @@ impl From<client::ProtocolError> for ProtocolError {
     }
 }
 
-/// A `wl_display.error`, as the drivers word it.
 pub(crate) fn refused(error: &client::ProtocolError) -> Error {
     format!(
         "wl_display.error({}) on {:?}: {}",
         error.code,
-        ObjectId(error.object),
+        fulcrum_wire::ObjectId(error.object),
         error.message
     )
     .into()
 }
 
-/// Why a request was not queued, as the error it was before the session
-/// wrapped it.
 pub(crate) fn unsent(error: SendError) -> Error {
     match error {
         SendError::TooLong(error) => error.into(),
@@ -192,8 +189,6 @@ impl Client {
         self.flush()
     }
 
-    /// Writes what is queued. A compositor that closed the connection may
-    /// have said why first, so that is read and given as the error.
     fn flush(&mut self) -> Result<(), Error> {
         let deadline = Instant::now() + PATIENCE;
         loop {
@@ -532,7 +527,7 @@ impl Client {
         self.request(
             surface,
             wayland::wl_surface::Request::Attach {
-                buffer: buffer.map(|buffer| ObjectId(buffer.buffer)),
+                buffer: buffer.map(|buffer| fulcrum_wire::ObjectId(buffer.buffer)),
                 x: 0,
                 y: 0,
             },
@@ -567,8 +562,8 @@ impl Client {
             subcompositor,
             wayland::wl_subcompositor::Request::GetSubsurface {
                 id,
-                surface: ObjectId(surface),
-                parent: ObjectId(parent),
+                surface: fulcrum_wire::ObjectId(surface),
+                parent: fulcrum_wire::ObjectId(parent),
             },
         )?;
         Ok(id.0)
@@ -659,7 +654,7 @@ impl Client {
             wm_base,
             xdg_wm_base::Request::GetXdgSurface {
                 id: xdg,
-                surface: ObjectId(surface),
+                surface: fulcrum_wire::ObjectId(surface),
             },
         )?;
         let toplevel = self.new_id(xdg_toplevel::NAME);
@@ -841,7 +836,7 @@ impl Client {
             shell,
             zwlr_layer_shell_v1::Request::GetLayerSurface {
                 id: layer,
-                surface: ObjectId(surface),
+                surface: fulcrum_wire::ObjectId(surface),
                 output: None,
                 layer: request.layer,
                 namespace: request.namespace.into(),

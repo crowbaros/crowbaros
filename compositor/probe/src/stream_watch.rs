@@ -138,8 +138,6 @@ impl Wire {
         }
     }
 
-    /// Reads a `wl_display` event: an error is the watch's error, and a
-    /// deleted id is let go of.
     fn display_event(&mut self, msg: &Incoming) -> Result<(), Error> {
         let event = wl_display::Event::decode(msg.header.opcode, &mut ArgReader::new(&msg.body, self.session.fds()))?;
         match self.session.display_event(event) {

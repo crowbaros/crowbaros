@@ -393,7 +393,6 @@ mod tests {
     const SOON: Duration = Duration::from_secs(5);
     const SLICE: Duration = Duration::from_millis(20);
 
-    /// The compositor's end of a socket pair, scripted by each test.
     struct Peer(Connection);
 
     fn pair() -> (Session, Peer) {
@@ -438,7 +437,6 @@ mod tests {
         session.sort(incoming)
     }
 
-    /// A directory of this test's own, removed when the test ends.
     struct SocketDir(PathBuf);
 
     impl SocketDir {
@@ -460,7 +458,6 @@ mod tests {
         }
     }
 
-    /// A listening socket whose queue holds one connection and is full.
     fn full_listener(path: &Path) -> (OwnedFd, UnixStream) {
         let listener =
             rustix::net::socket_with(AddressFamily::UNIX, SocketType::STREAM, SocketFlags::CLOEXEC, None).unwrap();
