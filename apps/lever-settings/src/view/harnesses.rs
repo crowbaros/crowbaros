@@ -10,7 +10,7 @@ use crate::state::{
 use crate::view::LeverSettingsView;
 use crate::view::widgets::{
     accent_u32, attach_activation, attach_activation_custom_border, disconnected_notice, ghost_action,
-    ghost_icon_action, hairline, harness_icon, status_line, subtle_button, switch,
+    ghost_icon_action, hairline, harness_icon, has_twin, status_line, subtle_button, switch,
 };
 use crowbar_ipc::protocol::{HarnessInstanceStatus, HarnessKind, SecretValue};
 use crowbar_ui::{
@@ -196,11 +196,14 @@ fn render_left_rail(
                     .flex()
                     .items_start()
                     .gap(px(10.0))
-                    .child(
-                        div()
-                            .pt(px(2.0))
-                            .child(harness_icon(inst.config.kind, &inst.config.accent, 20.0)),
-                    )
+                    .child(div().pt(px(2.0)).child(harness_icon(
+                        inst.config.kind,
+                        &inst.config.accent,
+                        has_twin(inst, &state.instances),
+                        20.0,
+                        if selected { palette.surface } else { palette.canvas },
+                        palette,
+                    )))
                     .child(
                         div()
                             .flex_1()
@@ -358,7 +361,14 @@ fn render_instance_detail(
                     .flex()
                     .items_center()
                     .gap(px(10.0))
-                    .child(harness_icon(inst.config.kind, accent, 22.0))
+                    .child(harness_icon(
+                        inst.config.kind,
+                        accent,
+                        has_twin(inst, &state.instances),
+                        22.0,
+                        palette.surface,
+                        palette,
+                    ))
                     .child(
                         div()
                             .text_size(px(TEXT_SECTION))
@@ -1579,7 +1589,14 @@ fn render_add_wizard(
                     .flex()
                     .items_center()
                     .gap(px(12.0))
-                    .child(harness_icon(kind, crate::state::default_accent_for(kind), 24.0))
+                    .child(harness_icon(
+                        kind,
+                        crate::state::default_accent_for(kind),
+                        false,
+                        24.0,
+                        palette.canvas,
+                        palette,
+                    ))
                     .child(
                         div()
                             .flex_1()

@@ -69,7 +69,8 @@ impl AssetSource for Assets {
             "mark-frost" => include_bytes!("../assets/mark-frost.png"),
             "logo-horizontal-primary" => include_bytes!("../assets/logo-horizontal-primary.png"),
             "logo-horizontal-frost" => include_bytes!("../assets/logo-horizontal-frost.png"),
-            _ => return Ok(None),
+            // The harnesses' marks, which Lever Settings shows too.
+            _ => return Ok(crowbar_ui::harness_marks::load(path).map(Cow::Borrowed)),
         })))
     }
 

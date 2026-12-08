@@ -115,25 +115,50 @@ fn ink_on(ground: u32) -> u32 {
     if luminance > 0.45 { 0x080d12 } else { 0xf4f7f9 }
 }
 
-/// A thread's harness: the letters Lever Settings shows for it, on the
-/// instance's accent colour, dimmed when the instance is off or removed.
-fn harness_icon(mark: &HarnessMark, p: Palette) -> Div {
-    let ground = mark.accent.unwrap_or_else(|| style::mix(p.surface, p.muted, 0.5));
+/// A harness's icon, `size` high: its kind's mark in the mark's own colour,
+/// with the instance's accent at its corner where the person has two of the
+/// kind; or, for a harness with no mark, its letters on the accent. Dimmed
+/// when the instance is off or removed. `ground` is what it is drawn on,
+/// which rings the accent so it reads over the mark.
+pub(crate) fn harness_icon(mark: &HarnessMark, size: f32, ground: u32, p: Palette) -> Div {
+    let Some(asset) = mark.asset() else {
+        let tile = mark.accent.unwrap_or_else(|| style::mix(p.surface, p.muted, 0.5));
+        return div()
+            .flex_none()
+            .h(px(size))
+            .min_w(px(size + 2.))
+            .px(px(3.))
+            .rounded(px(5.))
+            .bg(rgb(tile))
+            .text_color(rgb(ink_on(tile)))
+            .font_family("IBM Plex Mono")
+            .text_size(px((size * 0.56).clamp(8., 10.)))
+            .font_weight(FontWeight::BOLD)
+            .flex()
+            .items_center()
+            .justify_center()
+            .child(mark.letters.clone())
+            .when(mark.dimmed.is_some(), |icon| icon.opacity(0.38));
+    };
+    let dot = (size * 0.4).max(6.);
     div()
+        .relative()
         .flex_none()
-        .h(px(18.))
-        .min_w(px(20.))
-        .px(px(3.))
-        .rounded(px(5.))
-        .bg(rgb(ground))
-        .text_color(rgb(ink_on(ground)))
-        .font_family("IBM Plex Mono")
-        .text_size(px(10.))
-        .font_weight(FontWeight::BOLD)
-        .flex()
-        .items_center()
-        .justify_center()
-        .child(mark.letters.clone())
+        .size(px(size))
+        .child(icon(asset, mark.colour(p.is_dark()), size))
+        .when_some(mark.badge(), |icon, accent| {
+            icon.child(
+                div()
+                    .absolute()
+                    .right(px(-2.))
+                    .bottom(px(-2.))
+                    .size(px(dot))
+                    .rounded_full()
+                    .bg(rgb(accent))
+                    .border_1()
+                    .border_color(rgb(ground)),
+            )
+        })
         .when(mark.dimmed.is_some(), |icon| icon.opacity(0.38))
 }
 
@@ -298,7 +323,12 @@ impl AgentSurface {
                 div()
                     .id(SharedString::from(format!("thread-harness-{id}")))
                     .flex_none()
-                    .child(harness_icon(&row.harness, p))
+                    .child(harness_icon(
+                        &row.harness,
+                        16.,
+                        if current || menu_open { fill } else { p.canvas },
+                        p,
+                    ))
                     .tooltip(move |_, cx| cx.new(|_| style::Tip::new(harness_says.clone(), p)).into()),
             );
 
@@ -897,9 +927,11 @@ mod tests {
         assert_eq!(ink_on(0x49d7e8), 0x080d12, "dark ink on a light accent");
         assert_eq!(ink_on(0x1f3a5f), 0xf4f7f9, "light ink on a dark one");
         let mark = |dimmed| HarnessMark {
+            kind: None,
             letters: "CC".into(),
             name: "Claude Work".into(),
             accent: None,
+            twin: false,
             dimmed,
         };
         assert_eq!(harness_tip(&mark(None)), "Claude Work");

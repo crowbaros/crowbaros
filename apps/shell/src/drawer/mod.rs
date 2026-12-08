@@ -876,6 +876,8 @@ pub struct AgentSurface {
     _project_search_sub: Subscription,
     /// The picker of Model, effort, and mode is up over the message box.
     pub(crate) picker_open: bool,
+    /// The harness the person turned to on the picker's rail.
+    pub(crate) picker_harness: Option<String>,
     /// The provider whose Models the picker shows.
     pub(crate) picker_provider: Option<String>,
     /// What the person typed to find a Model in the picker.
@@ -1077,6 +1079,7 @@ impl AgentSurface {
             project_search,
             _project_search_sub: project_search_sub,
             picker_open: false,
+            picker_harness: None,
             picker_provider: None,
             picker_search,
             _picker_sub: picker_sub,
@@ -1322,6 +1325,14 @@ impl AgentSurface {
         }
     }
 
+    /// Shows one harness's providers and Models in the picker.
+    pub(crate) fn pick_harness(&mut self, harness: String, cx: &mut Context<Self>) {
+        self.picker_harness = Some(harness);
+        self.picker_provider = None;
+        self.picker_search.update(cx, |input, cx| input.set_text("", cx));
+        cx.notify();
+    }
+
     /// Shows one provider's Models in the picker.
     pub(crate) fn pick_provider(&mut self, provider: String, cx: &mut Context<Self>) {
         self.picker_provider = Some(provider);
@@ -1343,6 +1354,7 @@ impl AgentSurface {
             return self.close_picker(false, window, cx);
         }
         self.picker_open = true;
+        self.picker_harness = None;
         self.picker_provider = None;
         self.picker_search.update(cx, |input, cx| input.set_text("", cx));
         self.dispatch_intent(AgentIntent::PickerOpened, window, cx);

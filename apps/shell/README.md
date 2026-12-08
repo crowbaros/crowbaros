@@ -350,14 +350,23 @@ historical behavior evidence, not a current Fedora workflow.
   eight lines, and then scrolls. What the person typed in a thread and did
   not send is there when they come back to that thread, and when the drawer
   is put away and summoned again. In the box, under what is typed, two
-  controls say what the thread runs on: its Model and effort, and its mode.
-  Either brings up the picker: the providers on a rail, the Models of the one
-  picked or of a search through all of them, the effort levels of the
+  controls say what the thread runs on: its harness's icon with its Model and
+  effort, and its mode. Either brings up the picker. It starts with the
+  harness, since two harnesses may each have Models of one provider: the
+  person's harnesses that are on, each as its icon on a rail, then the
+  providers of the harness picked, then the Models of the provider picked.
+  A search looks through every harness on the rail and says which harness
+  and provider each Model it finds is of. Each list scrolls under its
+  heading. A thread stays on its harness, so the others on its rail are
+  dimmed, say which harness the thread is on, and cannot be picked. Beside these are the effort levels of the
   thread's Model, the modes, a switch for free hosted Models, and **Sign
-  in**. A pick there sets the thread as `/model`, `/effort`, and `/mode` do,
+  in**. A harness's icon is the mark of its kind in the mark's own colour,
+  with the instance's accent colour at its corner where the person has two
+  of that kind, and a harness with no mark shows its letters on its accent.
+  The thread list shows the same icon on each row. A pick there sets the thread as `/model`, `/effort`, and `/mode` do,
   and leaves what the message box holds. Escape, the control again, or a
   click anywhere else puts the picker away. Tab moves through its
-  providers, Models, effort levels, and modes, and Enter picks the one the
+  harnesses, providers, Models, effort levels, and modes, and Enter picks the one the
   keyboard is on. Its lists are no taller than the surface has room for,
   and scroll past that. The picker shows over a list a slash in the
   message box would bring up. A thread in full access, which
@@ -451,8 +460,10 @@ historical behavior evidence, not a current Fedora workflow.
   `close`, `pop-out` or `dock`, `resize`, the drawer's edge, `back` out of a form, and
   `send-again:<turn>`, `filter`, the list's filter field, `copy:<block>` and
   `wrap:<block>` of a block of code, `picker` and `mode`, which bring up the
-  picker, and in it `picker-provider:<id>`, `picker-model:<id>`,
-  `picker-effort:<id>`, and `picker-mode:<id>`, and, of an open list, `command:<name>`, `choice:<value>`, and
+  picker, and in it `picker-harness:<instance>`, `picker-provider:<id>`,
+  `picker-model:<id>` (in a search, `picker-model:<instance>:<id>` for a
+  Model of a harness the rail is not on), `picker-effort:<id>`, and
+  `picker-mode:<id>`, and, of an open list, `command:<name>`, `choice:<value>`, and
   `provider:<id>`. YOLO mode adds `yolo`, its switch, and `yolo-off`, on the
   strip while it is on, and a thread adds `root-allowance`. Model-source controls add `choose-free-models`,
   `disable-free-models`, `toggle-free-models`, `sign-in`, and `refresh-models`.
