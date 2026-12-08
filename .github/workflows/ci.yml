@@ -366,6 +366,23 @@ jobs:
           # shellcheck disable=SC2086
           cargo test --locked --all-features $args
 
+      # Four apps document a build with no GPUI for testing their logic alone; run it so it cannot rot.
+      - name: Test the apps that build without GPUI
+        env:
+          AFFECTED: ${{ needs.changes.outputs.interface_packages }}
+          HEADLESS_PACKAGES: "crowbaros-calc crowbaros-monitor crowbaros-software crowbaros-theme-studio"
+        run: |
+          args=""
+          for p in $HEADLESS_PACKAGES; do
+            case " $AFFECTED " in *" $p "*) args="$args -p $p" ;; esac
+          done
+          if [ -n "$args" ]; then
+            # shellcheck disable=SC2086
+            cargo clippy --locked --no-default-features --all-targets $args -- -D warnings
+            # shellcheck disable=SC2086
+            cargo test --locked --no-default-features $args
+          fi
+
       - name: Record cache revision
         if: github.event_name != 'pull_request' && steps.cache.outputs.cache-hit != 'true'
         run: git rev-parse HEAD > target/.ci-built-sha

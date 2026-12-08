@@ -8,10 +8,10 @@ publish = false
 
 [features]
 default = ["ui"]
-ui = ["dep:gpui", "dep:gpui_platform", "dep:gpui-component", "dep:gpui-kit-assets", "dep:crowbar-ui"]
+ui = ["dep:async-channel", "dep:gpui", "dep:gpui_platform", "dep:gpui-component", "dep:gpui-kit-assets", "dep:crowbar-ui"]
 
 [dependencies]
-async-channel = "2"
+async-channel = { version = "2", optional = true }
 crowbar-actions = { path = "../../libs/crowbar-actions" }
 roxmltree = "0.21"
 rustix = { version = "1", features = ["process"] }
