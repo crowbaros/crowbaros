@@ -774,26 +774,11 @@ where
     W: Write,
     F: FnMut(&str, &Value, Option<&str>) -> ToolCallOutcome,
 {
-    serve_stdio_with_meta_key(reader, writer, None, on_tool_call)
+    serve_stdio_with_tools(reader, writer, None, Vec::new, on_tool_call)
 }
 
 /// Runs the MCP JSON-RPC 2.0 line loop, also checking `extra_meta_session_key`
-/// inside `_meta` on `tools/call` requests.
-pub fn serve_stdio_with_meta_key<R, W, F>(
-    reader: R,
-    writer: W,
-    extra_meta_session_key: Option<&str>,
-    on_tool_call: F,
-) -> Result<(), String>
-where
-    R: BufRead,
-    W: Write,
-    F: FnMut(&str, &Value, Option<&str>) -> ToolCallOutcome,
-{
-    serve_stdio_with_tools(reader, writer, extra_meta_session_key, Vec::new, on_tool_call)
-}
-
-/// Like [`serve_stdio_with_meta_key`], also fetching dynamic OS action tool
+/// inside `_meta` on `tools/call` requests and fetching dynamic OS action tool
 /// definitions from `on_list_extra_tools` on every `tools/list` request.
 pub fn serve_stdio_with_tools<R, W, L, F>(
     reader: R,
@@ -1072,10 +1057,11 @@ mod tests {
 
         let mut out = Vec::new();
         let mut seen = Vec::new();
-        serve_stdio_with_meta_key(
+        serve_stdio_with_tools(
             input.as_bytes(),
             &mut out,
             Some("vendor/sessionID"),
+            Vec::new,
             |tool, args, meta| {
                 seen.push((tool.to_string(), args.clone(), meta.map(str::to_string)));
                 ToolCallOutcome {
