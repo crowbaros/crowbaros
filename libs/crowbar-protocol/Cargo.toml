@@ -4,7 +4,7 @@ version = "0.1.0"
 edition = "2024"
 license = "MIT"
 publish = false
-description = "The CrowbarOS desktop's wire contracts: Lever's typed protocol, the launcher service's requests, the notification link, and the action catalog"
+description = "The CrowbarOS desktop's wire contracts: Lever's typed protocol, the launcher service's requests, the notification link, the settings bridge, and the action catalog"
 
 [dependencies]
 crowbar-ipc = { path = "../crowbar-ipc" }
