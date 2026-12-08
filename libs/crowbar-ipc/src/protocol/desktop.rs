@@ -44,6 +44,8 @@ pub struct DrawerPlace {
 }
 
 impl DrawerPlace {
+    /// The name the place is saved under in the person's `~/.config/crowbaros`.
+    pub const FILE_NAME: &'static str = "drawer.json";
     pub const DEFAULT_FRACTION: f64 = 1.0 / 3.0;
     pub const MIN_FRACTION: f64 = 0.05;
     pub const MAX_FRACTION: f64 = 1.0;

@@ -4,6 +4,7 @@
 use crate::sys::Account;
 use base64::Engine;
 use crowbar_fs::{ReadError, open_dir_beneath_nofollow, open_regular_beneath_nofollow};
+use crowbar_ipc::protocol::DrawerPlace;
 use crowbar_theme::wallpaper;
 use serde_json::{Value, json};
 use std::fs::File;
@@ -37,14 +38,11 @@ pub(super) fn preferences(home: &Path, uid: u32, filename: &str) -> Result<Optio
     serde_json::from_slice(&data).map(Some).map_err(|e| e.to_string())
 }
 
-/// The name the place of the Agent's surface is saved under.
-const DRAWER_PLACE: &str = "drawer.json";
-
 /// Where the person left the Agent's surface, for the shell: the drawer's
 /// width as a part of its display's, and whether the surface is a window.
 /// None when none is saved.
 pub(super) fn drawer_place(home: &Path, uid: u32) -> Result<Option<Value>, String> {
-    preferences(home, uid, DRAWER_PLACE)
+    preferences(home, uid, DrawerPlace::FILE_NAME)
 }
 
 /// Saves where the person left the Agent's surface, in the person's own
@@ -52,10 +50,15 @@ pub(super) fn drawer_place(home: &Path, uid: u32) -> Result<Option<Value>, Strin
 /// display's from 0.05 to 1 or none, and whether the surface is a window:
 /// nothing it says names a file. No symbolic link is followed on the way.
 pub(super) fn save_drawer_place(person: &Account, fraction: Option<f64>, popped: bool) -> Result<Value, String> {
-    if fraction.is_some_and(|part| !part.is_finite() || !(0.05..=1.0).contains(&part)) {
+    let place = DrawerPlace { fraction, popped };
+    if place.validate().is_err() {
         return Err("The width must be a part of the display's from 0.05 to 1".into());
     }
-    save(person, DRAWER_PLACE, &json!({"fraction": fraction, "popped": popped}))
+    save(
+        person,
+        DrawerPlace::FILE_NAME,
+        &json!({"fraction": place.fraction, "popped": place.popped}),
+    )
 }
 
 /// The name the person's dock pins are saved under.
@@ -248,6 +251,68 @@ mod tests {
         let bytes = wallpaper::encode(2, 1, revision, &[255, 0, 0, 255, 0, 255, 0, 128]).unwrap();
         std::fs::write(home.folder().join(wallpaper::FILE_NAME), &bytes).unwrap();
         bytes
+    }
+
+    fn person(home: &Home) -> Account {
+        Account {
+            name: "alex".into(),
+            uid: crate::sys::uid(),
+            gid: 0,
+            dir: home.path().into(),
+            shell: "/bin/bash".into(),
+        }
+    }
+
+    #[test]
+    fn the_drawers_place_is_saved_as_these_bytes() {
+        let home = Home::new();
+        let person = person(&home);
+        let file = home.folder().join(DrawerPlace::FILE_NAME);
+        assert_eq!(DrawerPlace::FILE_NAME, "drawer.json");
+        for (fraction, popped, bytes) in [
+            (None, false, r#"{"fraction":null,"popped":false}"#),
+            (None, true, r#"{"fraction":null,"popped":true}"#),
+            (Some(0.05), false, r#"{"fraction":0.05,"popped":false}"#),
+            (Some(1.0), true, r#"{"fraction":1.0,"popped":true}"#),
+            (Some(0.4), true, r#"{"fraction":0.4,"popped":true}"#),
+            (Some(0.5), true, r#"{"fraction":0.5,"popped":true}"#),
+            (Some(0.7), true, r#"{"fraction":0.7,"popped":true}"#),
+            (
+                Some(1.0 / 3.0),
+                false,
+                r#"{"fraction":0.3333333333333333,"popped":false}"#,
+            ),
+        ] {
+            assert_eq!(save_drawer_place(&person, fraction, popped), Ok(json!({"ok": true})));
+            assert_eq!(std::fs::read_to_string(&file).unwrap(), bytes);
+            assert_eq!(
+                drawer_place(home.path(), person.uid),
+                Ok(Some(json!({"fraction": fraction, "popped": popped})))
+            );
+        }
+    }
+
+    #[test]
+    fn a_width_outside_the_drawers_range_is_refused_with_one_reply_and_saves_nothing() {
+        let home = Home::new();
+        let person = person(&home);
+        for width in [
+            0.0,
+            0.049,
+            1.0001,
+            40.0,
+            -0.5,
+            f64::NAN,
+            f64::INFINITY,
+            f64::NEG_INFINITY,
+        ] {
+            assert_eq!(
+                save_drawer_place(&person, Some(width), true),
+                Err("The width must be a part of the display's from 0.05 to 1".to_string()),
+                "{width}"
+            );
+            assert!(!home.folder().join("drawer.json").exists());
+        }
     }
 
     #[test]
