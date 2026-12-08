@@ -13,6 +13,7 @@ ui = ["dep:async-channel", "dep:gpui", "dep:gpui_platform", "dep:gpui-component"
 [dependencies]
 async-channel = { version = "2", optional = true }
 crowbar-actions = { path = "../../libs/crowbar-actions" }
+crowbar-vendor-apps = { path = "../../libs/crowbar-vendor-apps" }
 roxmltree = "0.21"
 rustix = { version = "1", features = ["process"] }
 gpui = { package = "gpui-pre", version = "=0.3.15", default-features = false, features = ["wayland"], optional = true }

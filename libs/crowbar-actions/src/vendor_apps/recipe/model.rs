@@ -70,7 +70,8 @@ pub enum Format {
 }
 
 impl Format {
-    pub(crate) const fn as_str(self) -> &'static str {
+    /// The format as a recipe's `format` key spells it.
+    pub const fn as_str(self) -> &'static str {
         match self {
             Self::Tarball => "tarball",
             Self::Appimage => "appimage",
@@ -145,7 +146,8 @@ pub enum Field {
 }
 
 impl Field {
-    pub(crate) fn for_machine(&self, machine: &str) -> Result<&str, String> {
+    /// The value for this machine, or the one value all machines share.
+    pub fn for_machine(&self, machine: &str) -> Result<&str, String> {
         match self {
             Field::One(field) => Ok(field),
             Field::ByMachine(fields) => fields
@@ -205,7 +207,7 @@ impl RootCommand {
 
     /// Expands `{version}` placeholders in `argv` (re-validating the tag and
     /// expanded command) and converts into a wire [`RootAct::Command`].
-    pub(crate) fn to_root_act(&self, version: Option<&str>) -> Result<RootAct, String> {
+    pub fn to_root_act(&self, version: Option<&str>) -> Result<RootAct, String> {
         let expanded = match version {
             Some(v) => self.expanded(v)?,
             None => {
@@ -277,12 +279,12 @@ impl RootSteps {
 
 impl Recipe {
     /// Whether this recipe declares any privileged acts for the root helper.
-    pub(crate) fn needs_root(&self) -> bool {
+    pub fn needs_root(&self) -> bool {
         self.root.is_some()
     }
 
     /// Ordered list of root acts to run behind one ask during install or update.
-    pub(crate) fn install_root_acts(&self, version: &str) -> Result<Vec<RootAct>, String> {
+    pub fn install_root_acts(&self, version: &str) -> Result<Vec<RootAct>, String> {
         match &self.root {
             Some(r) => r.install_acts(version),
             None => Ok(Vec::new()),
@@ -290,7 +292,7 @@ impl Recipe {
     }
 
     /// Expanded root remove commands to persist in `.crowbar-install.json`.
-    pub(crate) fn remove_root_commands(&self, version: &str) -> Result<Vec<RootCommand>, String> {
+    pub fn remove_root_commands(&self, version: &str) -> Result<Vec<RootCommand>, String> {
         match &self.root {
             Some(r) => r.expanded_remove(version),
             None => Ok(Vec::new()),
@@ -298,7 +300,7 @@ impl Recipe {
     }
 
     /// Human-readable origin summary for listing and details views.
-    pub(crate) fn origin_summary(&self) -> String {
+    pub fn origin_summary(&self) -> String {
         if let Some(repo) = &self.origin.github {
             format!("github:{repo}")
         } else if let Some(url) = &self.origin.url {
@@ -319,7 +321,7 @@ impl Recipe {
 
     /// The machine this one is, as `assets` names it: `<arch>-musl` with
     /// musl's libc where the recipe names a file for that, else `<arch>`.
-    pub(crate) fn machine(&self, arch: &str, musl: bool) -> Result<String, String> {
+    pub fn machine(&self, arch: &str, musl: bool) -> Result<String, String> {
         if musl && self.format == Format::Deb {
             return Err(
                 "a Debian package is built for glibc, not musl, so it is not installed on a musl system".into(),
@@ -338,7 +340,7 @@ impl Recipe {
     }
 
     /// The file to take for this machine.
-    pub(crate) fn asset(&self, arch: &str) -> Result<&str, String> {
+    pub fn asset(&self, arch: &str) -> Result<&str, String> {
         self.assets
             .get(arch)
             .map(String::as_str)
@@ -347,12 +349,12 @@ impl Recipe {
 
     /// The name of the file to take for this machine from the release of
     /// this version.
-    pub(crate) fn asset_of(&self, machine: &str, version: &str) -> Result<String, String> {
+    pub fn asset_of(&self, machine: &str, version: &str) -> Result<String, String> {
         Ok(with_version(self.asset(machine)?, version))
     }
 
     /// Each link's name and the file it points at, for this architecture.
-    pub(crate) fn links_for(&self, arch: &str) -> BTreeMap<String, String> {
+    pub fn links_for(&self, arch: &str) -> BTreeMap<String, String> {
         self.links
             .iter()
             .map(|(name, target)| (name.clone(), target.replace("{arch}", arch)))
@@ -362,12 +364,12 @@ impl Recipe {
 
 impl InstallStep {
     /// Whether the step makes `~/.local/bin/<program>`.
-    pub(crate) fn makes_program(&self, program: &str) -> bool {
+    pub fn makes_program(&self, program: &str) -> bool {
         makes_program(&self.creates, program)
     }
 }
 
 /// `{version}` in a recipe's text stands for the release's version.
-pub(crate) fn with_version(text: &str, version: &str) -> String {
+pub fn with_version(text: &str, version: &str) -> String {
     text.replace("{version}", version)
 }

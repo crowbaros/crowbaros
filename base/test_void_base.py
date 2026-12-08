@@ -2662,8 +2662,8 @@ class CrowbarInstallChecks(unittest.TestCase):
         self.checks = {name: (command, ok, as_person) for name, command, ok, *as_person in boot_checks.CHECKS}
 
     def test_the_image_ships_the_program_and_the_recipes_as_root_s(self):
-        self.assertIn(('libs/crowbar-actions', ''), image.PROJECTS)
-        self.assertEqual(image.PROGRAMS['crowbar-install'], 'libs/crowbar-actions')
+        self.assertIn(('libs/crowbar-vendor-apps', ''), image.PROJECTS)
+        self.assertEqual(image.PROGRAMS['crowbar-install'], 'libs/crowbar-vendor-apps')
         self.assertTrue((rootfs.ROOT / 'libs/crowbar-actions/recipes/codex.toml').is_file())
         script = (rootfs.HERE / 'host/image.sh').read_text()
         self.assertIn('install -d "$R/usr/share/crowbaros/recipes"', script)
@@ -2915,7 +2915,7 @@ class Launch(unittest.TestCase):
 
 
 class CrowbarActionsChecks(unittest.TestCase):
-    """The `crowbar` command in Base (ADR 0049): built from libs/crowbar-actions,
+    """The `crowbar` command in Base (ADR 0049): built from libs/crowbar-actions/cli,
     installed at /usr/local/bin/crowbar, and checked by `crowbar describe`."""
 
     NAME = 'crowbar is on PATH and describes its actions'
@@ -3209,8 +3209,8 @@ class CrowbarActionsChecks(unittest.TestCase):
         self.checks = {name: (command, ok, as_person) for name, command, ok, *as_person in boot_checks.CHECKS}
 
     def test_the_image_builds_and_ships_crowbar(self):
-        self.assertIn(('libs/crowbar-actions', ''), image.PROJECTS)
-        self.assertEqual(image.PROGRAMS['crowbar'], 'libs/crowbar-actions')
+        self.assertIn(('libs/crowbar-actions/cli', ''), image.PROJECTS)
+        self.assertEqual(image.PROGRAMS['crowbar'], 'libs/crowbar-actions/cli')
 
     def test_the_image_builds_and_ships_lever_settings(self):
         self.assertIn(('apps/lever-settings', ''), image.PROJECTS)

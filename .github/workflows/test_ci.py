@@ -76,7 +76,7 @@ class Changes(unittest.TestCase):
             'base/void_base.py': 'print("Base")\n' * 20,
             'compositor/src/main.rs': 'fn main() {}\n' * 20,
             'lever/src/main.rs': 'fn main() {}\n' * 20,
-            'libs/crowbar-actions/src/main.rs': 'fn main() {}\n' * 20,
+            'libs/crowbar-actions/cli/src/main.rs': 'fn main() {}\n' * 20,
             'lab/void/guest.py': 'print("the guest")\n' * 20,
         })
 
@@ -332,12 +332,20 @@ class Changes(unittest.TestCase):
         })
 
     def test_crowbar_install_recipes_and_readme(self):
-        head = self.commit({'libs/crowbar-actions/src/bin/crowbar_install.rs': 'fn main() {}\n'})
+        head = self.commit({'libs/crowbar-vendor-apps/src/bin/crowbar_install.rs': 'fn main() {}\n'})
         needs = self.needs(base=self.first, head=head)
-        self.assertIn('crowbar-actions', needs['rust_packages'].split())
+        self.assertEqual(needs['rust_packages'].split(), ['crowbar-cli', 'crowbar-vendor-apps'])
+        self.assertEqual(needs['interface_packages'].split(), ['crowbaros-lever-settings', 'crowbaros-software'])
+        self.assertEqual(needs['boot'], 'true')
+        command = self.commit({'libs/crowbar-actions/cli/src/main.rs': 'fn main() { }\n'})
+        needs = self.needs(base=head, head=command)
+        self.assertEqual(needs['rust_packages'].split(), ['crowbar-cli'])
+        self.assertEqual(needs['interface_packages'], '')
         self.assertEqual(needs['boot'], 'true')
         recipe = self.commit({'libs/crowbar-actions/recipes/codex.toml': 'format = "tarball"\n'})
-        self.assertIn('crowbar-actions', self.needs(base=head, head=recipe)['rust_packages'].split())
+        recipe_packages = self.needs(base=command, head=recipe)['rust_packages'].split()
+        for package in ('crowbar-actions', 'crowbar-cli', 'crowbar-vendor-apps'):
+            self.assertIn(package, recipe_packages)
         readme = self.commit({'libs/crowbar-actions/README.md': 'The README\n'})
         self.assertEqual(self.needs(base=recipe, head=readme)['code'], 'false')
 

@@ -1,7 +1,8 @@
 # crowbar-ipc
 
 Shared local IPC primitives for CrowbarOS Rust components (`base/helpers`, `base/launcher`,
-`base/notify`, `lever`, `lever/client`, `libs/crowbar-actions`, `libs/crowbar-protocol`,
+`base/notify`, `lever`, `lever/client`, `libs/crowbar-actions`, `libs/crowbar-actions/cli`,
+`libs/crowbar-vendor-apps`, `libs/crowbar-protocol`,
 `apps/shell`, `apps/lever-settings`, and `apps/studio-settings`): the transport, the checks
 of who is at the other end of a socket, and the root helper's own wire contract.
 

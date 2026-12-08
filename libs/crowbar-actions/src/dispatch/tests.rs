@@ -10,6 +10,55 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 static SEQ: AtomicU64 = AtomicU64::new(0);
 
+pub(super) struct NoVendorApps;
+
+impl NoVendorApps {
+    fn none<T>() -> Result<T, ActionError> {
+        Err(ActionError::unavailable("These tests have no vendor-app engine."))
+    }
+}
+
+impl VendorAppsPort for NoVendorApps {
+    fn list(&self) -> Result<crate::vendor_apps::VendorAppList, ActionError> {
+        Self::none()
+    }
+
+    fn show(&self, _name: &str) -> Result<crate::vendor_apps::VendorAppDetails, ActionError> {
+        Self::none()
+    }
+
+    fn save(&self, _args: &VendorAppSaveArgs) -> Result<crate::vendor_apps::VendorAppSaveResult, ActionError> {
+        Self::none()
+    }
+
+    fn install(
+        &self,
+        _root_helper_socket: &Path,
+        _name: &str,
+        _on_output: &mut dyn FnMut(OutputStream, &str),
+    ) -> Result<crate::vendor_apps::VendorAppInstallResult, ActionError> {
+        Self::none()
+    }
+
+    fn remove(
+        &self,
+        _root_helper_socket: &Path,
+        _name: &str,
+        _on_output: &mut dyn FnMut(OutputStream, &str),
+    ) -> Result<crate::vendor_apps::VendorAppRemoveResult, ActionError> {
+        Self::none()
+    }
+
+    fn update(
+        &self,
+        _root_helper_socket: &Path,
+        _names: &[String],
+        _on_output: &mut dyn FnMut(OutputStream, &str),
+    ) -> Result<crate::vendor_apps::VendorAppUpdateResult, ActionError> {
+        Self::none()
+    }
+}
+
 #[test]
 fn a_window_list_for_a_person_never_writes_a_titles_control_characters() {
     let list = crate::windows::WindowList {
@@ -212,6 +261,177 @@ impl WindowsPort for FakeWindows {
     }
 }
 
+struct FakeVendorApps {
+    calls: std::cell::RefCell<Vec<String>>,
+}
+
+impl FakeVendorApps {
+    fn called(&self, call: String) {
+        self.calls.borrow_mut().push(call);
+    }
+}
+
+impl VendorAppsPort for FakeVendorApps {
+    fn list(&self) -> Result<crate::vendor_apps::VendorAppList, ActionError> {
+        self.called("list".into());
+        Ok(crate::vendor_apps::VendorAppList {
+            apps: Vec::new(),
+            warnings: Vec::new(),
+        })
+    }
+
+    fn show(&self, name: &str) -> Result<crate::vendor_apps::VendorAppDetails, ActionError> {
+        self.called(format!("show {name}"));
+        Err(ActionError::invalid_input(format!("there is no recipe for {name}")))
+    }
+
+    fn save(&self, args: &VendorAppSaveArgs) -> Result<crate::vendor_apps::VendorAppSaveResult, ActionError> {
+        self.called(format!("save {} {:?}", args.name, args.toml));
+        Err(ActionError::unavailable("no home"))
+    }
+
+    fn install(
+        &self,
+        root_helper_socket: &Path,
+        name: &str,
+        on_output: &mut dyn FnMut(OutputStream, &str),
+    ) -> Result<crate::vendor_apps::VendorAppInstallResult, ActionError> {
+        self.called(format!("install {name} {}", root_helper_socket.display()));
+        on_output(OutputStream::Stdout, "Downloading...\n");
+        on_output(OutputStream::Stderr, "a warning\n");
+        Ok(crate::vendor_apps::VendorAppInstallResult {
+            name: name.into(),
+            origin: "github.com/example/tool".into(),
+            release: "v1".into(),
+            asset: "tool.tar.gz".into(),
+            sha256: "00".into(),
+            sha512: "11".into(),
+            installed_path: "/home/person/.local/share/crowbaros/apps/tool".into(),
+            version: Some("1".into()),
+            links: vec!["tool".into()],
+            desktop_entries: Vec::new(),
+            root_acts_ran: 0,
+        })
+    }
+
+    fn remove(
+        &self,
+        root_helper_socket: &Path,
+        name: &str,
+        on_output: &mut dyn FnMut(OutputStream, &str),
+    ) -> Result<crate::vendor_apps::VendorAppRemoveResult, ActionError> {
+        self.called(format!("remove {name} {}", root_helper_socket.display()));
+        on_output(OutputStream::Stdout, "Removing...\n");
+        Ok(crate::vendor_apps::VendorAppRemoveResult {
+            name: name.into(),
+            removed_path: "/home/person/.local/share/crowbaros/apps/tool".into(),
+            removed_links: vec!["tool".into()],
+            removed_creates: Vec::new(),
+            removed_desktop_files: 0,
+            root_acts_ran: 0,
+        })
+    }
+
+    fn update(
+        &self,
+        root_helper_socket: &Path,
+        names: &[String],
+        on_output: &mut dyn FnMut(OutputStream, &str),
+    ) -> Result<crate::vendor_apps::VendorAppUpdateResult, ActionError> {
+        self.called(format!("update {names:?} {}", root_helper_socket.display()));
+        on_output(OutputStream::Stdout, "Checking...\n");
+        Ok(crate::vendor_apps::VendorAppUpdateResult { results: Vec::new() })
+    }
+}
+
+#[test]
+fn vendor_app_actions_dispatch_through_the_port_with_the_socket_and_the_output_and_refuse_bad_input_before_it() {
+    let port = FakeVendorApps {
+        calls: Default::default(),
+    };
+    let fulcrum = SocketFulcrumBridge::disabled();
+    let windows = SocketWindows::disabled();
+    let socket = PathBuf::from("/nonexistent/root-helper");
+    let ctx = DispatchContext {
+        appearance_paths: None,
+        input_paths: None,
+        power_paths: None,
+        fulcrum: &fulcrum,
+        windows: &windows,
+        vendor_apps: &port,
+        root_helper_socket: &socket,
+    };
+    let mut output: Vec<(OutputStream, String)> = Vec::new();
+    let mut run = |act: &str, args: Value| {
+        run_json_streaming_in("vendor-apps", act, args, &ctx, |stream, text| {
+            output.push((stream, text.to_string()));
+        })
+    };
+
+    let (id, out) = run("list", json!({})).unwrap();
+    assert_eq!(id, ActionId::VendorAppsList);
+    assert_eq!(out, json!({"apps": []}));
+
+    let err = run("show", json!({"name": "tool"})).unwrap_err();
+    assert_eq!(err.kind, ErrorKind::InvalidInput);
+    assert_eq!(err.message, "there is no recipe for tool");
+
+    let err = run("save", json!({"name": "tool", "toml": "format = \"tarball\"\n"})).unwrap_err();
+    assert_eq!(err.kind, ErrorKind::Unavailable);
+
+    let (id, out) = run("install", json!({"name": "tool"})).unwrap();
+    assert_eq!(id, ActionId::VendorAppsInstall);
+    assert_eq!(out["name"], "tool");
+    assert_eq!(out["release"], "v1");
+    assert_eq!(out["links"], json!(["tool"]));
+
+    let (id, out) = run("remove", json!({"name": "tool"})).unwrap();
+    assert_eq!(id, ActionId::VendorAppsRemove);
+    assert_eq!(out["removed_links"], json!(["tool"]));
+
+    let (id, out) = run("update", json!({"names": ["tool", "other"]})).unwrap();
+    assert_eq!(id, ActionId::VendorAppsUpdate);
+    assert_eq!(out, json!({"results": []}));
+    let (_, out) = run("update", json!({})).unwrap();
+    assert_eq!(out, json!({"results": []}));
+
+    for (act, args) in [
+        ("list", json!({"extra": 1})),
+        ("show", json!({})),
+        ("save", json!({"toml": "x"})),
+        ("install", json!({})),
+        ("install", json!({"name": "tool", "extra": true})),
+        ("remove", json!({"name": 7})),
+        ("update", json!({"names": "tool"})),
+    ] {
+        let err = run(act, args.clone()).unwrap_err();
+        assert_eq!(err.kind, ErrorKind::InvalidInput, "vendor-apps {act} {args}");
+    }
+
+    assert_eq!(
+        *port.calls.borrow(),
+        [
+            "list",
+            "show tool",
+            "save tool Some(\"format = \\\"tarball\\\"\\n\")",
+            "install tool /nonexistent/root-helper",
+            "remove tool /nonexistent/root-helper",
+            "update [\"tool\", \"other\"] /nonexistent/root-helper",
+            "update [] /nonexistent/root-helper",
+        ]
+    );
+    assert_eq!(
+        output,
+        [
+            (OutputStream::Stdout, "Downloading...\n".to_string()),
+            (OutputStream::Stderr, "a warning\n".to_string()),
+            (OutputStream::Stdout, "Removing...\n".to_string()),
+            (OutputStream::Stdout, "Checking...\n".to_string()),
+            (OutputStream::Stdout, "Checking...\n".to_string()),
+        ]
+    );
+}
+
 #[test]
 fn actions_on_windows_dispatch_through_the_port_and_refuse_bad_input_before_sending() {
     let port = FakeWindows {
@@ -225,6 +445,7 @@ fn actions_on_windows_dispatch_through_the_port_and_refuse_bad_input_before_send
         power_paths: None,
         fulcrum: &fulcrum,
         windows: &port,
+        vendor_apps: &NoVendorApps,
         root_helper_socket: &socket,
     };
 

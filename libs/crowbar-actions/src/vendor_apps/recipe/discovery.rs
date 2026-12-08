@@ -11,19 +11,22 @@ const SHIPPED: &str = "/usr/share/crowbaros/recipes";
 const SHIPPED_OVERRIDE: &str = "CROWBAR_INSTALL_SHIPPED_RECIPES";
 
 /// A recipe as the command found it.
-pub(crate) struct Found {
-    pub(crate) name: String,
-    pub(crate) path: PathBuf,
-    pub(crate) recipe: Recipe,
+pub struct Found {
+    /// The app's name, which its recipe file is called.
+    pub name: String,
+    /// The recipe file it was read from.
+    pub path: PathBuf,
+    /// The recipe, read and checked.
+    pub recipe: Recipe,
     /// Whether it is the person's own, from their folder.
-    pub(crate) mine: bool,
+    pub mine: bool,
     /// The shipped recipe a person's takes the place of.
-    pub(crate) replaces: Option<PathBuf>,
+    pub replaces: Option<PathBuf>,
 }
 
 impl Found {
     /// What the command says about where the recipe came from.
-    pub(crate) fn describe(&self) -> String {
+    pub fn describe(&self) -> String {
         match &self.replaces {
             Some(shipped) => format!(
                 "Using your recipe {}, which takes the place of CrowbarOS's {}.",
@@ -38,13 +41,17 @@ impl Found {
 
 /// Where the command looks for recipes: the person's folder first, then
 /// CrowbarOS's.
-pub(crate) struct Places {
-    pub(crate) person: PathBuf,
-    pub(crate) shipped: PathBuf,
+pub struct Places {
+    /// The person's own recipes.
+    pub person: PathBuf,
+    /// The recipes CrowbarOS ships.
+    pub shipped: PathBuf,
 }
 
 impl Places {
-    pub(crate) fn new(person: PathBuf) -> Places {
+    /// The person's folder, `person`, and the folder CrowbarOS ships its
+    /// recipes in.
+    pub fn new(person: PathBuf) -> Places {
         let shipped = std::env::var_os(SHIPPED_OVERRIDE)
             .map(PathBuf::from)
             .unwrap_or_else(|| PathBuf::from(SHIPPED));
@@ -53,7 +60,7 @@ impl Places {
 
     /// The recipe of this name, or None when neither folder has one. A
     /// person's recipe that cannot be read is an error, never passed over.
-    pub(crate) fn find(&self, name: &str) -> Result<Option<Found>, String> {
+    pub fn find(&self, name: &str) -> Result<Option<Found>, String> {
         check_name(name)?;
         let file = format!("{name}.toml");
         let person = self.person.join(&file);
@@ -80,7 +87,7 @@ impl Places {
     /// CrowbarOS's shipped folder (person's recipes win over shipped ones of
     /// the same name). Unreadable or malformed `.toml` files are reported in
     /// the returned warnings rather than hiding valid recipes.
-    pub(crate) fn list_all(&self) -> (Vec<Found>, Vec<String>) {
+    pub fn list_all(&self) -> (Vec<Found>, Vec<String>) {
         let mut names = BTreeSet::new();
         let mut warnings = Vec::new();
         for dir in [&self.person, &self.shipped] {

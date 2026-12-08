@@ -20,6 +20,7 @@ crowbar-fs = { path = "../../libs/crowbar-fs" }
 crowbar-ipc = { path = "../../libs/crowbar-ipc" }
 crowbar-protocol = { path = "../../libs/crowbar-protocol" }
 crowbar-ui = { path = "../../libs/crowbar-ui" }
+crowbar-vendor-apps = { path = "../../libs/crowbar-vendor-apps" }
 env_logger = "0.11"
 serde_json = "1"
 

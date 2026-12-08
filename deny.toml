@@ -5,7 +5,7 @@ all-features = true
 [advisories]
 yanked = "deny"
 ignore = [
-    { id = "RUSTSEC-2026-0344", reason = "ruzstd 0.8.3 decompression bomb OOM fixed in 0.9.1; upgrade requires a semver-breaking bump in crowbar-actions" },
+    { id = "RUSTSEC-2026-0344", reason = "ruzstd 0.8.3 decompression bomb OOM fixed in 0.9.1; upgrade requires a semver-breaking bump in crowbar-vendor-apps" },
     { id = "RUSTSEC-2026-0367", reason = "zip 3.0.0 ZipArchive::extract SUID preservation; apps/files uses manual by_index extraction and masks mode to 0o600 | (mode & 0o100)" },
     { id = "RUSTSEC-2026-0368", reason = "zip 3.0.0 ZipArchive::extract symlink traversal; apps/files uses manual by_index extraction and rejects non-regular/non-dir entries" },
     { id = "RUSTSEC-2026-0369", reason = "zip 3.0.0 ZipStreamReader symlink traversal; apps/files never uses ZipStreamReader and rejects links" },
@@ -82,21 +82,24 @@ deny = [
         "crowbaros-viewer",
     ], reason = "crowbar-ui is allowed only in apps/*" },
     { crate = "crowbar-actions", wrappers = [
+        "crowbar-cli",
         "crowbar-launcher",
+        "crowbar-vendor-apps",
         "crowbaros-lever-settings",
         "crowbaros-monitor",
         "crowbaros-shell",
         "crowbaros-software",
         "crowbaros-studio-settings",
-    ], reason = "crowbar-actions is allowed only in crowbar-launcher and desktop apps" },
+    ], reason = "crowbar-actions is allowed only in crowbar-launcher, desktop apps, the vendor-app installer, and the crowbar command" },
     { crate = "fulcrum-wire", wrappers = [
         "crowbar-actions",
+        "crowbar-cli",
         "crowbar-lever",
-    ], reason = "fulcrum-wire crosses into root only via crowbar-actions and crowbar-lever" },
-    { crate = "ureq", wrappers = ["crowbar-actions"], reason = "only the vendor-app installer in crowbar-actions fetches over HTTP" },
-    { crate = "backhand", wrappers = ["crowbar-actions"], reason = "only the vendor-app installer in crowbar-actions reads SquashFS" },
-    { crate = "liblzma", wrappers = ["backhand", "crowbar-actions"], reason = "only the vendor-app installer in crowbar-actions unpacks xz" },
-    { crate = "ruzstd", wrappers = ["crowbar-actions"], reason = "only the vendor-app installer in crowbar-actions unpacks zstd" },
+    ], reason = "fulcrum-wire crosses into root only via crowbar-actions and crowbar-lever, and the crowbar command's tests stand in for Fulcrum with it" },
+    { crate = "ureq", wrappers = ["crowbar-vendor-apps"], reason = "only the vendor-app installer, crowbar-vendor-apps, fetches over HTTP" },
+    { crate = "backhand", wrappers = ["crowbar-vendor-apps"], reason = "only the vendor-app installer, crowbar-vendor-apps, reads SquashFS" },
+    { crate = "liblzma", wrappers = ["backhand", "crowbar-vendor-apps"], reason = "only the vendor-app installer, crowbar-vendor-apps, unpacks xz" },
+    { crate = "ruzstd", wrappers = ["crowbar-vendor-apps"], reason = "only the vendor-app installer, crowbar-vendor-apps, unpacks zstd" },
 ]
 skip = [
     { crate = "bit-set@0.8.0", reason = "pulled by fancy-regex/syntect while wgpu/proptest use newer semver majors" },
@@ -133,7 +136,7 @@ skip = [
     { crate = "read-fonts@0.37.0", reason = "pulled alongside read-fonts 0.41" },
     { crate = "rustc-hash@1.1.0", reason = "pulled alongside rustc-hash 2" },
     { crate = "serde_spanned@0.6.9", reason = "pulled by toml 0.8 alongside toml 1" },
-    { crate = "sha2@0.10.9", reason = "pulled by crowbar-actions/oo7 while rust-embed uses sha2 0.11" },
+    { crate = "sha2@0.10.9", reason = "pulled by crowbar-vendor-apps/oo7 while rust-embed uses sha2 0.11" },
     { crate = "skrifa@0.40.0", reason = "pulled by cosmic-text 0.19 alongside swash/usvg 0.44" },
     { crate = "spin@0.9.9", reason = "pulled by flume alongside gpui-pre 0.10" },
     { crate = "syn@2.0.119", reason = "proc-macro dependencies split across syn 2 and syn 3" },

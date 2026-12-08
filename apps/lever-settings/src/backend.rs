@@ -5,7 +5,7 @@
 use crate::drawer_place::{
     DrawerPlace, default_drawer_path, file_fingerprint, read_drawer_place_at, write_drawer_place_at,
 };
-use crowbar_actions::vendor_apps::{self, VendorAppDetails};
+use crowbar_actions::vendor_apps::VendorAppDetails;
 use crowbar_ipc::frames::{FramedStream, LARGE_MAX_FRAME, VERSION_1};
 use crowbar_protocol::lever::{
     ClientRequest, EffortInfo, Event, HarnessInstanceConfig, HarnessInstanceStatus, InstancesSnapshot, NewThreadStart,
@@ -511,11 +511,11 @@ impl LeverBackend for LiveLeverBackend {
     }
 
     fn vendor_app(&self, recipe: &str) -> Result<VendorAppDetails, BackendError> {
-        vendor_apps::show(recipe).map_err(action_refusal)
+        crowbar_vendor_apps::show(recipe).map_err(action_refusal)
     }
 
     fn install_vendor_app(&self, recipe: &str, on_output: &mut dyn FnMut(&str)) -> Result<(), BackendError> {
-        vendor_apps::install(recipe, |_, chunk| on_output(chunk))
+        crowbar_vendor_apps::install(recipe, |_, chunk| on_output(chunk))
             .map(|_| ())
             .map_err(action_refusal)
     }

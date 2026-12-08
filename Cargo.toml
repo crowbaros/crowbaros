@@ -19,12 +19,14 @@ members = [
     "lever",
     "lever/client",
     "libs/crowbar-actions",
+    "libs/crowbar-actions/cli",
     "libs/crowbar-calc",
     "libs/crowbar-fs",
     "libs/crowbar-ipc",
     "libs/crowbar-protocol",
     "libs/crowbar-theme",
     "libs/crowbar-ui",
+    "libs/crowbar-vendor-apps",
     "xtask",
 ]
 exclude = [

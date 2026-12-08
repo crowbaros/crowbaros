@@ -170,9 +170,9 @@ pub enum Waited {
 const CAUGHT_SIGNALS: [libc::c_int; 4] = [libc::SIGTERM, libc::SIGHUP, libc::SIGQUIT, libc::SIGINT];
 
 /// Process-wide lock serializing temporary POSIX signal-handler swaps across
-/// `terminal` (password prompt) and `vendor_apps::step` (vendor install step)
-/// so two concurrent installs or tests never overwrite each other's handlers.
-pub(crate) static SIGNAL_HANDLER_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+/// `terminal` (password prompt) and `crowbar-vendor-apps`'s install step, so
+/// two concurrent installs or tests never overwrite each other's handlers.
+pub static SIGNAL_HANDLER_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
 /// The last signal caught while a [`PasswordTerminal`] held the terminal,
 /// or 0.
@@ -435,7 +435,7 @@ mod tests {
     use std::time::Duration;
 
     /// Tests that hold a terminal quiet catch process-wide signals: one at a
-    /// time, serialized with `vendor_apps::step`'s signal-handler swaps.
+    /// time, serialized with the vendor-app install step's signal-handler swaps.
     fn lock_signal_handlers() -> std::sync::MutexGuard<'static, ()> {
         crate::terminal::SIGNAL_HANDLER_LOCK
             .lock()

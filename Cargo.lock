@@ -1429,23 +1429,16 @@ checksum = "a31eee39dddec8330830986fcd7625edb5a24ec90ea038215273bbc3adb08ac6"
 name = "crowbar-actions"
 version = "0.1.0"
 dependencies = [
- "backhand",
  "crowbar-fs",
  "crowbar-ipc",
  "crowbar-protocol",
  "crowbar-theme",
- "flate2",
  "fulcrum-wire",
  "libc",
- "liblzma",
  "rustix",
- "ruzstd",
  "serde",
  "serde_json",
- "sha2 0.10.9",
- "tar",
  "toml 1.2.3+spec-1.1.0",
- "ureq",
 ]
 
 [[package]]
@@ -1461,6 +1454,20 @@ dependencies = [
 [[package]]
 name = "crowbar-calc"
 version = "0.1.0"
+
+[[package]]
+name = "crowbar-cli"
+version = "0.1.0"
+dependencies = [
+ "crowbar-actions",
+ "crowbar-ipc",
+ "crowbar-vendor-apps",
+ "flate2",
+ "fulcrum-wire",
+ "serde_json",
+ "sha2 0.10.9",
+ "tar",
+]
 
 [[package]]
 name = "crowbar-fs"
@@ -1586,6 +1593,24 @@ dependencies = [
 ]
 
 [[package]]
+name = "crowbar-vendor-apps"
+version = "0.1.0"
+dependencies = [
+ "backhand",
+ "crowbar-actions",
+ "crowbar-ipc",
+ "flate2",
+ "libc",
+ "liblzma",
+ "ruzstd",
+ "serde",
+ "serde_json",
+ "sha2 0.10.9",
+ "tar",
+ "ureq",
+]
+
+[[package]]
 name = "crowbaros-calc"
 version = "0.1.0"
 dependencies = [
@@ -1645,6 +1670,7 @@ dependencies = [
  "crowbar-ipc",
  "crowbar-protocol",
  "crowbar-ui",
+ "crowbar-vendor-apps",
  "env_logger",
  "gpui-pre",
  "gpui-pre-platform",
@@ -1700,6 +1726,7 @@ dependencies = [
  "crowbar-actions",
  "crowbar-ipc",
  "crowbar-ui",
+ "crowbar-vendor-apps",
  "gpui-component",
  "gpui-kit-assets",
  "gpui-pre",

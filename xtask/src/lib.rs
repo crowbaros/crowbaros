@@ -18,6 +18,7 @@ pub enum Layer {
     Domain,
     Ui,
     App,
+    Command,
     Base,
     Lever,
     Tooling,
@@ -130,7 +131,7 @@ pub fn repo_root() -> Option<PathBuf> {
 pub fn classify_crate(name: &str) -> Option<Layer> {
     match name {
         "crowbar-calc" | "crowbar-fs" | "crowbar-ipc" | "crowbar-protocol" => Some(Layer::Foundation),
-        "crowbar-theme" | "crowbar-actions" => Some(Layer::Domain),
+        "crowbar-theme" | "crowbar-actions" | "crowbar-vendor-apps" => Some(Layer::Domain),
         "crowbar-ui" => Some(Layer::Ui),
         "crowbaros-calc"
         | "crowbaros-editor"
@@ -142,6 +143,7 @@ pub fn classify_crate(name: &str) -> Option<Layer> {
         | "crowbaros-studio-settings"
         | "crowbaros-theme-studio"
         | "crowbaros-viewer" => Some(Layer::App),
+        "crowbar-cli" => Some(Layer::Command),
         "crowbar-helpers" | "crowbar-launcher" | "crowbar-notify" | "crowbar-person" | "crowbar-portal" => {
             Some(Layer::Base)
         }
@@ -180,10 +182,15 @@ fn edge_allowed(src_name: &str, src_layer: Layer, dep_name: &str, dep_kind: DepK
             "crowbar-actions" => {
                 matches!(dst_layer, Layer::Foundation) || matches!(dep_name, "crowbar-theme" | "fulcrum-wire")
             }
+            "crowbar-vendor-apps" => matches!(dst_layer, Layer::Foundation) || dep_name == "crowbar-actions",
             _ => false,
         },
         Layer::Ui => matches!(dst_layer, Layer::Foundation) || dep_name == "crowbar-theme",
         Layer::App => matches!(dst_layer, Layer::Foundation | Layer::Domain | Layer::Ui),
+        Layer::Command => {
+            matches!(dst_layer, Layer::Foundation | Layer::Domain)
+                || (dep_name == "fulcrum-wire" && dep_kind == DepKind::Dev)
+        }
         Layer::Base => match src_name {
             "crowbar-person" => matches!(dst_layer, Layer::Foundation),
             "crowbar-helpers" => matches!(dst_layer, Layer::Foundation) || dep_name == "crowbar-person",
@@ -817,6 +824,23 @@ mod tests {
                 ],
             ),
             (
+                "crowbar-vendor-apps",
+                vec![
+                    ("crowbar-actions", DepKind::Normal),
+                    ("crowbar-ipc", DepKind::Normal),
+                    ("ureq", DepKind::Normal),
+                ],
+            ),
+            (
+                "crowbar-cli",
+                vec![
+                    ("crowbar-actions", DepKind::Normal),
+                    ("crowbar-ipc", DepKind::Normal),
+                    ("crowbar-vendor-apps", DepKind::Normal),
+                    ("fulcrum-wire", DepKind::Dev),
+                ],
+            ),
+            (
                 "crowbar-ui",
                 vec![
                     ("crowbar-theme", DepKind::Normal),
@@ -836,6 +860,15 @@ mod tests {
                 "crowbaros-editor",
                 vec![
                     ("crowbar-fs", DepKind::Normal),
+                    ("crowbar-ui", DepKind::Normal),
+                    ("gpui-pre", DepKind::Normal),
+                ],
+            ),
+            (
+                "crowbaros-software",
+                vec![
+                    ("crowbar-actions", DepKind::Normal),
+                    ("crowbar-vendor-apps", DepKind::Normal),
                     ("crowbar-ui", DepKind::Normal),
                     ("gpui-pre", DepKind::Normal),
                 ],
@@ -960,6 +993,29 @@ mod tests {
     }
 
     #[test]
+    fn only_apps_and_the_crowbar_command_link_the_vendor_app_engine() {
+        assert_edge_rejected("crowbar-actions", "crowbar-vendor-apps", DepKind::Normal);
+        assert_edge_rejected("crowbar-launcher", "crowbar-vendor-apps", DepKind::Normal);
+        assert_edge_rejected("crowbar-lever", "crowbar-vendor-apps", DepKind::Normal);
+        assert_edge_rejected("crowbar-helpers", "crowbar-vendor-apps", DepKind::Normal);
+        assert_edge_rejected("crowbar-theme", "crowbar-vendor-apps", DepKind::Normal);
+        assert_edge_rejected("crowbar-ui", "crowbar-vendor-apps", DepKind::Normal);
+        assert_edge_rejected("crowbar-vendor-apps", "crowbar-theme", DepKind::Normal);
+        assert_edge_rejected("crowbar-vendor-apps", "fulcrum-wire", DepKind::Normal);
+        assert_edge_rejected("crowbar-vendor-apps", "crowbar-cli", DepKind::Normal);
+    }
+
+    #[test]
+    fn the_crowbar_command_is_a_leaf_with_no_ui() {
+        assert_edge_rejected("crowbar-cli", "crowbar-ui", DepKind::Normal);
+        assert_edge_rejected("crowbar-cli", "gpui-pre", DepKind::Normal);
+        assert_edge_rejected("crowbar-cli", "fulcrum-wire", DepKind::Normal);
+        assert_edge_rejected("crowbar-cli", "crowbar-person", DepKind::Normal);
+        assert_edge_rejected("crowbaros-software", "crowbar-cli", DepKind::Normal);
+        assert_edge_rejected("crowbar-launcher", "crowbar-cli", DepKind::Normal);
+    }
+
+    #[test]
     fn the_root_helper_links_nothing_outside_its_list() {
         assert_edge_rejected("crowbar-helpers", "image", DepKind::Normal);
         assert_edge_rejected("crowbar-helpers", "ureq", DepKind::Build);
@@ -995,7 +1051,7 @@ mod tests {
         let listed = resolved(&[
             ("crowbar-helpers", &["serde_json"]),
             ("serde_json", &through_serde_json),
-            ("crowbar-actions", &["ureq"]),
+            ("crowbar-vendor-apps", &["ureq"]),
         ]);
         assert_eq!(root_helper_closure_errors(&listed), Vec::<String>::new());
 
@@ -1066,11 +1122,14 @@ mod tests {
     fn deny_wrappers_must_match_the_layering() {
         let graph = valid_baseline_graph();
         let members = root_members(&graph);
-        let exact = deny_with_wrappers("fulcrum-wire", &["crowbar-actions", "crowbar-lever"]);
+        let exact = deny_with_wrappers("fulcrum-wire", &["crowbar-actions", "crowbar-cli", "crowbar-lever"]);
         let errors = deny_wrapper_errors(&exact, &graph, &members);
         assert!(!errors.iter().any(|msg| msg.contains("`fulcrum-wire`")), "{errors:?}");
 
-        let too_wide = deny_with_wrappers("fulcrum-wire", &["crowbar-actions", "crowbar-lever", "crowbar-notify"]);
+        let too_wide = deny_with_wrappers(
+            "fulcrum-wire",
+            &["crowbar-actions", "crowbar-cli", "crowbar-lever", "crowbar-notify"],
+        );
         let errors = deny_wrapper_errors(&too_wide, &graph, &members);
         assert!(errors.iter().any(|msg| msg.contains("`fulcrum-wire`")), "{errors:?}");
 

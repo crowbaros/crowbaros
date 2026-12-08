@@ -10,11 +10,14 @@ Future slices (the remaining Studio Settings pages, apps/windows/workspaces,
 `crowbar-install`, `crowbar-snapshots`, services, and system acts) follow these
 conventions:
 
-1. **Crate location and packaging.** The library and CLI live together in
-   `libs/crowbar-actions/`:
-   - Library target: `crowbar_actions`, linked directly by CrowbarOS apps
-     (such as `apps/studio-settings`).
-   - Binary target: `crowbar`, installed by Base at `/usr/local/bin/crowbar`.
+1. **Crate location and packaging.** The library is `libs/crowbar-actions/`,
+   and the command is the crate inside it, [`cli/`](cli/README.md):
+   - Library: `crowbar_actions` (package `crowbar-actions`), linked directly
+     by CrowbarOS apps (such as `apps/studio-settings`). It builds no binary.
+   - Command: `crowbar` (package `crowbar-cli`, in `cli/`), installed by Base
+     at `/usr/local/bin/crowbar`. It links this library and the vendor-app
+     engine, [`crowbar-vendor-apps`](../crowbar-vendor-apps/README.md), and
+     hands that engine to dispatch.
    - Zero heavyweight CLI dependencies: arguments and JSON schemas are defined
      in plain Rust alongside each action's typed structs.
 2. **Action names.** Every action has a two-word lowercase name:
@@ -482,16 +485,28 @@ Vendor app recipes ([ADR 0040](../../docs/adr/0040-a-recipe-installs-a-vendor-ap
 [ADR 0042](../../docs/adr/0042-crowbar-install-takes-a-deb-from-its-vendors-apt-repository.md),
 [ADR 0065](../../docs/adr/0065-vendor-app-recipes-become-actions-and-may-declare-root-acts-behind-the-ask.md),
 [ADR 0068](../../docs/adr/0068-a-recipe-may-take-a-release-from-its-vendors-release-manifests-checked-by-their-sha-512.md))
-live in `src/vendor_apps/`, with CrowbarOS's five shipped recipes in
+are in two crates. This one holds what makes a vendor app an action, in
+`src/vendor_apps/`: the six actions' arguments and answers, the recipe model
+and its checks (`recipe/`), and `VendorAppsPort`, the port the actions are
+carried out through. The engine that finds a release, downloads and checks
+it, unpacks it, and keeps its record is
+[`crowbar-vendor-apps`](../crowbar-vendor-apps/README.md), which depends on
+this crate and implements the port. This crate does not depend on the engine,
+so a program that links the actions and installs nothing links no HTTP client
+and no archive reader. CrowbarOS's five shipped recipes are in
 [`recipes/`](recipes/) (`antigravity-cli.toml`, `claude-code.toml`,
 `codex.toml`, `google-chrome.toml`, and `t3-code.toml`, installed to
 `/usr/share/crowbaros/recipes/`). See
 [`recipes/README.md`](recipes/README.md) for the complete recipe key reference,
 format/origin/checksum rules, `[root]` schema, and crash-recovery guarantees.
 
+- **Dispatch reaches the engine through a port.** `DispatchContext` carries
+  `vendor_apps: &dyn VendorAppsPort` beside its `fulcrum` and `windows`
+  ports, and the six `vendor-apps` arms call it. The `crowbar` command hands
+  it `crowbar_vendor_apps::Engine`.
 - **The `crowbar-install` command stays as a thin CLI face** on
-  `crowbar_actions::vendor_apps` (`src/bin/crowbar_install.rs`, installed by
-  Base at `/usr/local/bin/crowbar-install`), keeping existing terminal/SSH
+  `crowbar_vendor_apps` (`src/bin/crowbar_install.rs` in that crate, installed
+  by Base at `/usr/local/bin/crowbar-install`), keeping existing terminal/SSH
   workflows and lab checks (`crowbar-install <name>`, `--list`, `--update`,
   `--remove`) working without duplicating any logic.
 - **Creating recipes from Lever or the CLI.** `vendor-apps save` publishes the
@@ -511,7 +526,9 @@ format/origin/checksum rules, `[root]` schema, and crash-recovery guarantees.
   nothing downloads and nothing runs. Expanded `root.remove` commands are
   recorded in `.crowbar-install.json` and run behind one ask before removal.
 - **Software parity.** Packages (`apps/software`) lists, inspects, installs,
-  updates, and removes vendor apps directly through `crowbar_actions::vendor_apps`.
+  updates, and removes vendor apps in its own process through
+  `crowbar_vendor_apps`, with the answers' types from
+  `crowbar_actions::vendor_apps`.
 
 ## Parity test (extending for new pages and apps)
 
@@ -536,8 +553,8 @@ When a later slice moves another page or app onto `crowbar-actions` (displays,
 default apps, sound, network, Bluetooth, apps, windows/workspaces, services,
 or software):
 
-1. Add the new `ActionId` variants to `src/describe.rs`, `src/dispatch.rs`, and
-   `src/main.rs`.
+1. Add the new `ActionId` variants to `src/describe/` and `src/dispatch/`,
+   and their flags and help to `cli/src/`.
 2. Append one `ParityRule` entry to `COVERED_SURFACES` in `tests/suite/parity.rs`:
    - `surface`: the page or app name;
    - `actions`: the new `ActionId` slice;
@@ -605,3 +622,6 @@ cargo fmt --check
 cargo clippy --locked --all-targets -- -D warnings
 cargo test --locked
 ```
+
+The tests that run the `crowbar` command are in [`cli/`](cli/README.md), and
+the installer's are in [`crowbar-vendor-apps`](../crowbar-vendor-apps/README.md).

@@ -3,7 +3,7 @@ use super::model::{Checksum, Field, Recipe};
 impl Recipe {
     /// Renders this recipe as canonical TOML in the same layout as CrowbarOS's
     /// shipped recipes.
-    pub(crate) fn to_toml(&self) -> String {
+    pub fn to_toml(&self) -> String {
         let mut out = String::new();
         out.push_str(&format!("description = {}\n", toml_str(&self.description)));
         out.push_str(&format!("format = {}\n", toml_str(self.format.as_str())));

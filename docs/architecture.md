@@ -19,6 +19,7 @@ CrowbarOS organizes its Rust crates into two Cargo workspaces:
 ```text
   Layer 4 (leaf binaries — no crate may depend on these)
     apps/*                 base/*                  lever/, lever/client
+    libs/crowbar-actions/cli (the crowbar command: no UI crates)
       │                      │                       │
       │                      ├──► base/person        │
       │                      │    (helpers and       │
@@ -27,6 +28,9 @@ CrowbarOS organizes its Rust crates into two Cargo workspaces:
       │       │              │                       │
       ▼       ▼              ▼                       ▼
   Layer 2 (domain — headless, no UI crates)
+                           libs/crowbar-vendor-apps (apps and the crowbar command only)
+                             │
+                             ▼
     libs/crowbar-theme     libs/crowbar-actions (also ──► fulcrum-wire)
       │                      │
       ▼                      ▼
@@ -40,9 +44,10 @@ CrowbarOS organizes its Rust crates into two Cargo workspaces:
 | Layer | Crates | Allowed dependencies | Forbidden dependencies |
 | --- | --- | --- | --- |
 | **Foundation** | `crowbar-calc`, `crowbar-fs`, `crowbar-ipc`, `crowbar-protocol` | External crates only (`crowbar-calc` has zero dependencies). `crowbar-protocol`, the desktop's wire contracts, may also use `crowbar-ipc`, the transport they travel over | Any other workspace crate, `crowbar-ipc -> crowbar-protocol`, `fulcrum-*`, GPUI/UI crates |
-| **Domain** | `crowbar-theme`, `crowbar-actions` | Foundation crates; `crowbar-actions` may also use `crowbar-theme` and `fulcrum-wire` ([ADR 0057](adr/0057-arranging-the-persons-windows-needs-no-share-and-never-moves-the-keyboard-while-they-type.md)) | `crowbar-ui`, GPUI/UI crates, `apps/*`, `base/*`, `lever/*`, `crowbar-compositor`, `fulcrum-sys` |
+| **Domain** | `crowbar-theme`, `crowbar-actions`, `crowbar-vendor-apps` | Foundation crates; `crowbar-actions` may also use `crowbar-theme` and `fulcrum-wire` ([ADR 0057](adr/0057-arranging-the-persons-windows-needs-no-share-and-never-moves-the-keyboard-while-they-type.md)); `crowbar-vendor-apps`, the vendor-app installer's engine, may also use `crowbar-actions`, whose vendor-apps port it implements | `crowbar-ui`, GPUI/UI crates, `apps/*`, `base/*`, `lever/*`, `crowbar-compositor`, `fulcrum-sys`; `crowbar-actions -> crowbar-vendor-apps`, so a program that links the actions and installs nothing links no HTTP client and no archive reader |
 | **UI toolkit** | `crowbar-ui` | `crowbar-theme`, Foundation crates, `gpui-pre` / `gpui-component` | `crowbar-actions`, `apps/*`, `base/*`, `lever/*`, `compositor/*` |
-| **Apps** | `apps/*` (10 workspace crates) | `libs/*`, GPUI crates | Other `apps/*`, `base/*`, `lever/*`, `compositor/*` |
+| **Apps** | `apps/*` (10 workspace crates) | `libs/*` but for the `crowbar` command, GPUI crates | Other `apps/*`, `base/*`, `lever/*`, `compositor/*` |
+| **Command** | `crowbar-cli`, the `crowbar` command (`libs/crowbar-actions/cli`) | Foundation and Domain crates: it hands `crowbar-vendor-apps`'s engine to `crowbar-actions`'s dispatch. Its tests alone use `fulcrum-wire`, to stand in for Fulcrum | `crowbar-ui`, GPUI/UI crates, `apps/*`, `base/*`, `lever/*`, `compositor/*`; no crate may depend on it |
 | **Base** | `crowbar-helpers`, `crowbar-launcher`, `crowbar-notify`, `crowbar-portal`, and the library `crowbar-person` | Foundation crates. `crowbar-helpers` and `crowbar-launcher` may also use `crowbar-person`, the one library in Base, which holds the person's account and the environment their programs start with, and itself takes Foundation crates only. `crowbar-launcher`, `crowbar-notify`, and `crowbar-portal` may also use `crowbar-theme`, and `crowbar-launcher` uses `crowbar-actions` for power, desktop entries, and applying a theme per [ADR 0049](adr/0049-every-act-has-a-name-and-the-person-and-the-agent-call-the-same-one.md) and [ADR 0054](adr/0054-the-root-helper-acts-on-fulcrums-word-and-fulcrum-draws-every-ask.md) | `crowbar-ui`, GPUI/UI crates, `apps/*`, other `base/*` but for `crowbar-person`, `lever/*`, `compositor/*`; `crowbar-helpers`, which holds the root helper, and `crowbar-person` also take no Domain crate and never `crowbar-protocol`; nothing outside `crowbar-helpers` and `crowbar-launcher` may depend on `crowbar-person` |
 | **Lever** | `crowbar-lever`, `crowbar-agent` | Foundation crates; `crowbar-lever` also uses `fulcrum-wire` ([ADR 0047](adr/0047-fulcrum-holds-each-windows-tree-and-the-agents-ops-and-frames-share-one-wayland-wire.md)) | `crowbar-actions` ([ADR 0049](adr/0049-every-act-has-a-name-and-the-person-and-the-agent-call-the-same-one.md): discovers actions dynamically via `crowbar describe`), `crowbar-theme`, `crowbar-ui`, GPUI/UI crates, `apps/*`, `base/*`, `crowbar-agent -> crowbar-lever`, `crowbar-compositor`, `fulcrum-sys` |
 | **Tooling** | `xtask` | Standard library and workspace metadata parsers | No crate may depend on `xtask`, and Base never builds it |
@@ -58,8 +63,8 @@ CrowbarOS organizes its Rust crates into two Cargo workspaces:
 ### Cross-workspace boundary
 
 `fulcrum-wire` is the only crate in `compositor/` imported by the root workspace
-(`crowbar-actions` and `crowbar-lever`), so `fulcrum-wire` remains dependency-minimal
-(`rustix` only) and `unsafe`-free.
+(`crowbar-actions` and `crowbar-lever`, and the tests of `crowbar-cli`), so
+`fulcrum-wire` remains dependency-minimal (`rustix` only) and `unsafe`-free.
 
 ### `unsafe` isolation
 
@@ -104,9 +109,14 @@ CrowbarOS organizes its Rust crates into two Cargo workspaces:
   the layering policy: each `wrappers` list in `deny.toml` for `gpui-pre`,
   `crowbar-ui`, `crowbar-actions`, `fulcrum-wire`, and the vendor-app
   installer's HTTP and archive crates (`ureq`, `backhand`, `liblzma`,
-  `ruzstd`, which only `crowbar-actions` may use) must name exactly the root
-  workspace crates that depend on that crate, and the test fails when the two
-  disagree. It also holds `crowbar-helpers`, which contains the root helper,
+  `ruzstd`, which only `crowbar-vendor-apps` may use) must name exactly the
+  root workspace crates that depend on that crate, and the test fails when
+  the two disagree. Only apps and the `crowbar` command may depend on
+  `crowbar-vendor-apps`: the test refuses that dependency from
+  `crowbar-actions`, Base, and Lever, so the launcher, the root helper, and
+  Lever cannot link the installer, and an app links it only by naming it in
+  its own manifest, as Packages and Lever Settings do. It also holds
+  `crowbar-helpers`, which contains the root helper,
   and the two libraries it links (`crowbar-person`, `crowbar-ipc`) to a fixed
   list of dependencies, so the root helper links `crowbar-ipc`'s transport
   and its own contract and none of the desktop's contracts in

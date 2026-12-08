@@ -4,11 +4,13 @@
 not carry, from its vendor's own release
 ([ADR 0040](../../../docs/adr/0040-a-recipe-installs-a-vendor-app-from-its-vendors-own-release.md),
 [ADR 0065](../../../docs/adr/0065-vendor-app-recipes-become-actions-and-may-declare-root-acts-behind-the-ask.md)).
-The engine lives in [`libs/crowbar-actions`](../README.md), exposed as OS
+The engine lives in [`libs/crowbar-vendor-apps`](../../crowbar-vendor-apps/README.md),
+and the actions' arguments, answers, and recipe model in
+[`libs/crowbar-actions`](../README.md). They are exposed as OS
 actions through `crowbar vendor-apps ...` (so Lever generates tools for it from
 `crowbar describe` with no per-action code, and Software lists and installs
 vendor apps beside Void's packages), with `/usr/local/bin/crowbar-install`
-kept as a thin CLI face on the same actions.
+kept as a thin CLI face on the same engine.
 
 What a recipe does as the person runs as the person and puts nothing outside
 the person's home. When a recipe declares a `[root]` section (Void system
@@ -606,7 +608,8 @@ A person or Lever can create or update a recipe in
 
 ## Build and test
 
-From `libs/crowbar-actions/`:
+From `libs/crowbar-vendor-apps/`, for the engine and `crowbar-install`, and
+from `libs/crowbar-actions/` for the recipe model:
 
 ```sh
 cargo fmt --check

@@ -47,7 +47,7 @@ pub(super) fn check_root_version_tag(tag: &str) -> Result<(), String> {
 }
 
 /// An app's name: what its recipe file, its folder, and its record are called.
-pub(crate) fn check_name(name: &str) -> Result<(), String> {
+pub fn check_name(name: &str) -> Result<(), String> {
     let mut chars = name.chars();
     let first_ok = chars
         .next()
@@ -62,7 +62,9 @@ pub(crate) fn check_name(name: &str) -> Result<(), String> {
     }
 }
 
-pub(crate) fn parse(text: &str) -> Result<Recipe, String> {
+/// Reads a recipe from its TOML text and checks its shape. What this
+/// version cannot do yet is [`Recipe::check_supported`]'s to refuse.
+pub fn parse(text: &str) -> Result<Recipe, String> {
     let recipe: Recipe = toml::from_str(text).map_err(|e| e.message().to_string())?;
     recipe.check_shape()?;
     Ok(recipe)
@@ -262,14 +264,14 @@ impl Recipe {
     }
 
     /// Validates both shape and support rules for a recipe constructed in memory.
-    pub(crate) fn validate(&self) -> Result<(), String> {
+    pub fn validate(&self) -> Result<(), String> {
         self.check_shape()?;
         self.check_supported()
     }
 
     /// Refuses what this version of the command cannot do yet. Each part
     /// left is named, so the person knows the recipe is not at fault.
-    pub(crate) fn check_supported(&self) -> Result<(), String> {
+    pub fn check_supported(&self) -> Result<(), String> {
         let not_yet = |what: String| Err(format!("{what} is not supported yet"));
         if self.format == Format::Appimage {
             if !self.links.is_empty() {
@@ -371,7 +373,7 @@ pub(super) fn check_root_command(cmd: &RootCommand) -> Result<(), String> {
 }
 
 /// Whether what an install step creates holds `~/.local/bin/<program>`.
-pub(crate) fn makes_program(creates: &[String], program: &str) -> bool {
+pub fn makes_program(creates: &[String], program: &str) -> bool {
     creates.iter().any(|path| *path == format!(".local/bin/{program}"))
 }
 
@@ -380,7 +382,7 @@ pub(crate) fn makes_program(creates: &[String], program: &str) -> bool {
 /// compared, and removed, as it is written: parts joined by single `/`,
 /// none `.` or `..`, and no `/` at either end. It is under `.local` or
 /// `.cache`, and is not a folder other apps share.
-pub(crate) fn check_creates(path: &str) -> Result<(), String> {
+pub fn check_creates(path: &str) -> Result<(), String> {
     let plain = !path.is_empty()
         && !path.chars().any(char::is_control)
         && path

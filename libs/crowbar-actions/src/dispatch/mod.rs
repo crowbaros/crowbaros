@@ -26,8 +26,8 @@ use crate::software::{
     self, SoftwareInstallArgs, SoftwareRemoveArgs, SoftwareSearchArgs, SoftwareShowArgs, SoftwareUpdateArgs,
 };
 use crate::vendor_apps::{
-    self, VendorAppSaveArgs, VendorAppsInstallArgs, VendorAppsListArgs, VendorAppsRemoveArgs, VendorAppsShowArgs,
-    VendorAppsUpdateArgs,
+    VendorAppSaveArgs, VendorAppsInstallArgs, VendorAppsListArgs, VendorAppsPort, VendorAppsRemoveArgs,
+    VendorAppsShowArgs, VendorAppsUpdateArgs,
 };
 #[cfg(test)]
 use crate::windows::SocketWindows;
@@ -45,6 +45,7 @@ pub struct DispatchContext<'a> {
     pub power_paths: Option<&'a PowerPaths>,
     pub fulcrum: &'a dyn FulcrumBridge,
     pub windows: &'a dyn WindowsPort,
+    pub vendor_apps: &'a dyn VendorAppsPort,
     pub root_helper_socket: &'a Path,
 }
 
@@ -73,6 +74,7 @@ pub(crate) fn run_json(
             power_paths: Some(&power_paths),
             fulcrum: &fulcrum,
             windows: &windows,
+            vendor_apps: &tests::NoVendorApps,
             root_helper_socket: &socket,
         },
     )
@@ -97,7 +99,7 @@ pub fn run_json_streaming_in(
     act: &str,
     args: Value,
     ctx: &DispatchContext<'_>,
-    on_output: impl FnMut(OutputStream, &str),
+    mut on_output: impl FnMut(OutputStream, &str),
 ) -> Result<(ActionId, Value), ActionError> {
     let Some(id) = ActionId::from_parts(thing, act) else {
         return Err(ActionError::invalid_input(format!(
@@ -312,37 +314,43 @@ pub fn run_json_streaming_in(
         ActionId::VendorAppsList => {
             let _: VendorAppsListArgs = serde_json::from_value(args)
                 .map_err(|e| ActionError::invalid_input(format!("Invalid arguments for vendor-apps list: {e}")))?;
-            let result = vendor_apps::list()?;
+            let result = ctx.vendor_apps.list()?;
             serde_json::to_value(result).map_err(|e| ActionError::internal(e.to_string()))?
         }
         ActionId::VendorAppsShow => {
             let parsed: VendorAppsShowArgs = serde_json::from_value(args)
                 .map_err(|e| ActionError::invalid_input(format!("Invalid arguments for vendor-apps show: {e}")))?;
-            let result = vendor_apps::show(&parsed.name)?;
+            let result = ctx.vendor_apps.show(&parsed.name)?;
             serde_json::to_value(result).map_err(|e| ActionError::internal(e.to_string()))?
         }
         ActionId::VendorAppsSave => {
             let parsed: VendorAppSaveArgs = serde_json::from_value(args)
                 .map_err(|e| ActionError::invalid_input(format!("Invalid arguments for vendor-apps save: {e}")))?;
-            let result = vendor_apps::save(&parsed)?;
+            let result = ctx.vendor_apps.save(&parsed)?;
             serde_json::to_value(result).map_err(|e| ActionError::internal(e.to_string()))?
         }
         ActionId::VendorAppsInstall => {
             let parsed: VendorAppsInstallArgs = serde_json::from_value(args)
                 .map_err(|e| ActionError::invalid_input(format!("Invalid arguments for vendor-apps install: {e}")))?;
-            let result = vendor_apps::install_at(ctx.root_helper_socket, &parsed.name, on_output)?;
+            let result = ctx
+                .vendor_apps
+                .install(ctx.root_helper_socket, &parsed.name, &mut on_output)?;
             serde_json::to_value(result).map_err(|e| ActionError::internal(e.to_string()))?
         }
         ActionId::VendorAppsRemove => {
             let parsed: VendorAppsRemoveArgs = serde_json::from_value(args)
                 .map_err(|e| ActionError::invalid_input(format!("Invalid arguments for vendor-apps remove: {e}")))?;
-            let result = vendor_apps::remove_at(ctx.root_helper_socket, &parsed.name, on_output)?;
+            let result = ctx
+                .vendor_apps
+                .remove(ctx.root_helper_socket, &parsed.name, &mut on_output)?;
             serde_json::to_value(result).map_err(|e| ActionError::internal(e.to_string()))?
         }
         ActionId::VendorAppsUpdate => {
             let parsed: VendorAppsUpdateArgs = serde_json::from_value(args)
                 .map_err(|e| ActionError::invalid_input(format!("Invalid arguments for vendor-apps update: {e}")))?;
-            let result = vendor_apps::update_at(ctx.root_helper_socket, &parsed.names, on_output)?;
+            let result = ctx
+                .vendor_apps
+                .update(ctx.root_helper_socket, &parsed.names, &mut on_output)?;
             serde_json::to_value(result).map_err(|e| ActionError::internal(e.to_string()))?
         }
     };

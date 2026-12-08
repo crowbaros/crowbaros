@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: MIT
 pub use crowbar_actions::software::{SoftwarePackage, SoftwareSearchHit as SearchHit};
 pub use crowbar_actions::vendor_apps::{VendorAppDetails, VendorAppList, VendorAppSummary};
-use crowbar_actions::{ErrorKind, root_helper, software, vendor_apps};
+use crowbar_actions::{ErrorKind, root_helper, software};
 use std::{
     collections::HashMap,
     fs,
@@ -225,14 +225,14 @@ impl VendorOperation {
 }
 
 pub fn vendor_list() -> Result<VendorAppList, String> {
-    vendor_apps::list().map_err(|e| e.message)
+    crowbar_vendor_apps::list().map_err(|e| e.message)
 }
 
 pub fn vendor_show(name: &str) -> Result<VendorAppDetails, String> {
-    vendor_apps::show(name).map_err(|e| e.message)
+    crowbar_vendor_apps::show(name).map_err(|e| e.message)
 }
 
-/// Carries out a vendor-app install, update, or remove through `crowbar-actions`,
+/// Carries out a vendor-app install, update, or remove through `crowbar-vendor-apps`,
 /// streaming live progress (and any root-helper output for `[root]` recipes)
 /// into `progress`.
 pub fn vendor_execute(op: &VendorOperation, progress: impl FnMut(&str)) -> Result<(), String> {
@@ -242,12 +242,18 @@ pub fn vendor_execute(op: &VendorOperation, progress: impl FnMut(&str)) -> Resul
 /// Same as [`vendor_execute`] targeting an explicit root helper socket path (for tests).
 pub fn vendor_execute_at(socket: &Path, op: &VendorOperation, mut progress: impl FnMut(&str)) -> Result<(), String> {
     let err = match op {
-        VendorOperation::Install(name) => vendor_apps::install_at(socket, name, |_, chunk| progress(chunk)).map(|_| ()),
-        VendorOperation::Update(name) => {
-            vendor_apps::update_at(socket, std::slice::from_ref(name), |_, chunk| progress(chunk)).map(|_| ())
+        VendorOperation::Install(name) => {
+            crowbar_vendor_apps::install_at(socket, name, |_, chunk| progress(chunk)).map(|_| ())
         }
-        VendorOperation::UpdateAll => vendor_apps::update_at(socket, &[], |_, chunk| progress(chunk)).map(|_| ()),
-        VendorOperation::Remove(name) => vendor_apps::remove_at(socket, name, |_, chunk| progress(chunk)).map(|_| ()),
+        VendorOperation::Update(name) => {
+            crowbar_vendor_apps::update_at(socket, std::slice::from_ref(name), |_, chunk| progress(chunk)).map(|_| ())
+        }
+        VendorOperation::UpdateAll => {
+            crowbar_vendor_apps::update_at(socket, &[], |_, chunk| progress(chunk)).map(|_| ())
+        }
+        VendorOperation::Remove(name) => {
+            crowbar_vendor_apps::remove_at(socket, name, |_, chunk| progress(chunk)).map(|_| ())
+        }
     };
     err.map_err(|e| match e.kind {
         ErrorKind::PermissionDenied => e.message,
