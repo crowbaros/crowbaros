@@ -184,7 +184,7 @@ fn dispatch(
             if !crowbar_fs::screenshot::valid_filename(&name) {
                 return Err("Invalid screenshot name".into());
             }
-            let path = person.dir.join("Pictures/Screenshots").join(name);
+            let path = crowbar_fs::screenshot::dir(&person.dir).join(name);
             runner.launch(
                 app::app_command("/usr/bin/gio", person, &app::system_locale(Path::new(app::LOCALE)))
                     .arg("open")

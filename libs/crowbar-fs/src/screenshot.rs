@@ -3,10 +3,15 @@
 use std::{
     fs,
     io::{self, Read, Write},
-    path::Path,
+    path::{Path, PathBuf},
 };
 
 pub const MAX_BYTES: u64 = 512 << 20;
+
+/// The folder under the person's home directory that holds their screenshots.
+pub fn dir(home: &Path) -> PathBuf {
+    home.join("Pictures/Screenshots")
+}
 
 fn valid_stamp(stamp: &str) -> bool {
     stamp.len() == 15
@@ -39,7 +44,7 @@ pub fn save(home: &Path, stamp: &str, len: u64, input: &mut impl Read) -> io::Re
     if signature != *b"\x89PNG\r\n\x1a\n" {
         return Err(io::Error::other("Expected PNG data"));
     }
-    let dir = home.join("Pictures/Screenshots");
+    let dir = dir(home);
     crate::ensure_dir(&dir, 0o700)?;
     let (tmp, mut file) = crate::create_private_temp(&dir, "screenshot", 0o600)?;
     let result = (|| {
