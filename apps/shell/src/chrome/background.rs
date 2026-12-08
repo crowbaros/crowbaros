@@ -7,11 +7,7 @@ pub(crate) fn background_asset(preferences: &theme::Preferences) -> Option<&'sta
     if preferences.studio {
         return None;
     }
-    Some(match preferences.wallpaper {
-        theme::Wallpaper::SignalFeather => "wallpaper.png",
-        theme::Wallpaper::Nightwatch => "nightwatch.png",
-        theme::Wallpaper::QuietSignal => "quiet-signal.png",
-    })
+    Some(preferences.wallpaper.asset_name())
 }
 
 pub(crate) struct Background {
