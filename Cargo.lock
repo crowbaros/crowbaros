@@ -1714,6 +1714,7 @@ name = "crowbaros-shell"
 version = "0.1.1"
 dependencies = [
  "anyhow",
+ "async-channel",
  "base64 0.23.1",
  "chrono",
  "crowbar-actions",
@@ -1724,7 +1725,6 @@ dependencies = [
  "crowbar-theme",
  "crowbar-ui",
  "env_logger",
- "futures",
  "gpui-pre",
  "gpui-pre-platform",
  "image",

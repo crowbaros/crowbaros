@@ -402,7 +402,7 @@ mod tests {
     #[test]
     fn a_flood_is_held_to_what_the_interface_can_take_and_the_rest_answered() {
         let path = temp_sock("flood");
-        let (tx, mut rx) = channel();
+        let (tx, rx) = channel();
         let _link = start(&path, None, tx).unwrap();
         let mut service = connect(&path);
         for id in 0..(MAX_PENDING as u32 + 4) {

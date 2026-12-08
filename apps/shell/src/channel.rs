@@ -8,7 +8,7 @@ use std::sync::Arc;
 pub(crate) struct Sender<T>(Arc<dyn Fn(T) -> Result<(), Closed> + Send + Sync>);
 
 /// Where a channel's values are taken.
-pub(crate) type Receiver<T> = futures::channel::mpsc::UnboundedReceiver<T>;
+pub(crate) type Receiver<T> = async_channel::Receiver<T>;
 
 /// The receiver has gone.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -37,9 +37,9 @@ impl<T: 'static> Sender<T> {
 /// A new channel. Sending a value wakes whoever waits on the receiver at
 /// once.
 pub(crate) fn channel<T: Send + 'static>() -> (Sender<T>, Receiver<T>) {
-    let (tx, rx) = futures::channel::mpsc::unbounded();
+    let (tx, rx) = async_channel::unbounded();
     (
-        Sender(Arc::new(move |value| tx.unbounded_send(value).map_err(|_| Closed))),
+        Sender(Arc::new(move |value| tx.try_send(value).map_err(|_| Closed))),
         rx,
     )
 }
@@ -62,7 +62,7 @@ mod tests {
 
     #[test]
     fn a_carrying_sender_delivers_each_value_converted_and_in_the_order_sent() {
-        let (whole, mut rx) = channel::<Whole>();
+        let (whole, rx) = channel::<Whole>();
         let part = whole.carrying::<u8>();
         part.send(1).unwrap();
         whole.send(Whole::Own).unwrap();
@@ -117,6 +117,6 @@ mod tests {
     }
 
     fn wait(rx: &mut super::Receiver<Whole>) -> Option<Whole> {
-        futures::executor::block_on(futures::StreamExt::next(rx))
+        rx.recv_blocking().ok()
     }
 }

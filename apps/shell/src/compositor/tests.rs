@@ -117,7 +117,7 @@ fn reading_events_for_a_while_survives_a_wait_that_ends_late() {
 
 #[test]
 fn super_tapped_alone_toggles_the_launcher_and_a_launch_is_announced() {
-    let (tx, mut rx) = channel();
+    let (tx, rx) = channel();
     let (ours, mut theirs) = UnixStream::pair().unwrap();
     let compositor = Compositor::new(ours, Some(tx)).unwrap();
 

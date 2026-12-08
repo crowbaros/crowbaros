@@ -383,7 +383,7 @@ mod tests {
 
     #[test]
     fn a_launch_with_no_launcher_service_is_refused() {
-        let (tx, mut rx) = crate::channel::channel();
+        let (tx, rx) = crate::channel::channel();
 
         LauncherClient::default().launch(
             PathBuf::from("/usr/share/applications/x.desktop"),
@@ -391,7 +391,7 @@ mod tests {
             tx,
         );
 
-        let event = futures::executor::block_on(futures::StreamExt::next(&mut rx));
+        let event = rx.recv_blocking().ok();
         assert!(
             matches!(&event, Some(Event::Launch(Err(text))) if text == "Could not start the desktop launcher"),
             "{event:?}"

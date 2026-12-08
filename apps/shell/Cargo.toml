@@ -26,7 +26,7 @@ log = { workspace = true }
 serde = { workspace = true }
 serde_json = { workspace = true }
 rustix = { workspace = true, features = ["event"] }
-futures = "0.3"
+async-channel = { workspace = true }
 base64 = { workspace = true }
 crowbar-theme = { path = "../../libs/crowbar-theme" }
 crowbar-ui = { path = "../../libs/crowbar-ui" }

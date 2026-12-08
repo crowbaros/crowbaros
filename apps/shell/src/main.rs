@@ -40,7 +40,6 @@ mod ui;
 mod unlock;
 mod wallpaper;
 
-use futures::StreamExt;
 use gpui::{layer_shell::Anchor, layer_shell::*, *};
 use std::{
     sync::{Arc, Mutex},
@@ -567,8 +566,7 @@ fn run() -> anyhow::Result<()> {
 
         let events_model = model.clone();
         cx.spawn(async move |cx| {
-            let mut rx = rx;
-            while let Some(first) = rx.next().await {
+            while let Ok(first) = rx.recv().await {
                 let mut waiting = vec![first];
                 while let Ok(e) = rx.try_recv() {
                     waiting.push(e);

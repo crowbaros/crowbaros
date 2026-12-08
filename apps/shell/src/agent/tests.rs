@@ -8,7 +8,6 @@ use super::wire::{MAX_FRAME, parse_agent_event, parse_turn, read_frame};
 use crate::compositor;
 use crate::events;
 use crowbar_ipc::frames::encode_frame;
-use futures::StreamExt;
 use std::{
     io::{self, Write},
     os::unix::net::UnixListener,
@@ -840,7 +839,7 @@ fn surface_client_holds_connected_until_initial_status_and_reconnects_on_timeout
         .unwrap();
     });
 
-    let (tx, mut rx) = events::channel();
+    let (tx, rx) = events::channel();
     let late = tx.clone();
     let test_deadline = Duration::from_secs(10);
     let _sender = start_with_options(sock.clone(), tx.carrying(), Duration::from_millis(180), None);
@@ -855,21 +854,19 @@ fn surface_client_holds_connected_until_initial_status_and_reconnects_on_timeout
 
     let mut events_seen = Vec::new();
     let mut state = AgentState::new(true);
-    futures::executor::block_on(async {
-        while let Some(ev) = rx.next().await {
-            if let events::Event::Agent(agent_ev) = ev {
-                let agent_ev = *agent_ev;
-                if matches!(&agent_ev, AgentEvent::Error { code, .. } if code.as_str() == "test-deadline") {
-                    panic!("timed out waiting for Connected after retry");
-                }
-                events_seen.push(agent_ev.clone());
-                state.apply(agent_ev, true);
-                if state.connected {
-                    break;
-                }
+    while let Ok(ev) = rx.recv_blocking() {
+        if let events::Event::Agent(agent_ev) = ev {
+            let agent_ev = *agent_ev;
+            if matches!(&agent_ev, AgentEvent::Error { code, .. } if code.as_str() == "test-deadline") {
+                panic!("timed out waiting for Connected after retry");
+            }
+            events_seen.push(agent_ev.clone());
+            state.apply(agent_ev, true);
+            if state.connected {
+                break;
             }
         }
-    });
+    }
 
     server.join().unwrap();
     let _ = std::fs::remove_dir_all(&dir);
@@ -1012,7 +1009,7 @@ fn surface_client_resumes_newest_thread_after_restart_and_streams_acts_and_stop(
         .unwrap();
     });
 
-    let (tx, mut rx) = events::channel();
+    let (tx, rx) = events::channel();
     let late = tx.clone();
     let test_deadline = Duration::from_secs(10);
     let sender = start(sock.clone(), tx.carrying());
@@ -1028,31 +1025,29 @@ fn surface_client_resumes_newest_thread_after_restart_and_streams_acts_and_stop(
     let mut state = AgentState::new(true);
     let mut sent_turn2 = false;
     let mut stopped_turn2 = false;
-    futures::executor::block_on(async {
-        while let Some(ev) = rx.next().await {
-            if let events::Event::Agent(agent_ev) = ev {
-                let agent_ev = *agent_ev;
-                if matches!(&agent_ev, AgentEvent::Error { code, .. } if code.as_str() == "test-deadline") {
-                    panic!("timed out waiting for resume/send/stop sequence");
-                }
-                state.apply(agent_ev, true);
-                if state.connected && !sent_turn2 {
-                    assert_eq!(state.thread.as_deref(), Some("t-existing"));
-                    assert_eq!(state.turns.len(), 1);
-                    assert_eq!(state.turns[0].acts[0].detail.as_deref(), Some("crowbar"));
-                    sent_turn2 = true;
-                    sender.send_message(state.thread.clone(), "long command".into(), None);
-                }
-                if state.turns.len() == 2 && !state.turns[1].acts.is_empty() && !stopped_turn2 {
-                    stopped_turn2 = true;
-                    sender.stop_turn("t-existing".into(), Some(2));
-                }
-                if state.turns.len() == 2 && state.turns[1].state == TurnState::Stopped {
-                    break;
-                }
+    while let Ok(ev) = rx.recv_blocking() {
+        if let events::Event::Agent(agent_ev) = ev {
+            let agent_ev = *agent_ev;
+            if matches!(&agent_ev, AgentEvent::Error { code, .. } if code.as_str() == "test-deadline") {
+                panic!("timed out waiting for resume/send/stop sequence");
+            }
+            state.apply(agent_ev, true);
+            if state.connected && !sent_turn2 {
+                assert_eq!(state.thread.as_deref(), Some("t-existing"));
+                assert_eq!(state.turns.len(), 1);
+                assert_eq!(state.turns[0].acts[0].detail.as_deref(), Some("crowbar"));
+                sent_turn2 = true;
+                sender.send_message(state.thread.clone(), "long command".into(), None);
+            }
+            if state.turns.len() == 2 && !state.turns[1].acts.is_empty() && !stopped_turn2 {
+                stopped_turn2 = true;
+                sender.stop_turn("t-existing".into(), Some(2));
+            }
+            if state.turns.len() == 2 && state.turns[1].state == TurnState::Stopped {
+                break;
             }
         }
-    });
+    }
 
     server.join().unwrap();
     let _ = std::fs::remove_dir_all(&dir);
@@ -1097,7 +1092,7 @@ fn surface_client_connects_to_lever_and_reports_no_harness() {
         .unwrap();
     });
 
-    let (tx, mut rx) = events::channel();
+    let (tx, rx) = events::channel();
     let late = tx.clone();
     let _sender = start(sock.clone(), tx.carrying());
     std::thread::spawn(move || {
@@ -1110,20 +1105,18 @@ fn surface_client_connects_to_lever_and_reports_no_harness() {
     });
 
     let mut state = AgentState::new(true);
-    futures::executor::block_on(async {
-        while let Some(ev) = rx.next().await {
-            if let events::Event::Agent(agent_ev) = ev {
-                let agent_ev = *agent_ev;
-                if matches!(&agent_ev, AgentEvent::Error { code, .. } if code.as_str() == "test-deadline") {
-                    panic!("the shell did not report Lever's status in {deadline:?}");
-                }
-                state.apply(agent_ev, true);
-                if state.connected && state.lever_version.is_some() {
-                    break;
-                }
+    while let Ok(ev) = rx.recv_blocking() {
+        if let events::Event::Agent(agent_ev) = ev {
+            let agent_ev = *agent_ev;
+            if matches!(&agent_ev, AgentEvent::Error { code, .. } if code.as_str() == "test-deadline") {
+                panic!("the shell did not report Lever's status in {deadline:?}");
+            }
+            state.apply(agent_ev, true);
+            if state.connected && state.lever_version.is_some() {
+                break;
             }
         }
-    });
+    }
 
     server.join().unwrap();
     let _ = std::fs::remove_dir_all(&dir);
@@ -1135,12 +1128,8 @@ fn surface_client_connects_to_lever_and_reports_no_harness() {
     assert_eq!(state.mark, Mark::Idle);
 }
 
-fn run_with_deadline<F>(
-    rx: &mut futures::channel::mpsc::UnboundedReceiver<events::Event>,
-    tx: &events::Sender,
-    deadline: Duration,
-    mut on_event: F,
-) where
+fn run_with_deadline<F>(rx: &mut events::Receiver, tx: &events::Sender, deadline: Duration, mut on_event: F)
+where
     F: FnMut(AgentEvent) -> bool,
 {
     let late = tx.clone();
@@ -1152,19 +1141,17 @@ fn run_with_deadline<F>(
             request: None,
         })));
     });
-    futures::executor::block_on(async {
-        while let Some(ev) = rx.next().await {
-            if let events::Event::Agent(agent_ev) = ev {
-                let agent_ev = *agent_ev;
-                if matches!(&agent_ev, AgentEvent::Error { code, .. } if code.as_str() == "test-deadline") {
-                    panic!("test timed out after {deadline:?}");
-                }
-                if on_event(agent_ev) {
-                    break;
-                }
+    while let Ok(ev) = rx.recv_blocking() {
+        if let events::Event::Agent(agent_ev) = ev {
+            let agent_ev = *agent_ev;
+            if matches!(&agent_ev, AgentEvent::Error { code, .. } if code.as_str() == "test-deadline") {
+                panic!("test timed out after {deadline:?}");
+            }
+            if on_event(agent_ev) {
+                break;
             }
         }
-    });
+    }
 }
 
 #[test]
