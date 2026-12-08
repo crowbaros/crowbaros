@@ -245,4 +245,47 @@ impl State {
             self.deactivate_offscreen_window_if_inactive(surface);
         }
     }
+
+    pub(super) fn claim_window_owner(&mut self, surface: SurfaceId, thread: &str) {
+        let prev = self.agent_input.window_owner.insert(surface, thread.to_string());
+        if self.window_is_shown(surface) {
+            if prev.as_deref() != Some(thread) {
+                self.queue_redraw_all();
+            }
+        } else {
+            self.activate_offscreen_window(surface);
+        }
+    }
+
+    /// Whether the lock holds `thread`'s input in `surface`: in every window
+    /// but the ones the thread opened, whose work goes on while the desktop
+    /// is locked (ADR 0046).
+    pub(crate) fn locked_for(&self, thread: &str, surface: SurfaceId) -> bool {
+        self.locked() && !self.thread_owns_window(thread, surface)
+    }
+
+    /// Overrides the human-input hold quiet period (for tests).
+    pub fn set_human_hold_duration(&mut self, duration: Duration) {
+        self.agent_input.human_hold_duration = duration;
+    }
+
+    /// Gives every client with a window titled `title` the peer process ID
+    /// `pid` (for tests: in-process test clients all share the test's own
+    /// PID, which Fulcrum groups by connection instead).
+    pub fn set_peer_pid_of_window(&mut self, title: &str, pid: u32) {
+        let clients: Vec<ClientId> = self
+            .windows
+            .iter()
+            .filter(|w| {
+                self.xdg_surface(w.surface)
+                    .is_some_and(|xdg| xdg.toplevel.title == title)
+            })
+            .filter_map(|w| self.surface(w.surface).map(|s| s.client))
+            .collect();
+        for id in clients {
+            if let Some(client) = self.client_mut(id) {
+                client.pid = Some(pid);
+            }
+        }
+    }
 }

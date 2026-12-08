@@ -4,7 +4,7 @@
 //!   it the keyboard and raises it. A click on a layer surface that takes
 //!   keys gives the keyboard to it. A click on anything else leaves the
 //!   keyboard where it was. A new window takes the keyboard, and a dialog
-//!   does when its parent has it (see `windows.rs`). A new window that does
+//!   does when its parent has it (see `mapping.rs`). A new window that does
 //!   not get it wants attention, which the shell shows. When the window with
 //!   the keyboard goes, the keyboard returns to the window that had it
 //!   before, if it is still on the workspace showing.

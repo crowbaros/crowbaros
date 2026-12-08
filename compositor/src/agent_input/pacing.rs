@@ -639,6 +639,13 @@ impl State {
             }
         }
     }
+
+    /// Whether `surface` should pace Agent input so the person can follow along.
+    /// Returns `false` when the window is off the visible workspace or fully
+    /// covered by other mapped windows on screen (out of sight => full speed).
+    pub(crate) fn should_pace_window(&self, surface: SurfaceId) -> bool {
+        !self.locked() && self.is_window_visibly_on_screen(surface) && !self.is_window_fully_covered(surface)
+    }
 }
 
 /// Computes `(chunk_size, interval)` for a visible-workspace `input_text`

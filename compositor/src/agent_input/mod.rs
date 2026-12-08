@@ -22,7 +22,7 @@ use crate::{
     },
 };
 
-mod focus_selection;
+mod drag_icons;
 mod lifecycle;
 mod ops;
 mod ownership;

@@ -28,7 +28,7 @@
 //!   type.** `starting_app`, which `crowbar apps start` sends before a thread
 //!   starts an app, holds it for [`STARTING_APP_HOLD`]: a window of the
 //!   person's apps that maps while they type opens beneath the window their
-//!   keys go to and leaves the keyboard there (`windows.rs`).
+//!   keys go to and leaves the keyboard there (`mapping.rs`).
 
 use std::{borrow::Cow, time::Duration};
 
@@ -391,7 +391,7 @@ impl State {
 
     /// A thread is about to start an app: for a while, a window of the
     /// person's apps that maps while they type does not take their keyboard
-    /// (`windows.rs`). Answered done, locked or not: it changes no window.
+    /// (`mapping.rs`). Answered done, locked or not: it changes no window.
     fn starting_app(&mut self, client_id: ClientId, id: NewId) -> Result<(), ProtocolError> {
         let object = self.make_windows_op(client_id, id)?;
         let who = self

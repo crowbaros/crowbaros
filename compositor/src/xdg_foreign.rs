@@ -8,7 +8,7 @@
 //! `zxdg_importer_v2` and makes the window it names the parent of one of its
 //! own toplevels. That parent is the same as one `xdg_toplevel.set_parent`
 //! gives: the child opens over its parent and stays above it (see
-//! `windows.rs`).
+//! `mapping.rs`).
 //!
 //! A handle that is unknown, or whose window or export has gone, does
 //! nothing: its import is told it is destroyed, and the parent it gave is
