@@ -650,6 +650,9 @@ To check it worked:
 
 > This changes the default for your account only.";
 
+const SUBAGENT_LOOKING: &str = "The log has the cron runs. I'll search it for the backup job.";
+const SUBAGENT_FOUND: &str = "The last run was Tuesday at 02:00 and ended with exit status 1.";
+
 /// Puts each act where the turn's answer stands after `said`, as Lever
 /// marks an act that began once those words had come.
 fn after(said: &str, acts: Vec<Act>) -> Vec<Act> {
@@ -870,13 +873,18 @@ fn trouble_thread() -> ResumedThread {
             },
             SubagentMessage {
                 role: "answer".into(),
-                text: "The last run was Tuesday at 02:00 and ended with exit status 1.".into(),
+                text: format!("{SUBAGENT_LOOKING}\n\n{SUBAGENT_FOUND}"),
             },
         ],
+        // What the subagent said before it searched shows among its acts.
         acts: vec![
             act("s1", "read", "/var/log/socklog/cron/current", ActState::Done, None),
             act("s2", "search", "restic in /var/log/socklog", ActState::Working, None),
-        ],
+        ]
+        .into_iter()
+        .zip([0, SUBAGENT_LOOKING.len()])
+        .map(|(act, at)| Act { at: Some(at), ..act })
+        .collect(),
     }];
     second.queued = vec![Queued {
         id: "q1".into(),

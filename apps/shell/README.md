@@ -405,7 +405,9 @@ historical behavior evidence, not a current Fedora workflow.
   thread kept before Lever marked where acts fall shows its acts, then every
   word. Each subagent
   shows in its turn as a line (`subagent:<id>`) that opens to its prompt, its
-  acts, and its messages. A subagent's request shows in the thread and is
+  acts, and its messages, told apart the same way: what it said before an
+  act shows among its acts, small and muted, and what it said after its
+  last act is its answer. A subagent's request shows in the thread and is
   answered there, and while a subagent still works after its turn ended the
   thread stays working and Stop remains available. A message can still be
   sent then, and the mode, Model, and effort changed, though a message waits

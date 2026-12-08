@@ -2015,18 +2015,28 @@ impl AgentSurface {
                     );
                 }
             }
-            if !sub.acts.is_empty() {
+            // As in a turn: what the subagent said before an act shows
+            // among its acts, small and muted, and what it said after its
+            // last act is its answer.
+            let parts = sub.parts();
+            if !parts.work.is_empty() {
                 let mut acts_col = div().w_full().flex().flex_col().gap(px(3.));
-                for act in &sub.acts {
-                    acts_col = acts_col.child(self.act_row(controller, &sub_turn_state, act, p, cx));
+                for (part_ix, part) in parts.work.iter().enumerate() {
+                    acts_col = acts_col.child(match part {
+                        agent::WorkPart::Said(text) => {
+                            said_blocks(&format!("sub-said-{}-{part_ix}", sub.id), text, p, &self.code_view(cx))
+                        }
+                        agent::WorkPart::Act(act) => self.act_row(controller, &sub_turn_state, act, p, cx),
+                        agent::WorkPart::Steered(steer) => message_bubble(steer.text.clone(), p),
+                    });
                 }
                 inner = inner.child(acts_col);
             }
-            for (idx, msg) in sub.messages.iter().filter(|m| m.role != "prompt").enumerate() {
-                if !msg.text.trim().is_empty() {
+            for (idx, part) in parts.answer.iter().enumerate() {
+                if let agent::AnswerPart::Text(text) = part {
                     inner = inner.child(answer_blocks_at(
                         &format!("sub-{}-{idx}", sub.id),
-                        &msg.text,
+                        text,
                         p,
                         style::UI,
                         20.,

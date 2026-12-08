@@ -954,7 +954,9 @@ impl Service {
             .store
             .append_subagent_message(thread_id, &sub.id, role, &safe_text, unix_now())
         {
-            Ok(true) => {
+            // Words that follow an act of the subagent's come with the
+            // break the record put before them.
+            Ok(Some(lead)) => {
                 broadcasts.push(Broadcast {
                     thread_id: thread_id.to_string(),
                     message: json!({
@@ -963,11 +965,11 @@ impl Service {
                         "turn": turn,
                         "subagent": sub.id,
                         "role": role,
-                        "text": safe_text,
+                        "text": format!("{lead}{safe_text}"),
                     }),
                 });
             }
-            Ok(false) => {}
+            Ok(None) => {}
             Err(err) => self.could_not_save(thread_id, &err, log),
         }
         Effects {

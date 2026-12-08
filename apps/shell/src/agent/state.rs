@@ -1680,14 +1680,18 @@ impl AgentState {
                 thread,
                 turn,
                 subagent,
-                act,
+                mut act,
             } => {
                 let Some(existing_sub) = self.subagent_mut(&thread, turn, &subagent) else {
                     return false;
                 };
+                // As a turn's act: one Lever gave no place falls where the
+                // subagent's answer has come to, and stays there.
                 if let Some(existing_act) = existing_sub.acts.iter_mut().find(|a| a.id == act.id) {
+                    act.at = act.at.or(existing_act.at);
                     *existing_act = act;
                 } else {
+                    act.at = act.at.or(Some(existing_sub.answered_len()));
                     existing_sub.acts.push(act);
                 }
                 true

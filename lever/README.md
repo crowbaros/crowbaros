@@ -1760,7 +1760,7 @@ Request:
 Reply:
 
 ```json
-{"reply":"resumed","thread":"t-01a2b3c4d5e6","title":"List the files","cwd":"/home/crowbar","instance":"opencode","harness_name":"OpenCode","started":1764000000,"updated":1764000005,"working":false,"mode":"ask-first","turns":[{"turn":1,"message":"List the files","answer":"Here are the files.","state":"done","started":1764000000,"ended":1764000005,"mode":"ask-first","acts":[{"act":"act-01a2b3c4d5e6","kind":"command","title":"Run ls","state":"done","detail":"Cargo.toml","at":0}],"requests":[{"request":"r-01a2b3c4d5e6","act":"act-01a2b3c4d5e6","kind":"command","title":"Run ls","detail":"ls","answers":[{"answer":"once","name":"Allow once"},{"answer":"always","name":"Always allow"},{"answer":"no","name":"Reject"}],"state":"answered","answer":"once"}],"notes":[{"note":"note-01a2b3c4d5e6","text":"Cache warm"}],"subagents":[{"subagent":"sub-01a2b3c4d5e6","title":"Inspect files","state":"done","started":1764000001,"ended":1764000004,"messages":[{"role":"prompt","text":"Check the repository layout"},{"role":"answer","text":"Found Cargo.toml"}],"acts":[{"act":"act-02b3c4d5e6f7","kind":"read","title":"Cargo.toml","state":"done"}]}]}]}
+{"reply":"resumed","thread":"t-01a2b3c4d5e6","title":"List the files","cwd":"/home/crowbar","instance":"opencode","harness_name":"OpenCode","started":1764000000,"updated":1764000005,"working":false,"mode":"ask-first","turns":[{"turn":1,"message":"List the files","answer":"Here are the files.","state":"done","started":1764000000,"ended":1764000005,"mode":"ask-first","acts":[{"act":"act-01a2b3c4d5e6","kind":"command","title":"Run ls","state":"done","detail":"Cargo.toml","at":0}],"requests":[{"request":"r-01a2b3c4d5e6","act":"act-01a2b3c4d5e6","kind":"command","title":"Run ls","detail":"ls","answers":[{"answer":"once","name":"Allow once"},{"answer":"always","name":"Always allow"},{"answer":"no","name":"Reject"}],"state":"answered","answer":"once"}],"notes":[{"note":"note-01a2b3c4d5e6","text":"Cache warm"}],"subagents":[{"subagent":"sub-01a2b3c4d5e6","title":"Inspect files","state":"done","started":1764000001,"ended":1764000004,"messages":[{"role":"prompt","text":"Check the repository layout"},{"role":"answer","text":"Found Cargo.toml"}],"acts":[{"act":"act-02b3c4d5e6f7","kind":"read","title":"Cargo.toml","state":"done","at":0}]}]}]}
 ```
 
 When a turn ended with `"state":"failed"`, the turn object also carries
@@ -2101,17 +2101,20 @@ Pushed to every connection subscribed to `thread`:
   {"event":"subagent","thread":"t-01a2b3c4d5e6","turn":1,"subagent":"sub-01a2b3c4d5e6","title":"Check workspace","state":"working","started":1764000001}
   ```
 
-- **`subagent-text`** — a piece of a subagent's `prompt` or `answer`:
+- **`subagent-text`** — a piece of a subagent's `prompt` or `answer`. The
+  first piece of an `answer` that follows an act of the subagent's begins
+  with a blank line, as the first after an act does in a turn's `text`:
 
   ```json
   {"event":"subagent-text","thread":"t-01a2b3c4d5e6","turn":1,"subagent":"sub-01a2b3c4d5e6","role":"answer","text":"Found two files."}
   ```
 
 - **`subagent-act`** — an act carried out by a subagent (same fields as `act`,
-  with `subagent`):
+  with `subagent`). Its `at` counts the bytes the subagent had answered when
+  the act began, over all its messages that are no `prompt`:
 
   ```json
-  {"event":"subagent-act","thread":"t-01a2b3c4d5e6","turn":1,"subagent":"sub-01a2b3c4d5e6","act":"act-01a2b3c4d5e6","kind":"read","title":"Read README.md","state":"done"}
+  {"event":"subagent-act","thread":"t-01a2b3c4d5e6","turn":1,"subagent":"sub-01a2b3c4d5e6","act":"act-01a2b3c4d5e6","kind":"read","title":"Read README.md","state":"done","at":0}
   ```
 
 - **`thread-updated`** — the thread's title, working directory (`cwd`), mode,

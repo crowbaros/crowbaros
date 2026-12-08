@@ -358,7 +358,7 @@ impl Service {
                         .store
                         .append_subagent_message(thread_id, subagent_id, role, &tail, unix_now())
                     {
-                        Ok(true) => {
+                        Ok(Some(lead)) => {
                             broadcasts.push(Broadcast {
                                 thread_id: thread_id.to_string(),
                                 message: serde_json::json!({
@@ -367,11 +367,11 @@ impl Service {
                                     "turn": turn,
                                     "subagent": subagent_id,
                                     "role": role,
-                                    "text": tail,
+                                    "text": format!("{lead}{tail}"),
                                 }),
                             });
                         }
-                        Ok(false) => {}
+                        Ok(None) => {}
                         Err(err) => store_failed(log, &err),
                     }
                 }

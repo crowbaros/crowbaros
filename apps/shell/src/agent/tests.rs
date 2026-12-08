@@ -5392,6 +5392,148 @@ fn an_act_falls_where_the_answer_had_come_to_and_an_update_leaves_it_there() {
 }
 
 #[test]
+fn what_a_subagent_says_before_an_act_is_work_and_after_its_last_act_its_answer() {
+    let rec = parse_turn(&serde_json::json!({
+        "turn": 1, "message": "Look", "answer": "", "state": "done",
+        "subagents": [{
+            "subagent": "sub-1", "title": "Helper", "state": "done",
+            "messages": [
+                { "role": "prompt", "text": "Check the layout" },
+                { "role": "answer", "text": "I'll read it.\n\nFound two files." },
+                { "role": "prompt", "text": "And the docs" },
+                { "role": "answer", "text": "Né docs." }
+            ],
+            "acts": [
+                { "act": "act-0", "kind": "read", "title": "README.md", "state": "done", "at": 0 },
+                { "act": "act-1", "kind": "read", "title": "Cargo.toml", "state": "done", "at": 13 },
+                { "act": "act-2", "kind": "search", "title": "docs", "state": "done", "at": 31 }
+            ]
+        }]
+    }))
+    .unwrap();
+    let sub = &rec.subagents[0];
+    assert_eq!(sub.answered_len(), 40, "its prompts are none of what it answered");
+    let parts = sub.parts();
+    assert_eq!(
+        parts.work,
+        vec![
+            WorkPart::Act(&sub.acts[0]),
+            WorkPart::Said("I'll read it."),
+            WorkPart::Act(&sub.acts[1]),
+            WorkPart::Said("Found two files."),
+            WorkPart::Act(&sub.acts[2]),
+        ],
+        "an act's place counts over all the subagent answered"
+    );
+    assert_eq!(parts.answer, vec![AnswerPart::Text("Né docs.")]);
+
+    // While it works, the words coming now are its answer until an act
+    // follows; one that ended on an act keeps the last words before it.
+    let mut working = sub.clone();
+    working.state = SubagentState::Working;
+    working.messages.truncate(2);
+    working.acts.truncate(2);
+    assert_eq!(working.parts().answer, vec![AnswerPart::Text("Found two files.")]);
+    working.acts = sub.acts.clone();
+    assert!(working.parts().answer.is_empty());
+    working.state = SubagentState::Stopped;
+    let parts = working.parts();
+    assert_eq!(parts.answer, vec![AnswerPart::Text("Found two files.")]);
+    assert_eq!(
+        parts.work[2..],
+        [WorkPart::Act(&working.acts[1]), WorkPart::Act(&working.acts[2])]
+    );
+
+    // A place inside a letter, or before the act before it, falls where
+    // that act did, and one past the end at the end.
+    let mut odd = sub.clone();
+    odd.acts[1].at = Some(33);
+    odd.acts[2].at = Some(400);
+    let parts = odd.parts();
+    assert_eq!(
+        parts.work,
+        vec![
+            WorkPart::Act(&odd.acts[0]),
+            WorkPart::Act(&odd.acts[1]),
+            WorkPart::Said("I'll read it.\n\nFound two files."),
+            WorkPart::Act(&odd.acts[2])
+        ],
+    );
+    assert_eq!(parts.answer, vec![AnswerPart::Text("Né docs.")]);
+
+    // A subagent kept before Lever marked where its acts fall shows its
+    // acts, then each message it answered.
+    let mut old = sub.clone();
+    for act in &mut old.acts {
+        act.at = None;
+    }
+    let parts = old.parts();
+    assert_eq!(parts.work, old.acts.iter().map(WorkPart::Act).collect::<Vec<_>>());
+    assert_eq!(
+        parts.answer,
+        vec![
+            AnswerPart::Text("I'll read it.\n\nFound two files."),
+            AnswerPart::Text("Né docs.")
+        ]
+    );
+}
+
+#[test]
+fn a_subagents_act_falls_where_its_answer_had_come_to_and_an_update_leaves_it_there() {
+    let mut state = connected_state(true);
+    state.apply(
+        AgentEvent::Sent {
+            thread: "t-1".into(),
+            turn: 1,
+        },
+        true,
+    );
+    let mut apply = |value: serde_json::Value| state.apply(lever_event(value), true);
+    apply(serde_json::json!({ "event": "message", "thread": "t-1", "turn": 1, "text": "Look" }));
+    apply(serde_json::json!({
+        "event": "subagent", "thread": "t-1", "turn": 1, "subagent": "sub-1", "title": "Helper", "state": "working"
+    }));
+    let text = |role: &str, text: &str| {
+        serde_json::json!({
+            "event": "subagent-text", "thread": "t-1", "turn": 1, "subagent": "sub-1", "role": role, "text": text
+        })
+    };
+    let act = |id: &str, state: &str, at: Option<u64>| {
+        let mut event = serde_json::json!({
+            "event": "subagent-act", "thread": "t-1", "turn": 1, "subagent": "sub-1",
+            "act": id, "kind": "read", "title": "README.md", "state": state
+        });
+        if let Some(at) = at {
+            event["at"] = at.into();
+        }
+        event
+    };
+    apply(text("prompt", "Check the layout"));
+    apply(text("answer", "Reading it."));
+    // Lever says where the act fell; one it gives no place falls where the
+    // answer has come to here, and an update with none leaves it there.
+    apply(act("act-a", "working", Some(11)));
+    apply(act("act-b", "working", None));
+    apply(text("answer", "\n\nFound two files."));
+    apply(act("act-b", "done", None));
+    let sub = &state.turns[0].subagents[0];
+    assert_eq!(
+        sub.acts.iter().map(|act| act.at).collect::<Vec<_>>(),
+        vec![Some(11), Some(11)]
+    );
+    let parts = sub.parts();
+    assert_eq!(
+        parts.work,
+        vec![
+            WorkPart::Said("Reading it."),
+            WorkPart::Act(&sub.acts[0]),
+            WorkPart::Act(&sub.acts[1])
+        ]
+    );
+    assert_eq!(parts.answer, vec![AnswerPart::Text("Found two files.")]);
+}
+
+#[test]
 fn claude_question_plan_rendering_and_pending_mode_switch_reset() {
     use super::types::{DetailLine, RequestQuestion, RequestQuestionOption, request_detail_lines};
     use crowbar_ipc::protocol::{

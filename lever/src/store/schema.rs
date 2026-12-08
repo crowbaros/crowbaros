@@ -164,6 +164,7 @@ pub(super) fn initialize(conn: &Connection, path: &Path, now: i64) -> Result<(),
                  state TEXT NOT NULL,\n\
                  detail TEXT,\n\
                  seq INTEGER NOT NULL,\n\
+                 at INTEGER,\n\
                  UNIQUE(subagent_id, harness_call_id)\n\
              );\n\
              CREATE TABLE IF NOT EXISTS waits (\n\
@@ -196,6 +197,7 @@ pub(super) fn initialize(conn: &Connection, path: &Path, now: i64) -> Result<(),
     ensure_column(conn, "requests", "subagent_id", "TEXT")?;
     ensure_column(conn, "turns", "origin", "TEXT")?;
     ensure_column(conn, "acts", "at", "INTEGER")?;
+    ensure_column(conn, "subagent_acts", "at", "INTEGER")?;
     ensure_column(conn, "threads", "needs_history", "INTEGER NOT NULL DEFAULT 0")?;
     ensure_column(conn, "threads", "needs_handoff", "INTEGER NOT NULL DEFAULT 0")?;
     ensure_column(conn, "ignored_sessions", "thread_id", "TEXT")?;

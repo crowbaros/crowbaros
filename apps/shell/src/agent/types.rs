@@ -43,8 +43,9 @@ pub struct Act {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub detail: Option<String>,
     /// How many bytes of the turn's answer had come when the act began:
-    /// where in the answer it falls. A subagent's act has none, and neither
-    /// has one from a record kept before Lever marked it.
+    /// where in the answer it falls. A subagent's act falls so in what the
+    /// subagent has answered, over all its messages that are no prompt. An
+    /// act from a record kept before Lever marked it has none.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub at: Option<usize>,
 }
@@ -285,6 +286,86 @@ pub struct Subagent {
     pub messages: Vec<SubagentMessage>,
     #[serde(default)]
     pub acts: Vec<Act>,
+}
+
+impl Subagent {
+    /// What the subagent has answered: its messages that are no prompt, in
+    /// the order they came.
+    fn answered(&self) -> impl Iterator<Item = &str> {
+        self.messages
+            .iter()
+            .filter(|message| message.role != "prompt")
+            .map(|message| message.text.as_str())
+    }
+
+    /// How many bytes the subagent has answered: where its next act falls.
+    pub fn answered_len(&self) -> usize {
+        self.answered().map(str::len).sum()
+    }
+
+    /// The subagent's work and its answer, as a turn's are told apart
+    /// ([`Turn::parts`]): what it said before an act is work, with the act,
+    /// and what it said after its last act is its answer. An act's place
+    /// counts over all the subagent answered, and each message shows apart.
+    pub fn parts(&self) -> TurnParts<'_> {
+        let said: Vec<&str> = self.answered().collect();
+        let whole: usize = said.iter().map(|text| text.len()).sum();
+        // What was said between two places, a piece for each message.
+        let between = |from: usize, to: usize| {
+            let mut start = 0;
+            let mut pieces = Vec::new();
+            for text in &said {
+                let end = start + text.len();
+                let (a, b) = (from.max(start), to.min(end));
+                if a < b {
+                    pieces.extend(text.get(a - start..b - start).and_then(words));
+                }
+                start = end;
+            }
+            pieces
+        };
+        if self.acts.iter().all(|act| act.at.is_none()) {
+            return TurnParts {
+                work: self.acts.iter().map(WorkPart::Act).collect(),
+                answer: between(0, whole).into_iter().map(AnswerPart::Text).collect(),
+            };
+        }
+        // A place the answer does not have, or one inside a letter, falls
+        // where the act before it did.
+        let place = |from: usize, at: usize| {
+            let at = at.min(whole);
+            let mut start = 0;
+            for text in &said {
+                let end = start + text.len();
+                if (start..=end).contains(&at) {
+                    return if at >= from && text.is_char_boundary(at - start) {
+                        at
+                    } else {
+                        from
+                    };
+                }
+                start = end;
+            }
+            from
+        };
+        let mut work = Vec::new();
+        let mut from = 0;
+        for act in &self.acts {
+            let at = act.at.map_or(from, |at| place(from, at));
+            work.extend(between(from, at).into_iter().map(WorkPart::Said));
+            work.push(WorkPart::Act(act));
+            from = at;
+        }
+        let mut answer: Vec<AnswerPart<'_>> = between(from, whole).into_iter().map(AnswerPart::Text).collect();
+        if answer.is_empty()
+            && !self.state.is_working()
+            && let Some(last) = work.iter().rposition(|part| matches!(part, WorkPart::Said(_)))
+            && let WorkPart::Said(text) = work.remove(last)
+        {
+            answer.push(AnswerPart::Text(text));
+        }
+        TurnParts { work, answer }
+    }
 }
 
 /// Where a harness's request stands, as Lever says.

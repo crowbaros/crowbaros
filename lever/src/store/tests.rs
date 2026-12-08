@@ -1453,3 +1453,80 @@ fn an_act_kept_before_its_place_was_recorded_has_none_and_breaks_nothing() {
     assert_eq!(record.turns[0].acts[0].at, None);
     assert_eq!(store.append_answer("t-old", 1, " More.", 21).unwrap(), "");
 }
+
+#[test]
+fn a_subagents_act_is_kept_where_its_answer_stood_and_its_words_after_begin_a_paragraph() {
+    let store = store_in_temp("subagent-act-place");
+    let turn = begin_thread(&store, "t-s", "look around");
+    let (_, sub) = store
+        .upsert_subagent(
+            &SubagentPatch {
+                thread_id: "t-s",
+                turn_number: turn,
+                harness_session_id: "ses-child",
+                title: Some("Look around"),
+                state: Some("working"),
+                error: None,
+            },
+            11,
+        )
+        .unwrap();
+    let act = |call: &'static str, state: &'static str| {
+        store
+            .upsert_subagent_act(
+                &SubagentActPatch {
+                    thread_id: "t-s",
+                    subagent_id: &sub.id,
+                    harness_call_id: call,
+                    kind: Some("read"),
+                    title: Some("README.md"),
+                    state: Some(state),
+                    detail: None,
+                    replace_detail: false,
+                },
+                12,
+            )
+            .unwrap()
+    };
+    let say = |role: &str, text: &str| store.append_subagent_message("t-s", &sub.id, role, text, 13).unwrap();
+
+    // Its prompt is none of what it answers: an act after it falls at the
+    // answer's start, and the first words take no break.
+    assert_eq!(say("prompt", "Check the layout"), Some(""));
+    assert_eq!(act("call-0", "done").at, Some(0));
+    assert_eq!(say("answer", "I'll read "), Some(""));
+    assert_eq!(say("answer", "it."), Some(""));
+
+    // An act falls where the answer has come to, an update leaves it
+    // there, and the words after it begin a paragraph, once.
+    assert_eq!(act("call-1", "working").at, Some(13));
+    assert_eq!(act("call-1", "done").at, Some(13));
+    assert_eq!(say("answer", "Found"), Some("\n\n"));
+    assert_eq!(say("answer", " two files."), Some(""));
+
+    // A prompt that repeats is not kept, and one that follows an act takes
+    // no break, nor do the words that begin a message of their own after it.
+    assert_eq!(say("prompt", "Check the layout"), Some(""));
+    assert_eq!(say("prompt", "Check the layout"), None);
+    assert_eq!(act("call-2", "done").at, Some(31));
+    assert_eq!(say("answer", "Done."), Some(""));
+
+    let record = store.get_thread("t-s").unwrap().unwrap();
+    let kept = &record.turns[0].subagents[0];
+    let said: Vec<(&str, &str)> = kept
+        .messages
+        .iter()
+        .map(|m| (m.role.as_str(), m.text.as_str()))
+        .collect();
+    assert_eq!(
+        said,
+        vec![
+            ("prompt", "Check the layout"),
+            ("answer", "I'll read it.\n\nFound two files."),
+            ("prompt", "Check the layout"),
+            ("answer", "Done."),
+        ]
+    );
+    let places: Vec<Option<u64>> = kept.acts.iter().map(|a| a.at).collect();
+    assert_eq!(places, vec![Some(0), Some(13), Some(31)]);
+}
