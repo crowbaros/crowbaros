@@ -36,6 +36,11 @@ mod steering_and_queue;
 mod subagents;
 #[expect(
     unsafe_code,
+    reason = "tests read the uid, open and poll a pseudo-terminal, and signal the client they start through libc"
+)]
+mod terminal_client;
+#[expect(
+    unsafe_code,
     reason = "tests set a child's process group and cgroup in pre_exec and kill a harness with libc::kill"
 )]
 mod thread_processes;

@@ -2,13 +2,6 @@
 //! scripted ACP stub harness (`crowbar-stub-harness`), over a real person
 //! socket in a temporary directory. No OpenCode and no network needed.
 
-#![expect(clippy::unwrap_used, reason = "integration test helpers")]
-#![expect(clippy::expect_used, reason = "integration test helpers")]
-#![expect(
-    unsafe_code,
-    reason = "tests read the uid, open and poll a pseudo-terminal, and signal the client they start through libc"
-)]
-
 use serde_json::{Value, json};
 use std::fs;
 use std::io::{Read, Write};
@@ -26,17 +19,25 @@ fn uid() -> u32 {
     unsafe { libc::getuid() }
 }
 
-fn workspace_bin(name: &str) -> PathBuf {
-    let agent = Path::new(env!("CARGO_BIN_EXE_crowbar-agent"));
-    let dir = agent.parent().expect("crowbar-agent lives in target/<profile>");
-    let bin = dir.join(name);
+const LEVER: &str = env!("CARGO_BIN_EXE_crowbar-lever");
+
+const STUB_HARNESS: &str = env!("CARGO_BIN_EXE_crowbar-stub-harness");
+
+const CLIENT_EXAMPLE: &str = "terminal-client";
+
+fn client() -> PathBuf {
+    let lever = Path::new(LEVER);
+    let client = lever
+        .parent()
+        .expect("crowbar-lever lives in target/<profile>")
+        .join("examples")
+        .join(CLIENT_EXAMPLE);
     assert!(
-        bin.exists(),
-        "{} is missing beside {} (run `cargo test` from `lever/`)",
-        bin.display(),
-        agent.display()
+        client.exists(),
+        "{} is missing (`cargo test -p crowbar-lever` builds it, and so does `cargo build -p crowbar-lever --example {CLIENT_EXAMPLE}`)",
+        client.display()
     );
-    bin
+    client
 }
 
 fn wait_for(what: &str, mut met: impl FnMut() -> bool) {
@@ -92,7 +93,7 @@ impl Lab {
     }
 
     fn start_lever(&mut self, person_uid: u32, script: Option<&Value>) {
-        let mut cmd = Command::new(workspace_bin("crowbar-lever"));
+        let mut cmd = Command::new(LEVER);
         cmd.arg("--state")
             .arg(self.state())
             .arg("--surface-socket")
@@ -116,7 +117,7 @@ impl Lab {
                     "name": "Stub",
                     "accent": "#8a7a6a",
                     "enabled": true,
-                    "program": workspace_bin("crowbar-stub-harness"),
+                    "program": STUB_HARNESS,
                     "args": [
                         "--script",
                         script_path.to_str().unwrap(),
@@ -170,7 +171,7 @@ impl Lab {
     }
 
     fn agent(&self, args: &[&str]) -> Command {
-        let mut agent = Command::new(env!("CARGO_BIN_EXE_crowbar-agent"));
+        let mut agent = Command::new(client());
         agent
             .args(args)
             .env("XDG_RUNTIME_DIR", self.directory.join("runtime"))
@@ -674,10 +675,7 @@ fn refused_account_missing_lever_no_harness_and_errors_are_reported_clearly() {
 }
 
 fn readme_json_blocks() -> Vec<Value> {
-    let readme_path = Path::new(env!("CARGO_MANIFEST_DIR"))
-        .parent()
-        .expect("client lives inside lever/")
-        .join("README.md");
+    let readme_path = Path::new(env!("CARGO_MANIFEST_DIR")).join("README.md");
     let readme = fs::read_to_string(&readme_path).expect("read lever/README.md");
     let mut blocks = Vec::new();
     let mut in_json = false;
@@ -2420,7 +2418,7 @@ fn harnesses_command_lists_states_and_starts_thread_on_named_instance() {
                 "name": "Primary ACP",
                 "accent": "#5d87a8",
                 "enabled": true,
-                "program": workspace_bin("crowbar-stub-harness"),
+                "program": STUB_HARNESS,
                 "args": ["--script", script_a.to_str().unwrap()],
             },
             {
@@ -2429,7 +2427,7 @@ fn harnesses_command_lists_states_and_starts_thread_on_named_instance() {
                 "name": "Secondary ACP",
                 "accent": "#6a8a5d",
                 "enabled": true,
-                "program": workspace_bin("crowbar-stub-harness"),
+                "program": STUB_HARNESS,
                 "args": ["--script", script_b.to_str().unwrap()],
             },
             {
@@ -2438,7 +2436,7 @@ fn harnesses_command_lists_states_and_starts_thread_on_named_instance() {
                 "name": "Old OpenCode",
                 "accent": "#8a7a6a",
                 "enabled": true,
-                "program": workspace_bin("crowbar-stub-harness"),
+                "program": STUB_HARNESS,
                 "config_dir": lab.directory.join("old-oc").to_str().unwrap(),
                 "args": ["--script", script_a.to_str().unwrap()],
                 "env": { "STUB_VERSION": "1.5.0" },
@@ -2455,7 +2453,7 @@ fn harnesses_command_lists_states_and_starts_thread_on_named_instance() {
     });
     fs::write(&settings_path, serde_json::to_vec_pretty(&settings).unwrap()).unwrap();
 
-    let mut cmd = Command::new(workspace_bin("crowbar-lever"));
+    let mut cmd = Command::new(LEVER);
     let home = lab.directory.join("home");
     cmd.arg("--state")
         .arg(lab.state())
@@ -2510,7 +2508,7 @@ fn harnesses_command_lists_states_and_starts_thread_on_named_instance() {
             "add",
             "temp-acp",
             "acp",
-            workspace_bin("crowbar-stub-harness").to_str().unwrap(),
+            STUB_HARNESS,
             "--name",
             "Temp ACP",
             "--off",
@@ -2582,9 +2580,9 @@ fn onboarding_sign_in_runs_selected_opencode_instance_with_isolated_env() {
              fi\n\
              exec \"{}\" --script \"{}\"\n",
             login_env_log.display(),
-            workspace_bin("crowbar-stub-harness").display(),
+            STUB_HARNESS,
             signed_script.display(),
-            workspace_bin("crowbar-stub-harness").display(),
+            STUB_HARNESS,
             unsigned_script.display(),
         ),
     )
@@ -2613,7 +2611,7 @@ fn onboarding_sign_in_runs_selected_opencode_instance_with_isolated_env() {
     });
     fs::write(&settings_path, serde_json::to_vec_pretty(&settings).unwrap()).unwrap();
 
-    let mut lever = Command::new(workspace_bin("crowbar-lever"));
+    let mut lever = Command::new(LEVER);
     lever
         .arg("--state")
         .arg(lab.state())

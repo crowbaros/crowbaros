@@ -46,5 +46,8 @@ sha2 = { workspace = true }
 # Accessibility bus for tree bridge (#530): async-io runs the bus thread, blocking-api matches Base.
 zbus = { workspace = true, features = ["async-io"] }
 
+[dev-dependencies]
+crowbar-agent = { path = "client" }
+
 [lints]
 workspace = true
