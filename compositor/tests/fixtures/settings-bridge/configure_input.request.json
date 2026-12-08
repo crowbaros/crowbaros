@@ -1,0 +1,8 @@
+{
+  "op": "configure_input",
+  "layout": "gb",
+  "repeat_rate": 35,
+  "repeat_delay": 300,
+  "pointer_speed": 4,
+  "natural_scroll": true
+}

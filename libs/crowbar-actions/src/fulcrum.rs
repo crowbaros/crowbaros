@@ -357,6 +357,74 @@ mod tests {
         let _ = std::fs::remove_file(&path);
     }
 
+    macro_rules! contract {
+        ($message:literal) => {
+            serde_json::from_str::<Value>(include_str!(concat!(
+                env!("CARGO_MANIFEST_DIR"),
+                "/../../compositor/tests/fixtures/settings-bridge/",
+                $message,
+                ".json"
+            )))
+            .unwrap()
+        };
+    }
+
+    #[test]
+    fn socket_bridge_speaks_fulcrums_settings_bridge_contract() {
+        let path = short_socket_path("contract");
+        let _ = std::fs::remove_file(&path);
+        let listener = UnixListener::bind(&path).unwrap();
+
+        let server = std::thread::spawn(move || {
+            let mut seen = Vec::new();
+            for reply in [
+                contract!("input_config.reply"),
+                contract!("configure_input.reply"),
+                contract!("power_config.reply"),
+                contract!("configure_power.reply"),
+            ] {
+                let (mut stream, _) = listener.accept().unwrap();
+                let mut line = String::new();
+                BufReader::new(stream.try_clone().unwrap())
+                    .read_line(&mut line)
+                    .unwrap();
+                seen.push(serde_json::from_str::<Value>(line.trim_end()).unwrap());
+                stream.write_all(format!("{reply}\n").as_bytes()).unwrap();
+            }
+            seen
+        });
+
+        let input = InputSettings {
+            schema_version: crate::input::INPUT_SCHEMA_VERSION,
+            layout: "gb".into(),
+            repeat_rate: 35,
+            repeat_delay: 300,
+            pointer_speed: 4,
+            natural_scroll: true,
+        };
+        let power = PowerSettings {
+            schema_version: crate::power::POWER_SCHEMA_VERSION,
+            lock_after_secs: 600,
+            suspend_after_secs: 1800,
+        };
+        let client = SocketFulcrumBridge::at(&path);
+        assert_eq!(client.load_input_config(), Ok(input.clone()));
+        assert_eq!(client.configure_input(&input), Ok(()));
+        assert_eq!(client.load_power_config(), Ok(power.clone()));
+        assert_eq!(client.configure_power(&power), Ok(()));
+
+        assert_eq!(
+            server.join().unwrap(),
+            [
+                contract!("input_config.request"),
+                contract!("configure_input.request"),
+                contract!("power_config.request"),
+                contract!("configure_power.request"),
+            ]
+        );
+        let _ = std::fs::remove_file(&path);
+    }
+
     #[test]
     fn socket_bridge_rejects_oversized_error_and_unexpected_replies() {
         let path = short_socket_path("errors");

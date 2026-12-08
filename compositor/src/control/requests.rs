@@ -515,3 +515,250 @@ impl State {
         Ok(())
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use std::collections::BTreeMap;
+
+    use crate::{
+        State,
+        backend::headless::Headless,
+        json::{Value, parse_object},
+        seat::InputConfig,
+    };
+
+    macro_rules! fixture {
+        ($message:literal) => {
+            include_str!(concat!(
+                env!("CARGO_MANIFEST_DIR"),
+                "/tests/fixtures/settings-bridge/",
+                $message,
+                ".json"
+            ))
+        };
+    }
+
+    #[derive(Debug, PartialEq)]
+    enum Json {
+        Leaf(Value),
+        Array(Vec<Json>),
+        Object(BTreeMap<String, Json>),
+    }
+
+    struct Document<'a> {
+        text: &'a str,
+        at: usize,
+    }
+
+    impl Document<'_> {
+        fn peek(&mut self) -> Option<u8> {
+            let bytes = self.text.as_bytes();
+            self.at += bytes[self.at..]
+                .iter()
+                .take_while(|byte| byte.is_ascii_whitespace())
+                .count();
+            bytes.get(self.at).copied()
+        }
+
+        fn take(&mut self, byte: u8) -> bool {
+            let found = self.peek() == Some(byte);
+            self.at += usize::from(found);
+            found
+        }
+
+        fn leaf(&mut self) -> Value {
+            let start = self.at;
+            let bytes = self.text.as_bytes();
+            if self.take(b'"') {
+                while bytes[self.at] != b'"' {
+                    self.at += if bytes[self.at] == b'\\' { 2 } else { 1 };
+                }
+                self.at += 1;
+            } else {
+                self.at += bytes[self.at..]
+                    .iter()
+                    .take_while(|byte| !byte.is_ascii_whitespace() && !b",]}".contains(byte))
+                    .count();
+            }
+            let token = &self.text[start..self.at];
+            parse_object(&format!("{{\"leaf\":{token}}}"))
+                .unwrap_or_else(|error| panic!("{token:?} is no value: {error}"))
+                .remove("leaf")
+                .unwrap()
+        }
+
+        fn value(&mut self) -> Json {
+            if self.take(b'[') {
+                let mut items = Vec::new();
+                while !self.take(b']') {
+                    assert!(items.is_empty() || self.take(b','), "an array without its comma");
+                    items.push(self.value());
+                }
+                Json::Array(items)
+            } else if self.take(b'{') {
+                let mut fields = BTreeMap::new();
+                while !self.take(b'}') {
+                    assert!(fields.is_empty() || self.take(b','), "an object without its comma");
+                    let Value::String(key) = self.leaf() else {
+                        panic!("a key that is no string");
+                    };
+                    assert!(self.take(b':'), "{key:?} has no value");
+                    assert!(fields.insert(key, self.value()).is_none(), "a key appears twice");
+                }
+                Json::Object(fields)
+            } else {
+                Json::Leaf(self.leaf())
+            }
+        }
+    }
+
+    fn json(text: &str) -> Json {
+        let mut document = Document { text, at: 0 };
+        let value = document.value();
+        assert_eq!(document.peek(), None, "more after the document");
+        value
+    }
+
+    fn desk_with_two_displays() -> State {
+        let mut state = State::new().unwrap();
+        let monitor = state.add_output("DP-1", (2560, 1440), 60_000);
+        state.identify_output(
+            monitor,
+            "CRB Studio 27 SN0042",
+            vec![(2560, 1440, 60_000), (1920, 1080, 59_951)],
+            (597, 336),
+        );
+        state.add_output("HDMI-A-1", (1920, 1080), 60_000);
+        state.set_backend(Headless::default());
+        state
+    }
+
+    fn input_the_contract_names() -> InputConfig {
+        InputConfig {
+            layout: "gb".into(),
+            repeat_rate: 35,
+            repeat_delay: 300,
+            pointer_speed: 4,
+            natural_scroll: true,
+        }
+    }
+
+    #[test]
+    fn each_request_of_the_settings_bridge_is_read_as_its_op_and_fields() {
+        let text = |text: &str| Value::String(text.into());
+        for (request, fields) in [
+            (fixture!("outputs.request"), vec![("op", text("outputs"))]),
+            (
+                fixture!("configure_output.request"),
+                vec![
+                    ("op", text("configure_output")),
+                    ("name", text("DP-1")),
+                    ("width", Value::Number(1920)),
+                    ("height", Value::Number(1080)),
+                    ("refresh", Value::Number(59_951)),
+                    ("x", Value::Number(2560)),
+                    ("y", Value::Number(1080)),
+                    ("scale", Value::Number(180)),
+                ],
+            ),
+            (fixture!("input_config.request"), vec![("op", text("input_config"))]),
+            (
+                fixture!("configure_input.request"),
+                vec![
+                    ("op", text("configure_input")),
+                    ("layout", text("gb")),
+                    ("repeat_rate", Value::Number(35)),
+                    ("repeat_delay", Value::Number(300)),
+                    ("pointer_speed", Value::Number(4)),
+                    ("natural_scroll", Value::Bool(true)),
+                ],
+            ),
+            (fixture!("power_config.request"), vec![("op", text("power_config"))]),
+            (
+                fixture!("configure_power.request"),
+                vec![
+                    ("op", text("configure_power")),
+                    ("lock_after_secs", Value::Number(600)),
+                    ("suspend_after_secs", Value::Number(1800)),
+                ],
+            ),
+        ] {
+            let expected: BTreeMap<String, Value> = fields
+                .into_iter()
+                .map(|(field, value)| (field.to_string(), value))
+                .collect();
+            assert_eq!(parse_object(request), Ok(expected));
+        }
+    }
+
+    #[test]
+    fn outputs_is_answered_with_each_display_as_the_contract_writes_it() {
+        let mut state = desk_with_two_displays();
+
+        let reply = state.control_request(0, fixture!("outputs.request"));
+
+        assert_eq!(json(&reply), json(fixture!("outputs.reply")));
+    }
+
+    #[test]
+    fn configure_output_sets_the_mode_place_and_scale_the_contract_names() {
+        let mut state = desk_with_two_displays();
+
+        let reply = state.control_request(0, fixture!("configure_output.request"));
+
+        assert_eq!(json(&reply), json(fixture!("configure_output.reply")));
+        let output = &state.outputs()[0];
+        assert_eq!(
+            (
+                output.name.as_str(),
+                output.size,
+                output.refresh,
+                output.position,
+                output.scale_120
+            ),
+            ("DP-1", (1920, 1080), 59_951, (2560, 1080), 180)
+        );
+    }
+
+    #[test]
+    fn input_config_is_answered_with_every_setting_as_the_contract_writes_it() {
+        let mut state = State::new().unwrap();
+        state.apply_input_config(input_the_contract_names()).unwrap();
+
+        let reply = state.control_request(0, fixture!("input_config.request"));
+
+        assert_eq!(json(&reply), json(fixture!("input_config.reply")));
+    }
+
+    #[test]
+    fn configure_input_sets_every_setting_the_contract_names() {
+        let mut state = State::new().unwrap();
+        assert_eq!(state.seat.input, InputConfig::default());
+
+        let reply = state.control_request(0, fixture!("configure_input.request"));
+
+        assert_eq!(json(&reply), json(fixture!("configure_input.reply")));
+        assert_eq!(state.seat.input, input_the_contract_names());
+    }
+
+    #[test]
+    fn power_config_is_answered_with_both_timers_as_the_contract_writes_it() {
+        let mut state = State::new().unwrap();
+        state.configure_power(600, 1800);
+
+        let reply = state.control_request(0, fixture!("power_config.request"));
+
+        assert_eq!(json(&reply), json(fixture!("power_config.reply")));
+    }
+
+    #[test]
+    fn configure_power_sets_both_timers_the_contract_names() {
+        let mut state = State::new().unwrap();
+        assert_eq!(state.power_timeouts(), (0, 0));
+
+        let reply = state.control_request(0, fixture!("configure_power.request"));
+
+        assert_eq!(json(&reply), json(fixture!("configure_power.reply")));
+        assert_eq!(state.power_timeouts(), (600, 1800));
+    }
+}

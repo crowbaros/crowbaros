@@ -68,6 +68,13 @@ PARITY_SCANNED_APPS = (
     "crowbaros-studio-settings",
 )
 
+SETTINGS_BRIDGE_CONTRACT = b"compositor/tests/fixtures/settings-bridge/"
+SETTINGS_BRIDGE_CONTRACT_READERS = (
+    "crowbar-actions",
+    "crowbaros-shell",
+    "crowbaros-studio-settings",
+)
+
 
 def sanitize(path_bytes):
     """Render arbitrary path bytes as safe ASCII with no runner command tokens."""
@@ -221,6 +228,7 @@ def classify(repo_root, env):
     compositor = False
     boot = False
     parity_touched = False
+    contract_touched = False
     seed_pkgs = set()
     logs = []
 
@@ -261,6 +269,8 @@ def classify(repo_root, env):
             boot = True
             if f.startswith(b"compositor/wire/") or f.startswith(b"compositor/protocols/"):
                 seed_pkgs.add("fulcrum-wire")
+            if f.startswith(SETTINGS_BRIDGE_CONTRACT):
+                contract_touched = True
             matched = True
 
         if any(f.startswith(prefix) for prefix in GPUI_PATCH_PREFIXES):
@@ -303,6 +313,8 @@ def classify(repo_root, env):
     affected = transitive_dependents(seed_pkgs, rev_deps)
     if parity_touched and "crowbar-actions" in all_pkgs:
         affected.add("crowbar-actions")
+    if contract_touched:
+        affected |= all_pkgs.intersection(SETTINGS_BRIDGE_CONTRACT_READERS)
     rust_pkgs = sorted(affected - gpui_pkgs)
     iface_pkgs = sorted(affected & gpui_pkgs)
 

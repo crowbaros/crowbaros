@@ -1,0 +1,32 @@
+{
+  "reply": "outputs",
+  "outputs": [
+    {
+      "name": "DP-1",
+      "identity": "CRB Studio 27 SN0042",
+      "width": 2560,
+      "height": 1440,
+      "refresh": 60000,
+      "x": 0,
+      "y": 0,
+      "scale": 120,
+      "modes": [
+        { "width": 2560, "height": 1440, "refresh": 60000 },
+        { "width": 1920, "height": 1080, "refresh": 59951 }
+      ]
+    },
+    {
+      "name": "HDMI-A-1",
+      "identity": "HDMI-A-1",
+      "width": 1920,
+      "height": 1080,
+      "refresh": 60000,
+      "x": 2560,
+      "y": 0,
+      "scale": 120,
+      "modes": [
+        { "width": 1920, "height": 1080, "refresh": 60000 }
+      ]
+    }
+  ]
+}

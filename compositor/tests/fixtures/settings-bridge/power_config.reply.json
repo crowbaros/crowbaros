@@ -1,0 +1,5 @@
+{
+  "reply": "power_config",
+  "lock_after_secs": 600,
+  "suspend_after_secs": 1800
+}

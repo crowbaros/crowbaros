@@ -414,6 +414,48 @@ mod tests {
         peer.join().unwrap();
     }
 
+    macro_rules! contract {
+        ($message:literal) => {
+            include_str!(concat!(
+                env!("CARGO_MANIFEST_DIR"),
+                "/../../compositor/tests/fixtures/settings-bridge/",
+                $message,
+                ".json"
+            ))
+        };
+    }
+
+    #[test]
+    fn display_bridge_passes_fulcrums_settings_bridge_contract_both_ways_unchanged() {
+        const EXCHANGES: [(&str, &str); 6] = [
+            (contract!("outputs.request"), contract!("outputs.reply")),
+            (
+                contract!("configure_output.request"),
+                contract!("configure_output.reply"),
+            ),
+            (contract!("input_config.request"), contract!("input_config.reply")),
+            (contract!("configure_input.request"), contract!("configure_input.reply")),
+            (contract!("power_config.request"), contract!("power_config.reply")),
+            (contract!("configure_power.request"), contract!("configure_power.reply")),
+        ];
+        let (compositor, peer) = scripted(vec![
+            (EXCHANGES[0].0, &[EXCHANGES[0].1]),
+            (EXCHANGES[1].0, &[EXCHANGES[1].1]),
+            (EXCHANGES[2].0, &[EXCHANGES[2].1]),
+            (EXCHANGES[3].0, &[EXCHANGES[3].1]),
+            (EXCHANGES[4].0, &[EXCHANGES[4].1]),
+            (EXCHANGES[5].0, &[EXCHANGES[5].1]),
+        ]);
+
+        for (request, reply) in EXCHANGES {
+            let handed_back = handle_display_request(request, &compositor);
+            let written: serde_json::Value = serde_json::from_str(reply).unwrap();
+            assert_eq!(handed_back, written, "the reply to {request}");
+        }
+
+        peer.join().unwrap();
+    }
+
     #[test]
     fn display_bridge_forwards_outputs_and_configure_output_and_refuses_everything_else() {
         const OUTPUTS: &[&str] = &[concat!(

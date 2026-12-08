@@ -1,0 +1,5 @@
+{
+  "op": "configure_power",
+  "lock_after_secs": 600,
+  "suspend_after_secs": 1800
+}

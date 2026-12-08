@@ -104,3 +104,97 @@ impl FulcrumControl for SocketFulcrumControl {
         Ok(applied)
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::displays::DisplayMode;
+    use std::io::{BufRead, BufReader, Write};
+    use std::os::unix::net::UnixListener;
+
+    macro_rules! contract {
+        ($message:literal) => {
+            serde_json::from_str::<Value>(include_str!(concat!(
+                env!("CARGO_MANIFEST_DIR"),
+                "/../../compositor/tests/fixtures/settings-bridge/",
+                $message,
+                ".json"
+            )))
+            .unwrap()
+        };
+    }
+
+    fn mode(width: i32, height: i32, refresh: i32) -> DisplayMode {
+        DisplayMode { width, height, refresh }
+    }
+
+    #[test]
+    fn socket_control_speaks_fulcrums_settings_bridge_contract() {
+        let path = PathBuf::from("/tmp").join(format!("cb-disp-contract-{}.sock", std::process::id()));
+        let _ = std::fs::remove_file(&path);
+        let listener = UnixListener::bind(&path).unwrap();
+
+        let server = std::thread::spawn(move || {
+            let mut seen = Vec::new();
+            for reply in [contract!("outputs.reply"), contract!("configure_output.reply")] {
+                let (mut stream, _) = listener.accept().unwrap();
+                let mut line = String::new();
+                BufReader::new(stream.try_clone().unwrap())
+                    .read_line(&mut line)
+                    .unwrap();
+                seen.push(serde_json::from_str::<Value>(line.trim_end()).unwrap());
+                stream.write_all(format!("{reply}\n").as_bytes()).unwrap();
+            }
+            seen
+        });
+
+        let control = SocketFulcrumControl::at(&path);
+        let outputs = control.fetch_outputs().unwrap();
+        assert_eq!(
+            outputs,
+            [
+                OutputInfo {
+                    name: "DP-1".into(),
+                    identity: "CRB Studio 27 SN0042".into(),
+                    width: 2560,
+                    height: 1440,
+                    refresh: 60000,
+                    x: 0,
+                    y: 0,
+                    scale: 120,
+                    modes: vec![mode(2560, 1440, 60000), mode(1920, 1080, 59951)],
+                },
+                OutputInfo {
+                    name: "HDMI-A-1".into(),
+                    identity: "HDMI-A-1".into(),
+                    width: 1920,
+                    height: 1080,
+                    refresh: 60000,
+                    x: 2560,
+                    y: 0,
+                    scale: 120,
+                    modes: vec![mode(1920, 1080, 60000)],
+                },
+            ]
+        );
+
+        let drafts = [
+            OutputDraft {
+                width: 1920,
+                height: 1080,
+                refresh: 59951,
+                x: 2560,
+                y: 1080,
+                scale: 180,
+            },
+            OutputDraft::from_output(&outputs[1]),
+        ];
+        assert_eq!(control.apply_outputs(&outputs, &drafts), Ok(vec!["DP-1".to_string()]));
+
+        assert_eq!(
+            server.join().unwrap(),
+            [contract!("outputs.request"), contract!("configure_output.request")]
+        );
+        let _ = std::fs::remove_file(&path);
+    }
+}

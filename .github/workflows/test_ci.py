@@ -190,6 +190,37 @@ class Changes(unittest.TestCase):
                 self.assertEqual(needs['rust_packages'].split(), ['crowbar-actions'])
                 self.assertEqual(needs['interface_packages'].split(), [dir_to_pkg[app_dir]])
 
+    def test_the_settings_bridge_contract_runs_every_crate_that_reads_it(self):
+        mod = load_classify()
+        contract = mod.SETTINGS_BRIDGE_CONTRACT.decode()
+        dir_to_pkg, _, _, _ = mod.load_workspace_graph(REPO_ROOT)
+        members = sorted(dir_to_pkg, key=len, reverse=True)
+        readers = set()
+        for member in members:
+            for source in (REPO_ROOT / member).rglob('*.rs'):
+                relative = source.relative_to(REPO_ROOT).as_posix()
+                if 'target' in Path(relative).parts or next(m for m in members if relative.startswith(f'{m}/')) != member:
+                    continue
+                if contract in source.read_text():
+                    readers.add(dir_to_pkg[member])
+        self.assertEqual(sorted(mod.SETTINGS_BRIDGE_CONTRACT_READERS), sorted(readers))
+        self.assertTrue((REPO_ROOT / contract).is_dir())
+
+        head = self.commit({f'{contract}configure_input.request.json': '{"op":"configure_input"}\n'})
+        needs = self.needs(base=self.first, head=head)
+        self.assertEqual(needs['code'], 'true')
+        self.assertEqual(needs['lab_scripts'], 'false')
+        self.assertEqual(needs['compositor'], 'true')
+        self.assertEqual(needs['boot'], 'true')
+        self.assertEqual(needs['rust_packages'].split(), ['crowbar-actions'])
+        self.assertEqual(needs['interface_packages'].split(), ['crowbaros-shell', 'crowbaros-studio-settings'])
+
+        elsewhere = self.commit({'compositor/tests/fixtures/other/message.json': '{}\n'})
+        needs = self.needs(base=head, head=elsewhere)
+        self.assertEqual(needs['compositor'], 'true')
+        self.assertEqual(needs['rust_packages'], '')
+        self.assertEqual(needs['interface_packages'], '')
+
     def test_lever_runs_lever_and_agent_without_gpui_apps(self):
         head = self.commit({'lever/src/main.rs': 'fn main() { loop {} }\n'})
         needs = self.needs(base=self.first, head=head)
