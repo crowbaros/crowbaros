@@ -698,6 +698,14 @@ impl Service {
         self.pending_peer_replies.extend(replies);
     }
 
+    /// Cancels the captures and the actions a turn still has on their way,
+    /// and tells each tool that waits on one why.
+    fn cancel_turn_work(&mut self, thread_id: &str, turn: u64, capture_why: &str, action_why: &str) {
+        self.captures.cancel_for_turn(thread_id, Some(turn), capture_why);
+        let cancelled_actions = self.pending_actions.cancel_for_turn(thread_id, Some(turn), action_why);
+        self.reply_later_all(cancelled_actions);
+    }
+
     /// A thread's record as it is to be read.
     fn recorded(&self) -> Recorded<'_> {
         Recorded::new(&self.store, &self.journal, &self.turns)

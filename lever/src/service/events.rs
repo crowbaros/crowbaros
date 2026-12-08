@@ -1184,12 +1184,12 @@ impl Service {
             "The turn ended before the wait finished.",
             true,
         ));
-        self.captures
-            .cancel_for_turn(thread_id, Some(turn), "The turn ended before the capture finished.");
-        let cancelled_actions =
-            self.pending_actions
-                .cancel_for_turn(thread_id, Some(turn), "The turn ended before the action finished.");
-        self.reply_later_all(cancelled_actions);
+        self.cancel_turn_work(
+            thread_id,
+            turn,
+            "The turn ended before the capture finished.",
+            "The turn ended before the action finished.",
+        );
         match outcome {
             TurnOutcome::Done => {
                 broadcasts.extend(self.end_turn(thread_id, turn, TurnState::Done, None, log));

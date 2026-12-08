@@ -1152,12 +1152,12 @@ impl Service {
             "The turn ended before the terminal read finished.",
             true,
         );
-        self.captures
-            .cancel_for_turn(thread_id, Some(turn), "The turn ended before the capture finished.");
-        let cancelled_actions =
-            self.pending_actions
-                .cancel_for_turn(thread_id, Some(turn), "The turn ended before the action finished.");
-        self.reply_later_all(cancelled_actions);
+        self.cancel_turn_work(
+            thread_id,
+            turn,
+            "The turn ended before the capture finished.",
+            "The turn ended before the action finished.",
+        );
         let unsaved = self
             .turns
             .take_working_turn(thread_id)
@@ -1660,12 +1660,12 @@ impl Service {
             "The turn failed before the terminal read finished.",
             true,
         );
-        self.captures
-            .cancel_for_turn(thread_id, Some(turn), "The turn failed before the capture finished.");
-        let cancelled_actions =
-            self.pending_actions
-                .cancel_for_turn(thread_id, Some(turn), "The turn failed before the action finished.");
-        self.reply_later_all(cancelled_actions);
+        self.cancel_turn_work(
+            thread_id,
+            turn,
+            "The turn failed before the capture finished.",
+            "The turn failed before the action finished.",
+        );
         self.turns.take_working_turn(thread_id);
         self.turns.forget_desktop_context(thread_id);
         self.drop_thread_capture_sessions(thread_id);
