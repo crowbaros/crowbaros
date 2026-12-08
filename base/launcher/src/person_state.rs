@@ -164,7 +164,7 @@ pub(super) fn wallpaper_data(home: &Path, uid: u32, revision: &str) -> Result<Va
 fn appearance_paths(person: &Account) -> AppearancePaths {
     AppearancePaths::in_dir(
         person.dir.join(".config/crowbaros"),
-        PathBuf::from("/usr/share/crowbaros/themes"),
+        PathBuf::from(crowbar_theme::store::SYSTEM_THEMES_DIR),
     )
 }
 
@@ -431,7 +431,7 @@ mod tests {
     }
 
     fn catalog(home: &Home) -> crowbar_theme::ThemeStore {
-        crowbar_theme::ThemeStore::new(home.folder(), PathBuf::from("/usr/share/crowbaros/themes"))
+        crowbar_theme::ThemeStore::new(home.folder(), PathBuf::from(crowbar_theme::store::SYSTEM_THEMES_DIR))
     }
 
     const BACKGROUNDS: [(&str, [u8; 4]); 2] = [("first.png", [10, 100, 200, 255]), ("second.png", [200, 100, 10, 255])];

@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: MIT
 
-use super::{ThemeStore, atomic_write, contained, read_bounded};
+use super::{SYSTEM_THEMES_DIR, ThemeStore, atomic_write, contained, read_bounded};
 use crate::{Theme, slugify, validate_filename, validate_slug};
 use std::{
     fs,
@@ -43,7 +43,7 @@ impl ThemeStore {
             return Some(sys_candidate);
         }
 
-        let installed_theme_bg = PathBuf::from("/usr/share/crowbaros/themes")
+        let installed_theme_bg = PathBuf::from(SYSTEM_THEMES_DIR)
             .join(&theme.id)
             .join("backgrounds")
             .join(filename);

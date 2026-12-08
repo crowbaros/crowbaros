@@ -28,6 +28,9 @@ pub const APPEARANCE_FILE_NAME: &str = "appearance.json";
 /// [`ThemeStore`] is given.
 pub const CURRENT_THEME_FILE_NAME: &str = "current-theme.json";
 
+/// The folder the themes CrowbarOS ships are installed in, one folder a theme.
+pub const SYSTEM_THEMES_DIR: &str = "/usr/share/crowbaros/themes";
+
 /// How the theme store reads the saved appearance. It refuses a field the
 /// schema does not name, as a save does. Unlike a save, it takes any text as
 /// the wallpaper.
@@ -81,7 +84,7 @@ impl ThemeStore {
         let xdg_config_dir = crowbar_fs::xdg_config_dir().map_err(|e| e.to_string())?;
         Ok(Self {
             config_dir: xdg_config_dir.join("crowbaros"),
-            system_dir: PathBuf::from("/usr/share/crowbaros/themes"),
+            system_dir: PathBuf::from(SYSTEM_THEMES_DIR),
             xdg_config_dir,
         })
     }

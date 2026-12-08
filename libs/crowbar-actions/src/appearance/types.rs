@@ -110,7 +110,7 @@ impl AppearancePaths {
             .unwrap_or_else(|| config_dir.clone());
         Ok(Self {
             config_dir,
-            system_themes_dir: PathBuf::from("/usr/share/crowbaros/themes"),
+            system_themes_dir: PathBuf::from(crowbar_theme::store::SYSTEM_THEMES_DIR),
             xdg_config_dir,
         })
     }
