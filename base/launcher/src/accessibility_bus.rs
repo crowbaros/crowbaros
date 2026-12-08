@@ -12,7 +12,7 @@
 //! any app asks.
 //!
 //! An app reads from its environment whether to offer a tree: see
-//! [`ENVIRONMENT`].
+//! [`crowbar_ipc::app_environment::ACCESSIBILITY_ENVIRONMENT`].
 
 use super::{BusTiming, app, session_bus};
 use crate::sys::{self, Account};
@@ -26,27 +26,6 @@ use std::time::{Duration, Instant};
 const LAUNCHER: &str = "/usr/libexec/at-spi-bus-launcher";
 /// GLib's D-Bus CLI, used to set `org.a11y.Status.IsEnabled` on the session bus.
 const GDBUS: &str = "/usr/bin/gdbus";
-
-/// What GTK, Qt, and Chromium read to offer the tree of their controls on
-/// the accessibility bus, as found on Base with GTK 4.22, Qt 6.11, and Chromium 158:
-///
-/// - GTK 4 offers its tree with nothing set.
-/// - Qt 6 offers its tree only with `QT_LINUX_ACCESSIBILITY_ALWAYS_ON`, or
-///   when `org.a11y.Status` says a screen reader runs, which no app should be
-///   told when none does.
-/// - Chromium joins the bus with `ACCESSIBILITY_ENABLED`, and gives its
-///   window's frame and nothing inside it. It gives its controls and its
-///   pages only with `--force-renderer-accessibility`, which slows every
-///   page, and which the person's own Chromium is not given (ADR 0047).
-///   Base's Chromium wrapper gives it to a Chromium a thread starts, with a
-///   profile of the thread's own (ADR 0061).
-/// - AccessKit on Linux (`accesskit_unix`, which GPUI uses) wakes only while
-///   `org.a11y.Status.IsEnabled` on the session bus is true. Setting
-///   `IsEnabled` alone leaves `ScreenReaderEnabled` false.
-pub(super) const ENVIRONMENT: [(&str, &str); 2] = [
-    ("QT_LINUX_ACCESSIBILITY_ALWAYS_ON", "1"),
-    ("ACCESSIBILITY_ENABLED", "1"),
-];
 
 /// The accessibility bus's socket, in the person's runtime directory, where
 /// AT-SPI's configuration puts it.
@@ -275,22 +254,6 @@ mod tests {
         assert_eq!(command.get_current_dir(), Some(Path::new("/home/alex")));
     }
 
-    #[test]
-    fn every_app_is_told_to_offer_its_tree() {
-        let apps = app::app_environment(&person(Path::new("/home/alex")), "C.UTF-8");
-        for (name, value) in ENVIRONMENT {
-            assert!(
-                apps.contains(&(name.to_string(), value.to_string())),
-                "{name}={value} is missing from {apps:?}"
-            );
-        }
-        assert!(
-            !apps
-                .iter()
-                .any(|(name, _)| name == "NO_AT_BRIDGE" || name == "GTK_A11Y")
-        );
-    }
-
     /// A stand-in bus launcher: this test binary again, running
     /// `a_stand_in_bus_launcher` alone, which listens at `socket` for
     /// `seconds` and then exits.
@@ -298,7 +261,7 @@ mod tests {
         Command::new(std::env::current_exe()?)
             .args([
                 "--exact",
-                "launcher::accessibility_bus::tests::a_stand_in_bus_launcher",
+                "accessibility_bus::tests::a_stand_in_bus_launcher",
                 "--ignored",
                 "--test-threads=1",
             ])

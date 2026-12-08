@@ -21,8 +21,8 @@
 //! does. `crowbar-unlock hash PASSWORD` prints a hash for /etc/shadow, as the
 //! image build sets the lab's password.
 
-use crate::{crypt, keyring, launcher::app, request, sys};
-use crowbar_ipc::{frames, line::zeroize_bytes};
+use crate::{crypt, keyring, sys};
+use crowbar_ipc::{app_environment, frames, line::zeroize_bytes, request};
 use serde_json::{Value, json};
 use std::io::{Read, Write};
 use std::os::unix::net::{UnixListener, UnixStream};
@@ -215,10 +215,10 @@ impl Authority for System {
     fn keyring(&self) -> Keyring {
         Arc::new(|password: &Password| {
             let person = sys::require(sys::account_by_uid(crate::PERSON_UID), "for the person")?;
-            let locale = app::system_locale(std::path::Path::new(app::LOCALE));
+            let locale = app_environment::system_locale(std::path::Path::new(app_environment::LOCALE));
             // Run in the launcher/session-bus environment so the daemon matches a bus-started one.
             let as_person = |program: &str| {
-                let mut command = app::app_command(program, &person, &locale);
+                let mut command = app_environment::app_command(program, &person, &locale);
                 sys::run_as(&mut command, &person).map_err(|e| e.to_string())?;
                 Ok(command)
             };

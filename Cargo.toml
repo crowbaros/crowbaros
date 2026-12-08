@@ -12,6 +12,7 @@ members = [
     "apps/theme-studio",
     "apps/viewer",
     "base/helpers",
+    "base/launcher",
     "base/notify",
     "base/portal",
     "lever",

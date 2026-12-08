@@ -668,6 +668,15 @@ class Desktop(BuildFixture):
         self.assertIn('base/helpers', dict(image.PROJECTS))
         self.assertEqual(image.binaries()['crowbar-helpers'].name, 'crowbar-helpers')
 
+    def test_the_launcher_is_a_program_of_its_own_and_no_link_to_the_helpers(self):
+        self.assertEqual(image.PROGRAMS['crowbar-launcher'], 'base/launcher')
+        self.assertIn('base/launcher', dict(image.PROJECTS))
+        self.assertEqual(image.binaries()['crowbar-launcher'].name, 'crowbar-launcher')
+        image_sh = (rootfs.HERE / 'host/image.sh').read_text()
+        links = re.search(r'for helper in ([^;]+); do\n  ln -sfn crowbar-helpers ', image_sh)
+        self.assertEqual(links[1].split(), ['unlock', 'shell-connect', 'ctrl-alt-del', 'snapshots', 'root-helper'])
+        self.assertIn('exec /usr/local/bin/crowbar-launcher\n', (rootfs.HERE / 'desktop/launcher-run').read_text())
+
     def test_check_tools_are_only_in_an_image_built_for_the_lab_checks(self):
         self.assertNotIn('python3', rootfs.CFG['packages'])
         self.assertNotIn('wl-clipboard', rootfs.CFG['packages'])
@@ -817,8 +826,8 @@ class Account(BuildFixture):
         env, _ = self.build()
         uid = str(image.PERSON_UID)
         self.assertEqual(env['PERSON_UID'], uid)
-        helpers = (rootfs.HERE / 'helpers/src/main.rs').read_text()
-        self.assertIn(f'pub const PERSON_UID: u32 = {uid};\n', helpers)
+        account = (rootfs.ROOT / 'libs/crowbar-ipc/src/account.rs').read_text()
+        self.assertIn(f'pub const PERSON_UID: u32 = {uid};\n', account)
         for name in ('compositor-run', 'launcher-run', 'lever-run', 'pipewire-run', 'root-helper-run'):
             self.assertIn(f'PERSON_UID={uid}\n', (rootfs.HERE / 'desktop' / name).read_text(), name)
         self.assertIn(f'--apps-uid {uid}', (rootfs.HERE / 'desktop/compositor-run').read_text())
@@ -1103,7 +1112,7 @@ class RootHelperChecks(unittest.TestCase):
         self.assertIn('--root-helper-socket /run/crowbar-trusted/root-helper/compositor --root-helper-uid 0', compositor_run)
 
         image_sh = (rootfs.HERE / 'host/image.sh').read_text()
-        self.assertIn('for helper in unlock launcher shell-connect ctrl-alt-del snapshots root-helper; do', image_sh)
+        self.assertIn('for helper in unlock shell-connect ctrl-alt-del snapshots root-helper; do', image_sh)
 
         sudoers = (rootfs.HERE / 'desktop/sudoers').read_text()
         self.assertIn('%wheel ALL=(ALL:ALL) ALL', sudoers)
@@ -1455,8 +1464,8 @@ class PersonPathChecks(unittest.TestCase):
 
     def test_the_persons_path_is_the_launchers(self):
         self.assertEqual(boot_checks.person_path(self.HOME), self.PATH)
-        launcher = (Path(__file__).parent / 'helpers/src/launcher/app.rs').read_text()
-        self.assertIn('/.local/bin:' + boot_checks.SYSTEM_PATH + '"', launcher)
+        apps = (rootfs.ROOT / 'libs/crowbar-ipc/src/app_environment.rs').read_text()
+        self.assertIn('/.local/bin:' + boot_checks.SYSTEM_PATH + '"', apps)
 
     def test_a_console_login_and_an_app_share_one_path(self):
         command, ok, as_person = self.checks[
@@ -1588,7 +1597,7 @@ class SessionBusChecks(unittest.TestCase):
         self.assertFalse(as_person)
         self.assertIn('org.a11y.Bus.GetAddress', command)
         self.assertIn(boot_checks.A11Y_LAUNCHER, command)
-        a11y_rs = (rootfs.HERE / 'helpers/src/launcher/accessibility_bus.rs').read_text()
+        a11y_rs = (rootfs.ROOT / 'libs/crowbar-ipc/src/app_environment.rs').read_text()
         for entry in boot_checks.A11Y_ENVIRONMENT:
             key, val = entry.split('=', 1)
             self.assertIn(f'("{key}", "{val}")', a11y_rs)
@@ -1916,7 +1925,7 @@ class PortalChecks(unittest.TestCase):
             'Name': name, 'Exec': '/usr/local/bin/crowbar-portal'}})
         self.assertIn('crowbar-portal', image.PROGRAMS)
         self.assertIn('XDG_CURRENT_DESKTOP", "CrowbarOS"',
-                      (rootfs.ROOT / 'base/helpers/src/launcher/app.rs').read_text())
+                      (rootfs.ROOT / 'libs/crowbar-ipc/src/app_environment.rs').read_text())
 class KeyringChecks(unittest.TestCase):
     """The person's keyring, which the unlock helper unlocks (ADR 0041)."""
 

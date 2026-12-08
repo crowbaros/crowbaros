@@ -82,13 +82,13 @@ deny = [
         "crowbaros-viewer",
     ], reason = "crowbar-ui is allowed only in apps/*" },
     { crate = "crowbar-actions", wrappers = [
-        "crowbar-helpers",
+        "crowbar-launcher",
         "crowbaros-lever-settings",
         "crowbaros-monitor",
         "crowbaros-shell",
         "crowbaros-software",
         "crowbaros-studio-settings",
-    ], reason = "crowbar-actions is allowed only in crowbar-helpers and desktop apps" },
+    ], reason = "crowbar-actions is allowed only in crowbar-launcher and desktop apps" },
     { crate = "fulcrum-wire", wrappers = [
         "crowbar-actions",
         "crowbar-lever",

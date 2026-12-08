@@ -20,16 +20,20 @@
 //! keeps it running. Beside it, it keeps the person's accessibility bus
 //! running (ADR 0046, ADR 0047).
 
+#![deny(unsafe_code)]
+
 mod accessibility_bus;
-pub(crate) mod app;
+mod app;
 mod entries;
 mod person_state;
 mod protocol;
 mod quick_controls;
 mod session_bus;
+#[expect(unsafe_code, reason = "POSIX credential, session, and parent-death syscalls")]
+mod sys;
 
-use crate::request;
-use crate::sys::{self, Account};
+use crowbar_ipc::account::PERSON_UID;
+use crowbar_ipc::request;
 use protocol::{PersonRequest, Request};
 use quick_controls::PowerAction;
 use serde_json::{Value, json};
@@ -38,8 +42,9 @@ use std::os::unix::fs::{DirBuilderExt, PermissionsExt};
 use std::os::unix::net::UnixListener;
 use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
-use std::process::Command;
+use std::process::{Command, ExitCode};
 use std::time::Duration;
+use sys::Account;
 
 const SOCKET: &str = "/run/crowbar-launch/socket";
 const SHELL: &str = "crowbar-shell";
@@ -71,9 +76,9 @@ fn person_socket(uid: u32) -> PathBuf {
 /// Captured result of running a short-lived tool command (`wpctl`, `dbus-send`).
 #[derive(Clone, Debug, PartialEq, Eq)]
 struct CommandOutput {
-    pub(super) success: bool,
-    pub(super) stdout: Vec<u8>,
-    pub(super) stderr: Vec<u8>,
+    success: bool,
+    stdout: Vec<u8>,
+    stderr: Vec<u8>,
 }
 
 /// Port for external commands executed by the launcher service so every
@@ -289,8 +294,8 @@ fn listen_person(path: &Path) -> io::Result<UnixListener> {
 
 /// `crowbar-launcher`, as runit starts it, or `crowbar-launcher as-app`, as
 /// the Harness's service does.
-pub(crate) fn main(args: &[String]) -> Result<(), String> {
-    let uid = crate::PERSON_UID;
+fn run(args: &[String]) -> Result<(), String> {
+    let uid = PERSON_UID;
     if let Some(("as-app", command)) = args.split_first().map(|(first, rest)| (first.as_str(), rest)) {
         let person = sys::require(sys::account_by_uid(uid), &format!("with user ID {uid}"))?;
         let mut command = app::as_app(
@@ -365,6 +370,17 @@ fn start_accessibility_bus(person: &Account) {
         let mut log = |line: &str| eprintln!("crowbar-launcher: {line}");
         accessibility_bus::keep_running(&mut spawn, &mut enable, &socket, BUS_TIMING, &mut log, None);
     });
+}
+
+fn main() -> ExitCode {
+    let args: Vec<String> = std::env::args().skip(1).collect();
+    match run(&args) {
+        Ok(()) => ExitCode::SUCCESS,
+        Err(error) => {
+            eprintln!("crowbar-launcher: {error}");
+            ExitCode::FAILURE
+        }
+    }
 }
 
 #[cfg(test)]

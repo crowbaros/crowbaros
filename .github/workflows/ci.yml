@@ -172,7 +172,7 @@ jobs:
     timeout-minutes: 20
     env:
       CROWBAR_HOST_BUS_TESTS: "1"
-      RUST_PACKAGES_ALL: "crowbar-actions crowbar-agent crowbar-calc crowbar-fs crowbar-helpers crowbar-ipc crowbar-lever crowbar-notify crowbar-portal crowbar-theme xtask"
+      RUST_PACKAGES_ALL: "crowbar-actions crowbar-agent crowbar-calc crowbar-fs crowbar-helpers crowbar-ipc crowbar-launcher crowbar-lever crowbar-notify crowbar-portal crowbar-theme xtask"
     steps:
       - name: Checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1

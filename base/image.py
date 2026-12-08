@@ -24,7 +24,7 @@ PROJECTS = [
     ("apps/editor", ""), ("apps/monitor", ""), ("apps/viewer", ""),
     ("apps/calc", ""), ("apps/software", ""), ("apps/theme-studio", ""),
     ("apps/studio-settings", ""), ("apps/lever-settings", ""), ("base/helpers", ""),
-    ("lever", ""), ("base/portal", ""), ("base/notify", ""),
+    ("base/launcher", ""), ("lever", ""), ("base/portal", ""), ("base/notify", ""),
     ("libs/crowbar-actions", ""),
 ]
 PROGRAMS = {
@@ -36,7 +36,8 @@ PROGRAMS = {
     "crowbaros-theme-studio": "apps/theme-studio",
     "crowbaros-studio-settings": "apps/studio-settings",
     "crowbaros-lever-settings": "apps/lever-settings",
-    "crowbar-helpers": "base/helpers", "crowbar-lever": "lever",
+    "crowbar-helpers": "base/helpers", "crowbar-launcher": "base/launcher",
+    "crowbar-lever": "lever",
     "crowbar-agent": "lever",
     "crowbar-portal": "base/portal",
     "crowbar-notify": "base/notify",

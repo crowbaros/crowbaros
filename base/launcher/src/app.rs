@@ -1,17 +1,14 @@
 //! App launch helpers: desktop entry validation, app environment, `as-app`,
 //! and process launching in a new session.
 
-use super::{accessibility_bus, session_bus};
 use crate::sys::{self, Account};
+#[cfg(test)]
+pub(super) use crowbar_ipc::app_environment::app_environment;
+pub(super) use crowbar_ipc::app_environment::{LOCALE, app_command, app_path, system_locale};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::time::{Duration, Instant};
 
-/// The compositor's socket for apps, as Base links it into the person's
-/// runtime directory.
-const WAYLAND_DISPLAY: &str = "wayland-0";
-/// Where Void keeps the system's `LANG`.
-pub(crate) const LOCALE: &str = "/etc/locale.conf";
 /// How long `gio launch` may take to start an app.
 const LAUNCH_TIMEOUT: Duration = Duration::from_secs(8);
 /// Most file or link arguments one launch request may pass to `gio launch`.
@@ -50,77 +47,6 @@ pub(super) fn validate_launch_args(args: &[String]) -> Result<(), String> {
         }
     }
     Ok(())
-}
-
-/// The system's `LANG`, as Void's locale.conf sets it, or C.UTF-8.
-pub(crate) fn system_locale(path: &Path) -> String {
-    let text = std::fs::read_to_string(path).unwrap_or_default();
-    text.lines()
-        .filter_map(|line| line.split_once('='))
-        .find(|(name, value)| name.trim() == "LANG" && !value.trim().is_empty())
-        .map(|(_, value)| value.trim().trim_matches('"').to_string())
-        .unwrap_or_else(|| "C.UTF-8".into())
-}
-
-/// The `PATH` an app gets: the person's own programs first.
-pub(super) fn app_path(person: &Account) -> String {
-    format!(
-        "{}/.local/bin:/usr/local/sbin:/usr/local/bin:/usr/bin:/usr/sbin:/sbin:/bin",
-        person.dir.display()
-    )
-}
-
-/// What a login gives the person, and what the desktop adds, with the
-/// session bus the launcher keeps for them, and what tells an app to offer
-/// the tree of its controls on the accessibility bus.
-///
-/// It sets no `BROWSER`: programs that read it open links there instead of
-/// the person's default browser, and `xdg-settings` refuses to change the
-/// default while it is set, so a browser's own "Set as default" fails.
-pub(super) fn app_environment(person: &Account, locale: &str) -> Vec<(String, String)> {
-    let home = person.dir.display();
-    let shell = if person.shell.is_empty() {
-        "/bin/sh"
-    } else {
-        &person.shell
-    };
-    [
-        ("HOME", home.to_string()),
-        ("USER", person.name.clone()),
-        ("LOGNAME", person.name.clone()),
-        ("SHELL", shell.into()),
-        ("PATH", app_path(person)),
-        ("LANG", locale.into()),
-        ("XDG_RUNTIME_DIR", format!("/run/user/{}", person.uid)),
-        ("DBUS_SESSION_BUS_ADDRESS", session_bus::address(person.uid)),
-        ("XDG_CURRENT_DESKTOP", "CrowbarOS".into()),
-        ("XDG_SESSION_TYPE", "wayland".into()),
-        ("WAYLAND_DISPLAY", WAYLAND_DISPLAY.into()),
-        ("XCURSOR_THEME", "Vanilla-DMZ".into()),
-        ("XCURSOR_SIZE", "24".into()),
-        ("CROWBAR_DISPLAY_SOCKET", "/run/crowbar-displays/socket".into()),
-        ("CROWBAR_SESSION", "crowbaros".into()),
-        ("RUST_LOG", "info".into()),
-    ]
-    .into_iter()
-    .chain(
-        accessibility_bus::ENVIRONMENT
-            .into_iter()
-            .map(|(name, value)| (name, value.to_string())),
-    )
-    .map(|(name, value)| (name.to_string(), value))
-    .collect()
-}
-
-/// A program as the launcher starts an app: with the person's environment
-/// and nothing of this process's, starting in the person's home.
-pub(crate) fn app_command(program: &str, person: &Account, locale: &str) -> Command {
-    let mut command = Command::new(program);
-    command
-        .env_clear()
-        .envs(app_environment(person, locale))
-        .current_dir(&person.dir);
-    command
 }
 
 /// `gio launch` for this entry and optional file/link arguments, as the
@@ -219,10 +145,6 @@ mod tests {
         }
     }
 
-    fn environment(person: &Account) -> std::collections::HashMap<String, String> {
-        app_environment(person, "en_GB.UTF-8").into_iter().collect()
-    }
-
     #[test]
     fn any_desktop_entry_launches_by_its_full_path() {
         let home = TempDir::new();
@@ -242,46 +164,6 @@ mod tests {
         let folder = home.0.join("x.desktop");
         std::fs::rename(entry.parent().unwrap(), &folder).unwrap();
         assert!(desktop_path(folder.to_str().unwrap()).is_err());
-    }
-
-    #[test]
-    fn an_app_gets_the_cursor_theme_and_size() {
-        let env = environment(&person(Path::new("/home/alex")));
-        assert_eq!(env["XCURSOR_THEME"], "Vanilla-DMZ");
-        assert_eq!(env["XCURSOR_SIZE"], "24");
-    }
-
-    #[test]
-    fn an_app_opens_links_in_the_persons_default_browser_not_one_named_for_it() {
-        let env = environment(&person(Path::new("/home/alex")));
-        assert!(!env.contains_key("BROWSER"), "{:?}", env.get("BROWSER"));
-    }
-
-    #[test]
-    fn an_app_learns_it_is_on_crowbaros_desktop() {
-        let env = environment(&person(Path::new("/home/alex")));
-        assert_eq!(env["XDG_CURRENT_DESKTOP"], "CrowbarOS");
-        assert_eq!(env["CROWBAR_SESSION"], "crowbaros");
-    }
-
-    #[test]
-    fn an_app_is_the_person_at_the_ordinary_wayland_socket() {
-        let mut alex = person(Path::new("/home/alex"));
-        alex.uid = 1003;
-        let env = environment(&alex);
-        assert_eq!(
-            [&env["HOME"], &env["USER"], &env["LOGNAME"], &env["SHELL"]],
-            ["/home/alex", "alex", "alex", "/bin/bash"]
-        );
-        assert_eq!(
-            [&env["XDG_RUNTIME_DIR"], &env["WAYLAND_DISPLAY"]],
-            ["/run/user/1003", "wayland-0"]
-        );
-        assert_eq!(env["DBUS_SESSION_BUS_ADDRESS"], "unix:path=/run/user/1003/bus");
-        assert!(env["PATH"].starts_with("/home/alex/.local/bin:"));
-        assert_eq!(env["LANG"], "en_GB.UTF-8");
-        alex.shell = String::new();
-        assert_eq!(environment(&alex)["SHELL"], "/bin/sh");
     }
 
     #[test]
@@ -332,15 +214,6 @@ mod tests {
         assert!(as_app(&env, 1001, &alex, "C.UTF-8").is_err());
         assert!(as_app(&env, 0, &alex, "C.UTF-8").is_err());
         assert!(as_app(&[], 1003, &alex, "C.UTF-8").is_err());
-    }
-
-    #[test]
-    fn an_app_gets_the_systems_locale() {
-        let dir = TempDir::new();
-        let conf = dir.0.join("locale.conf");
-        std::fs::write(&conf, "# comment\nLANG=\"en_GB.UTF-8\"\n").unwrap();
-        assert_eq!(system_locale(&conf), "en_GB.UTF-8");
-        assert_eq!(system_locale(&dir.0.join("missing")), "C.UTF-8");
     }
 
     #[test]

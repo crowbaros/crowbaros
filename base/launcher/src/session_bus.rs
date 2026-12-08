@@ -10,29 +10,16 @@
 
 use super::{BusTiming, app};
 use crate::sys::{self, Account};
+use crowbar_ipc::app_environment::bus_address_at as address_at;
+pub(super) use crowbar_ipc::app_environment::{session_bus_address as address, session_bus_socket as socket};
 use std::io;
 use std::os::unix::net::UnixStream;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::process::{Child, Command, Stdio};
 use std::time::{Duration, Instant};
 
 /// Void's D-Bus daemon.
 const DAEMON: &str = "/usr/bin/dbus-daemon";
-
-/// The bus's socket, in the person's runtime directory.
-pub(super) fn socket(uid: u32) -> PathBuf {
-    PathBuf::from(format!("/run/user/{uid}/bus"))
-}
-
-/// The address of a bus at this socket.
-fn address_at(socket: &Path) -> String {
-    format!("unix:path={}", socket.display())
-}
-
-/// The address every app and login is given.
-pub(super) fn address(uid: u32) -> String {
-    address_at(&socket(uid))
-}
 
 /// `dbus-daemon --session` at `socket`, in the apps' environment and the
 /// person's home. It ends when the thread that starts it does, so when the
@@ -190,13 +177,6 @@ mod tests {
     }
 
     #[test]
-    fn the_bus_is_at_the_standard_place_in_the_persons_runtime_directory() {
-        assert_eq!(socket(1003), Path::new("/run/user/1003/bus"));
-        assert_eq!(address(1003), "unix:path=/run/user/1003/bus");
-        assert_eq!(address_at(Path::new("/tmp/x/bus")), "unix:path=/tmp/x/bus");
-    }
-
-    #[test]
     fn the_bus_runs_in_the_apps_environment_alone_and_in_the_persons_home() {
         let alex = person(Path::new("/home/alex"));
         let command = daemon_command(&socket(1003), &alex, "en_GB.UTF-8");
@@ -235,7 +215,7 @@ mod tests {
         Command::new(std::env::current_exe()?)
             .args([
                 "--exact",
-                "launcher::session_bus::tests::a_stand_in_bus",
+                "session_bus::tests::a_stand_in_bus",
                 "--ignored",
                 "--test-threads=1",
             ])

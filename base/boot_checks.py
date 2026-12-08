@@ -329,7 +329,7 @@ def desktop_services_stay_up(out):
 BUS_SOCKET = f"/run/user/{image.PERSON_UID}/bus"
 BUS_ADDRESS = f"unix:path={BUS_SOCKET}"
 BUS_COMMAND = f"/usr/bin/dbus-daemon --session --nofork --nopidfile --address={BUS_ADDRESS}"
-LAUNCHER_PROGRAM = "/usr/local/bin/crowbar-helpers"
+LAUNCHER_PROGRAM = "/usr/local/bin/crowbar-launcher"
 LIST_NAMES = "--print-reply --dest=org.freedesktop.DBus / org.freedesktop.DBus.ListNames"
 COUNT_BUS_NAME = "grep -c '\"org.freedesktop.DBus\"'"
 BUS_IN_GUEST = (

@@ -204,11 +204,11 @@ const COVERED_SURFACES: &[ParityRule] = &[
         actions: &[ActionId::PowerRestart, ActionId::PowerOff, ActionId::PowerSleep],
         // Quick Settings delegates via Base's launcher so the shell stays off the root helper socket.
         required_calls: &[(
-            "base/helpers/src/launcher/quick_controls.rs",
+            "base/launcher/src/quick_controls.rs",
             &["crowbar_actions::power::run_act("],
         )],
         forbidden_writes: &[(
-            &["apps/shell/src", "base/helpers/src/launcher"],
+            &["apps/shell/src", "base/launcher/src"],
             &[
                 "/usr/bin/sudo",
                 "\"sudo\"",
