@@ -1,0 +1,152 @@
+use crowbar_actions::describe::{ActionId, describe, descriptor_for};
+use crowbar_actions::software;
+
+pub(crate) fn usage() -> String {
+    let mut out = String::from(
+        "Usage:\n\
+         \x20 crowbar describe\n\
+         \x20 crowbar <thing> <act> [--json] [--input <json|->] [options]\n\
+         \x20 crowbar --version | --help\n\n\
+         Actions:\n",
+    );
+    for action in describe().actions {
+        out.push_str(&format!("  {} {:<12} {}\n", action.thing, action.act, action.summary));
+    }
+    out
+}
+
+pub(crate) fn action_help(id: ActionId) -> String {
+    let desc = descriptor_for(id);
+    match id {
+        ActionId::AppearanceGet => format!("Usage: crowbar appearance get [--json]\n\n{}\n", desc.description),
+        ActionId::AppearanceSet => format!(
+            "Usage: crowbar appearance set [--theme <dark|light|warm-paper>] \\\n\
+             \x20                            [--wallpaper <signal-feather|nightwatch|quiet-signal>] \\\n\
+             \x20                            [--studio <true|false>] \\\n\
+             \x20                            [--reduced-motion <true|false>] \\\n\
+             \x20                            [--json] [--input <json|->]\n\n{}\n",
+            desc.description
+        ),
+        ActionId::AppsList => format!(
+            "Usage: crowbar apps list [--json] [--input <json|->]\n\n{}\n",
+            desc.description
+        ),
+        ActionId::AppsStart => format!(
+            "Usage: crowbar apps start <id> [file-or-link ...] [--for <agent|person>] [--json]\n\
+             \x20      crowbar apps start --id <id> [--file <path>]... [--link <uri>] [--for <agent|person>] [--json] [--input <json|->]\n\n{}\n",
+            desc.description
+        ),
+        ActionId::InputGet => format!("Usage: crowbar input get [--json]\n\n{}\n", desc.description),
+        ActionId::InputSet => format!(
+            "Usage: crowbar input set [--layout <code>] \\\n\
+             \x20                       [--repeat-rate <10..80>] \\\n\
+             \x20                       [--repeat-delay <150..1000>] \\\n\
+             \x20                       [--pointer-speed <-10..10>] \\\n\
+             \x20                       [--natural-scroll <true|false>] \\\n\
+             \x20                       [--json] [--input <json|->]\n\n{}\n",
+            desc.description
+        ),
+        ActionId::PowerGet => format!("Usage: crowbar power get [--json]\n\n{}\n", desc.description),
+        ActionId::PowerSet => format!(
+            "Usage: crowbar power set [--lock-after-secs <0..7200>] \\\n\
+             \x20                       [--suspend-after-secs <0..14400>] \\\n\
+             \x20                       [--json] [--input <json|->]\n\n{}\n",
+            desc.description
+        ),
+        ActionId::PowerRestart | ActionId::PowerOff | ActionId::PowerSleep => format!(
+            "Usage: crowbar power {} [--json] [--input <json|->]\n\n{}\n",
+            id.act(),
+            desc.description
+        ),
+        ActionId::SnapshotsList => format!(
+            "Usage: crowbar snapshots list [--json] [--input <json|->]\n\n{}\n",
+            desc.description
+        ),
+        ActionId::SnapshotsCreate | ActionId::SnapshotsRestore => format!(
+            "Usage: crowbar snapshots {} <label> [--json] [--input <json|->]\n\n{}\n",
+            id.act(),
+            desc.description
+        ),
+        ActionId::SoftwareSearch => format!(
+            "Usage: crowbar software search <query> [--limit <1..{}>] [--json] [--input <json|->]\n\n{}\n",
+            software::MAX_SEARCH_LIMIT,
+            desc.description
+        ),
+        ActionId::SoftwareShow => format!(
+            "Usage: crowbar software show <package> [--json] [--input <json|->]\n\n{}\n",
+            desc.description
+        ),
+        ActionId::SoftwareInstall => format!(
+            "Usage: crowbar software install <pkg>... [--sync <true|false>] [--json] [--input <json|->]\n\n{}\n",
+            desc.description
+        ),
+        ActionId::SoftwareRemove => format!(
+            "Usage: crowbar software remove <pkg>... [--json] [--input <json|->]\n\n{}\n",
+            desc.description
+        ),
+        ActionId::SoftwareUpdate => format!(
+            "Usage: crowbar software update [--json] [--input <json|->]\n\n{}\n",
+            desc.description
+        ),
+        ActionId::WindowsList => format!(
+            "Usage: crowbar windows list [--json] [--input <json|->]\n\n{}\n",
+            desc.description
+        ),
+        ActionId::ServicesList => format!(
+            "Usage: crowbar services list [--json] [--input <json|->]\n\n{}\n",
+            desc.description
+        ),
+        ActionId::ServicesShow | ActionId::ServicesStart | ActionId::ServicesStop | ActionId::ServicesRestart => {
+            format!(
+                "Usage: crowbar services {} <name> [--json] [--input <json|->]\n\n{}\n",
+                id.act(),
+                desc.description
+            )
+        }
+        ActionId::WorkspacesShow => format!(
+            "Usage: crowbar workspaces show <1..9> [--json]\n\
+             \x20      crowbar workspaces show --workspace <1..9> [--json] [--input <json|->]\n\n{}\n",
+            desc.description
+        ),
+        ActionId::WindowsMove => format!(
+            "Usage: crowbar windows move <window> <1..9> [--json]\n\
+             \x20      crowbar windows move --window <0x...> --workspace <1..9> [--json] [--input <json|->]\n\n{}\n",
+            desc.description
+        ),
+        ActionId::WindowsFocus => format!(
+            "Usage: crowbar windows focus <window> [--json]\n\
+             \x20      crowbar windows focus --window <0x...> [--json] [--input <json|->]\n\n{}\n",
+            desc.description
+        ),
+        ActionId::WindowsClose => format!(
+            "Usage: crowbar windows close <window> [--json]\n\
+             \x20      crowbar windows close --window <0x...> [--json] [--input <json|->]\n\n{}\n",
+            desc.description
+        ),
+        ActionId::VendorAppsList => format!(
+            "Usage: crowbar vendor-apps list [--json] [--input <json|->]\n\n{}\n",
+            desc.description
+        ),
+        ActionId::VendorAppsShow => format!(
+            "Usage: crowbar vendor-apps show <name> [--json] [--input <json|->]\n\n{}\n",
+            desc.description
+        ),
+        ActionId::VendorAppsSave => format!(
+            "Usage: crowbar vendor-apps save <name> (--file <path> | --toml <toml>) [--check-release] [--json]\n\
+             \x20      crowbar vendor-apps save --input <json|-> [--json]\n\n{}\n",
+            desc.description
+        ),
+        ActionId::VendorAppsInstall => format!(
+            "Usage: crowbar vendor-apps install <name> [--json] [--input <json|->]\n\n{}\n",
+            desc.description
+        ),
+        ActionId::VendorAppsRemove => format!(
+            "Usage: crowbar vendor-apps remove <name> [--json] [--input <json|->]\n\n{}\n",
+            desc.description
+        ),
+        ActionId::VendorAppsUpdate => format!(
+            "Usage: crowbar vendor-apps update [<name>...] [--json] [--input <json|->]\n\n{}\n",
+            desc.description
+        ),
+    }
+}

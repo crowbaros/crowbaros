@@ -6,7 +6,7 @@ use super::{Expected, sha256_hex};
 use crate::vendor_apps::fetch;
 use crate::vendor_apps::origin::Release;
 
-pub fn expected(release: &Release, manifest: &str, field: &str) -> Result<Expected, String> {
+pub(crate) fn expected(release: &Release, manifest: &str, field: &str) -> Result<Expected, String> {
     let asset = release.asset(manifest)?;
     let text = fetch::text(&asset.url, "application/json")?;
     let sha256 = find(&text, field).map_err(|e| format!("the manifest {manifest}: {e}"))?;

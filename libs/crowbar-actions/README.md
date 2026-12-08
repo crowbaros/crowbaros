@@ -510,7 +510,7 @@ format/origin/checksum rules, `[root]` schema, and crash-recovery guarantees.
 
 ## Parity test (extending for new pages and apps)
 
-[`tests/parity.rs`](tests/parity.rs) enforces [ADR 0049](../../docs/adr/0049-every-act-has-a-name-and-the-person-and-the-agent-call-the-same-one.md)
+[`tests/suite/parity.rs`](tests/suite/parity.rs) enforces [ADR 0049](../../docs/adr/0049-every-act-has-a-name-and-the-person-and-the-agent-call-the-same-one.md)
 across Studio Settings (`apps/studio-settings`), Software (`apps/software`),
 Monitor (`apps/monitor`), and the shell (`apps/shell`): no covered surface may
 write a setting file or run a system command with code of its own where an
@@ -521,7 +521,7 @@ installs, removes, and updates Void packages only through
 `crowbar_actions::software`, never spawning a terminal, `sudo`, or its own
 repository `xbps-query` calls.
 
-One table — `COVERED_SURFACES` in [`tests/parity.rs`](tests/parity.rs) — lists
+One table — `COVERED_SURFACES` in [`tests/suite/parity.rs`](tests/suite/parity.rs) — lists
 every covered page or app and the actions that own it. `every_action_id_is_covered_by_a_parity_rule`
 fails if any variant in `ActionId::ALL` has no entry in `COVERED_SURFACES`.
 
@@ -531,7 +531,7 @@ or software):
 
 1. Add the new `ActionId` variants to `src/describe.rs`, `src/dispatch.rs`, and
    `src/main.rs`.
-2. Append one `ParityRule` entry to `COVERED_SURFACES` in `tests/parity.rs`:
+2. Append one `ParityRule` entry to `COVERED_SURFACES` in `tests/suite/parity.rs`:
    - `surface`: the page or app name;
    - `actions`: the new `ActionId` slice;
    - `required_calls`: the production source file(s) and `crowbar_actions::...`
@@ -541,7 +541,7 @@ or software):
      must not appear in production Rust code (`#[cfg(test)]` modules and
      comments are stripped automatically);
    - `forbidden_files`: any deleted legacy module paths that must not return.
-3. Run `cargo test --locked --test parity` in `libs/crowbar-actions/`.
+3. Run `cargo test --locked --test suite parity` in `libs/crowbar-actions/`.
 
 ## Appearance files and reduced motion
 

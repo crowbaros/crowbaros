@@ -2,39 +2,39 @@
 //! it holds: a release on GitHub, on a vendor's own site, in a vendor's
 //! apt repository, or named by a vendor's release manifests.
 
-pub mod apt;
-pub mod github;
-pub mod manifests;
-pub mod url;
+pub(crate) mod apt;
+pub(crate) mod github;
+pub(crate) mod manifests;
+pub(crate) mod url;
 
 use crate::vendor_apps::recipe::Recipe;
 
 /// One release of an app.
 #[derive(Debug)]
-pub struct Release {
+pub(crate) struct Release {
     /// The release's tag on GitHub, or the version a vendor's site names.
-    pub tag: String,
+    pub(crate) tag: String,
     /// The origin, as the command shows it before a first install.
-    pub origin: String,
-    pub assets: Vec<Asset>,
+    pub(crate) origin: String,
+    pub(crate) assets: Vec<Asset>,
 }
 
 /// One file of a release.
 #[derive(Debug)]
-pub struct Asset {
-    pub name: String,
+pub(crate) struct Asset {
+    pub(crate) name: String,
     /// What the recipe's `assets` names the file by, where that is not its
     /// name: in an apt repository, the package's Debian architecture; for
     /// release manifests, the machine's manifest.
-    pub key: Option<String>,
-    pub url: String,
+    pub(crate) key: Option<String>,
+    pub(crate) url: String,
     /// The origin's own checksum of the file, as `sha256:<hex>`, or as
     /// `sha512:<hex>` from a release manifest, if it gives one.
-    pub digest: Option<String>,
+    pub(crate) digest: Option<String>,
 }
 
 impl Release {
-    pub fn asset(&self, name: &str) -> Result<&Asset, String> {
+    pub(crate) fn asset(&self, name: &str) -> Result<&Asset, String> {
         self.assets
             .iter()
             .find(|asset| asset.name == name || asset.key.as_deref() == Some(name))
@@ -45,7 +45,7 @@ impl Release {
 /// The release the recipe asks for: the one its tag names, or the latest.
 /// `machine` is the key the recipe's `assets` names this machine by: an apt
 /// repository keeps an index for each architecture.
-pub fn release(recipe: &Recipe, machine: &str) -> Result<Release, String> {
+pub(crate) fn release(recipe: &Recipe, machine: &str) -> Result<Release, String> {
     let origin = &recipe.origin;
     match (&origin.github, &origin.url, &origin.apt) {
         (Some(repository), _, _) => github::release(origin.api.as_deref(), repository, origin.tag.as_deref()),

@@ -1,0 +1,395 @@
+// SPDX-License-Identifier: MIT
+
+use super::desktop::{DesktopContext, ShareAudit, ShareRequestWire};
+use super::serde_helpers::{
+    default_act_title, default_done, default_idle, default_other, default_pending, default_subagent_title,
+    default_waiting, deserialize_lenient_context, deserialize_lenient_vec, is_false,
+};
+use serde::{Deserialize, Serialize};
+
+/// One thread summary entry in a `list` reply or `threads` event.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ThreadSummary {
+    #[serde(default)]
+    pub archived: bool,
+    pub thread: String,
+    #[serde(default)]
+    pub title: String,
+    #[serde(default)]
+    pub cwd: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub instance: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub harness_name: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub model: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub effort: Option<String>,
+    #[serde(default)]
+    pub started: i64,
+    #[serde(default)]
+    pub updated: i64,
+    #[serde(default)]
+    pub turns: u64,
+    #[serde(default = "default_idle")]
+    pub state: String,
+    #[serde(default)]
+    pub working: bool,
+    #[serde(default)]
+    pub waiting: bool,
+    #[serde(default)]
+    pub subagents: u64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub mode: Option<String>,
+    /// A turn of the thread ended since the person last looked at it.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub unread: bool,
+    /// A Model is writing the thread's title.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub titling: bool,
+}
+
+/// One act on the wire (inside a turn, subagent, `act` event, or `subagent-act` event).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ActWire {
+    #[serde(rename = "act")]
+    pub id: String,
+    #[serde(default = "default_other")]
+    pub kind: String,
+    #[serde(default = "default_act_title")]
+    pub title: String,
+    #[serde(default = "default_pending")]
+    pub state: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub detail: Option<String>,
+    /// How many bytes of the turn's answer had come when the act began: where
+    /// in the answer it falls. A subagent's act counts what the subagent had
+    /// answered, over all its messages that are no prompt.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub at: Option<u64>,
+}
+
+/// One note on the wire.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct NoteWire {
+    #[serde(rename = "note")]
+    pub id: String,
+    pub text: String,
+}
+
+/// One answer choice offered by a permission request.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RequestAnswer {
+    pub answer: String,
+    #[serde(default)]
+    pub name: String,
+}
+
+impl RequestAnswer {
+    /// The harness's name for the answer, or a plain one when it gave none.
+    pub fn label(&self) -> String {
+        if !self.name.trim().is_empty() {
+            return self.name.trim().to_string();
+        }
+        answer_label(&self.answer).to_string()
+    }
+}
+
+/// A plain name for an answer the harness did not name.
+pub fn answer_label(answer: &str) -> &'static str {
+    match answer {
+        "once" => "Allow once",
+        "always" => "Always allow",
+        "no" => "Refuse",
+        "never" => "Never allow",
+        "reply" => "Answered",
+        _ => "Answer",
+    }
+}
+
+/// One selectable choice inside a harness question request.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RequestQuestionOption {
+    pub id: String,
+    pub label: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub description: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub preview: Option<String>,
+}
+
+/// One question the harness asks the person as part of a `question` request.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RequestQuestion {
+    pub id: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub header: Option<String>,
+    pub prompt: String,
+    #[serde(default)]
+    pub multi_select: bool,
+    #[serde(default, deserialize_with = "deserialize_lenient_vec")]
+    pub options: Vec<RequestQuestionOption>,
+}
+
+/// A permission request on the wire (inside a turn or `request` event).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RequestWire {
+    #[serde(rename = "request")]
+    pub id: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub act: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub subagent: Option<String>,
+    #[serde(default = "default_other")]
+    pub kind: String,
+    #[serde(default)]
+    pub title: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub detail: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub path: Option<String>,
+    #[serde(default, deserialize_with = "deserialize_lenient_vec")]
+    pub answers: Vec<RequestAnswer>,
+    #[serde(
+        default,
+        skip_serializing_if = "Vec::is_empty",
+        deserialize_with = "deserialize_lenient_vec"
+    )]
+    pub questions: Vec<RequestQuestion>,
+    #[serde(default = "default_waiting")]
+    pub state: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub answer: Option<String>,
+}
+
+/// One message recorded inside a subagent.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SubagentMessage {
+    pub role: String,
+    pub text: String,
+}
+
+/// One subagent record on the wire (inside a resumed turn).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SubagentWire {
+    #[serde(rename = "subagent")]
+    pub id: String,
+    #[serde(default = "default_subagent_title")]
+    pub title: String,
+    #[serde(default = "default_done")]
+    pub state: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub error: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub started: Option<i64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ended: Option<i64>,
+    #[serde(default, deserialize_with = "deserialize_lenient_vec")]
+    pub messages: Vec<SubagentMessage>,
+    #[serde(default, deserialize_with = "deserialize_lenient_vec")]
+    pub acts: Vec<ActWire>,
+}
+
+/// Subagent status payload carried by a live `subagent` event (without
+/// re-sending `messages` or `acts`).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SubagentEventWire {
+    #[serde(rename = "subagent")]
+    pub id: String,
+    #[serde(default = "default_subagent_title")]
+    pub title: String,
+    #[serde(default = "default_done")]
+    pub state: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub error: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub started: Option<i64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ended: Option<i64>,
+    #[serde(
+        default,
+        skip_serializing_if = "Vec::is_empty",
+        deserialize_with = "deserialize_lenient_vec"
+    )]
+    pub messages: Vec<SubagentMessage>,
+    #[serde(
+        default,
+        skip_serializing_if = "Vec::is_empty",
+        deserialize_with = "deserialize_lenient_vec"
+    )]
+    pub acts: Vec<ActWire>,
+}
+
+/// A queued message on the wire (inside a turn or `queued` event).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct QueuedWire {
+    #[serde(rename = "queued")]
+    pub id: String,
+    pub text: String,
+    pub state: String,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "deserialize_lenient_context"
+    )]
+    pub context: Option<DesktopContext>,
+}
+
+/// A steered message on the wire (inside a turn or `steered` event).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SteerWire {
+    pub text: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub at: Option<u64>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "deserialize_lenient_context"
+    )]
+    pub context: Option<DesktopContext>,
+    #[serde(
+        default,
+        skip_serializing_if = "Vec::is_empty",
+        deserialize_with = "deserialize_lenient_vec"
+    )]
+    pub shares: Vec<ShareAudit>,
+}
+
+/// One turn on the wire (inside a `resumed` reply).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TurnWire {
+    pub turn: u64,
+    pub message: String,
+    #[serde(default)]
+    pub answer: String,
+    #[serde(default = "default_done")]
+    pub state: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub error: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub started: Option<i64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ended: Option<i64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub mode: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub origin: Option<String>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "deserialize_lenient_context"
+    )]
+    pub context: Option<DesktopContext>,
+    #[serde(
+        default,
+        skip_serializing_if = "Vec::is_empty",
+        deserialize_with = "deserialize_lenient_vec"
+    )]
+    pub shares: Vec<ShareAudit>,
+    #[serde(default, deserialize_with = "deserialize_lenient_vec")]
+    pub acts: Vec<ActWire>,
+    #[serde(default, deserialize_with = "deserialize_lenient_vec")]
+    pub requests: Vec<RequestWire>,
+    #[serde(
+        default,
+        skip_serializing_if = "Vec::is_empty",
+        deserialize_with = "deserialize_lenient_vec"
+    )]
+    pub share_requests: Vec<ShareRequestWire>,
+    #[serde(default, deserialize_with = "deserialize_lenient_vec")]
+    pub notes: Vec<NoteWire>,
+    #[serde(default, deserialize_with = "deserialize_lenient_vec")]
+    pub subagents: Vec<SubagentWire>,
+    #[serde(
+        default,
+        skip_serializing_if = "Vec::is_empty",
+        deserialize_with = "deserialize_lenient_vec"
+    )]
+    pub steered: Vec<SteerWire>,
+    #[serde(
+        default,
+        skip_serializing_if = "Vec::is_empty",
+        deserialize_with = "deserialize_lenient_vec"
+    )]
+    pub queued: Vec<QueuedWire>,
+}
+
+/// One subdirectory entry returned by `list-dirs`.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct DirEntry {
+    pub name: String,
+    pub path: String,
+}
+
+/// Directory listing returned by `list-dirs`.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct DirListing {
+    pub path: String,
+    pub home: String,
+    #[serde(default)]
+    pub parent: Option<String>,
+    #[serde(default)]
+    pub entries: Vec<DirEntry>,
+}
+
+/// One wait that outlasts its turn (ADR 0052, ADR 0058), in a `waits` reply
+/// or a `wait` event.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct WaitWire {
+    /// Lever's ID for it, `w-...`.
+    pub wait: String,
+    pub thread: String,
+    /// What it waits on: `window_opened`, `window_closed`, `process_exited`,
+    /// or `time`.
+    pub on: String,
+    /// What it waits on, in words the person reads.
+    pub what: String,
+    /// Whether it waits again after its turn starts.
+    #[serde(default)]
+    pub repeat: bool,
+    /// Why it is held, when it is: `stop`, `too-often`, or `passed` (it was
+    /// for once, and what it waited for came while a Stop held it: it comes
+    /// never, and is kept until it is ended).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub held: Option<String>,
+    /// For a wait on the clock, when it next comes, in seconds since 1970.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub next: Option<i64>,
+    /// When it was set, in seconds since 1970.
+    #[serde(default)]
+    pub set: i64,
+    /// How many turns it has started.
+    #[serde(default)]
+    pub turns: u64,
+    /// Its event came, and its turn starts once the thread is free.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub came: bool,
+}
+
+/// Full payload of a `resumed` reply.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ResumedWire {
+    pub thread: String,
+    #[serde(default)]
+    pub title: String,
+    #[serde(default)]
+    pub cwd: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub instance: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub harness_name: Option<String>,
+    #[serde(default)]
+    pub started: i64,
+    #[serde(default)]
+    pub updated: i64,
+    #[serde(default)]
+    pub working: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub mode: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub model: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub effort: Option<String>,
+    #[serde(default, deserialize_with = "deserialize_lenient_vec")]
+    pub turns: Vec<TurnWire>,
+}

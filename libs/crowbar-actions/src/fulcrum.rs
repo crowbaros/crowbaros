@@ -47,10 +47,6 @@ impl FulcrumError {
         }
     }
 
-    pub fn is_not_configured(&self) -> bool {
-        matches!(self, Self::NotConfigured(_))
-    }
-
     pub fn is_unavailable_or_not_configured(&self) -> bool {
         matches!(self, Self::NotConfigured(_) | Self::Unavailable(_))
     }

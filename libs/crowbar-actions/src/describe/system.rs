@@ -1,0 +1,482 @@
+use super::{ActionDescriptor, ActionId, empty_input_schema};
+use crate::software::{MAX_QUERY_CHARS, MAX_SEARCH_LIMIT};
+use serde_json::{Value, json};
+
+#[derive(PartialEq, Eq)]
+pub(super) enum Action {
+    PowerRestart,
+    PowerOff,
+    PowerSleep,
+    SnapshotsList,
+    SnapshotsCreate,
+    SnapshotsRestore,
+    SoftwareSearch,
+    SoftwareShow,
+    SoftwareInstall,
+    SoftwareRemove,
+    SoftwareUpdate,
+    ServicesList,
+    ServicesShow,
+    ServicesStart,
+    ServicesStop,
+    ServicesRestart,
+}
+
+/// What every action on a service says about the services Base keeps up.
+fn kept_up_note() -> String {
+    let names: Vec<&str> = crowbar_ipc::root_helper::KEPT_UP_SERVICES
+        .iter()
+        .map(|(name, _)| *name)
+        .collect();
+    format!(
+        "Base keeps these up, and refuses to stop or restart them, with the reason, before any ask: {}.",
+        names.join(", ")
+    )
+}
+
+fn service_name_input_schema(description: &str) -> Value {
+    json!({
+        "type": "object",
+        "properties": {
+            "name": {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 64,
+                "pattern": "^[A-Za-z0-9_@][A-Za-z0-9._@-]*$",
+                "description": description
+            }
+        },
+        "required": ["name"],
+        "additionalProperties": false
+    })
+}
+
+fn service_schema() -> Value {
+    json!({
+        "type": "object",
+        "properties": {
+            "name": { "type": "string", "description": "The service's name, its directory in /var/service." },
+            "state": {
+                "type": "string",
+                "enum": ["run", "down", "finish", "unknown"],
+                "description": "What runit says it is doing: running, not running, running its finish script, or unknown (see detail)."
+            },
+            "pid": { "type": ["integer", "null"], "minimum": 0, "description": "Its process, while it runs." },
+            "seconds": { "type": ["integer", "null"], "minimum": 0, "description": "How long it has been in this state." },
+            "normally_up": {
+                "type": ["boolean", "null"],
+                "description": "Whether runit starts it at boot, or null when the report does not say."
+            },
+            "paused": { "type": "boolean", "description": "Whether it is paused." },
+            "want": {
+                "type": ["string", "null"],
+                "enum": ["up", "down", null],
+                "description": "Where runit has been told to bring it and it has not yet gone."
+            },
+            "kept_up": {
+                "type": ["string", "null"],
+                "description": "When Base keeps it up, what it is: services stop and services restart refuse it, and services start may bring it back."
+            },
+            "detail": { "type": ["string", "null"], "description": "For an unknown state, what runit said." }
+        },
+        "required": ["name", "state", "pid", "seconds", "normally_up", "paused", "want", "kept_up", "detail"],
+        "additionalProperties": false
+    })
+}
+
+fn software_result_schema() -> Value {
+    json!({
+        "type": "object",
+        "properties": {
+            "action": { "type": "string" },
+            "packages": {
+                "type": "array",
+                "items": { "type": "string" }
+            },
+            "exit_code": { "type": "integer" }
+        },
+        "required": ["action", "exit_code"],
+        "additionalProperties": false
+    })
+}
+
+pub(super) fn describe(id: ActionId, action: Action) -> ActionDescriptor {
+    match action {
+        Action::SnapshotsList => ActionDescriptor {
+            thing: id.thing().to_string(),
+            act: id.act().to_string(),
+            summary: "List read-only system snapshots.".to_string(),
+            description: "List read-only Btrfs system snapshots and any rollback staged for the next boot through Base's root helper, with no password and no ask.".to_string(),
+            mutates: false,
+            needs_root: true,
+            input_schema: json!({
+                "type": "object",
+                "properties": {},
+                "additionalProperties": false
+            }),
+            output_schema: json!({
+                "type": "object",
+                "properties": {
+                    "snapshots": {
+                        "type": "array",
+                        "description": "Read-only system snapshots, newest first.",
+                        "items": {
+                            "type": "object",
+                            "properties": {
+                                "label": {
+                                    "type": "string",
+                                    "description": "Snapshot label."
+                                },
+                                "created": {
+                                    "type": "string",
+                                    "description": "Btrfs snapshot creation timestamp."
+                                },
+                                "exclusive_bytes": {
+                                    "type": ["integer", "null"],
+                                    "minimum": 0,
+                                    "description": "Bytes charged exclusively to this snapshot, or null while Btrfs quota counters are unavailable."
+                                }
+                            },
+                            "required": ["label", "created", "exclusive_bytes"],
+                            "additionalProperties": false
+                        }
+                    },
+                    "pending": {
+                        "type": ["string", "null"],
+                        "description": "Snapshot label staged for restore on the next boot, or null if none is staged."
+                    }
+                },
+                "required": ["snapshots", "pending"],
+                "additionalProperties": false
+            }),
+        },
+        Action::PowerRestart | Action::PowerOff | Action::PowerSleep => {
+            let (summary, description) = match action {
+                Action::PowerRestart => (
+                    "Restart the machine.",
+                    "Restart the machine now (/usr/bin/reboot) via Base's root helper behind Fulcrum's ask. Apps close without saving.",
+                ),
+                Action::PowerOff => (
+                    "Power off the machine.",
+                    "Power off the machine now (/usr/bin/poweroff) via Base's root helper behind Fulcrum's ask. Apps close without saving.",
+                ),
+                _ => (
+                    "Lock the desktop and sleep the machine.",
+                    "Lock the desktop and suspend the machine (/usr/bin/zzz) via Base's root helper behind Fulcrum's ask. Returns when the machine wakes.",
+                ),
+            };
+            ActionDescriptor {
+                thing: id.thing().to_string(),
+                act: id.act().to_string(),
+                summary: summary.to_string(),
+                description: description.to_string(),
+                mutates: true,
+                needs_root: true,
+                input_schema: json!({
+                    "type": "object",
+                    "properties": {},
+                    "additionalProperties": false
+                }),
+                output_schema: json!({
+                    "type": "object",
+                    "properties": {
+                        "action": { "type": "string", "enum": ["restart", "off", "sleep"] },
+                        "exit_code": { "type": "integer" }
+                    },
+                    "required": ["action", "exit_code"],
+                    "additionalProperties": false
+                }),
+            }
+        }
+        Action::SnapshotsCreate | Action::SnapshotsRestore => {
+            let (summary, description) = if action == Action::SnapshotsCreate {
+                (
+                    "Make a read-only system snapshot.",
+                    "Make a read-only Btrfs snapshot of the system files, named by its label, via Base's root helper behind Fulcrum's ask. The person's home is not in it.",
+                )
+            } else {
+                (
+                    "Restore the system from a snapshot at the next boot.",
+                    "Stage a read-only system snapshot so the system files return to it at the next boot, via Base's root helper behind Fulcrum's ask. The person's home stays as it is.",
+                )
+            };
+            ActionDescriptor {
+                thing: id.thing().to_string(),
+                act: id.act().to_string(),
+                summary: summary.to_string(),
+                description: description.to_string(),
+                mutates: true,
+                needs_root: true,
+                input_schema: json!({
+                    "type": "object",
+                    "properties": {
+                        "label": {
+                            "type": "string",
+                            "minLength": 1,
+                            "maxLength": 48,
+                            "pattern": "^[A-Za-z0-9][A-Za-z0-9_-]*$",
+                            "description": "The snapshot's label: letters, digits, hyphens, or underscores, starting with a letter or digit."
+                        }
+                    },
+                    "required": ["label"],
+                    "additionalProperties": false
+                }),
+                output_schema: json!({
+                    "type": "object",
+                    "properties": {
+                        "action": { "type": "string", "enum": ["create", "restore"] },
+                        "label": { "type": "string" }
+                    },
+                    "required": ["action", "label"],
+                    "additionalProperties": false
+                }),
+            }
+        }
+        Action::SoftwareSearch => ActionDescriptor {
+            thing: id.thing().to_string(),
+            act: id.act().to_string(),
+            summary: "Search Void packages by name or description.".to_string(),
+            description: "Search Void Linux repositories for packages matching a name or description, returning each match's version, summary, and installed version if installed. Runs as the person with no root and no ask. For programs Void does not carry (such as antigravity-cli, claude-code, codex, google-chrome, or t3-code), check vendor-apps list or create a recipe with vendor-apps save.".to_string(),
+            mutates: false,
+            needs_root: false,
+            input_schema: json!({
+                "type": "object",
+                "properties": {
+                    "query": {
+                        "type": "string",
+                        "maxLength": MAX_QUERY_CHARS,
+                        "description": "Package name or description substring to match against Void packages (empty string lists available packages up to limit)."
+                    },
+                    "limit": {
+                        "type": "integer",
+                        "minimum": 1,
+                        "maximum": MAX_SEARCH_LIMIT,
+                        "description": "Maximum number of matches to return (defaults to 200, up to 500)."
+                    }
+                },
+                "required": ["query"],
+                "additionalProperties": false
+            }),
+            output_schema: json!({
+                "type": "object",
+                "properties": {
+                    "query": { "type": "string" },
+                    "packages": {
+                        "type": "array",
+                        "items": {
+                            "type": "object",
+                            "properties": {
+                                "name": { "type": "string" },
+                                "version": { "type": "string" },
+                                "description": { "type": "string" },
+                                "installed": { "type": "boolean" },
+                                "installed_version": { "type": ["string", "null"] }
+                            },
+                            "required": ["name", "version", "description", "installed", "installed_version"],
+                            "additionalProperties": false
+                        }
+                    },
+                    "total": { "type": "integer", "minimum": 0 },
+                    "truncated": { "type": "boolean" }
+                },
+                "required": ["query", "packages", "total", "truncated"],
+                "additionalProperties": false
+            }),
+        },
+        Action::SoftwareShow => ActionDescriptor {
+            thing: id.thing().to_string(),
+            act: id.act().to_string(),
+            summary: "Show details and installed status for a Void package.".to_string(),
+            description: "Show a Void Linux package's repository version, description, installed and download sizes, license, and whether and what version is installed. Runs as the person with no root and no ask.".to_string(),
+            mutates: false,
+            needs_root: false,
+            input_schema: json!({
+                "type": "object",
+                "properties": {
+                    "package": {
+                        "type": "string",
+                        "minLength": 1,
+                        "maxLength": 128,
+                        "pattern": "^[A-Za-z0-9][A-Za-z0-9._+~-]*$",
+                        "description": "Void XBPS package name (or name-version identifier) to inspect."
+                    }
+                },
+                "required": ["package"],
+                "additionalProperties": false
+            }),
+            output_schema: json!({
+                "type": "object",
+                "properties": {
+                    "name": { "type": "string" },
+                    "version": { "type": "string" },
+                    "description": { "type": "string" },
+                    "installed": { "type": "boolean" },
+                    "installed_version": { "type": ["string", "null"] },
+                    "installed_size": { "type": ["string", "null"] },
+                    "download_size": { "type": ["string", "null"] },
+                    "license": { "type": ["string", "null"] },
+                    "homepage": { "type": ["string", "null"] },
+                    "repository": { "type": ["string", "null"] },
+                    "architecture": { "type": ["string", "null"] }
+                },
+                "required": [
+                    "name",
+                    "version",
+                    "description",
+                    "installed",
+                    "installed_version",
+                    "installed_size",
+                    "download_size",
+                    "license",
+                    "homepage",
+                    "repository",
+                    "architecture"
+                ],
+                "additionalProperties": false
+            }),
+        },
+        Action::SoftwareInstall => ActionDescriptor {
+            thing: id.thing().to_string(),
+            act: id.act().to_string(),
+            summary: "Install one or more Void packages.".to_string(),
+            description: "Install one or more Void Linux packages via Base's root helper behind Fulcrum's ask, with no password and no terminal.".to_string(),
+            mutates: true,
+            needs_root: true,
+            input_schema: json!({
+                "type": "object",
+                "properties": {
+                    "packages": {
+                        "type": "array",
+                        "minItems": 1,
+                        "maxItems": 64,
+                        "items": { "type": "string" },
+                        "description": "Void XBPS package names (or name-version identifiers) to install."
+                    },
+                    "sync": {
+                        "type": "boolean",
+                        "description": "Optional override for syncing remote XBPS indexes (-S). Defaults to syncing only when local indexes are missing."
+                    }
+                },
+                "required": ["packages"],
+                "additionalProperties": false
+            }),
+            output_schema: software_result_schema(),
+        },
+        Action::SoftwareRemove => ActionDescriptor {
+            thing: id.thing().to_string(),
+            act: id.act().to_string(),
+            summary: "Remove one or more Void packages.".to_string(),
+            description: "Remove one or more Void Linux packages recursively (xbps-remove -R) via Base's root helper behind Fulcrum's ask, with no password and no terminal.".to_string(),
+            mutates: true,
+            needs_root: true,
+            input_schema: json!({
+                "type": "object",
+                "properties": {
+                    "packages": {
+                        "type": "array",
+                        "minItems": 1,
+                        "maxItems": 64,
+                        "items": { "type": "string" },
+                        "description": "Void XBPS package names to remove."
+                    }
+                },
+                "required": ["packages"],
+                "additionalProperties": false
+            }),
+            output_schema: software_result_schema(),
+        },
+        Action::SoftwareUpdate => ActionDescriptor {
+            thing: id.thing().to_string(),
+            act: id.act().to_string(),
+            summary: "Apply available Void system updates.".to_string(),
+            description: "Synchronize repositories and apply available Void Linux updates (xbps-install -Su) via Base's root helper behind Fulcrum's ask.".to_string(),
+            mutates: true,
+            needs_root: true,
+            input_schema: json!({
+                "type": "object",
+                "properties": {},
+                "additionalProperties": false
+            }),
+            output_schema: software_result_schema(),
+        },
+        Action::ServicesList => ActionDescriptor {
+            thing: id.thing().to_string(),
+            act: id.act().to_string(),
+            summary: "List Base's services and what each is doing.".to_string(),
+            description: format!(
+                "List every runit service enabled in /var/service, with its state, process, and how long it has been in that state, as Base last published them (every five seconds). Needs no root and no ask. A report older than 20 seconds is refused as unavailable. {}",
+                kept_up_note()
+            ),
+            mutates: false,
+            needs_root: false,
+            input_schema: empty_input_schema(),
+            output_schema: json!({
+                "type": "object",
+                "properties": {
+                    "services": { "type": "array", "items": service_schema() },
+                    "report_age_secs": {
+                        "type": "integer",
+                        "minimum": 0,
+                        "description": "How many seconds ago Base wrote the report."
+                    }
+                },
+                "required": ["services", "report_age_secs"],
+                "additionalProperties": false
+            }),
+        },
+        Action::ServicesShow => ActionDescriptor {
+            thing: id.thing().to_string(),
+            act: id.act().to_string(),
+            summary: "Show what one service is doing.".to_string(),
+            description: "Show one runit service's state, process, and how long it has been in that state, as Base last published them. Needs no root and no ask. A service that is not enabled is invalid input.".to_string(),
+            mutates: false,
+            needs_root: false,
+            input_schema: json!({
+                "type": "object",
+                "properties": {
+                    "name": {
+                        "type": "string",
+                        "minLength": 1,
+                        "maxLength": 255,
+                        "description": "The service's name, as services list gives it."
+                    }
+                },
+                "required": ["name"],
+                "additionalProperties": false
+            }),
+            output_schema: service_schema(),
+        },
+        Action::ServicesStart | Action::ServicesStop | Action::ServicesRestart => {
+            let (summary, what) = match action {
+                Action::ServicesStart => ("Start a service.", "Start a runit service (sv start)"),
+                Action::ServicesStop => (
+                    "Stop a service.",
+                    "Stop a runit service (sv stop) until it is started again or the machine restarts",
+                ),
+                _ => ("Restart a service.", "Stop a runit service and start it again (sv restart)"),
+            };
+            ActionDescriptor {
+                thing: id.thing().to_string(),
+                act: id.act().to_string(),
+                summary: summary.to_string(),
+                description: format!(
+                    "{what} via Base's root helper behind Fulcrum's ask, with no password and no terminal. Fails if the service does not reach its new state within seven seconds, and sv is ended if it runs past 30 seconds; runit goes on trying either way, so services show says where it got. {}",
+                    kept_up_note()
+                ),
+                mutates: true,
+                needs_root: true,
+                input_schema: service_name_input_schema("The service's name, as services list gives it."),
+                output_schema: json!({
+                    "type": "object",
+                    "properties": {
+                        "action": { "type": "string", "enum": ["start", "stop", "restart"] },
+                        "service": { "type": "string" },
+                        "exit_code": { "type": "integer" }
+                    },
+                    "required": ["action", "service", "exit_code"],
+                    "additionalProperties": false
+                }),
+            }
+        }
+    }
+}

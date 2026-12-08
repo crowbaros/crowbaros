@@ -1,0 +1,435 @@
+use std::path::Path;
+
+use super::{Context, check_home, kept_appimage, kept_program, refuse_systems_root, reported_version, run_root_acts};
+use crate::error::ActionError;
+use crate::root_helper;
+use crate::vendor_apps::format::appimage::{self, AppImage};
+use crate::vendor_apps::journal::Journal;
+use crate::vendor_apps::origin::{self, Release};
+use crate::vendor_apps::output::Output;
+use crate::vendor_apps::recipe::{Format, Found, with_version};
+use crate::vendor_apps::store::{AppImageRecord, Lock, Record, STAGED};
+use crate::vendor_apps::{VendorAppInstallResult, checksum, desktop_entry, fetch, format, launcher, step, version};
+
+/// Runs `crowbar-install <name>` (legacy CLI entrypoint, printing directly to
+/// stdout/stderr and using the default root helper socket).
+pub fn install(cx: &Context, name: &str) -> Result<(), String> {
+    let mut out = Output::Stdio;
+    install_app(cx, &root_helper::default_socket_path(), name, &mut out)
+        .map(|_| ())
+        .map_err(|e| e.message)
+}
+
+/// Typed `vendor-apps install`: carries out the recipe, running any `[root]`
+/// acts through Base's root helper behind one Fulcrum ask before touching
+/// anything in home. Pre-install checks (asset, checksum, lock recovery,
+/// `link_is_free`, `step::check_free`) run first so a recipe that cannot
+/// install never raises a root ask. On a `no`, nothing runs and nothing changes.
+pub(crate) fn install_app(
+    cx: &Context,
+    root_helper_socket: &Path,
+    name: &str,
+    out: &mut Output<'_>,
+) -> Result<VendorAppInstallResult, ActionError> {
+    refuse_systems_root()?;
+    let found = cx.recipe(name, out)?;
+    found.recipe.check_supported().map_err(ActionError::invalid_input)?;
+    check_home(cx, &found).map_err(ActionError::invalid_input)?;
+    let machine = found
+        .recipe
+        .machine(cx.arch, cx.musl)
+        .map_err(ActionError::invalid_input)?;
+    let release = origin::release(&found.recipe, &machine).map_err(ActionError::unavailable)?;
+    let root_acts = found
+        .recipe
+        .install_root_acts(&release.tag)
+        .map_err(ActionError::invalid_input)?;
+    let _ = found
+        .recipe
+        .remove_root_commands(&release.tag)
+        .map_err(ActionError::invalid_input)?;
+    let (preflighted, root_acts_ran) = if root_acts.is_empty() {
+        (None, 0)
+    } else {
+        let Preflight::Proceed(expected) = preflight_install(cx, &found, &release, &machine, None, out)? else {
+            unreachable!("install preflight has no expected record to skip on");
+        };
+        let ran = run_root_acts(root_helper_socket, "root", &root_acts, out)?;
+        (Some(expected), ran)
+    };
+    let lock = cx.home.lock_with(out).map_err(ActionError::io)?;
+    put_in_place(cx, &found, &release, &lock, root_acts_ran, preflighted, out).map_err(classify_install_error)
+}
+
+pub(super) enum Preflight {
+    Proceed(checksum::Expected),
+    Skipped(String),
+}
+
+/// Validates release asset, checksum metadata, kept journals, link freedom,
+/// install-step path freedom, and (for updates) that the installed record has
+/// not changed, before raising any Fulcrum root ask.
+pub(super) fn preflight_install(
+    cx: &Context,
+    found: &Found,
+    release: &Release,
+    machine: &str,
+    expected_record: Option<&Record>,
+    out: &mut Output<'_>,
+) -> Result<Preflight, ActionError> {
+    let recipe = &found.recipe;
+    let name = &found.name;
+    let asset_name = recipe
+        .asset_of(machine, &release.tag)
+        .map_err(ActionError::invalid_input)?;
+    let asset = release.asset(&asset_name).map_err(ActionError::unavailable)?;
+    let expected = checksum::expected(&recipe.checksum, release, asset, machine).map_err(ActionError::unavailable)?;
+    let _lock = cx.home.lock_with(out).map_err(ActionError::io)?;
+    crate::vendor_apps::journal::refuse_while_kept(&cx.home, name, "installed").map_err(ActionError::conflict)?;
+    let replacing = cx.home.record(name).map_err(ActionError::io)?;
+    if let Some(expected) = expected_record {
+        match replacing.as_ref() {
+            Some(now) if now == expected => {}
+            None => {
+                return Ok(Preflight::Skipped(format!(
+                    "{name} was removed while its update was looked up, so it is not installed again."
+                )));
+            }
+            Some(_) => {
+                return Ok(Preflight::Skipped(format!(
+                    "{name} was installed again while its update was looked up, so it is left as it now is."
+                )));
+            }
+        }
+    }
+    if let Some(step) = &recipe.install {
+        let made_before = replacing.as_ref().map(|old| old.creates.as_slice()).unwrap_or_default();
+        step::check_free(&cx.home, name, step, made_before).map_err(classify_install_error)?;
+    }
+    for link in recipe.links_for(cx.arch).keys() {
+        cx.home.link_is_free(link, name).map_err(classify_install_error)?;
+    }
+    Ok(Preflight::Proceed(expected))
+}
+
+pub(super) fn classify_install_error(msg: String) -> ActionError {
+    if msg.contains("is not an app's name") || msg.contains("is not supported yet") || msg.contains("is refused") {
+        ActionError::invalid_input(msg)
+    } else if msg.contains("is not ") && msg.contains("link") {
+        ActionError::conflict(msg)
+    } else {
+        ActionError::io(msg)
+    }
+}
+
+/// The launcher entry and icons of a package unpacked in `staged`, its
+/// entry made to start the program the app keeps.
+fn stage_deb_launcher(cx: &Context, found: &Found, staged: &Path) -> Result<launcher::Files, String> {
+    let Some(desktop) = &found.recipe.desktop else {
+        return Ok(Vec::new());
+    };
+    let name = &found.name;
+    let (entry, text) = format::deb::entry(staged, desktop.entry.as_deref())?;
+    let icons = format::deb::icons(staged, desktop_entry::value(&text, "Icon"), desktop.icons.as_deref());
+    let icon = (!icons.is_empty()).then_some(name.as_str());
+    let rewritten = desktop_entry::rewrite(&text, &kept_program(cx, found)?, icon)
+        .map_err(|e| format!("the package's launcher entry {entry} is refused: {e}"))?;
+    Ok(launcher::files(&cx.home, name, rewritten, icons))
+}
+
+/// An AppImage made ready in the staging folder: the file in the app's
+/// folder, the entry it was read from, and the launcher's files.
+struct StagedAppImage {
+    record: AppImageRecord,
+    files: launcher::Files,
+}
+
+/// Moves the checked AppImage into the staged app folder under its fixed
+/// name, runnable, and reads its launcher entry and icons out of it. The
+/// entry is made to start the AppImage where it will be kept.
+fn stage_appimage(cx: &Context, found: &Found, download: &Path, staged: &Path) -> Result<StagedAppImage, String> {
+    use std::os::unix::fs::PermissionsExt;
+    let name = &found.name;
+    let file = appimage::file_name(name);
+    std::fs::create_dir_all(staged).map_err(|e| format!("cannot make {}: {e}", staged.display()))?;
+    let path = staged.join(&file);
+    std::fs::rename(download, &path).map_err(|e| format!("cannot move the download into place: {e}"))?;
+    std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755))
+        .map_err(|e| format!("cannot make the AppImage runnable: {e}"))?;
+    let image = AppImage::open(&path)?;
+    let named = found.recipe.desktop.as_ref().and_then(|d| d.entry.as_deref());
+    let (entry, text) = image.entry(named)?;
+    let icons = desktop_entry::value(&text, "Icon").map_or_else(Vec::new, |icon| image.icons(icon));
+    let icon = (!icons.is_empty()).then_some(name.as_str());
+    let rewritten = desktop_entry::rewrite(&text, &kept_appimage(cx, name), icon)
+        .map_err(|e| format!("the AppImage's launcher entry {entry} is refused: {e}"))?;
+    Ok(StagedAppImage {
+        record: AppImageRecord { file, entry },
+        files: launcher::files(&cx.home, name, rewritten, icons),
+    })
+}
+
+/// Downloads the recipe's file from this release, checks it, and puts the
+/// app in place. Nothing of a file that does not match is kept.
+pub(super) fn put_in_place(
+    cx: &Context,
+    found: &Found,
+    release: &Release,
+    lock: &Lock,
+    root_acts_ran: usize,
+    preflighted: Option<checksum::Expected>,
+    out: &mut Output<'_>,
+) -> Result<VendorAppInstallResult, String> {
+    let recipe = &found.recipe;
+    let name = &found.name;
+    let machine = recipe.machine(cx.arch, cx.musl)?;
+    let asset = release.asset(&recipe.asset_of(&machine, &release.tag)?)?;
+    let expected = match preflighted {
+        Some(expected) => expected,
+        None => checksum::expected(&recipe.checksum, release, asset, &machine)?,
+    };
+    let replacing = cx.home.record(name)?;
+    out.out_line(&recipe.description);
+    out.out_line(&format!("  Origin:  {}, release {}", release.origin, release.tag));
+    out.out_line(&format!("  File:    {}", asset.name));
+    out.out_line(&format!(
+        "  {}: {} ({})",
+        expected.algorithm.name(),
+        expected.hex,
+        expected.source
+    ));
+    if let Some(step) = &recipe.install {
+        let run: Vec<String> = step.run.iter().map(|arg| with_version(arg, &release.tag)).collect();
+        let creates: Vec<String> = step.creates.iter().map(|path| format!("~/{path}")).collect();
+        out.out_line(&format!(
+            "  Then:    {}, the vendor's own install step, which makes {}",
+            run.join(" "),
+            creates.join(", ")
+        ));
+        let made_before = replacing.as_ref().map(|old| old.creates.as_slice()).unwrap_or_default();
+        step::check_free(&cx.home, name, step, made_before)?;
+    }
+    if replacing.is_some() {
+        out.out_line(&format!("{name} is installed already: this release takes its place."));
+    }
+
+    // Begin journal before modifying anything outside the apps folder so failure/kill rolls back.
+    let mut journal = Journal::begin(&cx.home, name, lock, out)?;
+    let staging = cx.home.staging(name, lock)?;
+    let download = staging.path.join("download");
+    journal.output.out_line(&format!("Downloading {}", asset.url));
+    let got = fetch::download(&asset.url, &download)?;
+    let kind = expected.algorithm.name();
+    if !expected.matches(&got) {
+        return Err(format!(
+            "the download does not match its {kind}, so it is refused and deleted.\n  Expected: {}\n  Got:      {}",
+            expected.hex,
+            got.of(expected.algorithm)
+        ));
+    }
+    journal.output.out_line(&format!("The download matches its {kind}."));
+    if recipe.signature.is_some() {
+        journal
+            .output
+            .out_line("No signature was checked: the recipe names one, and crowbar-install checks none yet.");
+    } else {
+        journal
+            .output
+            .out_line("No signature was checked: crowbar-install checks none yet.");
+    }
+
+    let staged = staging.path.join(STAGED);
+    let (appimage, desktop) = if recipe.format == Format::Appimage {
+        let staged = stage_appimage(cx, found, &download, &staged)?;
+        (Some(staged.record), staged.files)
+    } else {
+        format::unpack(recipe.format, &download, &asset.name, &staged)?;
+        match std::fs::remove_file(&download) {
+            Err(e) if e.kind() != std::io::ErrorKind::NotFound => {
+                return Err(format!("cannot remove the download: {e}"));
+            }
+            _ => {}
+        }
+        match recipe.format {
+            Format::Deb => (None, stage_deb_launcher(cx, found, &staged)?),
+            _ => (None, Vec::new()),
+        }
+    };
+    let ours = replacing.as_ref().map_or(&[][..], |old| &old.desktop[..]);
+    launcher::check_free(&cx.home, &desktop, ours)?;
+    let desktop_paths: Vec<_> = desktop.iter().map(|(path, _)| path.clone()).collect();
+    let links = recipe.links_for(cx.arch);
+    for (link, target) in &links {
+        check_program(&staged, target).map_err(|e| format!("cannot link {link}: {e}"))?;
+        cx.home.link_is_free(link, name)?;
+    }
+    if let Some(step) = &recipe.install {
+        let program = &step.run[0];
+        check_program(&staged, program).map_err(|e| format!("cannot run the install step: {e}"))?;
+        // Journal and back up step-created paths before running the step so failure restores prior files.
+        for path in &step.creates {
+            journal.take_for_step(path)?;
+        }
+        let id = journal.id().to_string();
+        step::run(
+            name,
+            step,
+            step::StepPaths {
+                staged: &staged,
+                staging: &staging.path,
+            },
+            &release.tag,
+            &id,
+            journal.output,
+            &mut |group| journal.state.step_started(group),
+        )?;
+        let version = &recipe.version[0];
+        if !links.contains_key(version) && !cx.home.exists(&format!(".local/bin/{version}"))? {
+            return Err(format!(
+                "{name}'s install step did not make ~/.local/bin/{version}, so {name} is not installed"
+            ));
+        }
+        // Verify the installed version matches the release even if the step exited 0 (e.g. updates disabled).
+        if let Some(wanted) = version::number(&release.tag) {
+            let program = match links.get(version) {
+                Some(target) => staged.join(target),
+                None => cx.home.bin().join(version),
+            };
+            let reported = version::reported(&program, &recipe.version[1..])
+                .map_err(|e| format!("{name}'s install step ran, but {e}, so {name} is not installed"))?;
+            if version::number(&reported) != Some(wanted) {
+                return Err(format!(
+                    "{name}'s install step ended, but {version} reports {reported}, not the release {} just \
+                     checked, so this release of {name} is not installed",
+                    release.tag
+                ));
+            }
+        }
+        // Remove the staged binary once the install step has placed it so it is not stored twice.
+        if recipe.format == Format::Binary && links.is_empty() {
+            let _ = std::fs::remove_file(staged.join(program));
+        }
+    }
+    let mut record = Record {
+        recipe: found.path.clone(),
+        origin: release.origin.clone(),
+        asset: asset.name.clone(),
+        sha256: got.sha256.clone(),
+        sha512: Some(got.sha512.clone()),
+        links: links.clone(),
+        version: recipe.version.clone(),
+        creates: recipe
+            .install
+            .as_ref()
+            .map(|step| step.creates.clone())
+            .unwrap_or_default(),
+        appimage,
+        desktop: desktop_paths.clone(),
+        deb_version: (recipe.format == Format::Deb).then(|| release.tag.clone()),
+        root_remove: recipe.remove_root_commands(&release.tag)?,
+        install_id: String::new(),
+    };
+
+    // Journal every target path before mutating it; commit the record last.
+    journal.swap(&staged)?;
+    let mut linked = Vec::new();
+    for (link, target) in &links {
+        journal.take(&format!(".local/bin/{link}"))?;
+        linked.push(cx.home.link(link, name, target)?);
+    }
+    for path in &desktop_paths {
+        journal.take(&path.to_string_lossy())?;
+    }
+    launcher::write(&cx.home, &desktop)?;
+    if let Some(old) = &replacing {
+        for link in old.links.keys().filter(|link| !links.contains_key(*link)) {
+            // Leave any path the user replaced with their own command; only remove links owned by this app.
+            if cx.home.owns_link(link, name)? {
+                journal.take(&format!(".local/bin/{link}"))?;
+            }
+        }
+        // Back up obsolete step-created paths via the journal so they only disappear on commit.
+        for path in old.creates.iter().filter(|path| !record.creates.contains(path)) {
+            journal.take_for_step(path)?;
+        }
+        for path in old.desktop.iter().filter(|p| !desktop_paths.contains(p)) {
+            journal.take(&path.to_string_lossy())?;
+        }
+    }
+    journal.commit(&mut record)?;
+    let installed_folder = cx.home.app(name);
+    out.out_line(&format!("Installed {name} in {}.", cx.home.show(&installed_folder)));
+    for path in &linked {
+        out.out_line(&format!("Linked {}.", cx.home.show(path)));
+    }
+    if !desktop.is_empty() {
+        let icons = desktop_paths.iter().filter(|p| launcher::is_icon(&cx.home, p)).count();
+        let entry = launcher::shown_entry(&cx.home, &desktop_paths).unwrap_or_default();
+        match icons {
+            0 => out.out_line(&format!(
+                "Wrote its launcher entry {entry}. The release holds no icon for it."
+            )),
+            n => out.out_line(&format!(
+                "Wrote its launcher entry {entry}, and {n} icons in {}.",
+                cx.home.show(&cx.home.icons())
+            )),
+        }
+    }
+    if let Some(old) = &replacing {
+        for path in old.creates.iter().filter(|path| !record.creates.contains(path)) {
+            out.out_line(&format!(
+                "Removed ~/{path}, which {name}'s install step made before and no longer does."
+            ));
+        }
+    }
+    let program_on_path = !links.is_empty()
+        || recipe
+            .install
+            .as_ref()
+            .is_some_and(|step| step.makes_program(&recipe.version[0]));
+    if program_on_path && !on_path(&cx.home.bin()) {
+        out.out_line(&format!(
+            "{} is not on this shell's PATH, though it is on the desktop's.",
+            cx.home.show(&cx.home.bin())
+        ));
+    }
+    let reported = reported_version(cx, name, &record).ok();
+    let desktop_entries = desktop_paths
+        .iter()
+        .filter(|p| !launcher::is_icon(&cx.home, p))
+        .map(|p| cx.home.join(p).display().to_string())
+        .collect();
+    Ok(VendorAppInstallResult {
+        name: name.clone(),
+        origin: release.origin.clone(),
+        release: release.tag.clone(),
+        asset: asset.name.clone(),
+        sha256: got.sha256,
+        sha512: got.sha512,
+        installed_path: installed_folder.display().to_string(),
+        version: reported,
+        links: linked.iter().map(|p| p.display().to_string()).collect(),
+        desktop_entries,
+        root_acts_ran,
+    })
+}
+
+/// A file the recipe links must be in the app's folder and runnable.
+fn check_program(folder: &Path, target: &str) -> Result<(), String> {
+    use std::os::unix::fs::PermissionsExt;
+    let not_there = || format!("the release has no program {target}");
+    let path = folder.join(target).canonicalize().map_err(|_| not_there())?;
+    let folder = folder.canonicalize().map_err(|e| e.to_string())?;
+    if !path.starts_with(&folder) {
+        return Err(format!("{target} points outside the app's folder"));
+    }
+    let metadata = std::fs::metadata(&path).map_err(|_| not_there())?;
+    if !metadata.is_file() || metadata.permissions().mode() & 0o111 == 0 {
+        return Err(format!("{target} in the release is not a program"));
+    }
+    Ok(())
+}
+
+fn on_path(bin: &Path) -> bool {
+    std::env::var_os("PATH").is_some_and(|path| std::env::split_paths(&path).any(|p| p == bin))
+}

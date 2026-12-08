@@ -11,7 +11,7 @@ use std::os::unix::ffi::OsStrExt;
 use std::path::{Component, Path, PathBuf};
 
 /// A folder beneath the home, open, reached with no link followed.
-pub struct Dir {
+pub(crate) struct Dir {
     fd: OwnedFd,
     /// The folder's path, for messages.
     path: PathBuf,
@@ -19,7 +19,7 @@ pub struct Dir {
 
 /// What is at a name in a folder, without following a link there.
 #[derive(Debug, PartialEq, Eq, Clone, Copy)]
-pub enum Kind {
+pub(crate) enum Kind {
     File,
     Dir,
     Link,
@@ -67,7 +67,7 @@ fn check(result: libc::c_int) -> io::Result<()> {
 /// The folder `relative` names beneath `home`, each part opened with no
 /// link followed. With `create`, missing folders are made. None when one
 /// is missing and `create` is not given.
-pub fn dir(home: &Path, relative: &Path, create: bool) -> Result<Option<Dir>, String> {
+pub(crate) fn dir(home: &Path, relative: &Path, create: bool) -> Result<Option<Dir>, String> {
     let home_c = c_name(home.as_os_str())?;
     // The home itself may be reached through a link, as /home sometimes is.
     // SAFETY: open(2) with a NUL-ended path; the descriptor is owned below.
@@ -114,9 +114,13 @@ pub fn dir(home: &Path, relative: &Path, create: bool) -> Result<Option<Dir>, St
     Ok(Some(current))
 }
 
+pub(crate) fn ensure_dir(home: &Path, relative: &Path) -> Result<Dir, String> {
+    dir(home, relative, true)?.ok_or_else(|| format!("cannot open the folder {}", home.join(relative).display()))
+}
+
 impl Dir {
     /// What is at `name` here, not following a link; None when nothing is.
-    pub fn kind(&self, name: &OsStr) -> Option<Kind> {
+    pub(crate) fn kind(&self, name: &OsStr) -> Option<Kind> {
         let name = c_name(name).ok()?;
         // SAFETY: an all-zero stat is a valid value to be filled in.
         let mut stat: libc::stat = unsafe { std::mem::zeroed() };
@@ -134,7 +138,7 @@ impl Dir {
     }
 
     /// Where the link at `name` points, or None when it is not a link.
-    pub fn read_link(&self, name: &OsStr) -> Option<PathBuf> {
+    pub(crate) fn read_link(&self, name: &OsStr) -> Option<PathBuf> {
         let name = c_name(name).ok()?;
         let mut buffer = vec![0u8; libc::PATH_MAX as usize];
         // SAFETY: readlinkat(2) with a valid descriptor, name, and buffer of that length.
@@ -155,7 +159,7 @@ impl Dir {
 
     /// Removes the file or link at `name`, never a folder. False when
     /// nothing was there.
-    pub fn remove_file(&self, name: &OsStr) -> Result<bool, String> {
+    pub(crate) fn remove_file(&self, name: &OsStr) -> Result<bool, String> {
         match self.kind(name) {
             None => return Ok(false),
             Some(Kind::Dir) => return Err(format!("{} is a folder", self.path.join(name).display())),
@@ -170,7 +174,7 @@ impl Dir {
 
     /// Removes what is at `name`, a folder with all it holds, or a file or
     /// a link, itself and not what it points at. False when nothing was there.
-    pub fn remove_all(&self, name: &OsStr) -> Result<bool, String> {
+    pub(crate) fn remove_all(&self, name: &OsStr) -> Result<bool, String> {
         match self.kind(name) {
             None => Ok(false),
             Some(Kind::Dir) => {
@@ -186,7 +190,7 @@ impl Dir {
 
     /// Writes `bytes` at `name` in one step, in place of a file there, with
     /// this mode.
-    pub fn write(&self, name: &OsStr, bytes: &[u8], mode: u32) -> Result<(), String> {
+    pub(crate) fn write(&self, name: &OsStr, bytes: &[u8], mode: u32) -> Result<(), String> {
         use std::io::Write;
         let shown = self.path.join(name);
         let temporary = c_name(&temporary_name(name))?;
@@ -222,7 +226,7 @@ impl Dir {
     }
 
     /// Makes `name` a link to `target` in one step, in place of what is there.
-    pub fn symlink(&self, name: &OsStr, target: &Path) -> Result<(), String> {
+    pub(crate) fn symlink(&self, name: &OsStr, target: &Path) -> Result<(), String> {
         let shown = self.path.join(name);
         let temporary = c_name(&temporary_name(name))?;
         let target = c_name(target.as_os_str())?;
@@ -240,7 +244,7 @@ impl Dir {
     /// Creates a symbolic link `name -> target` directly in this folder,
     /// replacing any non-folder at `name`, without touching any temporary
     /// sibling name. Used when unpacking archives into staging.
-    pub fn create_symlink(&self, name: &OsStr, target: &Path) -> Result<(), String> {
+    pub(crate) fn create_symlink(&self, name: &OsStr, target: &Path) -> Result<(), String> {
         let shown = self.path.join(name);
         self.remove_file(name)?;
         let name_c = c_name(name)?;
@@ -253,7 +257,7 @@ impl Dir {
     /// Creates a new regular file `name` here, replacing any non-folder
     /// already there, never following a link, with owner read/write so the
     /// caller can write its contents before setting its final mode.
-    pub fn create_file(&self, name: &OsStr) -> Result<std::fs::File, String> {
+    pub(crate) fn create_file(&self, name: &OsStr) -> Result<std::fs::File, String> {
         let shown = self.path.join(name);
         self.remove_file(name)?;
         let c = c_name(name)?;
@@ -279,7 +283,7 @@ impl Dir {
 
     /// Sets `file`'s mode via `fchmod(2)`, stripping special and group/other
     /// write bits.
-    pub fn finish_file_mode(file: &std::fs::File, mode: u32, shown: &str) -> Result<(), String> {
+    pub(crate) fn finish_file_mode(file: &std::fs::File, mode: u32, shown: &str) -> Result<(), String> {
         let safe_mode = mode & 0o755;
         // SAFETY: fchmod(2) on an open file descriptor owned by the caller.
         check(unsafe { libc::fchmod(file.as_raw_fd(), safe_mode as libc::mode_t) })
@@ -289,7 +293,7 @@ impl Dir {
     /// Makes `name` a hard link to the regular file `target_name` in
     /// `target_dir`, replacing any non-folder already at `name`, never
     /// following a link on either side.
-    pub fn hard_link(&self, name: &OsStr, target_dir: &Dir, target_name: &OsStr) -> Result<(), String> {
+    pub(crate) fn hard_link(&self, name: &OsStr, target_dir: &Dir, target_name: &OsStr) -> Result<(), String> {
         let shown = self.path.join(name);
         if target_dir.kind(target_name) != Some(Kind::File) {
             return Err(format!(
@@ -327,7 +331,7 @@ impl Dir {
 
     /// The names of entries directly inside this open folder, read through
     /// its own descriptor so nothing above it is followed again.
-    pub fn entry_names(&self) -> Result<Vec<String>, String> {
+    pub(crate) fn entry_names(&self) -> Result<Vec<String>, String> {
         let through = PathBuf::from(format!("/proc/self/fd/{}", self.fd.as_raw_fd()));
         let entries =
             std::fs::read_dir(&through).map_err(|e| format!("cannot read the folder {}: {e}", self.path.display()))?;
@@ -342,7 +346,7 @@ impl Dir {
     }
 
     /// Sets this folder's mode, on the folder opened, never through a path.
-    pub fn set_mode(&self, mode: u32) -> Result<(), String> {
+    pub(crate) fn set_mode(&self, mode: u32) -> Result<(), String> {
         // SAFETY: fchmod(2) on a descriptor this folder owns.
         check(unsafe { libc::fchmod(self.fd.as_raw_fd(), mode as libc::mode_t) })
             .map_err(|e| format!("cannot set the mode of {}: {e}", self.path.display()))
@@ -350,7 +354,7 @@ impl Dir {
 
     /// Renames `from` to `to` in this folder, in one step, in place of
     /// what is at `to`.
-    pub fn rename(&self, from: &OsStr, to: &OsStr) -> Result<(), String> {
+    pub(crate) fn rename(&self, from: &OsStr, to: &OsStr) -> Result<(), String> {
         let (from_c, to_c) = (c_name(from)?, c_name(to)?);
         // SAFETY: renameat(2) within one folder, by its descriptor, with NUL-ended names.
         check(unsafe { libc::renameat(self.fd.as_raw_fd(), from_c.as_ptr(), self.fd.as_raw_fd(), to_c.as_ptr()) })
@@ -365,7 +369,7 @@ impl Dir {
 
     /// Opens the regular file `name` here for reading and writing, made if
     /// missing, never through a link, and never emptied.
-    pub fn open_file(&self, name: &OsStr) -> Result<std::fs::File, String> {
+    pub(crate) fn open_file(&self, name: &OsStr) -> Result<std::fs::File, String> {
         let shown = self.path.join(name);
         let c = c_name(name)?;
         // SAFETY: openat(2) with a valid descriptor, NUL-ended name, and a mode.

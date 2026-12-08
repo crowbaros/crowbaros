@@ -32,7 +32,7 @@ fn parse(args: &[String]) -> Result<Command, String> {
         ["--help" | "-h"] => Command::Help,
         ["--list"] => Command::List,
         ["--update", names @ ..] if names.iter().all(|n| !n.starts_with('-')) => {
-            Command::Update(names.iter().map(|n| n.to_string()).collect())
+            Command::Update(names.iter().map(ToString::to_string).collect())
         }
         ["--remove", name] if !name.starts_with('-') => Command::Remove(name.to_string()),
         [name] if !name.starts_with('-') => Command::Install(name.to_string()),
@@ -79,7 +79,7 @@ mod tests {
     use super::*;
 
     fn strings(args: &[&str]) -> Vec<String> {
-        args.iter().map(|a| a.to_string()).collect()
+        args.iter().map(ToString::to_string).collect()
     }
 
     #[test]

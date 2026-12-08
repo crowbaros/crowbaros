@@ -15,9 +15,10 @@ pub(crate) mod journal;
 pub(crate) mod launcher;
 pub(crate) mod machine;
 pub(crate) mod origin;
+pub(crate) mod output;
 pub mod recipe;
 pub(crate) mod step;
-pub mod store;
+pub(crate) mod store;
 #[cfg(test)]
 pub(crate) mod testdir;
 pub(crate) mod version;
@@ -26,9 +27,9 @@ pub(crate) mod void;
 use crate::error::ActionError;
 use crate::root_helper;
 use crowbar_ipc::root_helper::OutputStream;
+use output::Output;
 use recipe::{Recipe, RootCommand};
 use serde::{Deserialize, Serialize};
-use std::cell::Cell;
 use std::collections::BTreeMap;
 use std::path::Path;
 
@@ -211,86 +212,24 @@ pub struct VendorAppUpdateResult {
     pub results: Vec<VendorAppUpdateItem>,
 }
 
-type SinkPtr = *mut (dyn FnMut(OutputStream, &str) + 'static);
-
-thread_local! {
-    static OUTPUT_SINK: Cell<Option<SinkPtr>> = const { Cell::new(None) };
-}
-
-#[must_use]
-struct SinkGuard(Option<SinkPtr>);
-
-impl Drop for SinkGuard {
-    fn drop(&mut self) {
-        OUTPUT_SINK.with(|cell| cell.set(self.0));
-    }
-}
-
-/// Runs `f` with a thread-local output sink so all progress lines (including
-/// recovery notices, vendor install step output, and root helper output) flow
-/// to `on_output` without polluting process stdout.
-fn with_output_sink<T, F>(mut on_output: impl FnMut(OutputStream, &str), f: F) -> T
-where
-    F: FnOnce() -> T,
-{
-    let trait_obj: &mut dyn FnMut(OutputStream, &str) = &mut on_output;
-    // SAFETY: `SinkGuard` restores the previous sink before return/unwind, so `ptr` never outlives `on_output`.
-    let ptr: SinkPtr = unsafe { std::mem::transmute::<*mut dyn FnMut(OutputStream, &str), SinkPtr>(trait_obj) };
-    let prev = OUTPUT_SINK.with(|cell| cell.replace(Some(ptr)));
-    let _guard = SinkGuard(prev);
-    f()
-}
-
-pub(crate) fn has_output_sink() -> bool {
-    OUTPUT_SINK.with(|cell| cell.get().is_some())
-}
-
-pub(crate) fn emit_chunk(stream: OutputStream, text: &str) {
-    if let Some(ptr) = OUTPUT_SINK.with(Cell::take) {
-        // Take OUTPUT_SINK across the callback and restore via SinkGuard to prevent reentrant &mut aliasing.
-        let _restore = SinkGuard(Some(ptr));
-        // SAFETY: `ptr` was installed on this thread, is uniquely held while removed from OUTPUT_SINK, and remains valid until `with_output_sink` returns.
-        unsafe { (*ptr)(stream, text) };
-    } else {
-        match stream {
-            OutputStream::Stdout => print!("{text}"),
-            OutputStream::Stderr => eprint!("{text}"),
-        }
-    }
-}
-
-pub(crate) fn emit_out_line(line: &str) {
-    if has_output_sink() {
-        emit_chunk(OutputStream::Stdout, &format!("{line}\n"));
-    } else {
-        println!("{line}");
-    }
-}
-
-pub(crate) fn emit_err_line(line: &str) {
-    if has_output_sink() {
-        emit_chunk(OutputStream::Stderr, &format!("{line}\n"));
-    } else {
-        eprintln!("{line}");
-    }
-}
-
 /// Lists all known vendor-app recipes and which are installed, with versions.
 pub fn list() -> Result<VendorAppList, ActionError> {
     let cx = install::Context::from_env().map_err(ActionError::unavailable)?;
-    with_output_sink(|_, _| {}, || install::list_apps(&cx))
+    let mut out = Output::Discard;
+    install::list_apps(&cx, &mut out)
 }
 
 /// Shows one vendor app's recipe details, TOML, installed state, and root acts.
 pub fn show(name: &str) -> Result<VendorAppDetails, ActionError> {
     let cx = install::Context::from_env().map_err(ActionError::unavailable)?;
-    with_output_sink(|_, _| {}, || install::show_app(&cx, name))
+    let mut out = Output::Discard;
+    install::show_app(&cx, name, &mut out)
 }
 
 /// Validates and saves a person's recipe in `~/.config/crowbaros/recipes/<name>.toml`.
 pub fn save(args: &VendorAppSaveArgs) -> Result<VendorAppSaveResult, ActionError> {
     let cx = install::Context::from_env().map_err(ActionError::unavailable)?;
-    with_output_sink(|_, _| {}, || install::save_recipe(&cx, args))
+    install::save_recipe(&cx, args)
 }
 
 /// Installs a vendor app by recipe name using the default root helper socket,
@@ -303,10 +242,11 @@ pub fn install(name: &str, on_output: impl FnMut(OutputStream, &str)) -> Result<
 pub fn install_at(
     root_helper_socket: &Path,
     name: &str,
-    on_output: impl FnMut(OutputStream, &str),
+    mut on_output: impl FnMut(OutputStream, &str),
 ) -> Result<VendorAppInstallResult, ActionError> {
     let cx = install::Context::from_env().map_err(ActionError::unavailable)?;
-    with_output_sink(on_output, || install::install_app(&cx, root_helper_socket, name))
+    let mut out = Output::Captured(&mut on_output);
+    install::install_app(&cx, root_helper_socket, name, &mut out)
 }
 
 /// Removes an installed vendor app using the default root helper socket,
@@ -319,10 +259,11 @@ pub fn remove(name: &str, on_output: impl FnMut(OutputStream, &str)) -> Result<V
 pub fn remove_at(
     root_helper_socket: &Path,
     name: &str,
-    on_output: impl FnMut(OutputStream, &str),
+    mut on_output: impl FnMut(OutputStream, &str),
 ) -> Result<VendorAppRemoveResult, ActionError> {
     let cx = install::Context::from_env().map_err(ActionError::unavailable)?;
-    with_output_sink(on_output, || install::remove_app(&cx, root_helper_socket, name))
+    let mut out = Output::Captured(&mut on_output);
+    install::remove_app(&cx, root_helper_socket, name, &mut out)
 }
 
 /// Updates installed vendor apps (or the named subset) using the default root
@@ -338,10 +279,11 @@ pub fn update(
 pub fn update_at(
     root_helper_socket: &Path,
     names: &[String],
-    on_output: impl FnMut(OutputStream, &str),
+    mut on_output: impl FnMut(OutputStream, &str),
 ) -> Result<VendorAppUpdateResult, ActionError> {
     let cx = install::Context::from_env().map_err(ActionError::unavailable)?;
-    with_output_sink(on_output, || install::update_apps(&cx, root_helper_socket, names))
+    let mut out = Output::Captured(&mut on_output);
+    install::update_apps(&cx, root_helper_socket, names, &mut out)
 }
 
 /// Whether this process is the system's root: user ID 0, which is 0 outside
@@ -349,8 +291,7 @@ pub fn update_at(
 /// build root runs its tests, is an ordinary account outside it and can
 /// change nothing root owns. A mapping that cannot be read counts as root.
 pub fn is_systems_root() -> bool {
-    // SAFETY: geteuid(2) takes nothing and cannot fail.
-    let uid = unsafe { libc::geteuid() };
+    let uid = crowbar_ipc::peer::current_euid();
     uid == 0
         && std::fs::read_to_string("/proc/self/uid_map")
             .map(|map| outside_id(&map, uid) == Some(0))

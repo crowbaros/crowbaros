@@ -28,11 +28,11 @@ const XZ_MEMORY_LIMIT: u64 = 2 << 30;
 /// allocates its scratch buffer.
 const ZSTD_WINDOW_LIMIT: u64 = 128 << 20;
 /// Where a package keeps its launcher entries.
-pub const APPLICATIONS: &str = "usr/share/applications";
+pub(crate) const APPLICATIONS: &str = "usr/share/applications";
 /// Where a package keeps its icons, in the hicolor theme.
 const HICOLOR: &str = "usr/share/icons/hicolor";
 
-pub fn unpack(download: &Path, into: &Path) -> Result<(), String> {
+pub(crate) fn unpack(download: &Path, into: &Path) -> Result<(), String> {
     unpack_at_most(download, into, UNPACKED_LIMIT)
 }
 
@@ -150,7 +150,8 @@ fn peek_zstd_window(reader: &mut impl Read, window_limit: u64) -> Result<Vec<u8>
         Ok(&header[start..])
     }
     let mut header = Vec::with_capacity(18);
-    let magic = u32::from_le_bytes(read_bytes(reader, &mut header, 4)?.try_into().unwrap());
+    let magic_slice = read_bytes(reader, &mut header, 4)?;
+    let magic = u32::from_le_bytes([magic_slice[0], magic_slice[1], magic_slice[2], magic_slice[3]]);
     if magic != 0xFD2F_B528 {
         return Err("the Debian package's data.tar.zst is not a zstd frame".into());
     }
@@ -222,7 +223,7 @@ fn member(reader: &mut impl Read) -> Result<Option<(String, u64)>, String> {
             Ok(0) if got == 0 => return Ok(None),
             Ok(0) => return Err("the Debian package ends partway through a member's header".into()),
             Ok(n) => got += n,
-            Err(e) if e.kind() == std::io::ErrorKind::Interrupted => continue,
+            Err(e) if e.kind() == std::io::ErrorKind::Interrupted => {}
             Err(e) => return Err(format!("the Debian package cannot be read: {e}")),
         }
     }
@@ -240,7 +241,7 @@ fn member(reader: &mut impl Read) -> Result<Option<(String, u64)>, String> {
 
 /// The launcher entry the package holds in `usr/share/applications`: the
 /// one `named`, or its only one. Its name and its text.
-pub fn entry(app: &Path, named: Option<&str>) -> Result<(String, String), String> {
+pub(crate) fn entry(app: &Path, named: Option<&str>) -> Result<(String, String), String> {
     let name = match named {
         Some(name) => name.to_string(),
         None => {
@@ -273,7 +274,7 @@ pub fn entry(app: &Path, named: Option<&str>) -> Result<(String, String), String
 /// The icons the package holds for the icon its entry names: each size in
 /// its hicolor theme (when `icon` is a plain theme name), or else each size
 /// `pattern` names, where `{size}` stands for the edge.
-pub fn icons(app: &Path, icon: Option<&str>, pattern: Option<&str>) -> Vec<Icon> {
+pub(crate) fn icons(app: &Path, icon: Option<&str>, pattern: Option<&str>) -> Vec<Icon> {
     let mut icons = Vec::new();
     if let Some(icon) = icon
         && !icon.is_empty()
@@ -327,14 +328,14 @@ fn read_inside(app: &Path, relative: &Path, limit: usize) -> Option<Vec<u8>> {
 }
 
 #[cfg(test)]
-pub mod tests {
+pub(crate) mod tests {
     use super::*;
     use crate::vendor_apps::testdir::TestDir;
     use std::io::Write;
     use tar::EntryType;
 
     /// An ar archive of these members, as dpkg writes one.
-    pub fn ar(members: &[(&str, &[u8])]) -> Vec<u8> {
+    pub(crate) fn ar(members: &[(&str, &[u8])]) -> Vec<u8> {
         let mut out = MAGIC.to_vec();
         for (name, body) in members {
             out.extend(
@@ -359,7 +360,7 @@ pub mod tests {
 
     /// A tar of `(path, mode, contents)`, with links as `(path, 0, target)`
     /// where the mode is 0.
-    pub fn tar(files: &[(&str, u32, &[u8])]) -> Vec<u8> {
+    pub(crate) fn tar(files: &[(&str, u32, &[u8])]) -> Vec<u8> {
         let mut builder = tar::Builder::new(Vec::new());
         for (path, mode, contents) in files {
             let mut header = tar::Header::new_gnu();
@@ -387,7 +388,7 @@ pub mod tests {
     }
 
     /// A package whose data.tar.xz holds these files.
-    pub fn deb(files: &[(&str, u32, &[u8])]) -> Vec<u8> {
+    pub(crate) fn deb(files: &[(&str, u32, &[u8])]) -> Vec<u8> {
         let control = tar(&[(
             "./postinst",
             0o755,

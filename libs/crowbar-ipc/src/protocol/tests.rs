@@ -1,0 +1,764 @@
+// SPDX-License-Identifier: MIT
+
+use super::desktop::person_socket_path_from;
+use super::*;
+use serde_json::json;
+use std::collections::BTreeMap;
+use std::ffi::OsStr;
+use std::path::PathBuf;
+
+#[test]
+fn desktop_window_carries_the_thread_that_opened_it_and_old_json_still_parses() {
+    let old: DesktopWindow =
+        serde_json::from_value(json!({ "id": "0x1", "app_id": "foot", "title": "~", "workspace": 1 })).unwrap();
+    assert_eq!(old.thread, None);
+    assert!(!old.in_agent_workspace());
+    assert!(serde_json::to_value(&old).unwrap().get("thread").is_none());
+
+    let own: DesktopWindow = serde_json::from_value(
+        json!({ "id": "0x7", "app_id": "foot", "title": "build", "workspace": 0, "thread": "t-1" }),
+    )
+    .unwrap();
+    assert_eq!(own.thread.as_deref(), Some("t-1"));
+    assert!(own.in_agent_workspace());
+    assert_eq!(own.lean().thread.as_deref(), Some("t-1"));
+    assert_eq!(serde_json::to_value(&own).unwrap()["thread"], "t-1");
+}
+
+#[test]
+fn thread_updated_distinguishes_absent_null_and_set_effort() {
+    let absent: ServerMessage =
+        serde_json::from_value(json!({ "event": "thread-updated", "thread": "t-1", "title": "Hi" })).unwrap();
+    assert_eq!(
+        absent,
+        ServerMessage::Event(Event::ThreadUpdated {
+            thread: "t-1".into(),
+            title: Some("Hi".into()),
+            cwd: None,
+            instance: None,
+            harness_name: None,
+            mode: None,
+            model: None,
+            effort: None,
+            unread: None,
+            titling: None,
+        })
+    );
+
+    let cleared: ServerMessage =
+        serde_json::from_value(json!({ "event": "thread-updated", "thread": "t-1", "effort": null })).unwrap();
+    assert_eq!(
+        cleared,
+        ServerMessage::Event(Event::ThreadUpdated {
+            thread: "t-1".into(),
+            title: None,
+            cwd: None,
+            instance: None,
+            harness_name: None,
+            mode: None,
+            model: None,
+            effort: Some(None),
+            unread: None,
+            titling: None,
+        })
+    );
+
+    let set: ServerMessage =
+        serde_json::from_value(json!({ "event": "thread-updated", "thread": "t-1", "effort": "high" })).unwrap();
+    assert_eq!(
+        set,
+        ServerMessage::Event(Event::ThreadUpdated {
+            thread: "t-1".into(),
+            title: None,
+            cwd: None,
+            instance: None,
+            harness_name: None,
+            mode: None,
+            model: None,
+            effort: Some(Some("high".into())),
+            unread: None,
+            titling: None,
+        })
+    );
+}
+
+#[test]
+fn status_reply_accepts_object_partial_object_and_string_harnesses() {
+    let full: ServerMessage = serde_json::from_value(json!({
+        "reply": "status",
+        "version": "0.1.0",
+        "harness_started": true,
+        "harnesses": [{ "id": "h-1", "name": "OpenCode" }, { "name": "Stub" }, "Bare"],
+        "free_hosted_models": false,
+        "default_mode": "ask-first"
+    }))
+    .unwrap();
+    let ServerMessage::Reply(Reply::Status(status)) = full else {
+        panic!("expected status reply");
+    };
+    assert_eq!(status.lever_version, "0.1.0");
+    assert!(status.models_chosen);
+    assert_eq!(
+        status.harnesses.iter().map(|h| h.name.as_str()).collect::<Vec<_>>(),
+        ["OpenCode", "Stub", "Bare"]
+    );
+}
+
+#[test]
+fn client_request_and_reply_roundtrip() {
+    let req = ClientRequest::Send {
+        thread: Some("t-1".into()),
+        text: "hello".into(),
+        cwd: None,
+        instance: None,
+        mode: Some("plan".into()),
+        model: None,
+        effort: Some("high".into()),
+        shares: Vec::new(),
+    };
+    let encoded = serde_json::to_value(&req).unwrap();
+    assert_eq!(
+        encoded,
+        json!({ "op": "send", "thread": "t-1", "text": "hello", "mode": "plan", "effort": "high" })
+    );
+    assert_eq!(serde_json::from_value::<ClientRequest>(encoded).unwrap(), req);
+
+    let share_req = ClientRequest::AnswerShare {
+        thread: "t-1".into(),
+        request: "sh-1".into(),
+        answer: "allowance".into(),
+    };
+    let encoded_share = serde_json::to_value(&share_req).unwrap();
+    assert_eq!(
+        encoded_share,
+        json!({ "op": "answer-share", "thread": "t-1", "request": "sh-1", "answer": "allowance" })
+    );
+    assert_eq!(
+        serde_json::from_value::<ClientRequest>(encoded_share).unwrap(),
+        share_req
+    );
+
+    let share_ev = Event::ShareRequest {
+        thread: "t-1".into(),
+        turn: 1,
+        request: ShareRequestWire {
+            id: "sh-1".into(),
+            kind: "window".into(),
+            target: Some("0x5".into()),
+            label: Some("Editor — notes.md".into()),
+            state: "waiting".into(),
+            answer: None,
+        },
+    };
+    let encoded_ev = serde_json::to_value(&share_ev).unwrap();
+    assert_eq!(serde_json::from_value::<Event>(encoded_ev).unwrap(), share_ev);
+
+    let turn_shares = Event::TurnShares {
+        thread: "t-1".into(),
+        turn: 1,
+        shares: vec![
+            ShareAudit {
+                kind: "clipboard".into(),
+                mime: "text/plain;charset=utf-8".into(),
+                bytes: 42,
+                timestamp: 1700000000,
+                ..Default::default()
+            },
+            ShareAudit {
+                kind: "window".into(),
+                target: Some("0x5".into()),
+                title: Some("notes.md".into()),
+                app_id: Some("com.crowbaros.Editor".into()),
+                width: Some(1280),
+                height: Some(800),
+                scale: Some(120),
+                mime: "image/png".into(),
+                bytes: 48120,
+                truncated: false,
+                timestamp: 1700000001,
+            },
+        ],
+    };
+    let encoded_ts = serde_json::to_value(&turn_shares).unwrap();
+    assert_eq!(serde_json::from_value::<Event>(encoded_ts).unwrap(), turn_shares);
+
+    let event = Event::Act {
+        thread: "t-1".into(),
+        turn: 2,
+        act: ActWire {
+            id: "act-1".into(),
+            kind: "command".into(),
+            title: "Run ls".into(),
+            state: "done".into(),
+            detail: Some("ok".into()),
+            at: Some(12),
+        },
+    };
+    let encoded = serde_json::to_value(&event).unwrap();
+    assert_eq!(
+        encoded,
+        json!({
+            "event": "act",
+            "thread": "t-1",
+            "turn": 2,
+            "act": "act-1",
+            "kind": "command",
+            "title": "Run ls",
+            "state": "done",
+            "detail": "ok",
+            "at": 12
+        })
+    );
+    assert_eq!(
+        serde_json::from_value::<ServerMessage>(encoded).unwrap(),
+        ServerMessage::Event(event)
+    );
+
+    let placeless: ActWire = serde_json::from_value(json!({ "act": "act-2", "state": "done" })).unwrap();
+    assert_eq!(placeless.at, None);
+    assert!(serde_json::to_value(&placeless).unwrap().get("at").is_none());
+}
+
+#[test]
+fn steer_offset_and_mode_name_helpers() {
+    let whole = "Looking. Took it.";
+    assert_eq!(steer_offset(whole, 0, 9), 9);
+    assert_eq!(steer_offset(whole, 0, 400), whole.len());
+    assert_eq!(steer_offset(whole, 12, 9), 12);
+    assert_eq!(steer_offset("né", 0, 2), 0);
+
+    let custom = [ModeInfo {
+        id: "ask-first".into(),
+        name: "Confirm".into(),
+    }];
+    assert_eq!(mode_name("ask-first", &custom), "Confirm");
+    assert_eq!(mode_name("accept-edits", &custom), "Accept edits");
+    assert_eq!(mode_name("auto", &custom), "Auto");
+    assert_eq!(mode_name("plan", &custom), "Plan");
+    assert_eq!(mode_name("full-access", &custom), "Full access");
+    assert_eq!(mode_name("other", &custom), "other");
+}
+
+#[test]
+fn request_questions_and_answer_responses_roundtrip() {
+    let req = Event::Request {
+        thread: "t-1".into(),
+        turn: 2,
+        request: RequestWire {
+            id: "r-q1".into(),
+            act: None,
+            subagent: None,
+            kind: "question".into(),
+            title: "Which framework?".into(),
+            detail: Some("Choose one".into()),
+            path: None,
+            answers: vec![RequestAnswer {
+                answer: "no".into(),
+                name: "Refuse".into(),
+            }],
+            questions: vec![RequestQuestion {
+                id: "q-1".into(),
+                header: Some("Framework".into()),
+                prompt: "Which framework should we use?".into(),
+                multi_select: false,
+                options: vec![
+                    RequestQuestionOption {
+                        id: "option-1".into(),
+                        label: "Leptos".into(),
+                        description: Some("Reactive Rust web UI".into()),
+                        preview: Some("```rust\nrsx! { p { \"hi\" } }\n```".into()),
+                    },
+                    RequestQuestionOption {
+                        id: "option-2".into(),
+                        label: "Yew".into(),
+                        description: None,
+                        preview: None,
+                    },
+                ],
+            }],
+            state: "waiting".into(),
+            answer: None,
+        },
+    };
+    let encoded = serde_json::to_value(&req).unwrap();
+    assert_eq!(encoded["questions"][0]["id"], "q-1");
+    assert_eq!(serde_json::from_value::<Event>(encoded).unwrap(), req);
+
+    let ans = ClientRequest::Answer {
+        thread: "t-1".into(),
+        request: "r-q1".into(),
+        answer: "reply".into(),
+        responses: Some(BTreeMap::from([("q-1".into(), "Leptos".into())])),
+    };
+    let encoded_ans = serde_json::to_value(&ans).unwrap();
+    assert_eq!(encoded_ans["responses"]["q-1"], "Leptos");
+    assert_eq!(serde_json::from_value::<ClientRequest>(encoded_ans).unwrap(), ans);
+}
+
+#[test]
+fn models_reply_and_event_always_serialize_null_default() {
+    let offer = Offer {
+        instance: None,
+        supported: true,
+        models: Vec::new(),
+        default_model: None,
+        free_hosted_models: false,
+        modes: Vec::new(),
+        steering: true,
+    };
+    let reply = serde_json::to_value(Reply::Models(offer.clone())).unwrap();
+    assert_eq!(reply["reply"], "models");
+    assert!(reply.as_object().unwrap().contains_key("default"));
+    assert!(reply["default"].is_null());
+
+    let event = serde_json::to_value(Event::Models(offer)).unwrap();
+    assert_eq!(event["event"], "models");
+    assert!(event.as_object().unwrap().contains_key("default"));
+    assert!(event["default"].is_null());
+}
+
+#[test]
+fn resumed_tolerates_malformed_sibling_records_and_null_lists() {
+    let raw = json!({
+        "reply": "resumed",
+        "thread": "t-1",
+        "turns": [
+            { "bad": true },
+            {
+                "turn": 1,
+                "message": "hello",
+                "acts": [
+                    { "bad_act": 1 },
+                    { "act": "a-1", "title": "List", "state": "done" }
+                ],
+                "requests": [
+                    "not-an-object",
+                    { "request": "r-1", "kind": "command", "title": "ls", "state": "waiting", "answers": [123, { "answer": "once", "name": "Allow once" }] }
+                ],
+                "notes": null,
+                "subagents": [
+                    { "broken": true },
+                    { "subagent": "s-1", "title": "Worker", "acts": [null, { "act": "sa-1", "title": "Read" }] }
+                ]
+            },
+            {
+                "turn": 2,
+                "message": "keep turn despite non-array child list",
+                "answer": "preserved",
+                "acts": {}
+            }
+        ]
+    });
+    let ServerMessage::Reply(Reply::Resumed(resumed)) = ServerMessage::try_from_value(&raw).unwrap() else {
+        panic!("expected resumed reply");
+    };
+    assert_eq!(resumed.turns.len(), 2);
+    let turn = &resumed.turns[0];
+    assert_eq!(turn.turn, 1);
+    assert_eq!(turn.acts.len(), 1);
+    assert_eq!(turn.acts[0].id, "a-1");
+    assert_eq!(turn.requests.len(), 1);
+    assert_eq!(turn.requests[0].answers.len(), 1);
+    assert_eq!(turn.requests[0].answers[0].answer, "once");
+    assert!(turn.notes.is_empty());
+    assert_eq!(turn.subagents.len(), 1);
+    assert_eq!(turn.subagents[0].acts.len(), 1);
+
+    let turn2 = &resumed.turns[1];
+    assert_eq!(turn2.turn, 2);
+    assert_eq!(turn2.answer, "preserved");
+    assert!(turn2.acts.is_empty());
+}
+
+#[test]
+fn unknown_event_and_reply_decode_as_unknown_variants() {
+    let ev: ServerMessage = serde_json::from_str(r#"{"event":"future-event","thread":"t-1","extra":42}"#).unwrap();
+    assert_eq!(ev, ServerMessage::Event(Event::Unknown));
+    assert!(ev.is_unknown());
+
+    let rep: ServerMessage = serde_json::from_str(r#"{"reply":"future-reply","ok":true}"#).unwrap();
+    assert_eq!(rep, ServerMessage::Reply(Reply::Unknown));
+    assert!(rep.is_unknown());
+}
+
+#[test]
+fn desktop_context_parses_legacy_and_enriched_snapshots_and_deltas() {
+    let legacy: DesktopContext = serde_json::from_value(json!({
+        "workspace": 1,
+        "active": { "id": "0x1", "app_id": "foot", "title": "~", "workspace": 1 },
+        "locked": false,
+        "windows": [
+            { "id": "0x1", "app_id": "foot", "title": "~", "workspace": 1 }
+        ],
+        "displays": [
+            { "name": "DP-1", "width": 1920, "height": 1080, "x": 0, "y": 0, "scale": 120 }
+        ]
+    }))
+    .unwrap();
+    assert_eq!(legacy.pointer_display, None);
+    assert_eq!(legacy.delta, None);
+    assert_eq!(legacy.windows[0].display, None);
+    assert_eq!(legacy.windows[0].mode, None);
+    assert_eq!(legacy.windows[0].rect, None);
+    assert!(!legacy.windows[0].attention);
+
+    let enriched: DesktopContext = serde_json::from_value(json!({
+        "workspace": 2,
+        "active": {
+            "id": "0x2",
+            "app_id": "com.crowbaros.Editor",
+            "title": "main.rs",
+            "workspace": 2,
+            "display": "DP-1",
+            "mode": "tiled",
+            "rect": { "x": 0, "y": 24, "width": 960, "height": 1008 },
+            "attention": true
+        },
+        "locked": false,
+        "pointer_display": "HDMI-A-1",
+        "windows": [
+            {
+                "id": "0x2",
+                "app_id": "com.crowbaros.Editor",
+                "title": "main.rs",
+                "workspace": 2,
+                "display": "DP-1",
+                "mode": "tiled",
+                "rect": { "x": 0, "y": 24, "width": 960, "height": 1008 },
+                "attention": true
+            }
+        ],
+        "displays": [
+            { "name": "DP-1", "width": 1920, "height": 1080, "x": 0, "y": 0, "scale": 120 }
+        ]
+    }))
+    .unwrap();
+    assert_eq!(enriched.pointer_display.as_deref(), Some("HDMI-A-1"));
+    assert_eq!(enriched.windows[0].display.as_deref(), Some("DP-1"));
+    assert_eq!(enriched.windows[0].mode.as_deref(), Some("tiled"));
+    assert_eq!(
+        enriched.windows[0].rect,
+        Some(WindowRect {
+            x: 0,
+            y: 24,
+            width: 960,
+            height: 1008,
+        })
+    );
+    assert!(enriched.windows[0].attention);
+
+    let lean = enriched.lean_baseline();
+    assert_eq!(lean.pointer_display, None);
+    assert!(lean.displays.is_empty());
+    assert_eq!(lean.windows[0].display, None);
+    assert_eq!(lean.windows[0].mode, None);
+    assert_eq!(lean.windows[0].rect, None);
+    assert!(!lean.windows[0].attention);
+
+    let delta_ctx = DesktopContext {
+        workspace: 3,
+        active: Some(lean.windows[0].clone()),
+        locked: false,
+        pointer_display: None,
+        windows: Vec::new(),
+        displays: Vec::new(),
+        delta: Some(Box::new(DesktopContextDelta {
+            workspace_changed: Some((2, 3)),
+            active_changed: true,
+            opened: vec![lean.windows[0].clone()],
+            closed: Vec::new(),
+            moved: vec![MovedWindow {
+                from_workspace: 1,
+                window: lean.windows[0].clone(),
+            }],
+            retitled: vec![RetitledWindow {
+                previous_title: "old.rs".into(),
+                previous_app_id: None,
+                window: lean.windows[0].clone(),
+            }],
+        })),
+    };
+    assert_eq!(delta_ctx.delta.as_ref().unwrap().change_count(), 5);
+    let roundtrip: DesktopContext = serde_json::from_value(serde_json::to_value(&delta_ctx).unwrap()).unwrap();
+    assert_eq!(roundtrip, delta_ctx);
+}
+
+#[test]
+fn harness_instance_requests_replies_and_events_roundtrip() {
+    let cfg = HarnessInstanceConfig {
+        id: "opencode-work".into(),
+        kind: HarnessKind::OpenCode,
+        name: "OpenCode Work".into(),
+        accent: "#49D7E8".into(),
+        enabled: true,
+        program: "/usr/local/bin/opencode".into(),
+        config_dir: Some("/home/alice/.config/opencode-work".into()),
+        args: vec!["acp".into()],
+        env: BTreeMap::from([("FOO".into(), "bar".into())]),
+        sensitive_env: vec!["OPENAI_API_KEY".into()],
+        free_hosted_models: false,
+        models: InstanceModelsConfig {
+            hidden: vec!["old/model".into()],
+            starred: vec!["openai/gpt-5".into()],
+            order: vec!["openai/gpt-5".into()],
+            added: vec![AddedModel {
+                id: "custom/local".into(),
+                name: "Local".into(),
+                provider: Some("custom".into()),
+                provider_name: Some("Custom".into()),
+            }],
+        },
+        watch_paths: Vec::new(),
+    };
+    let add = ClientRequest::AddInstance {
+        instance: cfg.clone(),
+        secrets: BTreeMap::new(),
+    };
+    let encoded_add = serde_json::to_value(&add).unwrap();
+    assert_eq!(encoded_add["op"], "add-instance");
+    assert!(encoded_add.get("secrets").is_none());
+    assert_eq!(serde_json::from_value::<ClientRequest>(encoded_add).unwrap(), add);
+
+    let set_secret = ClientRequest::SetInstanceSecret {
+        instance: "opencode-work".into(),
+        name: "OPENAI_API_KEY".into(),
+        value: SecretValue::new("sk-test-never-print"),
+    };
+    assert!(!format!("{set_secret:?}").contains("sk-test-never-print"));
+    let encoded_set = serde_json::to_value(&set_secret).unwrap();
+    assert_eq!(encoded_set["op"], "set-instance-secret");
+    assert_eq!(
+        serde_json::from_value::<ClientRequest>(encoded_set).unwrap(),
+        set_secret
+    );
+
+    let remove_secret = ClientRequest::RemoveInstanceSecret {
+        instance: "opencode-work".into(),
+        name: "OPENAI_API_KEY".into(),
+    };
+    let encoded_rm = serde_json::to_value(&remove_secret).unwrap();
+    assert_eq!(encoded_rm["op"], "remove-instance-secret");
+    assert_eq!(
+        serde_json::from_value::<ClientRequest>(encoded_rm).unwrap(),
+        remove_secret
+    );
+
+    let snap = InstancesSnapshot {
+        instances: vec![HarnessInstanceStatus {
+            config: cfg,
+            builtin: false,
+            installed: true,
+            state: InstanceState::SignedIn,
+            version: Some("2.4.1".into()),
+            signed_in_as: Some("alice@example.org".into()),
+            state_detail: None,
+            sensitive_env_set: vec!["OPENAI_API_KEY".into()],
+            keyring_locked: false,
+        }],
+        new_thread: NewThreadStart {
+            instance: Some("opencode-work".into()),
+            model: Some("openai/gpt-5".into()),
+            effort: Some("high".into()),
+            mode: Some("ask-first".into()),
+        },
+        last_pick: LastPick {
+            instance: Some("opencode-work".into()),
+            model: Some("openai/gpt-5".into()),
+            effort: None,
+        },
+        titles: TitleModel {
+            instance: Some("claude-code".into()),
+            model: Some("haiku".into()),
+        },
+        settings_path: Some("/home/alice/.config/crowbaros/lever.json".into()),
+        settings_error: None,
+    };
+    let rep = ServerMessage::Reply(Reply::Instances(snap.clone()));
+    let rep_json = serde_json::to_value(&rep).unwrap();
+    assert_eq!(rep_json["reply"], "instances");
+    assert_eq!(serde_json::from_value::<ServerMessage>(rep_json).unwrap(), rep);
+
+    let ev = ServerMessage::Event(Event::Instances(snap));
+    let ev_json = serde_json::to_value(&ev).unwrap();
+    assert_eq!(ev_json["event"], "instances");
+    assert_eq!(serde_json::from_value::<ServerMessage>(ev_json).unwrap(), ev);
+}
+
+#[test]
+fn a_refused_archive_or_delete_names_its_thread_and_other_errors_name_none() {
+    let refused = Reply::Error {
+        code: "no-thread".into(),
+        message: "This thread no longer exists.".into(),
+        request: None,
+        thread: Some("t-2".into()),
+    };
+    let wire = serde_json::to_value(&refused).unwrap();
+    assert_eq!(
+        wire,
+        json!({
+            "reply": "error",
+            "code": "no-thread",
+            "message": "This thread no longer exists.",
+            "thread": "t-2",
+        })
+    );
+    assert_eq!(serde_json::from_value::<Reply>(wire).unwrap(), refused);
+
+    let other = Reply::Error {
+        code: "no-thread".into(),
+        message: "This thread no longer exists.".into(),
+        request: None,
+        thread: None,
+    };
+    let wire = serde_json::to_value(&other).unwrap();
+    assert!(wire.get("thread").is_none(), "{wire}");
+    assert_eq!(serde_json::from_value::<Reply>(wire).unwrap(), other);
+}
+
+#[test]
+fn a_threads_title_and_unread_messages_keep_their_wire_names() {
+    for (request, op) in [
+        (
+            ClientRequest::Rename {
+                thread: "t-1".into(),
+                title: "Tidy the notes".into(),
+            },
+            json!({ "op": "rename", "thread": "t-1", "title": "Tidy the notes" }),
+        ),
+        (
+            ClientRequest::RegenerateTitle { thread: "t-1".into() },
+            json!({ "op": "regenerate-title", "thread": "t-1" }),
+        ),
+        (
+            ClientRequest::MarkUnread { thread: "t-1".into() },
+            json!({ "op": "mark-unread", "thread": "t-1" }),
+        ),
+        (
+            ClientRequest::Seen { thread: "t-1".into() },
+            json!({ "op": "seen", "thread": "t-1" }),
+        ),
+        (
+            ClientRequest::Transcript { thread: "t-1".into() },
+            json!({ "op": "transcript", "thread": "t-1" }),
+        ),
+        (
+            ClientRequest::SetTitleModel {
+                titles: TitleModel {
+                    instance: Some("claude-code".into()),
+                    model: None,
+                },
+            },
+            json!({ "op": "set-title-model", "titles": { "instance": "claude-code" } }),
+        ),
+    ] {
+        assert_eq!(serde_json::to_value(&request).unwrap(), op);
+        assert_eq!(serde_json::from_value::<ClientRequest>(op).unwrap(), request);
+    }
+
+    let transcript = json!({ "reply": "transcript", "thread": "t-1", "markdown": "# Tidy the notes\n" });
+    assert_eq!(
+        serde_json::from_value::<ServerMessage>(transcript).unwrap(),
+        ServerMessage::Reply(Reply::Transcript {
+            thread: "t-1".into(),
+            markdown: "# Tidy the notes\n".into(),
+        })
+    );
+
+    let plain: ThreadSummary = serde_json::from_value(json!({ "thread": "t-1" })).unwrap();
+    assert!(!plain.unread && !plain.titling);
+    assert!(serde_json::to_value(&plain).unwrap().get("unread").is_none());
+    let marked: ThreadSummary =
+        serde_json::from_value(json!({ "thread": "t-1", "unread": true, "titling": true })).unwrap();
+    assert!(marked.unread && marked.titling);
+
+    let refused = json!({
+        "reply": "thread-refused", "thread": "t-1", "code": "no-thread",
+        "message": "This thread no longer exists."
+    });
+    assert_eq!(
+        serde_json::from_value::<ServerMessage>(refused).unwrap(),
+        ServerMessage::Reply(Reply::ThreadRefused {
+            thread: "t-1".into(),
+            code: "no-thread".into(),
+            message: "This thread no longer exists.".into(),
+        })
+    );
+
+    let failed = json!({ "event": "title-failed", "thread": "t-1", "message": "No title was written." });
+    assert_eq!(
+        serde_json::from_value::<ServerMessage>(failed).unwrap(),
+        ServerMessage::Event(Event::TitleFailed {
+            thread: "t-1".into(),
+            message: "No title was written.".into(),
+        })
+    );
+
+    let written: ServerMessage =
+        serde_json::from_value(json!({ "event": "thread-updated", "thread": "t-1", "titling": false })).unwrap();
+    let ServerMessage::Event(Event::ThreadUpdated { titling, unread, .. }) = written else {
+        panic!("expected a thread-updated event");
+    };
+    assert_eq!((titling, unread), (Some(false), None));
+}
+
+#[test]
+fn person_socket_path_prefers_env_then_xdg_then_run_user() {
+    assert_eq!(
+        person_socket_path_from(
+            Some(OsStr::new("/run/crowbar-lever/surface")),
+            Some(OsStr::new("/run/user/1000")),
+            1000
+        ),
+        PathBuf::from("/run/crowbar-lever/surface")
+    );
+    assert_eq!(
+        person_socket_path_from(Some(OsStr::new("")), Some(OsStr::new("/run/user/1003")), 1000),
+        PathBuf::from("/run/user/1003/crowbar-lever/person")
+    );
+    assert_eq!(
+        person_socket_path_from(None, Some(OsStr::new("")), 1042),
+        PathBuf::from("/run/user/1042/crowbar-lever/person")
+    );
+    assert!(!default_person_socket_path().as_os_str().is_empty());
+}
+
+#[test]
+fn drawer_place_validates_bounds_and_tolerates_malformed_fields() {
+    assert_eq!(
+        DrawerPlace::from_value(&json!({ "fraction": 7, "popped": true })),
+        DrawerPlace {
+            fraction: None,
+            popped: true,
+        }
+    );
+    assert_eq!(
+        DrawerPlace::from_value(&json!({ "fraction": 40, "popped": "yes" })),
+        DrawerPlace::default()
+    );
+    assert_eq!(
+        DrawerPlace::from_value(&json!({ "fraction": 0.45, "popped": true })),
+        DrawerPlace {
+            fraction: Some(0.45),
+            popped: true,
+        }
+    );
+    assert_eq!(DrawerPlace::default().width_percent(), 33);
+    assert!((DrawerPlace::default().effective_fraction() - DrawerPlace::DEFAULT_FRACTION).abs() < 1e-9);
+    assert!(
+        DrawerPlace {
+            fraction: Some(0.01),
+            popped: false,
+        }
+        .validate()
+        .is_err()
+    );
+    assert_eq!(
+        DrawerPlace {
+            fraction: Some(f64::NAN),
+            popped: true,
+        }
+        .normalized()
+        .fraction,
+        None
+    );
+}

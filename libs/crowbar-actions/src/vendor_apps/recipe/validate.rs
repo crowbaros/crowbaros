@@ -1,0 +1,477 @@
+use std::path::Path;
+
+use crowbar_ipc::root_helper::is_valid_xbps_package_name;
+
+use super::model::{
+    ARCHITECTURES, Checksum, Field, Format, MAX_ROOT_ACTS, MAX_ROOT_COMMAND_ARG_BYTES, MAX_ROOT_COMMAND_ARGS,
+    MAX_ROOT_PACKAGES, MAX_ROOT_VERSION_BYTES, MUSL, Recipe, RootCommand, RootSteps,
+};
+
+/// Folders of the home that hold more than one app's files, which no
+/// install step may claim as its own.
+const SHARED: &[&str] = &[
+    ".cache",
+    ".config",
+    ".local",
+    ".local/bin",
+    ".local/lib",
+    ".local/share",
+    ".local/share/applications",
+    ".local/share/icons",
+    ".local/state",
+];
+
+/// Validates an upstream release tag before substituting `{version}` into any
+/// `[root]` command argument.
+pub(super) fn check_root_version_tag(tag: &str) -> Result<(), String> {
+    if tag.is_empty() || tag.len() > MAX_ROOT_VERSION_BYTES {
+        return Err(format!(
+            "release tag {tag:?} is not safe for a root command (must be 1..={MAX_ROOT_VERSION_BYTES} bytes)"
+        ));
+    }
+    if tag.starts_with('-') || tag.starts_with('.') || tag.contains("..") {
+        return Err(format!(
+            "release tag {tag:?} is not safe for a root command (must not start with '-' or '.' or contain '..')"
+        ));
+    }
+    if !tag
+        .bytes()
+        .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'_' | b'+' | b'-'))
+    {
+        return Err(format!(
+            "release tag {tag:?} is not safe for a root command (only [A-Za-z0-9._+-] allowed)"
+        ));
+    }
+    Ok(())
+}
+
+/// An app's name: what its recipe file, its folder, and its record are called.
+pub(crate) fn check_name(name: &str) -> Result<(), String> {
+    let mut chars = name.chars();
+    let first_ok = chars
+        .next()
+        .is_some_and(|c| c.is_ascii_lowercase() || c.is_ascii_digit());
+    if first_ok && name.len() <= 64 && chars.all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || "._-".contains(c))
+    {
+        Ok(())
+    } else {
+        Err(format!(
+            "{name:?} is not an app's name: use lowercase letters, digits, `.`, `_`, and `-`, starting with a letter or digit"
+        ))
+    }
+}
+
+pub(crate) fn parse(text: &str) -> Result<Recipe, String> {
+    let recipe: Recipe = toml::from_str(text).map_err(|e| e.message().to_string())?;
+    recipe.check_shape()?;
+    Ok(recipe)
+}
+
+impl Recipe {
+    /// What any recipe must hold, whether or not this version can install it.
+    fn check_shape(&self) -> Result<(), String> {
+        if self.description.trim().is_empty() || self.description.contains('\n') {
+            return Err("`description` must be one line".into());
+        }
+        match (self.format, self.version.is_empty()) {
+            (Format::Appimage, false) => {
+                return Err(
+                    "an AppImage's version is read from its launcher entry, so its recipe names no `version`".into(),
+                );
+            }
+            (Format::Appimage, true) | (_, false) => {}
+            (_, true) => return Err("`version` names no command".into()),
+        }
+        let origin = &self.origin;
+        let apt_keys = [
+            ("suite", &origin.suite),
+            ("component", &origin.component),
+            ("package", &origin.package),
+        ];
+        if origin.apt.is_none()
+            && let Some((key, _)) = apt_keys.iter().find(|(_, value)| value.is_some())
+        {
+            return Err(format!("`origin.{key}` is for an apt repository (`origin.apt`)"));
+        }
+        let manifests = origin.manifests.is_some();
+        if manifests && (origin.github.is_some() || origin.url.is_some() || origin.apt.is_some()) {
+            return Err("`origin` must name one of `github`, `url`, `apt`, and `manifests`".into());
+        }
+        match (&origin.github, &origin.url, &origin.apt) {
+            (None, None, None) => {
+                let Some(folder) = &origin.manifests else {
+                    return Err("`origin` must name one of `github`, `url`, `apt`, and `manifests`".into());
+                };
+                check_site(folder).map_err(|e| e.replace("`origin.url`", "`origin.manifests`"))?;
+                if origin.api.is_some() || origin.latest.is_some() {
+                    return Err("`origin.api` and `origin.latest` are not for release manifests".into());
+                }
+                if origin.tag.is_some() {
+                    return Err("`origin.tag` is not for release manifests, which name only the latest release".into());
+                }
+            }
+            (None, None, Some(apt)) => {
+                check_site(apt).map_err(|e| e.replace("`origin.url`", "`origin.apt`"))?;
+                for (key, value) in apt_keys {
+                    let value = value
+                        .as_deref()
+                        .ok_or_else(|| format!("`origin.apt` needs `origin.{key}`"))?;
+                    check_apt_word(value).map_err(|e| format!("`origin.{key}`: {e}"))?;
+                }
+                if origin.api.is_some() || origin.latest.is_some() {
+                    return Err("`origin.api` and `origin.latest` are not for an apt repository".into());
+                }
+            }
+            (Some(repository), None, None) => check_repository(repository)?,
+            (None, Some(url), None) => {
+                check_site(url)?;
+                if origin.api.is_some() {
+                    return Err("`origin.api` is for GitHub, not a vendor's site".into());
+                }
+                match &origin.latest {
+                    Some(latest) => check_site_path(latest).map_err(|e| format!("`origin.latest`: {e}"))?,
+                    None if origin.tag.is_none() => {
+                        return Err("`origin.url` needs `origin.latest`, the file that names the latest version, or `origin.tag`".into());
+                    }
+                    None => {}
+                }
+            }
+            _ => return Err("`origin` must name one of `github`, `url`, `apt`, and `manifests`".into()),
+        }
+        let apt = origin.apt.is_some();
+        if apt != (self.format == Format::Deb) {
+            return Err(
+                "a `.deb` (`format = \"deb\"`) comes from an apt repository (`origin.apt`), and only a `.deb` does"
+                    .into(),
+            );
+        }
+        if apt != (self.checksum == Checksum::Apt {}) {
+            return Err(
+                "an apt repository's package is checked against its index (`checksum.source = \"apt\"`), and only such a package is".into(),
+            );
+        }
+        if manifests != (self.checksum == Checksum::Manifests {}) {
+            return Err(
+                "a file named by release manifests is checked against the manifest (`checksum.source = \"manifests\"`), and only such a file is".into(),
+            );
+        }
+        if self.format == Format::Deb && self.updates_itself {
+            return Err("a `.deb` does not update itself (`updates_itself = false`)".into());
+        }
+        if self.format == Format::Deb && self.install.is_some() {
+            return Err(
+                "a `.deb`'s recipe names no install step (`[install]`): none of a package's scripts run".into(),
+            );
+        }
+        if self.desktop.as_ref().is_some_and(|d| d.icons.is_some()) && self.format != Format::Deb {
+            return Err("`desktop.icons` is for a `.deb`, whose icons are files in the app's folder".into());
+        }
+        if origin.github.is_some() && origin.latest.is_some() {
+            return Err("`origin.latest` is for a vendor's site (`origin.url`)".into());
+        }
+        // Validate asset values per origin: apt arch, URL/manifest relative path, or GitHub filename.
+        let check_file = |file: &str| match (&origin.url, apt) {
+            (_, true) => check_apt_word(file),
+            (Some(_), false) => check_site_path(file),
+            (None, false) if manifests => check_site_path(file),
+            (None, false) => check_file_name(file),
+        };
+        if self.assets.is_empty() {
+            return Err("`assets` names no file".into());
+        }
+        for (machine, file) in &self.assets {
+            let arch = machine.strip_suffix(MUSL).unwrap_or(machine);
+            if !ARCHITECTURES.contains(&arch) {
+                return Err(format!(
+                    "unknown architecture `{machine}` in `assets`, expected one of {}, each with `{MUSL}` or without",
+                    ARCHITECTURES.join(", ")
+                ));
+            }
+            check_file(file).map_err(|e| format!("`assets.{machine}`: {e}"))?;
+        }
+        match &self.checksum {
+            Checksum::GithubDigest {} | Checksum::Apt {} | Checksum::Manifests {} => {}
+            Checksum::Sums { file } => check_file(file).map_err(|e| format!("`checksum.file`: {e}"))?,
+            Checksum::Manifest { file, field } => {
+                check_file(file).map_err(|e| format!("`checksum.file`: {e}"))?;
+                let fields: Vec<(&str, &str)> = match field {
+                    Field::One(field) => vec![("", field)],
+                    Field::ByMachine(fields) => {
+                        if let Some(machine) = self.assets.keys().find(|m| !fields.contains_key(*m)) {
+                            return Err(format!("`checksum.field` names no field for `{machine}`"));
+                        }
+                        if let Some(machine) = fields.keys().find(|m| !self.assets.contains_key(*m)) {
+                            return Err(format!(
+                                "`checksum.field.{machine}` is for a machine `assets` names no file for"
+                            ));
+                        }
+                        fields.iter().map(|(m, f)| (m.as_str(), f.as_str())).collect()
+                    }
+                };
+                for (machine, field) in fields {
+                    if field.is_empty() || field.split('.').any(str::is_empty) {
+                        let key = if machine.is_empty() {
+                            String::new()
+                        } else {
+                            format!(".{machine}")
+                        };
+                        return Err(format!(
+                            "`checksum.field{key}` must be keys joined by `.`, not {field:?}"
+                        ));
+                    }
+                }
+            }
+        }
+        if let Some(entry) = self.desktop.as_ref().and_then(|d| d.entry.as_deref()) {
+            check_file_name(entry).map_err(|e| format!("`desktop.entry`: {e}"))?;
+            if !entry.ends_with(".desktop") {
+                return Err(format!("`desktop.entry`: {entry:?} is not a launcher entry's name"));
+            }
+        }
+        if let Some(icons) = self.desktop.as_ref().and_then(|d| d.icons.as_deref()) {
+            check_relative(icons).map_err(|e| format!("`desktop.icons`: {e}"))?;
+            if !icons.contains("{size}") {
+                return Err(format!(
+                    "`desktop.icons`: {icons:?} has no `{{size}}` for the icon's edge"
+                ));
+            }
+        }
+        for (name, target) in &self.links {
+            check_name(name).map_err(|e| format!("`links`: {e}"))?;
+            check_relative(target).map_err(|e| format!("`links.{name}`: {e}"))?;
+        }
+        if let Some(step) = &self.install {
+            let Some(program) = step.run.first() else {
+                return Err("`install.run` names no program".into());
+            };
+            check_relative(program).map_err(|e| format!("`install.run`: {e}"))?;
+            if step.creates.is_empty() {
+                return Err(
+                    "`install.creates` names nothing: list what the step makes, so removing the app can undo it".into(),
+                );
+            }
+            for path in &step.creates {
+                check_creates(path)?;
+            }
+        }
+        if let Some(root) = &self.root {
+            check_root_steps(root)?;
+        }
+        Ok(())
+    }
+
+    /// Validates both shape and support rules for a recipe constructed in memory.
+    pub(crate) fn validate(&self) -> Result<(), String> {
+        self.check_shape()?;
+        self.check_supported()
+    }
+
+    /// Refuses what this version of the command cannot do yet. Each part
+    /// left is named, so the person knows the recipe is not at fault.
+    pub(crate) fn check_supported(&self) -> Result<(), String> {
+        let not_yet = |what: String| Err(format!("{what} is not supported yet"));
+        if self.format == Format::Appimage {
+            if !self.links.is_empty() {
+                return Err("an AppImage's recipe links no program: the app starts from its launcher entry".into());
+            }
+            if self.install.is_some() {
+                return Err(
+                    "an AppImage's recipe names no install step (`[install]`): the AppImage is kept whole".into(),
+                );
+            }
+            return Ok(());
+        }
+        if self.desktop.is_some() && self.format != Format::Deb {
+            return not_yet("a launcher entry and icons for a tarball or a bare binary (`[desktop]`)".into());
+        }
+        let program = &self.version[0];
+        match &self.install {
+            None if self.links.is_empty() => {
+                Err("a recipe must link at least one program (`links`), or name an install step (`[install]`)".into())
+            }
+            None if !self.links.contains_key(program) => Err(format!(
+                "`version` starts with `{program}`, which is not one of the programs in `links`"
+            )),
+            Some(step) if !self.links.contains_key(program) && !step.makes_program(program) => Err(format!(
+                "`version` starts with `{program}`, which is neither one of the programs in `links` nor .local/bin/{program} in `install.creates`"
+            )),
+            _ => Ok(()),
+        }
+    }
+}
+
+/// Validates a `[root]` section against the root helper's bounds and rules.
+fn check_root_steps(root: &RootSteps) -> Result<(), String> {
+    if root.packages.is_empty() && root.install.is_empty() && root.remove.is_empty() {
+        return Err("`[root]` names no packages or root commands".into());
+    }
+    if root.packages.len() > MAX_ROOT_PACKAGES {
+        return Err(format!(
+            "`root.packages` names more than {MAX_ROOT_PACKAGES} Void packages"
+        ));
+    }
+    for pkg in &root.packages {
+        if !is_valid_xbps_package_name(pkg) {
+            return Err(format!("`root.packages`: {pkg:?} is not a valid Void package name"));
+        }
+    }
+    let install_count = usize::from(!root.packages.is_empty()) + root.install.len();
+    if install_count > MAX_ROOT_ACTS {
+        return Err(format!(
+            "`root` has {install_count} install acts, more than the root helper's limit of {MAX_ROOT_ACTS}"
+        ));
+    }
+    if root.remove.len() > MAX_ROOT_ACTS {
+        return Err(format!(
+            "`root.remove` has {} acts, more than the root helper's limit of {MAX_ROOT_ACTS}",
+            root.remove.len()
+        ));
+    }
+    for (i, cmd) in root.install.iter().enumerate() {
+        check_root_command(cmd).map_err(|e| format!("`root.install[{i}]`: {e}"))?;
+    }
+    for (i, cmd) in root.remove.iter().enumerate() {
+        check_root_command(cmd).map_err(|e| format!("`root.remove[{i}]`: {e}"))?;
+    }
+    Ok(())
+}
+
+/// Validates one explicit root command (`argv` and `cwd`).
+pub(super) fn check_root_command(cmd: &RootCommand) -> Result<(), String> {
+    let Some(program) = cmd.argv.first() else {
+        return Err("`argv` must name a program".into());
+    };
+    if cmd.argv.len() > MAX_ROOT_COMMAND_ARGS {
+        return Err(format!("`argv` has more than {MAX_ROOT_COMMAND_ARGS} arguments"));
+    }
+    if program.is_empty() || program.chars().any(char::is_control) {
+        return Err("`argv[0]` must be a non-empty program name or absolute path".into());
+    }
+    if program.contains("{version}") {
+        return Err("`argv[0]` must not substitute `{version}`".into());
+    }
+    if !program.starts_with('/') && (program.contains('/') || program == "." || program == "..") {
+        return Err(format!(
+            "`argv[0]` ({program:?}) must be an absolute path or a plain program name"
+        ));
+    }
+    for arg in &cmd.argv {
+        if arg.len() > MAX_ROOT_COMMAND_ARG_BYTES {
+            return Err(format!("an argument exceeds {MAX_ROOT_COMMAND_ARG_BYTES} bytes"));
+        }
+        if arg.contains('\0') {
+            return Err("`argv` must not contain NUL bytes".into());
+        }
+    }
+    if !cmd.cwd.starts_with('/') || cmd.cwd.len() > MAX_ROOT_COMMAND_ARG_BYTES || cmd.cwd.contains('\0') {
+        return Err(format!("`cwd` ({:?}) must be an absolute path", cmd.cwd));
+    }
+    Ok(())
+}
+
+/// Whether what an install step creates holds `~/.local/bin/<program>`.
+pub(crate) fn makes_program(creates: &[String], program: &str) -> bool {
+    creates.iter().any(|path| *path == format!(".local/bin/{program}"))
+}
+
+/// A path an install step makes, from the home, as `install.creates` and
+/// an install's record name it. It is written one way only, so it is
+/// compared, and removed, as it is written: parts joined by single `/`,
+/// none `.` or `..`, and no `/` at either end. It is under `.local` or
+/// `.cache`, and is not a folder other apps share.
+pub(crate) fn check_creates(path: &str) -> Result<(), String> {
+    let plain = !path.is_empty()
+        && !path.chars().any(char::is_control)
+        && path
+            .split('/')
+            .all(|part| !part.is_empty() && part != "." && part != "..");
+    if !plain {
+        return Err(format!(
+            "`install.creates` names {path:?}: a path from the home is written plainly, its parts joined \
+             by single `/`, with no `.` or `..` part and no `/` at either end"
+        ));
+    }
+    let under = |folder: &str| path == folder || path.starts_with(&format!("{folder}/"));
+    if SHARED.contains(&path) || under(".local/share/crowbaros") || under(".config/crowbaros") {
+        return Err(format!(
+            "`install.creates` names {path}, which holds more than this app's files"
+        ));
+    }
+    if !path.starts_with(".local/") && !path.starts_with(".cache/") {
+        return Err(format!(
+            "`install.creates` names {path}: a step's files must be under .local or .cache, \
+             where the home keeps programs, their data, their state, and their caches"
+        ));
+    }
+    Ok(())
+}
+
+fn check_site(url: &str) -> Result<(), String> {
+    let rest = url.strip_prefix("https://").or_else(|| url.strip_prefix("http://"));
+    match rest {
+        Some(rest)
+            if !rest.is_empty()
+                && !rest.contains(['?', '#'])
+                && !rest.chars().any(|c| c.is_whitespace() || c.is_control()) =>
+        {
+            Ok(())
+        }
+        _ => Err(format!("`origin.url` must be a site's address, not {url:?}")),
+    }
+}
+
+/// A path under a vendor's site: plain parts, with nothing that would
+/// change the address asked.
+fn check_site_path(path: &str) -> Result<(), String> {
+    check_relative(path)?;
+    if path
+        .chars()
+        .any(|c| c.is_whitespace() || c.is_control() || "?#%\\".contains(c))
+    {
+        return Err(format!("{path:?} is not a path under the site"));
+    }
+    Ok(())
+}
+
+/// A word of an apt repository's address or index: a suite, a component,
+/// a package, or an architecture. Plain characters only, so nothing changes
+/// the address asked.
+fn check_apt_word(word: &str) -> Result<(), String> {
+    let plain = word.chars().all(|c| c.is_ascii_alphanumeric() || "._+-".contains(c));
+    if word.is_empty() || word.starts_with('.') || !plain {
+        Err(format!("{word:?} is not a word an apt repository names"))
+    } else {
+        Ok(())
+    }
+}
+
+fn check_repository(repository: &str) -> Result<(), String> {
+    let ok_part = |part: &str| {
+        !part.is_empty()
+            && part != "."
+            && part != ".."
+            && part.chars().all(|c| c.is_ascii_alphanumeric() || "._-".contains(c))
+    };
+    match repository.split_once('/') {
+        Some((owner, name)) if ok_part(owner) && ok_part(name) => Ok(()),
+        _ => Err(format!("`origin.github` must be `owner/name`, not {repository:?}")),
+    }
+}
+
+fn check_file_name(file: &str) -> Result<(), String> {
+    if file.is_empty() || file.contains('/') || file == "." || file == ".." || file.chars().any(char::is_control) {
+        Err(format!("{file:?} is not a file's name"))
+    } else {
+        Ok(())
+    }
+}
+
+fn check_relative(path: &str) -> Result<(), String> {
+    let p = Path::new(path);
+    let plain = p.components().all(|c| matches!(c, std::path::Component::Normal(_)));
+    if path.is_empty() || !plain {
+        Err(format!("{path:?} must be a path inside the app's folder"))
+    } else {
+        Ok(())
+    }
+}

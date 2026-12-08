@@ -1,0 +1,309 @@
+use super::{ActionDescriptor, ActionId, empty_input_schema};
+use serde_json::{Value, json};
+
+pub(super) enum Action {
+    AppsList,
+    AppsStart,
+    WindowsList,
+    WorkspacesShow,
+    WindowsMove,
+    WindowsFocus,
+    WindowsClose,
+}
+
+/// What every action on windows says about where it is refused.
+const WINDOWS_DOOR_NOTE: &str = "Needs no share. Refused while the desktop is locked.";
+
+/// What every action that may move the keyboard says about typing.
+const WINDOWS_KEYBOARD_NOTE: &str =
+    "A thread's call that would move the person's keyboard while they type is refused; try again once they stop.";
+
+fn workspace_schema(description: &str) -> Value {
+    json!({
+        "type": "integer",
+        "minimum": crate::windows::MIN_WORKSPACE,
+        "maximum": crate::windows::MAX_WORKSPACE,
+        "description": description
+    })
+}
+
+fn window_id_schema(description: &str) -> Value {
+    json!({
+        "type": "string",
+        "pattern": crate::windows::WINDOW_ID_PATTERN,
+        "description": format!("{description} Fulcrum's window ID: 0x and 1 to 16 lowercase hex digits.")
+    })
+}
+
+pub(super) fn describe(id: ActionId, action: Action) -> ActionDescriptor {
+    match action {
+        Action::AppsList => ActionDescriptor {
+            thing: id.thing().to_string(),
+            act: id.act().to_string(),
+            summary: "List desktop applications that can be started.".to_string(),
+            description: "List startable desktop applications from system launcher entries and the person's own entries in ~/.local/share/applications, with each app's desktop entry ID, localized name, description, and the MIME types and URI schemes it opens.".to_string(),
+            mutates: false,
+            needs_root: false,
+            input_schema: json!({
+                "type": "object",
+                "properties": {},
+                "additionalProperties": false
+            }),
+            output_schema: json!({
+                "type": "object",
+                "properties": {
+                    "apps": {
+                        "type": "array",
+                        "description": "Startable desktop applications, sorted by name.",
+                        "items": {
+                            "type": "object",
+                            "properties": {
+                                "id": {
+                                    "type": "string",
+                                    "description": "Desktop entry ID (for example 'foot.desktop' or 'com.crowbaros.Editor.desktop')."
+                                },
+                                "name": {
+                                    "type": "string",
+                                    "description": "Localized application display name."
+                                },
+                                "description": {
+                                    "type": "string",
+                                    "description": "Localized application description or comment (empty if none)."
+                                },
+                                "mime_types": {
+                                    "type": "array",
+                                    "items": { "type": "string" },
+                                    "description": "MIME types and URI schemes (such as 'text/plain' or 'x-scheme-handler/https') the application declares it can open."
+                                }
+                            },
+                            "required": ["id", "name", "description", "mime_types"],
+                            "additionalProperties": false
+                        }
+                    }
+                },
+                "required": ["apps"],
+                "additionalProperties": false
+            }),
+        },
+        Action::AppsStart => ActionDescriptor {
+            thing: id.thing().to_string(),
+            act: id.act().to_string(),
+            summary: "Start an installed desktop application by its ID.".to_string(),
+            description: "Start a desktop application by its launcher entry ID (from 'apps list'). Optionally pass local file paths or a link (URI) to open. Called by a thread, it starts the thread's own app: its windows open in the thread's Agent's workspace, where the thread uses them with no share, and never take the person's keyboard. Pass 'for': 'person' to start it as the person's app on their workspace, for the person to use, through Base's launcher service and outside the thread's control group; its window still never takes the person's keyboard while they type. Called by the person, it always starts the person's app.".to_string(),
+            mutates: true,
+            needs_root: false,
+            input_schema: json!({
+                "type": "object",
+                "properties": {
+                    "id": {
+                        "type": "string",
+                        "minLength": 1,
+                        "description": "Desktop entry ID from 'apps list' (for example 'foot.desktop' or 'com.crowbaros.Editor.desktop')."
+                    },
+                    "files": {
+                        "type": "array",
+                        "items": { "type": "string", "minLength": 1 },
+                        "maxItems": crate::apps::MAX_START_ARGS,
+                        "description": "Optional list of file paths to open in the app (cannot be combined with 'link')."
+                    },
+                    "link": {
+                        "type": "string",
+                        "minLength": 1,
+                        "description": "Optional URI link to open in the app, such as 'https://example.org' (cannot be combined with 'files')."
+                    },
+                    "for": {
+                        "type": "string",
+                        "enum": ["agent", "person"],
+                        "description": "Whose app to start. 'agent' (a thread's default) starts it in the calling thread's Agent's workspace, to work in. 'person' starts it on the person's workspace, for the person to use. Only a thread may pass 'agent'."
+                    }
+                },
+                "required": ["id"],
+                "additionalProperties": false
+            }),
+            output_schema: json!({
+                "type": "object",
+                "properties": {
+                    "id": {
+                        "type": "string",
+                        "description": "Desktop entry ID of the started application."
+                    },
+                    "name": {
+                        "type": "string",
+                        "description": "Display name of the started application."
+                    },
+                    "started": {
+                        "type": "boolean",
+                        "description": "Always true when the application was started."
+                    },
+                    "for": {
+                        "type": "string",
+                        "enum": ["agent", "person"],
+                        "description": "Whose app was started: 'agent', in the calling thread's Agent's workspace, or 'person', on the person's workspace."
+                    }
+                },
+                "required": ["id", "name", "started", "for"],
+                "additionalProperties": false
+            }),
+        },
+        Action::WindowsList => ActionDescriptor {
+            thing: id.thing().to_string(),
+            act: id.act().to_string(),
+            summary: "List the person's windows and the workspace that shows.".to_string(),
+            description: format!("List every window on the desktop with its ID, app, title, workspace, and display, and whether it has the person's keyboard, as the desktop context gives them, and the workspace that shows. It never gives what a window holds. {WINDOWS_DOOR_NOTE}"),
+            mutates: false,
+            needs_root: false,
+            input_schema: empty_input_schema(),
+            output_schema: json!({
+                "type": "object",
+                "properties": {
+                    "workspace": workspace_schema("The workspace that shows, from 1 to 9."),
+                    "windows": {
+                        "type": "array",
+                        "description": "Every window the actions may reach. The shell's bar, the Agent's surface, asks, and the lock screen are never listed.",
+                        "items": {
+                            "type": "object",
+                            "properties": {
+                                "id": window_id_schema("The window's ID."),
+                                "app_id": {
+                                    "type": "string",
+                                    "description": "The app's ID (for example 'foot' or 'com.crowbaros.Editor'), empty when the app gave none."
+                                },
+                                "title": {
+                                    "type": "string",
+                                    "description": "The window's title."
+                                },
+                                "workspace": workspace_schema("The workspace the window is on."),
+                                "display": {
+                                    "type": ["string", "null"],
+                                    "description": "The display the window is on (for example 'HDMI-A-1'), or null when it is on none."
+                                },
+                                "focused": {
+                                    "type": "boolean",
+                                    "description": "Whether the window has the person's keyboard."
+                                }
+                            },
+                            "required": ["id", "app_id", "title", "workspace", "display", "focused"],
+                            "additionalProperties": false
+                        }
+                    }
+                },
+                "required": ["workspace", "windows"],
+                "additionalProperties": false
+            }),
+        },
+        Action::WorkspacesShow => ActionDescriptor {
+            thing: id.thing().to_string(),
+            act: id.act().to_string(),
+            summary: "Show one of the person's workspaces.".to_string(),
+            description: format!("Show a workspace, from 1 to 9. Showing another workspace takes the keyboard from the window that had it. {WINDOWS_KEYBOARD_NOTE} {WINDOWS_DOOR_NOTE}"),
+            mutates: true,
+            needs_root: false,
+            input_schema: json!({
+                "type": "object",
+                "properties": {
+                    "workspace": workspace_schema("The workspace to show, from 1 to 9.")
+                },
+                "required": ["workspace"],
+                "additionalProperties": false
+            }),
+            output_schema: json!({
+                "type": "object",
+                "properties": {
+                    "workspace": workspace_schema("The workspace that now shows."),
+                    "shown": {
+                        "type": "boolean",
+                        "description": "Always true when Fulcrum showed the workspace."
+                    }
+                },
+                "required": ["workspace", "shown"],
+                "additionalProperties": false
+            }),
+        },
+        Action::WindowsMove => ActionDescriptor {
+            thing: id.thing().to_string(),
+            act: id.act().to_string(),
+            summary: "Move one of the person's windows to a workspace.".to_string(),
+            description: format!("Move a window (by its ID from 'windows list') to a workspace, from 1 to 9. The workspace that shows does not change. {WINDOWS_KEYBOARD_NOTE} {WINDOWS_DOOR_NOTE}"),
+            mutates: true,
+            needs_root: false,
+            input_schema: json!({
+                "type": "object",
+                "properties": {
+                    "window": window_id_schema("The window's ID from 'windows list'."),
+                    "workspace": workspace_schema("The workspace to move it to, from 1 to 9.")
+                },
+                "required": ["window", "workspace"],
+                "additionalProperties": false
+            }),
+            output_schema: json!({
+                "type": "object",
+                "properties": {
+                    "window": window_id_schema("The window that moved."),
+                    "workspace": workspace_schema("The workspace it is now on."),
+                    "moved": {
+                        "type": "boolean",
+                        "description": "Always true when Fulcrum moved the window."
+                    }
+                },
+                "required": ["window", "workspace", "moved"],
+                "additionalProperties": false
+            }),
+        },
+        Action::WindowsFocus => ActionDescriptor {
+            thing: id.thing().to_string(),
+            act: id.act().to_string(),
+            summary: "Give one of the person's windows the keyboard.".to_string(),
+            description: format!("Show a window's workspace, raise the window, and give it the person's keyboard. {WINDOWS_KEYBOARD_NOTE} {WINDOWS_DOOR_NOTE}"),
+            mutates: true,
+            needs_root: false,
+            input_schema: json!({
+                "type": "object",
+                "properties": {
+                    "window": window_id_schema("The window's ID from 'windows list'.")
+                },
+                "required": ["window"],
+                "additionalProperties": false
+            }),
+            output_schema: json!({
+                "type": "object",
+                "properties": {
+                    "window": window_id_schema("The window that has the keyboard."),
+                    "focused": {
+                        "type": "boolean",
+                        "description": "Always true when Fulcrum gave the window the keyboard."
+                    }
+                },
+                "required": ["window", "focused"],
+                "additionalProperties": false
+            }),
+        },
+        Action::WindowsClose => ActionDescriptor {
+            thing: id.thing().to_string(),
+            act: id.act().to_string(),
+            summary: "Ask one of the person's windows to close.".to_string(),
+            description: format!("Ask a window to close, as its own close (Super+W) would. The app may ask the person first, for example to save, or refuse, so the window may still be open afterwards. Since that answer may be a window that takes the keyboard, a thread's close always waits while the person types. {WINDOWS_KEYBOARD_NOTE} {WINDOWS_DOOR_NOTE}"),
+            mutates: true,
+            needs_root: false,
+            input_schema: json!({
+                "type": "object",
+                "properties": {
+                    "window": window_id_schema("The window's ID from 'windows list'.")
+                },
+                "required": ["window"],
+                "additionalProperties": false
+            }),
+            output_schema: json!({
+                "type": "object",
+                "properties": {
+                    "window": window_id_schema("The window asked to close."),
+                    "asked_to_close": {
+                        "type": "boolean",
+                        "description": "Always true when Fulcrum asked the window to close. The app decides whether it does."
+                    }
+                },
+                "required": ["window", "asked_to_close"],
+                "additionalProperties": false
+            }),
+        },
+    }
+}

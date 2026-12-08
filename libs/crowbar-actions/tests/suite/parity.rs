@@ -672,7 +672,7 @@ fn every_action_id_is_covered_by_a_parity_rule() {
     for id in ActionId::ALL {
         assert!(
             covered.contains(id),
-            "Action {} {} ({id:?}) has no ParityRule in COVERED_SURFACES (libs/crowbar-actions/tests/parity.rs)",
+            "Action {} {} ({id:?}) has no ParityRule in COVERED_SURFACES (libs/crowbar-actions/tests/suite/parity.rs)",
             id.thing(),
             id.act()
         );

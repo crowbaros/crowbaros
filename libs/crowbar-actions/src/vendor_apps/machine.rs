@@ -7,7 +7,7 @@ use std::io::Read;
 use std::path::Path;
 
 /// Whether the system's programs run on musl's libc.
-pub fn is_musl() -> bool {
+pub(crate) fn is_musl() -> bool {
     interpreter(Path::new("/bin/sh"))
         .map(|loader| loader.contains("musl"))
         // Static /bin/sh has no PT_INTERP, so fall back to this binary's target_env.

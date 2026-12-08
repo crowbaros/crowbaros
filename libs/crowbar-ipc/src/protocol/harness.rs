@@ -1,0 +1,485 @@
+// SPDX-License-Identifier: MIT
+
+use super::serde_helpers::{default_true, deserialize_lenient_vec, is_false};
+use serde::{Deserialize, Deserializer, Serialize};
+use std::collections::BTreeMap;
+
+/// Lever's canonical mode IDs and their human-readable names.
+pub const CANONICAL_MODES: [(&str, &str); 5] = [
+    ("ask-first", "Ask first"),
+    ("accept-edits", "Accept edits"),
+    ("auto", "Auto"),
+    ("plan", "Plan"),
+    ("full-access", "Full access"),
+];
+
+/// Returns the canonical human-readable name for a built-in mode ID, if known.
+pub fn canonical_mode_name(id: &str) -> Option<&'static str> {
+    CANONICAL_MODES
+        .iter()
+        .find(|(mode_id, _)| *mode_id == id)
+        .map(|(_, name)| *name)
+}
+
+/// Resolves a mode's display name: first from Lever's offered mode list, then
+/// from [`canonical_mode_name`], falling back to the raw ID.
+pub fn mode_name(id: &str, modes: &[ModeInfo]) -> String {
+    if let Some(mode) = modes.iter().find(|m| m.id == id && !m.name.trim().is_empty()) {
+        return mode.name.clone();
+    }
+    canonical_mode_name(id).unwrap_or(id).to_string()
+}
+
+/// Clamps a steered-message byte offset `at` within `whole` (already rendered
+/// up to `from`), ensuring it never moves backwards or splits a UTF-8 code point.
+pub fn steer_offset(whole: &str, from: usize, at: usize) -> usize {
+    let clamped = at.min(whole.len());
+    if clamped >= from && whole.is_char_boundary(clamped) {
+        clamped
+    } else {
+        from
+    }
+}
+
+/// Built-in and custom harness kinds Lever recognizes (ADR 0062).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum HarnessKind {
+    #[serde(rename = "opencode")]
+    OpenCode,
+    ClaudeCode,
+    Acp,
+}
+
+impl HarnessKind {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::OpenCode => "opencode",
+            Self::ClaudeCode => "claude-code",
+            Self::Acp => "acp",
+        }
+    }
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::OpenCode => "OpenCode",
+            Self::ClaudeCode => "Claude Code",
+            Self::Acp => "Agent Client Protocol",
+        }
+    }
+}
+
+/// Readiness state of a configured harness instance (ADR 0062).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum InstanceState {
+    Off,
+    NotInstalled,
+    NotSignedIn,
+    SignedIn,
+    /// An enabled, installed Agent Client Protocol command (which has no
+    /// sign-in state of its own).
+    Ready,
+    Locked,
+    UnsupportedVersion,
+}
+
+impl InstanceState {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Off => "off",
+            Self::NotInstalled => "not-installed",
+            Self::NotSignedIn => "not-signed-in",
+            Self::SignedIn => "signed-in",
+            Self::Ready => "ready",
+            Self::Locked => "locked",
+            Self::UnsupportedVersion => "unsupported-version",
+        }
+    }
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Off => "off",
+            Self::NotInstalled => "not installed",
+            Self::NotSignedIn => "not signed in",
+            Self::SignedIn => "signed in",
+            Self::Ready => "ready",
+            Self::Locked => "locked",
+            Self::UnsupportedVersion => "unsupported version",
+        }
+    }
+}
+
+/// A Model added manually to a harness instance's list in Lever's settings.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AddedModel {
+    pub id: String,
+    #[serde(default)]
+    pub name: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub provider: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub provider_name: Option<String>,
+}
+
+/// Per-instance Model list customizations stored in Lever's settings file.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct InstanceModelsConfig {
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub hidden: Vec<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub starred: Vec<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub order: Vec<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub added: Vec<AddedModel>,
+}
+
+impl InstanceModelsConfig {
+    pub fn is_empty(&self) -> bool {
+        self.hidden.is_empty() && self.starred.is_empty() && self.order.is_empty() && self.added.is_empty()
+    }
+}
+
+/// One configured harness instance as stored in `~/.config/crowbaros/lever.json`
+/// and exchanged over Lever's wire protocol (ADR 0062).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct HarnessInstanceConfig {
+    pub id: String,
+    pub kind: HarnessKind,
+    pub name: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub accent: String,
+    #[serde(default = "default_true")]
+    pub enabled: bool,
+    pub program: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub config_dir: Option<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub args: Vec<String>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub env: BTreeMap<String, String>,
+    /// Names of environment variables whose values live in the keyring rather
+    /// than the settings file (ADR 0062).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub sensitive_env: Vec<String>,
+    /// Whether OpenCode's free hosted Models are enabled for this instance.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub free_hosted_models: bool,
+    #[serde(default, skip_serializing_if = "InstanceModelsConfig::is_empty")]
+    pub models: InstanceModelsConfig,
+    /// Optional on-disk store paths watched for sessions started outside Lever
+    /// (for generic ACP commands and tests).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub watch_paths: Vec<String>,
+}
+
+/// A secret string on the person socket whose `Debug` output is always
+/// redacted and whose backing bytes are wiped on drop.
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(transparent)]
+pub struct SecretValue(String);
+
+impl SecretValue {
+    pub fn new(value: impl Into<String>) -> Self {
+        Self(value.into())
+    }
+
+    pub fn as_str(&self) -> &str {
+        &self.0
+    }
+}
+
+impl From<String> for SecretValue {
+    fn from(value: String) -> Self {
+        Self(value)
+    }
+}
+
+impl From<&str> for SecretValue {
+    fn from(value: &str) -> Self {
+        Self(value.to_string())
+    }
+}
+
+impl std::fmt::Debug for SecretValue {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("\"[redacted]\"")
+    }
+}
+
+impl Drop for SecretValue {
+    fn drop(&mut self) {
+        let mut bytes = std::mem::take(&mut self.0).into_bytes();
+        crate::secret::wipe(&mut bytes);
+    }
+}
+
+/// One harness instance together with its probed state, version, and sign-in.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct HarnessInstanceStatus {
+    #[serde(flatten)]
+    pub config: HarnessInstanceConfig,
+    #[serde(default)]
+    pub builtin: bool,
+    /// Whether the instance's program was found at the last look. An
+    /// instance that is off still says so, so that Lever Settings can offer
+    /// to install it.
+    #[serde(default = "default_true")]
+    pub installed: bool,
+    pub state: InstanceState,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub version: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub signed_in_as: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub state_detail: Option<String>,
+    /// Names of `sensitive_env` variables whose values are currently present
+    /// in the keyring (person socket only; never values). Empty while locked.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub sensitive_env_set: Vec<String>,
+    /// Whether the keyring is currently locked or unavailable for this
+    /// instance's sensitive environment variables (person socket only).
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub keyring_locked: bool,
+}
+
+/// Configured starting harness instance, Model, effort, and mode for new threads.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct NewThreadStart {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub instance: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub model: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub effort: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub mode: Option<String>,
+}
+
+impl NewThreadStart {
+    pub fn is_empty(&self) -> bool {
+        self.instance.is_none() && self.model.is_none() && self.effort.is_none() && self.mode.is_none()
+    }
+}
+
+/// Last harness instance, Model, and effort picked by the person, persisted by
+/// Lever across restarts (ADR 0062).
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct LastPick {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub instance: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub model: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub effort: Option<String>,
+}
+
+impl LastPick {
+    pub fn is_empty(&self) -> bool {
+        self.instance.is_none() && self.model.is_none() && self.effort.is_none()
+    }
+}
+
+/// The harness instance and Model that write a thread's title (ADR 0065).
+/// With no instance, the thread's own harness writes it; with no Model, that
+/// harness's small Model where Lever knows one, and the thread's otherwise.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TitleModel {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub instance: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub model: Option<String>,
+}
+
+impl TitleModel {
+    pub fn is_empty(&self) -> bool {
+        self.instance.is_none() && self.model.is_none()
+    }
+}
+
+/// Full harness-instance snapshot carried by `instances` replies and events.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct InstancesSnapshot {
+    #[serde(default, deserialize_with = "deserialize_lenient_vec")]
+    pub instances: Vec<HarnessInstanceStatus>,
+    #[serde(default)]
+    pub new_thread: NewThreadStart,
+    #[serde(default)]
+    pub last_pick: LastPick,
+    /// Which harness instance and Model write a thread's title.
+    #[serde(default, skip_serializing_if = "TitleModel::is_empty")]
+    pub titles: TitleModel,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub settings_path: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub settings_error: Option<String>,
+}
+
+/// A harness entry reported in Lever's `status` reply.
+///
+/// Serializes as `{ "id": ..., "name": ..., ... }`; also accepts a bare string
+/// name or an object omitting `id` when deserializing for compatibility with
+/// older fixtures.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+pub struct HarnessInfo {
+    pub id: String,
+    pub name: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub kind: Option<HarnessKind>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub accent: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub state: Option<InstanceState>,
+}
+
+impl<'de> Deserialize<'de> for HarnessInfo {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        #[derive(Deserialize)]
+        #[serde(untagged)]
+        enum Raw {
+            Name(String),
+            Obj {
+                #[serde(default)]
+                id: String,
+                name: String,
+                #[serde(default)]
+                kind: Option<HarnessKind>,
+                #[serde(default)]
+                accent: Option<String>,
+                #[serde(default)]
+                state: Option<InstanceState>,
+            },
+        }
+        match Raw::deserialize(deserializer)? {
+            Raw::Name(name) => Ok(Self {
+                id: String::new(),
+                name,
+                kind: None,
+                accent: None,
+                state: None,
+            }),
+            Raw::Obj {
+                id,
+                name,
+                kind,
+                accent,
+                state,
+            } => Ok(Self {
+                id,
+                name,
+                kind,
+                accent,
+                state,
+            }),
+        }
+    }
+}
+
+/// Lever's `status` reply payload.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct StatusInfo {
+    #[serde(rename = "version")]
+    pub lever_version: String,
+    #[serde(default)]
+    pub harness_started: bool,
+    #[serde(default)]
+    pub harnesses: Vec<HarnessInfo>,
+    #[serde(default)]
+    pub free_hosted_models: bool,
+    #[serde(default = "default_true")]
+    pub models_chosen: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub default_mode: Option<String>,
+    #[serde(default, skip_serializing_if = "NewThreadStart::is_empty")]
+    pub new_thread: NewThreadStart,
+    #[serde(default, skip_serializing_if = "LastPick::is_empty")]
+    pub last_pick: LastPick,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub settings_path: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub settings_error: Option<String>,
+}
+
+/// A mode Lever offers for the harness.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ModeInfo {
+    pub id: String,
+    #[serde(default)]
+    pub name: String,
+}
+
+/// A Model the harness offers, with the provider it has it from.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ModelInfo {
+    pub id: String,
+    #[serde(default)]
+    pub name: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub provider: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub provider_name: Option<String>,
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub starred: bool,
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub added: bool,
+}
+
+impl ModelInfo {
+    /// The name shown to the person: the Model's name, or its ID when empty.
+    pub fn label(&self) -> &str {
+        if self.name.trim().is_empty() {
+            &self.id
+        } else {
+            &self.name
+        }
+    }
+}
+
+/// One effort level of a Model.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct EffortInfo {
+    pub id: String,
+    #[serde(default)]
+    pub name: String,
+}
+
+impl EffortInfo {
+    /// Human-readable label, falling back to `id` when `name` is blank.
+    pub fn label(&self) -> &str {
+        if self.name.trim().is_empty() {
+            &self.id
+        } else {
+            &self.name
+        }
+    }
+}
+
+/// A slash command offered by the harness.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CommandInfo {
+    pub name: String,
+    #[serde(default)]
+    pub description: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub hint: Option<String>,
+}
+
+/// What Lever says the harness offers in a `models` reply or event.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Offer {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub instance: Option<String>,
+    #[serde(default = "default_true")]
+    pub supported: bool,
+    #[serde(default, deserialize_with = "deserialize_lenient_vec")]
+    pub models: Vec<ModelInfo>,
+    #[serde(rename = "default", default)]
+    pub default_model: Option<String>,
+    #[serde(default)]
+    pub free_hosted_models: bool,
+    #[serde(default, deserialize_with = "deserialize_lenient_vec")]
+    pub modes: Vec<ModeInfo>,
+    #[serde(default)]
+    pub steering: bool,
+}

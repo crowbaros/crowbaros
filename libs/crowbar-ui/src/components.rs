@@ -80,7 +80,7 @@ pub fn button<'a>(
         .role(Role::Button)
         .aria_label(label.clone())
         .aria_disabled(!enabled)
-        .when_some(focus_handle, |d, handle| d.track_focus(handle))
+        .when_some(focus_handle, gpui::InteractiveElement::track_focus)
         .flex()
         .items_center()
         .justify_center()
@@ -88,7 +88,7 @@ pub fn button<'a>(
         .px_4()
         .rounded(px(RADIUS_CONTROL))
         .border_2()
-        .when(focused, |d| d.border_dashed())
+        .when(focused, gpui::Styled::border_dashed)
         .text_size(px(TEXT_LABEL))
         .font_weight(FontWeight::SEMIBOLD);
 
@@ -127,8 +127,10 @@ pub fn button<'a>(
 }
 
 /// Keyboard-activatable (`Enter`/`Space`) and clickable CrowbarOS [`button`].
-// Each argument is one fact about the button; a struct for them would only rename them.
-#[allow(clippy::too_many_arguments)]
+#[expect(
+    clippy::too_many_arguments,
+    reason = "each argument mirrors a button property directly"
+)]
 pub fn action_button<'a, F>(
     id: impl Into<ElementId>,
     focus_handle: impl Into<Option<&'a FocusHandle>>,
@@ -352,6 +354,25 @@ pub fn prompt_bar(label: impl Into<SharedString>, palette: UiPalette) -> Div {
                 .flex_shrink_0()
                 .font_weight(FontWeight::SEMIBOLD)
                 .child(label.into()),
+        )
+}
+
+/// Pill switch visual matching Studio Settings' toggle rows.
+pub fn toggle_pill(value: bool, palette: UiPalette) -> Div {
+    div()
+        .w(px(44.))
+        .h(px(26.))
+        .px(px(3.))
+        .flex()
+        .items_center()
+        .rounded_full()
+        .bg(rgb(if value { palette.accent } else { palette.line }))
+        .when(value, gpui::Styled::justify_end)
+        .child(
+            div()
+                .size(px(20.))
+                .rounded_full()
+                .bg(rgb(if value { palette.on_accent } else { palette.text })),
         )
 }
 

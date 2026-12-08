@@ -14,7 +14,7 @@ const ZSTD: &str = ".zst";
 
 /// The name the program has in the app's folder, from the name of the
 /// file it came as, which may be a path on a vendor's site.
-pub fn program_name(asset: &str) -> Result<&str, String> {
+pub(crate) fn program_name(asset: &str) -> Result<&str, String> {
     let file = asset.rsplit('/').next().unwrap_or(asset);
     let name = file.strip_suffix(ZSTD).unwrap_or(file);
     if name.is_empty() || name == "." || name == ".." || name == RECORD {
@@ -23,7 +23,7 @@ pub fn program_name(asset: &str) -> Result<&str, String> {
     Ok(name)
 }
 
-pub fn unpack(download: &Path, asset: &str, into: &Path) -> Result<(), String> {
+pub(crate) fn unpack(download: &Path, asset: &str, into: &Path) -> Result<(), String> {
     let name = program_name(asset)?;
     fs::create_dir_all(into).map_err(|e| format!("cannot make {}: {e}", into.display()))?;
     let program = into.join(name);

@@ -1,0 +1,594 @@
+// SPDX-License-Identifier: MIT AND Apache-2.0
+//! Pure-Rust text editing engine: UTF-8/UTF-16 offset conversion, grapheme-cluster navigation,
+//! selection, IME marked-range composition, bounded edits, optional masking, and best-effort
+//! secret zeroization.
+//!
+//! Zero GPUI dependencies — 100% unit-testable in-process and shared by both single-line
+//! [`crate::TextInput`] and multiline editors such as the Shell's Agent drawer composer.
+
+use std::ops::Range;
+use unicode_segmentation::UnicodeSegmentation;
+
+pub(crate) const MASK_CHAR: char = '•';
+pub(crate) const MASK_CHAR_BYTES: usize = MASK_CHAR.len_utf8();
+
+/// Line-handling policy for [`TextBuffer`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum TextBufferMode {
+    /// Single-line input: strips control characters (`\n`, `\r`, `\t`, etc.); paste turns line
+    /// breaks into spaces (or removes them when sensitive/masked).
+    SingleLine,
+    /// Multiline input: normalizes `\r\n` and `\r` to `\n` and preserves `\n` and `\t` while
+    /// stripping other control characters.
+    MultiLine,
+}
+
+/// Behavior when an insertion or paste would exceed `max_len` bytes.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum OverflowPolicy {
+    /// Reject the entire edit without modifying the buffer (and roll back an active IME preedit).
+    Reject,
+    /// Truncate the incoming text at a UTF-8 character boundary so the resulting buffer fits
+    /// within `max_len` bytes.
+    Truncate,
+}
+
+fn zeroize_string(s: &mut String) {
+    let mut bytes = std::mem::take(s).into_bytes();
+    bytes.fill(0);
+    std::hint::black_box(&bytes);
+}
+
+/// Pure editing, selection, IME, and masking state machine.
+pub struct TextBuffer {
+    content: String,
+    placeholder: String,
+    selected_range: Range<usize>,
+    selection_reversed: bool,
+    marked_range: Option<Range<usize>>,
+    max_len: usize,
+    mode: TextBufferMode,
+    overflow: OverflowPolicy,
+    masked: bool,
+    sensitive: bool,
+}
+
+impl std::fmt::Debug for TextBuffer {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let content_view: &dyn std::fmt::Debug = if self.sensitive || self.masked {
+            &"<redacted>"
+        } else {
+            &self.content
+        };
+        f.debug_struct("TextBuffer")
+            .field("content", content_view)
+            .field("placeholder", &self.placeholder)
+            .field("selected_range", &self.selected_range)
+            .field("selection_reversed", &self.selection_reversed)
+            .field("marked_range", &self.marked_range)
+            .field("max_len", &self.max_len)
+            .field("mode", &self.mode)
+            .field("overflow", &self.overflow)
+            .field("masked", &self.masked)
+            .field("sensitive", &self.sensitive)
+            .finish()
+    }
+}
+
+impl Drop for TextBuffer {
+    fn drop(&mut self) {
+        if self.sensitive || self.masked {
+            zeroize_string(&mut self.content);
+        }
+    }
+}
+
+impl TextBuffer {
+    /// Create a single-line text buffer that rejects edits exceeding `max_len` bytes.
+    pub fn new(placeholder: impl Into<String>, max_len: usize) -> Self {
+        Self {
+            content: String::new(),
+            placeholder: placeholder.into(),
+            selected_range: 0..0,
+            selection_reversed: false,
+            marked_range: None,
+            max_len,
+            mode: TextBufferMode::SingleLine,
+            overflow: OverflowPolicy::Reject,
+            masked: false,
+            sensitive: false,
+        }
+    }
+
+    /// Create a masked, sensitive single-line text buffer (passphrases, passwords).
+    pub fn new_masked(placeholder: impl Into<String>, max_len: usize) -> Self {
+        let mut state = Self::new(placeholder, max_len);
+        state.masked = true;
+        state.sensitive = true;
+        state
+    }
+
+    /// Create a multiline text buffer (preserving `\n`) with truncating `max_len` enforcement.
+    pub fn new_multiline(placeholder: impl Into<String>, max_len: usize) -> Self {
+        Self {
+            content: String::new(),
+            placeholder: placeholder.into(),
+            selected_range: 0..0,
+            selection_reversed: false,
+            marked_range: None,
+            max_len,
+            mode: TextBufferMode::MultiLine,
+            overflow: OverflowPolicy::Truncate,
+            masked: false,
+            sensitive: false,
+        }
+    }
+
+    pub fn mode(&self) -> TextBufferMode {
+        self.mode
+    }
+
+    pub fn max_len(&self) -> usize {
+        self.max_len
+    }
+
+    pub fn text(&self) -> &str {
+        &self.content
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.content.is_empty()
+    }
+
+    pub fn placeholder(&self) -> &str {
+        &self.placeholder
+    }
+
+    pub fn set_placeholder(&mut self, placeholder: impl Into<String>) {
+        self.placeholder = placeholder.into();
+    }
+
+    pub fn is_masked(&self) -> bool {
+        self.masked
+    }
+
+    pub fn is_sensitive(&self) -> bool {
+        self.sensitive
+    }
+
+    pub fn set_masked(&mut self, masked: bool) {
+        self.masked = masked;
+        if masked {
+            self.sensitive = true;
+        }
+    }
+
+    pub fn is_composing(&self) -> bool {
+        self.marked_range.is_some()
+    }
+
+    pub fn selected_range(&self) -> Range<usize> {
+        self.selected_range.clone()
+    }
+
+    pub fn selection_reversed(&self) -> bool {
+        self.selection_reversed
+    }
+
+    pub fn marked_range(&self) -> Option<Range<usize>> {
+        self.marked_range.clone()
+    }
+
+    pub fn cursor_offset(&self) -> usize {
+        if self.selection_reversed {
+            self.selected_range.start
+        } else {
+            self.selected_range.end
+        }
+    }
+
+    pub fn clear(&mut self) {
+        if self.sensitive || self.masked {
+            zeroize_string(&mut self.content);
+        } else {
+            self.content.clear();
+        }
+        self.selected_range = 0..0;
+        self.selection_reversed = false;
+        self.marked_range = None;
+    }
+
+    /// Takes the current text out of the buffer and resets selection/IME state.
+    pub fn take_text(&mut self) -> String {
+        let taken = std::mem::take(&mut self.content);
+        self.selected_range = 0..0;
+        self.selection_reversed = false;
+        self.marked_range = None;
+        taken
+    }
+
+    fn sanitize(&self, raw: &str) -> String {
+        match self.mode {
+            TextBufferMode::SingleLine => raw.chars().filter(|c| !c.is_control()).collect(),
+            TextBufferMode::MultiLine => {
+                let normalized = raw.replace("\r\n", "\n").replace('\r', "\n");
+                normalized
+                    .chars()
+                    .filter(|&c| c == '\n' || c == '\t' || !c.is_control())
+                    .collect()
+            }
+        }
+    }
+
+    fn truncate_to_bytes(s: &mut String, limit: usize) {
+        if s.len() > limit {
+            let mut end = limit;
+            while end > 0 && !s.is_char_boundary(end) {
+                end -= 1;
+            }
+            s.truncate(end);
+        }
+    }
+
+    /// Replace the buffer contents and place the caret at the end.
+    pub fn set_text(&mut self, text: impl Into<String>) {
+        let mut raw = text.into();
+        let mut next = self.sanitize(&raw);
+        if self.sensitive || self.masked {
+            zeroize_string(&mut raw);
+        }
+        Self::truncate_to_bytes(&mut next, self.max_len);
+        if self.sensitive || self.masked {
+            zeroize_string(&mut self.content);
+        }
+        let len = next.len();
+        self.content = next;
+        self.selected_range = len..len;
+        self.selection_reversed = false;
+        self.marked_range = None;
+    }
+
+    /// Replace the buffer contents and select `range` (clamped to valid UTF-8 boundaries).
+    pub fn set_text_selected(&mut self, text: impl Into<String>, range: Range<usize>) {
+        self.set_text(text);
+        let start = self.clamp_char_boundary(range.start);
+        let end = self.clamp_char_boundary(range.end).max(start);
+        self.selected_range = start..end;
+        self.selection_reversed = false;
+        self.marked_range = None;
+    }
+
+    pub fn display_text(&self) -> String {
+        if self.masked {
+            MASK_CHAR.to_string().repeat(self.content.chars().count())
+        } else {
+            self.content.clone()
+        }
+    }
+
+    pub fn content_to_display_offset(&self, offset: usize) -> usize {
+        let clamped = self.clamp_char_boundary(offset);
+        if self.masked {
+            self.content[..clamped].chars().count() * MASK_CHAR_BYTES
+        } else {
+            clamped
+        }
+    }
+
+    pub fn display_to_content_offset(&self, display_offset: usize) -> usize {
+        if !self.masked {
+            return self.clamp_char_boundary(display_offset);
+        }
+        let target_chars = display_offset / MASK_CHAR_BYTES;
+        self.content
+            .char_indices()
+            .nth(target_chars)
+            .map(|(idx, _)| idx)
+            .unwrap_or(self.content.len())
+    }
+
+    pub fn selected_display_range(&self) -> Range<usize> {
+        self.content_to_display_offset(self.selected_range.start)
+            ..self.content_to_display_offset(self.selected_range.end)
+    }
+
+    pub fn marked_display_range(&self) -> Option<Range<usize>> {
+        self.marked_range
+            .as_ref()
+            .map(|r| self.content_to_display_offset(r.start)..self.content_to_display_offset(r.end))
+    }
+
+    pub fn cursor_display_offset(&self) -> usize {
+        self.content_to_display_offset(self.cursor_offset())
+    }
+
+    pub fn move_to(&mut self, offset: usize) {
+        let clamped = self.clamp_char_boundary(offset);
+        self.selected_range = clamped..clamped;
+        self.selection_reversed = false;
+        if self.mode == TextBufferMode::SingleLine {
+            self.marked_range = None;
+        }
+    }
+
+    pub fn select_to(&mut self, offset: usize) {
+        let clamped = self.clamp_char_boundary(offset);
+        if self.selection_reversed {
+            self.selected_range.start = clamped;
+        } else {
+            self.selected_range.end = clamped;
+        }
+        if self.selected_range.end < self.selected_range.start {
+            self.selection_reversed = !self.selection_reversed;
+            self.selected_range = self.selected_range.end..self.selected_range.start;
+        }
+        if self.mode == TextBufferMode::SingleLine {
+            self.marked_range = None;
+        }
+    }
+
+    pub fn left(&mut self) {
+        if self.selected_range.is_empty() {
+            self.move_to(self.previous_boundary(self.cursor_offset()));
+        } else {
+            self.move_to(self.selected_range.start);
+        }
+    }
+
+    pub fn right(&mut self) {
+        if self.selected_range.is_empty() {
+            self.move_to(self.next_boundary(self.selected_range.end));
+        } else {
+            self.move_to(self.selected_range.end);
+        }
+    }
+
+    pub fn select_left(&mut self) {
+        self.select_to(self.previous_boundary(self.cursor_offset()));
+    }
+
+    pub fn select_right(&mut self) {
+        self.select_to(self.next_boundary(self.cursor_offset()));
+    }
+
+    pub fn select_all(&mut self) {
+        self.selected_range = 0..self.content.len();
+        self.selection_reversed = false;
+        if self.mode == TextBufferMode::SingleLine {
+            self.marked_range = None;
+        }
+    }
+
+    pub fn home(&mut self) {
+        self.move_to(0);
+    }
+
+    pub fn end(&mut self) {
+        self.move_to(self.content.len());
+    }
+
+    pub fn backspace(&mut self) -> bool {
+        if self.selected_range.is_empty() && self.marked_range.is_none() {
+            let prev = self.previous_boundary(self.cursor_offset());
+            if prev == self.cursor_offset() {
+                return false;
+            }
+            self.select_to(prev);
+        }
+        self.replace_text_in_range(None, "")
+    }
+
+    pub fn delete(&mut self) -> bool {
+        if self.selected_range.is_empty() && self.marked_range.is_none() {
+            let next = self.next_boundary(self.cursor_offset());
+            if next == self.cursor_offset() {
+                return false;
+            }
+            self.select_to(next);
+        }
+        self.replace_text_in_range(None, "")
+    }
+
+    /// Insert a literal newline in [`TextBufferMode::MultiLine`] mode. Returns `false` in
+    /// single-line mode or when `max_len` prevents insertion.
+    pub fn insert_newline(&mut self) -> bool {
+        if self.mode != TextBufferMode::MultiLine {
+            return false;
+        }
+        self.replace_text_in_range(None, "\n")
+    }
+
+    /// Returns selected text for clipboard copy, or `None` when selection is
+    /// empty or the field holds sensitive/masked text.
+    pub fn copy_selection(&self) -> Option<String> {
+        if self.sensitive || self.masked || self.selected_range.is_empty() {
+            return None;
+        }
+        Some(self.content[self.selected_range.clone()].to_string())
+    }
+
+    /// Cuts the selection when not sensitive/masked, returning the removed text.
+    pub fn cut_selection(&mut self) -> Option<String> {
+        let copied = self.copy_selection()?;
+        self.replace_text_in_range(None, "");
+        Some(copied)
+    }
+
+    /// Inserts pasted clipboard text after mode-appropriate sanitization.
+    /// - Single-line sensitive/masked: strips `\r` and `\n`.
+    /// - Single-line regular: replaces line breaks with spaces.
+    /// - Multiline: normalizes `\r\n` and `\r` to `\n`.
+    pub fn paste_text(&mut self, raw: &str) -> bool {
+        let sanitized = match self.mode {
+            TextBufferMode::MultiLine => raw.replace("\r\n", "\n").replace('\r', "\n"),
+            TextBufferMode::SingleLine if self.sensitive || self.masked => raw.replace(['\r', '\n'], ""),
+            TextBufferMode::SingleLine => raw.replace("\r\n", " ").replace(['\r', '\n'], " "),
+        };
+        if sanitized.is_empty() {
+            return false;
+        }
+        self.replace_text_in_range(None, &sanitized)
+    }
+
+    pub fn unmark_text(&mut self) {
+        self.marked_range = None;
+    }
+
+    fn splice_range(&mut self, range_utf16: Option<Range<usize>>, raw_text: &str) -> Option<(usize, String)> {
+        let range = range_utf16
+            .as_ref()
+            .map(|r| self.range_from_utf16(r))
+            .or_else(|| self.marked_range.clone())
+            .unwrap_or_else(|| self.selected_range.clone());
+
+        let mut clean = self.sanitize(raw_text);
+        if clean.is_empty() && !raw_text.is_empty() {
+            return None;
+        }
+
+        let remaining = self.content.len().saturating_sub(range.len());
+        let room = self.max_len.saturating_sub(remaining);
+        if clean.len() > room {
+            match self.overflow {
+                OverflowPolicy::Reject => return None,
+                OverflowPolicy::Truncate => {
+                    Self::truncate_to_bytes(&mut clean, room);
+                    if clean.is_empty() {
+                        return None;
+                    }
+                }
+            }
+        }
+
+        let mut next = String::with_capacity(remaining + clean.len());
+        next.push_str(&self.content[..range.start]);
+        next.push_str(&clean);
+        next.push_str(&self.content[range.end..]);
+        if self.sensitive || self.masked {
+            zeroize_string(&mut self.content);
+        }
+        self.content = next;
+        Some((range.start, clean))
+    }
+
+    pub fn replace_text_in_range(&mut self, range_utf16: Option<Range<usize>>, new_text: &str) -> bool {
+        let Some((start, clean)) = self.splice_range(range_utf16, new_text) else {
+            // Discard uncommitted IME preedit on Reject-policy overflow so the field does not stay stuck composing.
+            if self.overflow == OverflowPolicy::Reject
+                && let Some(marked) = self.marked_range.take()
+            {
+                let mut next = String::with_capacity(self.content.len().saturating_sub(marked.len()));
+                next.push_str(&self.content[..marked.start]);
+                next.push_str(&self.content[marked.end..]);
+                if self.sensitive || self.masked {
+                    zeroize_string(&mut self.content);
+                }
+                self.content = next;
+                self.selected_range = marked.start..marked.start;
+                self.selection_reversed = false;
+                return true;
+            }
+            return false;
+        };
+        let cursor = start + clean.len();
+        self.selected_range = cursor..cursor;
+        self.selection_reversed = false;
+        self.marked_range = None;
+        true
+    }
+
+    pub fn replace_and_mark_text_in_range(
+        &mut self,
+        range_utf16: Option<Range<usize>>,
+        new_text: &str,
+        new_selected_range_utf16: Option<Range<usize>>,
+    ) -> bool {
+        let Some((start, clean)) = self.splice_range(range_utf16, new_text) else {
+            return false;
+        };
+        if !clean.is_empty() {
+            self.marked_range = Some(start..start + clean.len());
+        } else {
+            self.marked_range = None;
+        }
+        self.selected_range = new_selected_range_utf16
+            .as_ref()
+            .map(|r| Self::range_from_utf16_in(&clean, r))
+            .map(|r| start + r.start..start + r.end)
+            .unwrap_or_else(|| start + clean.len()..start + clean.len());
+        self.selection_reversed = false;
+        true
+    }
+
+    pub fn offset_from_utf16(&self, offset: usize) -> usize {
+        Self::offset_from_utf16_in(&self.content, offset)
+    }
+
+    pub fn offset_to_utf16(&self, offset: usize) -> usize {
+        let mut utf16_offset = 0;
+        let mut utf8_count = 0;
+        for ch in self.content.chars() {
+            if utf8_count >= offset {
+                break;
+            }
+            utf8_count += ch.len_utf8();
+            utf16_offset += ch.len_utf16();
+        }
+        utf16_offset
+    }
+
+    pub fn range_to_utf16(&self, range: &Range<usize>) -> Range<usize> {
+        self.offset_to_utf16(range.start)..self.offset_to_utf16(range.end)
+    }
+
+    pub fn range_from_utf16(&self, range_utf16: &Range<usize>) -> Range<usize> {
+        let start = self.offset_from_utf16(range_utf16.start);
+        let end = self.offset_from_utf16(range_utf16.end).max(start);
+        start..end
+    }
+
+    fn offset_from_utf16_in(text: &str, offset: usize) -> usize {
+        let mut utf8_offset = 0;
+        let mut utf16_count = 0;
+        for ch in text.chars() {
+            if utf16_count >= offset {
+                break;
+            }
+            utf16_count += ch.len_utf16();
+            utf8_offset += ch.len_utf8();
+        }
+        utf8_offset
+    }
+
+    fn range_from_utf16_in(text: &str, range_utf16: &Range<usize>) -> Range<usize> {
+        let start = Self::offset_from_utf16_in(text, range_utf16.start);
+        let end = Self::offset_from_utf16_in(text, range_utf16.end).max(start);
+        start..end
+    }
+
+    pub fn clamp_char_boundary(&self, offset: usize) -> usize {
+        let mut idx = offset.min(self.content.len());
+        while idx > 0 && !self.content.is_char_boundary(idx) {
+            idx -= 1;
+        }
+        idx
+    }
+
+    pub fn previous_boundary(&self, offset: usize) -> usize {
+        self.content
+            .grapheme_indices(true)
+            .rev()
+            .find_map(|(idx, _)| (idx < offset).then_some(idx))
+            .unwrap_or(0)
+    }
+
+    pub fn next_boundary(&self, offset: usize) -> usize {
+        self.content
+            .grapheme_indices(true)
+            .find_map(|(idx, _)| (idx > offset).then_some(idx))
+            .unwrap_or(self.content.len())
+    }
+}
+
+#[cfg(test)]
+mod tests;

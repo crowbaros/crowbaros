@@ -1,0 +1,622 @@
+// SPDX-License-Identifier: MIT
+
+use super::desktop::{DesktopContext, McpImageBlock, SendShare, ShareAudit, ShareRequestWire};
+use super::harness::{
+    CommandInfo, EffortInfo, HarnessInstanceConfig, HarnessInstanceStatus, InstancesSnapshot, LastPick, NewThreadStart,
+    Offer, SecretValue, StatusInfo, TitleModel,
+};
+use super::serde_helpers::{
+    default_answer_role, default_error_code, default_error_message, default_failed_message, default_true,
+    deserialize_double_option, deserialize_lenient_context, deserialize_lenient_vec, is_false,
+};
+use super::thread::{
+    ActWire, DirListing, NoteWire, QueuedWire, RequestWire, ResumedWire, SteerWire, SubagentEventWire, ThreadSummary,
+    WaitWire,
+};
+use serde::{Deserialize, Deserializer, Serialize};
+use serde_json::Value;
+use std::collections::BTreeMap;
+
+/// Every client-to-Lever request frame.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "op", rename_all = "kebab-case")]
+pub enum ClientRequest {
+    Status,
+    Watch,
+    List {
+        #[serde(default, skip_serializing_if = "is_false")]
+        watch: bool,
+        #[serde(default, skip_serializing_if = "is_false")]
+        archived: bool,
+    },
+    Resume {
+        thread: String,
+    },
+    Send {
+        thread: Option<String>,
+        text: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        cwd: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        instance: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        mode: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        model: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        effort: Option<String>,
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        shares: Vec<SendShare>,
+    },
+    Stop {
+        thread: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        turn: Option<u64>,
+    },
+    StopAll,
+    Answer {
+        thread: String,
+        request: String,
+        answer: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        responses: Option<BTreeMap<String, String>>,
+    },
+    AnswerShare {
+        thread: String,
+        request: String,
+        answer: String,
+    },
+    Unqueue {
+        thread: String,
+        queued: String,
+    },
+    Archive {
+        thread: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        archived: Option<bool>,
+    },
+    Delete {
+        thread: String,
+    },
+    /// The person names the thread. The title stays theirs until they ask
+    /// for another.
+    Rename {
+        thread: String,
+        title: String,
+    },
+    /// Have a Model write the thread's title again, from the thread so far.
+    RegenerateTitle {
+        thread: String,
+    },
+    /// Show the thread as one the person has not looked at since its last
+    /// turn ended.
+    MarkUnread {
+        thread: String,
+    },
+    /// The person looked at the thread.
+    Seen {
+        thread: String,
+    },
+    /// The thread as Markdown: its title, then each message and its answer.
+    Transcript {
+        thread: String,
+    },
+    MakeProject {
+        thread: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        name: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        place: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        path: Option<String>,
+    },
+    ListDirs {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        path: Option<String>,
+    },
+    Models {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        instance: Option<String>,
+        #[serde(default, skip_serializing_if = "is_false")]
+        refresh: bool,
+        #[serde(default, skip_serializing_if = "is_false")]
+        include_hidden: bool,
+    },
+    SetFreeModels {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        instance: Option<String>,
+        enabled: bool,
+    },
+    SetModel {
+        thread: String,
+        model: String,
+    },
+    Efforts {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        instance: Option<String>,
+        model: String,
+    },
+    SetEffort {
+        thread: String,
+        effort: Option<String>,
+    },
+    Commands {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        thread: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        instance: Option<String>,
+    },
+    SetMode {
+        thread: String,
+        mode: String,
+    },
+    SetDefaultMode {
+        mode: String,
+    },
+    Instances,
+    AddInstance {
+        instance: HarnessInstanceConfig,
+        #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+        secrets: BTreeMap<String, SecretValue>,
+    },
+    UpdateInstance {
+        instance: HarnessInstanceConfig,
+    },
+    RemoveInstance {
+        id: String,
+    },
+    ResetInstance {
+        id: String,
+    },
+    SetInstanceSecret {
+        instance: String,
+        name: String,
+        value: SecretValue,
+    },
+    RemoveInstanceSecret {
+        instance: String,
+        name: String,
+    },
+    CheckInstances {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        id: Option<String>,
+    },
+    SetNewThread {
+        new_thread: NewThreadStart,
+    },
+    SetLastPick {
+        last_pick: LastPick,
+    },
+    SetTitleModel {
+        titles: TitleModel,
+    },
+    Waits {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        thread: Option<String>,
+        #[serde(default, skip_serializing_if = "is_false")]
+        watch: bool,
+    },
+    EndWait {
+        wait: String,
+    },
+    /// The shell was given a notification by `app`, for the waits on one
+    /// (ADR 0052). Never its text. Lever takes it on the surface socket alone.
+    Notified {
+        app: String,
+    },
+    McpListTools {
+        auth: String,
+    },
+    McpCall {
+        auth: String,
+        session: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        meta_session: Option<String>,
+        tool: String,
+        #[serde(default)]
+        arguments: Value,
+    },
+}
+
+/// Every Lever-to-client reply frame (`{"reply": ...}`).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "reply", rename_all = "kebab-case")]
+pub enum Reply {
+    Ok,
+    Error {
+        #[serde(default = "default_error_code")]
+        code: String,
+        #[serde(default = "default_error_message")]
+        message: String,
+        /// Optional request ID when the error replies to a specific Share card
+        /// answer (`answer-share`).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        request: Option<String>,
+        /// The thread an `archive` or `delete` that was refused asked
+        /// about, so a client with another thread open does not take the
+        /// refusal to be about that one.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        thread: Option<String>,
+    },
+    Status(StatusInfo),
+    Activity {
+        #[serde(default)]
+        working: Vec<String>,
+        #[serde(default)]
+        waiting: Vec<String>,
+    },
+    List {
+        #[serde(default, deserialize_with = "deserialize_lenient_vec")]
+        threads: Vec<ThreadSummary>,
+    },
+    Resumed(ResumedWire),
+    Sent {
+        thread: String,
+        turn: u64,
+    },
+    Steered {
+        thread: String,
+        turn: u64,
+    },
+    Queued {
+        thread: String,
+        turn: u64,
+        #[serde(default)]
+        queued: String,
+    },
+    Archived {
+        thread: String,
+        #[serde(default = "default_true")]
+        archived: bool,
+    },
+    Deleted {
+        thread: String,
+        #[serde(default)]
+        warning: Option<String>,
+    },
+    ProjectMade {
+        thread: String,
+        cwd: String,
+        #[serde(default)]
+        created: bool,
+    },
+    Dirs(DirListing),
+    Models(Offer),
+    FreeModels {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        instance: Option<String>,
+        enabled: bool,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        models_chosen: Option<bool>,
+    },
+    Efforts {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        instance: Option<String>,
+        model: String,
+        #[serde(default)]
+        efforts: Vec<EffortInfo>,
+    },
+    Commands {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        thread: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        instance: Option<String>,
+        #[serde(default)]
+        commands: Vec<CommandInfo>,
+        #[serde(default = "default_true")]
+        known: bool,
+    },
+    ModelSet {
+        thread: String,
+        model: String,
+    },
+    EffortSet {
+        thread: String,
+        #[serde(default)]
+        effort: Option<String>,
+    },
+    ModeSet {
+        thread: String,
+        mode: String,
+    },
+    DefaultMode {
+        mode: String,
+    },
+    Instances(InstancesSnapshot),
+    Instance {
+        instance: HarnessInstanceStatus,
+    },
+    NewThread {
+        new_thread: NewThreadStart,
+    },
+    LastPick {
+        last_pick: LastPick,
+    },
+    TitleModel {
+        titles: TitleModel,
+    },
+    Transcript {
+        thread: String,
+        markdown: String,
+    },
+    /// A request about a thread in the list (`rename`, `regenerate-title`,
+    /// `mark-unread`, `seen`, `transcript`) was refused, and why. It is
+    /// apart from `error` so that a client does not take it to be about
+    /// the thread it has open or a message it is sending.
+    ThreadRefused {
+        #[serde(default)]
+        thread: String,
+        #[serde(default = "default_error_code")]
+        code: String,
+        #[serde(default = "default_error_message")]
+        message: String,
+    },
+    McpTools {
+        #[serde(default)]
+        tools: Vec<Value>,
+    },
+    Waits {
+        #[serde(default, deserialize_with = "deserialize_lenient_vec")]
+        waits: Vec<WaitWire>,
+    },
+    McpResult {
+        ok: bool,
+        text: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        image: Option<McpImageBlock>,
+    },
+    /// Any unrecognized future reply tag, kept so clients can preserve reply
+    /// accounting instead of dropping the connection.
+    #[serde(other)]
+    Unknown,
+}
+
+/// Every Lever-to-client broadcast event frame (`{"event": ...}`).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "event", rename_all = "kebab-case")]
+pub enum Event {
+    Activity {
+        #[serde(default)]
+        working: Vec<String>,
+        #[serde(default)]
+        waiting: Vec<String>,
+    },
+    Threads {
+        #[serde(default, deserialize_with = "deserialize_lenient_vec")]
+        threads: Vec<ThreadSummary>,
+        #[serde(default)]
+        finished: bool,
+    },
+    Models(Offer),
+    Instances(InstancesSnapshot),
+    FreeModels {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        instance: Option<String>,
+        enabled: bool,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        models_chosen: Option<bool>,
+    },
+    Commands {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        thread: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        instance: Option<String>,
+        #[serde(default)]
+        commands: Vec<CommandInfo>,
+    },
+    Archived {
+        thread: String,
+        #[serde(default = "default_true")]
+        archived: bool,
+    },
+    Deleted {
+        thread: String,
+    },
+    ThreadUpdated {
+        thread: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        title: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        cwd: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        instance: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        harness_name: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        mode: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        model: Option<String>,
+        #[serde(
+            default,
+            skip_serializing_if = "Option::is_none",
+            deserialize_with = "deserialize_double_option"
+        )]
+        effort: Option<Option<String>>,
+        /// Whether a turn ended since the person last looked, when that changed.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        unread: Option<bool>,
+        /// Whether a Model is writing the title, when that changed.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        titling: Option<bool>,
+    },
+    /// A title the person asked a Model for was not written, and why, in
+    /// words for the person. To connections that watch the thread list.
+    TitleFailed {
+        thread: String,
+        message: String,
+    },
+    Message {
+        thread: String,
+        turn: u64,
+        text: String,
+        #[serde(
+            default,
+            skip_serializing_if = "Option::is_none",
+            deserialize_with = "deserialize_lenient_context"
+        )]
+        context: Option<DesktopContext>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        origin: Option<String>,
+    },
+    TurnContext {
+        thread: String,
+        turn: u64,
+        context: DesktopContext,
+    },
+    TurnShares {
+        thread: String,
+        turn: u64,
+        shares: Vec<ShareAudit>,
+    },
+    Text {
+        thread: String,
+        turn: u64,
+        text: String,
+    },
+    Steered {
+        thread: String,
+        turn: u64,
+        #[serde(flatten)]
+        steer: SteerWire,
+    },
+    Queued {
+        thread: String,
+        turn: u64,
+        #[serde(flatten)]
+        queued: QueuedWire,
+    },
+    Act {
+        thread: String,
+        turn: u64,
+        #[serde(flatten)]
+        act: ActWire,
+    },
+    Note {
+        thread: String,
+        turn: u64,
+        #[serde(flatten)]
+        note: NoteWire,
+    },
+    Request {
+        thread: String,
+        turn: u64,
+        #[serde(flatten)]
+        request: RequestWire,
+    },
+    ShareRequest {
+        thread: String,
+        turn: u64,
+        #[serde(flatten)]
+        request: ShareRequestWire,
+    },
+    Subagent {
+        thread: String,
+        turn: u64,
+        #[serde(flatten)]
+        subagent: SubagentEventWire,
+    },
+    SubagentText {
+        thread: String,
+        turn: u64,
+        subagent: String,
+        #[serde(default = "default_answer_role")]
+        role: String,
+        text: String,
+    },
+    SubagentAct {
+        thread: String,
+        turn: u64,
+        subagent: String,
+        #[serde(flatten)]
+        act: ActWire,
+    },
+    Done {
+        thread: String,
+        turn: u64,
+    },
+    Stopped {
+        thread: String,
+        turn: u64,
+    },
+    Failed {
+        thread: String,
+        turn: u64,
+        #[serde(default = "default_failed_message")]
+        message: String,
+    },
+    Interrupted {
+        thread: String,
+        turn: u64,
+    },
+    /// A wait was set, came, was held or lifted, or ended. `state` is
+    /// `waiting`, `held`, or `ended`; an ended wait says `why`: `came`,
+    /// `ended` (the person or the Agent ended it), or `thread` (its thread
+    /// was archived or deleted).
+    Wait {
+        state: String,
+        wait: WaitWire,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        why: Option<String>,
+    },
+    /// Any unrecognized future broadcast event tag, skipped cleanly by clients.
+    #[serde(other)]
+    Unknown,
+}
+
+/// Any message Lever sends on its surface or person socket: either a reply to
+/// a client request or a broadcast event.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+#[serde(untagged)]
+pub enum ServerMessage {
+    Reply(Reply),
+    Event(Event),
+}
+
+impl<'de> Deserialize<'de> for ServerMessage {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        let map = serde_json::Map::<String, Value>::deserialize(deserializer)?;
+        if map.contains_key("reply") {
+            Reply::deserialize(Value::Object(map))
+                .map(Self::Reply)
+                .map_err(serde::de::Error::custom)
+        } else if map.contains_key("event") {
+            Event::deserialize(Value::Object(map))
+                .map(Self::Event)
+                .map_err(serde::de::Error::custom)
+        } else {
+            Err(serde::de::Error::custom(
+                "expected a Lever message with a \"reply\" or \"event\" field",
+            ))
+        }
+    }
+}
+
+impl ServerMessage {
+    /// Parses a [`serde_json::Value`] into a typed [`ServerMessage`] without
+    /// cloning the JSON tree.
+    pub fn try_from_value(value: &Value) -> Result<Self, serde_json::Error> {
+        let Some(map) = value.as_object() else {
+            return Err(serde::de::Error::custom("expected a JSON object"));
+        };
+        if map.contains_key("reply") {
+            Reply::deserialize(value).map(Self::Reply)
+        } else if map.contains_key("event") {
+            Event::deserialize(value).map(Self::Event)
+        } else {
+            Err(serde::de::Error::custom(
+                "expected a Lever message with a \"reply\" or \"event\" field",
+            ))
+        }
+    }
+
+    /// Parses a [`serde_json::Value`] into a typed [`ServerMessage`], returning
+    /// `None` for malformed messages.
+    pub fn from_value(value: &Value) -> Option<Self> {
+        Self::try_from_value(value).ok()
+    }
+
+    /// Returns `true` if this message had an unrecognized `reply` or `event` tag.
+    pub fn is_unknown(&self) -> bool {
+        matches!(self, Self::Reply(Reply::Unknown) | Self::Event(Event::Unknown))
+    }
+}

@@ -1,0 +1,332 @@
+// SPDX-License-Identifier: MIT
+//! Theme discovery, persistence, atomic activation, and multi-background management.
+
+mod backgrounds;
+mod crud;
+
+use crate::{
+    ActiveTheme, SCHEMA_VERSION, Theme, ThemeColors,
+    builtin::{builtin_order, builtin_themes, is_builtin_id, nullkeel_dark},
+    generators::{LegacyAppearance, legacy_appearance_to_theme_id, legacy_wallpaper_to_background},
+    validate_filename, validate_slug,
+};
+use std::{
+    collections::BTreeMap,
+    ffi::OsStr,
+    fs,
+    path::{Path, PathBuf},
+    time::{SystemTime, UNIX_EPOCH},
+};
+
+pub(super) const MAX_JSON_BYTES: u64 = 256 * 1024;
+
+/// Manages built-in, system, and user themes plus live activation on disk.
+#[derive(Clone, Debug)]
+pub struct ThemeStore {
+    config_dir: PathBuf,
+    system_dir: PathBuf,
+    xdg_config_dir: PathBuf,
+}
+
+impl ThemeStore {
+    /// Create a store with explicit `config_dir` (e.g. `<xdg>/crowbaros`) and `system_dir`
+    /// (e.g. `/usr/share/crowbaros/themes`).
+    ///
+    /// If `config_dir` ends with `"crowbaros"`, per-app config files (`foot/theme.ini`,
+    /// `gtk-3.0/colors.css`, `gtk-4.0/colors.css`) are written under its parent directory;
+    /// otherwise they are written inside `config_dir` so tests stay fully isolated.
+    pub fn new(config_dir: PathBuf, system_dir: PathBuf) -> Self {
+        let xdg_config_dir = if config_dir.file_name() == Some(OsStr::new("crowbaros")) {
+            config_dir
+                .parent()
+                .map(Path::to_path_buf)
+                .unwrap_or_else(|| config_dir.clone())
+        } else {
+            config_dir.clone()
+        };
+        Self {
+            config_dir,
+            system_dir,
+            xdg_config_dir,
+        }
+    }
+
+    /// Override the XDG config root where per-app theme files (`foot/`, `gtk-3.0/`, `gtk-4.0/`)
+    /// are generated.
+    pub fn with_xdg_config_dir(mut self, xdg_config_dir: PathBuf) -> Self {
+        self.xdg_config_dir = xdg_config_dir;
+        self
+    }
+
+    /// Create a store for the current person's account using `$XDG_CONFIG_HOME/crowbaros`
+    /// (falling back to `$HOME/.config/crowbaros`) and `/usr/share/crowbaros/themes`.
+    pub fn for_user() -> Result<Self, String> {
+        let xdg_config_dir = crowbar_fs::xdg_config_dir().map_err(|e| e.to_string())?;
+        Ok(Self {
+            config_dir: xdg_config_dir.join("crowbaros"),
+            system_dir: PathBuf::from("/usr/share/crowbaros/themes"),
+            xdg_config_dir,
+        })
+    }
+
+    /// Directory holding `current-theme.json`, `appearance.json`, and `themes/`.
+    pub fn config_dir(&self) -> &Path {
+        &self.config_dir
+    }
+
+    /// System themes directory (default `/usr/share/crowbaros/themes`).
+    pub fn system_dir(&self) -> &Path {
+        &self.system_dir
+    }
+
+    /// XDG config directory holding `foot/`, `gtk-3.0/`, and `gtk-4.0/`.
+    pub fn xdg_config_dir(&self) -> &Path {
+        &self.xdg_config_dir
+    }
+
+    /// Path to `<config_dir>/current-theme.json`.
+    pub fn current_theme_path(&self) -> PathBuf {
+        self.config_dir.join("current-theme.json")
+    }
+
+    /// Path to `<config_dir>/appearance.json`.
+    pub fn appearance_path(&self) -> PathBuf {
+        self.config_dir.join("appearance.json")
+    }
+
+    /// Path to `<config_dir>/themes`.
+    pub fn user_themes_dir(&self) -> PathBuf {
+        self.config_dir.join("themes")
+    }
+
+    /// List all available themes: embedded built-ins merged with `system_dir` and user
+    /// overrides/custom themes in `<config_dir>/themes/<slug>/theme.json`.
+    ///
+    /// Built-in themes appear first in canonical order, followed by extra system themes
+    /// and custom themes sorted alphabetically by name.
+    pub fn list_themes(&self) -> Vec<Theme> {
+        let mut by_id: BTreeMap<String, Theme> = BTreeMap::new();
+
+        for theme in builtin_themes() {
+            by_id.insert(theme.id.clone(), theme);
+        }
+
+        for mut theme in scan_theme_dir(&self.system_dir) {
+            theme.builtin = true;
+            by_id.insert(theme.id.clone(), theme);
+        }
+
+        for mut theme in scan_theme_dir(&self.user_themes_dir()) {
+            theme.builtin = is_builtin_id(&theme.id);
+            by_id.insert(theme.id.clone(), theme);
+        }
+
+        let mut themes: Vec<Theme> = by_id.into_values().collect();
+        themes.sort_by(|a, b| {
+            let ao = builtin_order(&a.id);
+            let bo = builtin_order(&b.id);
+            match (ao, bo) {
+                (Some(ai), Some(bi)) => ai.cmp(&bi),
+                (Some(_), None) => std::cmp::Ordering::Less,
+                (None, Some(_)) => std::cmp::Ordering::Greater,
+                (None, None) => b
+                    .builtin
+                    .cmp(&a.builtin)
+                    .then_with(|| a.name.to_lowercase().cmp(&b.name.to_lowercase()))
+                    .then_with(|| a.id.cmp(&b.id)),
+            }
+        });
+        themes
+    }
+
+    /// Look up a theme by validated slug ID.
+    pub fn get_theme(&self, theme_id: &str) -> Option<Theme> {
+        validate_slug(theme_id).ok()?;
+        self.list_themes().into_iter().find(|t| t.id == theme_id)
+    }
+
+    /// Load the active theme state from `<config_dir>/current-theme.json`, falling back to
+    /// `<config_dir>/appearance.json` (or preferring `appearance.json` if it was updated more
+    /// recently than `current-theme.json`) and finally to `nullkeel-dark`.
+    pub fn load_active(&self) -> ActiveTheme {
+        let legacy_is_newer = match (
+            file_mtime(&self.current_theme_path()),
+            file_mtime(&self.appearance_path()),
+        ) {
+            (Some(cur), Some(leg)) => leg > cur,
+            _ => false,
+        };
+
+        if !legacy_is_newer && let Some(mut active) = self.read_current_theme() {
+            let needs_resolve = active.background_path.as_ref().map(|p| !p.is_file()).unwrap_or(true);
+            if needs_resolve
+                && let Some(bg) = active.background.as_deref()
+                && let Some(theme) = self.get_theme(&active.theme_id)
+            {
+                active.background_path = self.resolve_background_path(&theme, Some(bg));
+            }
+            return active;
+        }
+
+        if let Some(legacy) = self.read_legacy_appearance() {
+            let theme_id = legacy_appearance_to_theme_id(legacy.theme);
+            let theme = self.get_theme(theme_id).unwrap_or_else(nullkeel_dark);
+            let bg = legacy_wallpaper_to_background(&legacy.wallpaper).to_string();
+            let background_path = self.resolve_background_path(&theme, Some(&bg));
+            let colors = if legacy.studio {
+                ThemeColors::studio_neutral()
+            } else {
+                theme.colors.clone()
+            };
+            return ActiveTheme {
+                schema_version: SCHEMA_VERSION,
+                theme_id: theme.id,
+                theme_name: theme.name,
+                appearance: theme.appearance,
+                studio: legacy.studio,
+                background: Some(bg),
+                background_path,
+                colors,
+                generation: 0,
+            };
+        }
+
+        if let Some(mut active) = self.read_current_theme() {
+            let needs_resolve = active.background_path.as_ref().map(|p| !p.is_file()).unwrap_or(true);
+            if needs_resolve
+                && let Some(bg) = active.background.as_deref()
+                && let Some(theme) = self.get_theme(&active.theme_id)
+            {
+                active.background_path = self.resolve_background_path(&theme, Some(bg));
+            }
+            return active;
+        }
+
+        let fallback = self.get_theme("nullkeel-dark").unwrap_or_else(nullkeel_dark);
+        let bg = fallback.backgrounds.first().cloned();
+        let background_path = bg
+            .as_deref()
+            .and_then(|name| self.resolve_background_path(&fallback, Some(name)));
+        ActiveTheme {
+            schema_version: SCHEMA_VERSION,
+            theme_id: fallback.id,
+            theme_name: fallback.name,
+            appearance: fallback.appearance,
+            studio: false,
+            background: bg,
+            background_path,
+            colors: fallback.colors,
+            generation: 0,
+        }
+    }
+
+    /// Return a fast `(mtime_nanos, byte_len)` fingerprint of the active theme file
+    /// for live change detection without parsing JSON.
+    pub fn active_fingerprint(&self) -> Option<(u64, u64)> {
+        let path = self.active_watch_path()?;
+        let meta = fs::metadata(path).ok()?;
+        let modified = meta.modified().ok()?;
+        let dur = modified.duration_since(UNIX_EPOCH).unwrap_or_default();
+        let nanos = dur
+            .as_secs()
+            .saturating_mul(1_000_000_000)
+            .saturating_add(dur.subsec_nanos() as u64);
+        Some((nanos, meta.len()))
+    }
+
+    fn active_watch_path(&self) -> Option<PathBuf> {
+        let current = self.current_theme_path();
+        let legacy = self.appearance_path();
+        match (file_mtime(&current), file_mtime(&legacy)) {
+            (Some(c), Some(l)) => Some(if l > c { legacy } else { current }),
+            (Some(_), None) => Some(current),
+            (None, Some(_)) => Some(legacy),
+            (None, None) => None,
+        }
+    }
+
+    pub(super) fn read_current_theme(&self) -> Option<ActiveTheme> {
+        let bytes = read_bounded(&self.current_theme_path(), MAX_JSON_BYTES).ok()?;
+        let active: ActiveTheme = serde_json::from_slice(&bytes).ok()?;
+        (active.schema_version == SCHEMA_VERSION).then_some(active)
+    }
+
+    pub(super) fn read_legacy_appearance(&self) -> Option<LegacyAppearance> {
+        let bytes = read_bounded(&self.appearance_path(), MAX_JSON_BYTES).ok()?;
+        let legacy: LegacyAppearance = serde_json::from_slice(&bytes).ok()?;
+        (legacy.schema_version == SCHEMA_VERSION).then_some(legacy)
+    }
+}
+
+pub(super) fn contained(path: &Path, root: &Path) -> bool {
+    match (path.canonicalize(), root.canonicalize()) {
+        (Ok(path), Ok(root)) => path.starts_with(root),
+        _ => false,
+    }
+}
+
+pub(super) fn refuse_symlink_ancestors(path: &Path) -> Result<(), String> {
+    crowbar_fs::refuse_symlink_ancestors(path).map_err(|_| "Theme folders must not be symbolic links.".into())
+}
+
+fn scan_theme_dir(dir: &Path) -> Vec<Theme> {
+    let Ok(entries) = fs::read_dir(dir) else {
+        return Vec::new();
+    };
+    let mut out = Vec::new();
+    for entry in entries.flatten() {
+        let path = entry.path();
+        if !path.is_dir() || !contained(&path, dir) {
+            continue;
+        }
+        let Some(folder_name) = entry.file_name().into_string().ok() else {
+            continue;
+        };
+        if validate_slug(&folder_name).is_err() {
+            continue;
+        }
+        let manifest = path.join("theme.json");
+        let Ok(bytes) = read_bounded(&manifest, MAX_JSON_BYTES) else {
+            continue;
+        };
+        let Ok(mut theme) = serde_json::from_slice::<Theme>(&bytes) else {
+            continue;
+        };
+        if theme.schema_version != SCHEMA_VERSION || validate_slug(&theme.id).is_err() || theme.id != folder_name {
+            continue;
+        }
+        theme.backgrounds.retain(|bg| validate_filename(bg).is_ok());
+        theme.backgrounds.truncate(16);
+        if theme.name.len() > 128 || theme.author.len() > 128 {
+            continue;
+        }
+        theme.root_dir = Some(path);
+        out.push(theme);
+    }
+    out
+}
+
+fn file_mtime(path: &Path) -> Option<SystemTime> {
+    if !path.is_file() {
+        return None;
+    }
+    fs::metadata(path).ok()?.modified().ok()
+}
+
+pub(super) fn read_bounded(path: &Path, max_bytes: u64) -> Result<Vec<u8>, String> {
+    crowbar_fs::read_regular_bounded(path, max_bytes).map_err(|e| match e {
+        crowbar_fs::ReadError::TooLarge { max_bytes } => {
+            format!("File '{}' exceeds the {} byte limit.", path.display(), max_bytes)
+        }
+        other => format!("Failed to read '{}': {other}", path.display()),
+    })
+}
+
+pub(crate) fn atomic_write(path: &Path, data: &[u8]) -> Result<(), String> {
+    crowbar_fs::write_atomic(
+        path,
+        data,
+        crowbar_fs::WriteOptions::private().with_refuse_symlink_ancestors(true),
+    )
+    .map_err(|e| format!("Failed to write '{}': {e}", path.display()))
+}

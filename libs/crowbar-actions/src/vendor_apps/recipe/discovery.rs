@@ -1,0 +1,124 @@
+use std::collections::BTreeSet;
+use std::path::{Path, PathBuf};
+
+use super::model::Recipe;
+use super::validate::{check_name, parse};
+
+/// Where CrowbarOS's own recipes are, owned by root.
+const SHIPPED: &str = "/usr/share/crowbaros/recipes";
+/// Names another folder for the shipped recipes, for the tests alone: they
+/// cannot write to /usr/share.
+const SHIPPED_OVERRIDE: &str = "CROWBAR_INSTALL_SHIPPED_RECIPES";
+
+/// A recipe as the command found it.
+pub(crate) struct Found {
+    pub(crate) name: String,
+    pub(crate) path: PathBuf,
+    pub(crate) recipe: Recipe,
+    /// Whether it is the person's own, from their folder.
+    pub(crate) mine: bool,
+    /// The shipped recipe a person's takes the place of.
+    pub(crate) replaces: Option<PathBuf>,
+}
+
+impl Found {
+    /// What the command says about where the recipe came from.
+    pub(crate) fn describe(&self) -> String {
+        match &self.replaces {
+            Some(shipped) => format!(
+                "Using your recipe {}, which takes the place of CrowbarOS's {}.",
+                self.path.display(),
+                shipped.display()
+            ),
+            None if self.mine => format!("Using your recipe {}.", self.path.display()),
+            None => format!("Using CrowbarOS's recipe {}.", self.path.display()),
+        }
+    }
+}
+
+/// Where the command looks for recipes: the person's folder first, then
+/// CrowbarOS's.
+pub(crate) struct Places {
+    pub(crate) person: PathBuf,
+    pub(crate) shipped: PathBuf,
+}
+
+impl Places {
+    pub(crate) fn new(person: PathBuf) -> Places {
+        let shipped = std::env::var_os(SHIPPED_OVERRIDE)
+            .map(PathBuf::from)
+            .unwrap_or_else(|| PathBuf::from(SHIPPED));
+        Places { person, shipped }
+    }
+
+    /// The recipe of this name, or None when neither folder has one. A
+    /// person's recipe that cannot be read is an error, never passed over.
+    pub(crate) fn find(&self, name: &str) -> Result<Option<Found>, String> {
+        check_name(name)?;
+        let file = format!("{name}.toml");
+        let person = self.person.join(&file);
+        let shipped = self.shipped.join(&file);
+        // Use symlink_metadata so a broken user symlink errors instead of falling back to shipped.
+        let theirs = std::fs::symlink_metadata(&person).is_ok();
+        let (path, mine, replaces) = match (theirs, shipped.is_file()) {
+            (true, true) => (person, true, Some(shipped)),
+            (true, false) => (person, true, None),
+            (false, true) => (shipped, false, None),
+            (false, false) => return Ok(None),
+        };
+        let recipe = load(&path)?;
+        Ok(Some(Found {
+            name: name.to_string(),
+            path,
+            recipe,
+            mine,
+            replaces,
+        }))
+    }
+
+    /// Lists every valid recipe known across the person's folder and
+    /// CrowbarOS's shipped folder (person's recipes win over shipped ones of
+    /// the same name). Unreadable or malformed `.toml` files are reported in
+    /// the returned warnings rather than hiding valid recipes.
+    pub(crate) fn list_all(&self) -> (Vec<Found>, Vec<String>) {
+        let mut names = BTreeSet::new();
+        let mut warnings = Vec::new();
+        for dir in [&self.person, &self.shipped] {
+            let entries = match std::fs::read_dir(dir) {
+                Ok(entries) => entries,
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => continue,
+                Err(e) => {
+                    warnings.push(format!("cannot list recipes in {}: {e}", dir.display()));
+                    continue;
+                }
+            };
+            for entry in entries {
+                let Ok(entry) = entry else { continue };
+                let file_name = entry.file_name();
+                let Some(file_str) = file_name.to_str() else {
+                    continue;
+                };
+                let Some(stem) = file_str.strip_suffix(".toml") else {
+                    continue;
+                };
+                if check_name(stem).is_ok() {
+                    names.insert(stem.to_string());
+                }
+            }
+        }
+        let mut found = Vec::new();
+        for name in names {
+            match self.find(&name) {
+                Ok(Some(recipe)) => found.push(recipe),
+                Ok(None) => {}
+                Err(err) => warnings.push(err),
+            }
+        }
+        (found, warnings)
+    }
+}
+
+fn load(path: &Path) -> Result<Recipe, String> {
+    let text = std::fs::read_to_string(path).map_err(|e| format!("cannot read the recipe {}: {e}", path.display()))?;
+    parse(&text).map_err(|e| format!("the recipe {} is refused: {e}", path.display()))
+}

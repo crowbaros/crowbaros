@@ -1,0 +1,152 @@
+// SPDX-License-Identifier: MIT
+//! Void package OS actions (`software search`, `software show`,
+//! `software install`, `software remove`, `software update`, ADR 0049 & ADR 0054).
+
+#[cfg(test)]
+mod tests;
+mod xbps;
+
+pub use xbps::{
+    install, install_at, needs_index, needs_index_with, parse_installed, parse_repos_need_index, parse_search,
+    parse_show, remove, remove_at, search, search_with, show, show_with, update, update_at, validate_search_limit,
+    xbps_query_path,
+};
+
+use crate::error::ActionError;
+use crate::settings_store::deserialize_some;
+use crowbar_ipc::root_helper::is_valid_xbps_package_name;
+use serde::{Deserialize, Serialize};
+
+const MAX_PACKAGES: usize = 64;
+
+/// Default path to Void's read-only XBPS package query tool.
+pub const DEFAULT_XBPS_QUERY: &str = "/usr/bin/xbps-query";
+
+/// Environment variable overriding [`DEFAULT_XBPS_QUERY`] (useful for tests).
+pub const ENV_XBPS_QUERY: &str = "CROWBAR_XBPS_QUERY";
+
+/// Default search result cap applied by `crowbar software search` so broad
+/// queries stay comfortably below Lever's 256 KiB output limit.
+pub const DEFAULT_SEARCH_LIMIT: usize = 200;
+
+/// Maximum explicit `limit` accepted by `crowbar software search`.
+pub const MAX_SEARCH_LIMIT: usize = 500;
+
+/// Maximum character length of a `software search` query string.
+pub const MAX_QUERY_CHARS: usize = 256;
+
+/// Returns true if `selector` is a well-formed Void XBPS package name or
+/// `<name>-<version>` selector (may include `~` in versions) that cannot be
+/// parsed as an option.
+pub fn is_valid_xbps_package_selector(selector: &str) -> bool {
+    !selector.is_empty()
+        && selector.len() <= 128
+        && selector.as_bytes()[0].is_ascii_alphanumeric()
+        && selector
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b"._+~-".contains(&b))
+}
+
+/// Arguments for `software search`.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct SoftwareSearchArgs {
+    pub query: String,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "deserialize_some"
+    )]
+    pub limit: Option<usize>,
+}
+
+/// Arguments for `software show`.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct SoftwareShowArgs {
+    pub package: String,
+}
+
+/// One repository package matched by `software search`.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct SoftwareSearchHit {
+    pub name: String,
+    pub version: String,
+    pub description: String,
+    pub installed: bool,
+    pub installed_version: Option<String>,
+}
+
+/// Result returned by `software search`.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct SoftwareSearchResult {
+    pub query: String,
+    pub packages: Vec<SoftwareSearchHit>,
+    pub total: usize,
+    pub truncated: bool,
+}
+
+/// Package metadata returned by `software show`.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct SoftwarePackage {
+    pub name: String,
+    pub version: String,
+    pub description: String,
+    pub installed: bool,
+    pub installed_version: Option<String>,
+    pub installed_size: Option<String>,
+    pub download_size: Option<String>,
+    pub license: Option<String>,
+    pub homepage: Option<String>,
+    pub repository: Option<String>,
+    pub architecture: Option<String>,
+}
+
+/// Arguments for `software install`.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct SoftwareInstallArgs {
+    pub packages: Vec<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sync: Option<bool>,
+}
+
+/// Arguments for `software remove`.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct SoftwareRemoveArgs {
+    pub packages: Vec<String>,
+}
+
+/// Empty arguments object for `software update`.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct SoftwareUpdateArgs {}
+
+/// Result returned after a Void package transaction succeeds.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SoftwareResult {
+    pub action: String,
+    #[serde(default)]
+    pub packages: Vec<String>,
+    pub exit_code: i32,
+}
+
+pub(super) fn validate_packages(packages: &[String], action: &str) -> Result<(), ActionError> {
+    if packages.is_empty() || packages.len() > MAX_PACKAGES {
+        return Err(ActionError::invalid_input(format!(
+            "Action '{action}' takes between 1 and {MAX_PACKAGES} package names."
+        )));
+    }
+    for name in packages {
+        if !is_valid_xbps_package_name(name) {
+            return Err(ActionError::invalid_input(format!(
+                "Invalid XBPS package name '{name}'."
+            )));
+        }
+    }
+    Ok(())
+}

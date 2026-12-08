@@ -1,0 +1,592 @@
+use super::*;
+use crowbar_ipc::root_helper::RootAct;
+use serde_json::json;
+
+const CODEX: &str = include_str!("../../../recipes/codex.toml");
+const T3_CODE: &str = include_str!("../../../recipes/t3-code.toml");
+const CLAUDE_CODE: &str = include_str!("../../../recipes/claude-code.toml");
+const GOOGLE_CHROME: &str = include_str!("../../../recipes/google-chrome.toml");
+const ANTIGRAVITY_CLI: &str = include_str!("../../../recipes/antigravity-cli.toml");
+
+const MANIFESTS: &str =
+    "manifests = \"https://antigravity-cli-auto-updater-974169037036.us-central1.run.app/manifests\"";
+
+#[test]
+fn the_shipped_antigravity_cli_recipe_reads_and_is_supported() {
+    let recipe = parse(ANTIGRAVITY_CLI).unwrap();
+    recipe.check_supported().unwrap();
+    assert_eq!(recipe.format, Format::Tarball);
+    assert_eq!(recipe.checksum, Checksum::Manifests {});
+    assert!(recipe.updates_itself);
+    assert!(recipe.install.is_none());
+    assert_eq!(recipe.machine("x86_64", false).unwrap(), "x86_64");
+    assert_eq!(recipe.machine("aarch64", true).unwrap(), "aarch64-musl");
+    assert_eq!(recipe.asset("x86_64").unwrap(), "linux_amd64.json");
+    assert_eq!(recipe.asset("x86_64-musl").unwrap(), "linux_amd64_musl.json");
+    assert_eq!(recipe.links_for("x86_64")["agy"], "antigravity");
+    assert_eq!(
+        recipe.origin_summary(),
+        "https://antigravity-cli-auto-updater-974169037036.us-central1.run.app/manifests"
+    );
+    assert_eq!(parse(&recipe.to_toml()).unwrap(), recipe);
+}
+
+#[test]
+fn release_manifests_are_checked_against_themselves_and_name_only_the_latest() {
+    for (from, to, what) in [
+        (
+            "source = \"manifests\"",
+            "source = \"github-digest\"",
+            "checked against the manifest",
+        ),
+        (MANIFESTS, "manifests = \"ftp://example.org\"", "`origin.manifests`"),
+        (
+            MANIFESTS,
+            "manifests = \"https://example.org/m?x=1\"",
+            "`origin.manifests`",
+        ),
+        (
+            MANIFESTS,
+            "manifests = \"https://example.org\"\nurl = \"https://example.org\"",
+            "one of `github`, `url`, `apt`, and `manifests`",
+        ),
+        (
+            MANIFESTS,
+            "manifests = \"https://example.org\"\ntag = \"1.5.25\"",
+            "`origin.tag` is not for release manifests",
+        ),
+        (
+            MANIFESTS,
+            "manifests = \"https://example.org\"\nlatest = \"latest\"",
+            "not for release manifests",
+        ),
+        (
+            "x86_64 = \"linux_amd64.json\"",
+            "x86_64 = \"../linux_amd64.json\"",
+            "`assets.x86_64`",
+        ),
+        (
+            "x86_64 = \"linux_amd64.json\"",
+            "x86_64 = \"linux_amd64.json?x=1\"",
+            "`assets.x86_64`",
+        ),
+    ] {
+        assert!(ANTIGRAVITY_CLI.contains(from), "{from}");
+        let error = parse(&ANTIGRAVITY_CLI.replace(from, to)).unwrap_err();
+        assert!(error.contains(what), "{to}: {error}");
+    }
+    let codex = CODEX.replace("source = \"github-digest\"", "source = \"manifests\"");
+    assert!(parse(&codex).unwrap_err().contains("checked against the manifest"));
+    parse(&ANTIGRAVITY_CLI.replace("\"linux_amd64.json\"", "\"linux/amd64.json\"")).unwrap();
+}
+
+#[test]
+fn the_shipped_google_chrome_recipe_reads_and_is_supported() {
+    let recipe = parse(GOOGLE_CHROME).unwrap();
+    recipe.check_supported().unwrap();
+    assert_eq!(recipe.format, Format::Deb);
+    assert_eq!(recipe.checksum, Checksum::Apt {});
+    assert!(!recipe.updates_itself);
+    assert_eq!(
+        recipe.origin.apt.as_deref(),
+        Some("https://dl.google.com/linux/chrome/deb")
+    );
+    assert_eq!(recipe.origin.package.as_deref(), Some("google-chrome-stable"));
+    assert_eq!(recipe.asset("x86_64").unwrap(), "amd64");
+    assert_eq!(recipe.asset("aarch64").unwrap(), "arm64");
+    assert_eq!(
+        recipe.links_for("x86_64")["google-chrome"],
+        "opt/google/chrome/google-chrome"
+    );
+    let desktop = recipe.desktop.unwrap();
+    assert_eq!(desktop.entry.as_deref(), Some("google-chrome.desktop"));
+    assert_eq!(
+        desktop.icons.as_deref(),
+        Some("opt/google/chrome/product_logo_{size}.png")
+    );
+}
+
+#[test]
+fn a_deb_comes_from_an_apt_repository_checked_against_its_index_and_nothing_else_does() {
+    for (from, to, what) in [
+        ("format = \"deb\"", "format = \"tarball\"", "only a `.deb` does"),
+        (
+            "source = \"apt\"",
+            "source = \"github-digest\"",
+            "checked against its index",
+        ),
+        ("suite = \"stable\"\n", "", "needs `origin.suite`"),
+        (
+            "package = \"google-chrome-stable\"",
+            "package = \"../x\"",
+            "`origin.package`",
+        ),
+        (
+            "component = \"main\"",
+            "component = \"main/../x\"",
+            "`origin.component`",
+        ),
+        ("x86_64 = \"amd64\"", "x86_64 = \"amd64/../x\"", "`assets.x86_64`"),
+        (
+            "apt = \"https://dl.google.com/linux/chrome/deb\"",
+            "apt = \"ftp://example.org\"",
+            "`origin.apt`",
+        ),
+        (
+            "apt = \"https://dl.google.com/linux/chrome/deb\"",
+            "apt = \"https://example.org\"\nlatest = \"latest\"",
+            "not for an apt repository",
+        ),
+        (
+            "icons = \"opt/google/chrome/product_logo_{size}.png\"",
+            "icons = \"logo.png\"",
+            "`{size}`",
+        ),
+        (
+            "icons = \"opt/google/chrome/product_logo_{size}.png\"",
+            "icons = \"../{size}.png\"",
+            "`desktop.icons`",
+        ),
+        (
+            "updates_itself = false",
+            "updates_itself = true",
+            "does not update itself",
+        ),
+    ] {
+        assert!(GOOGLE_CHROME.contains(from), "{from}");
+        let error = parse(&GOOGLE_CHROME.replace(from, to)).unwrap_err();
+        assert!(error.contains(what), "{to}: {error}");
+    }
+    let github = CODEX.replace("format = \"tarball\"", "format = \"deb\"");
+    assert!(parse(&github).unwrap_err().contains("apt repository"));
+    let stray = CODEX.replace("[origin]\n", "[origin]\nsuite = \"stable\"\n");
+    assert!(
+        parse(&stray)
+            .unwrap_err()
+            .contains("`origin.suite` is for an apt repository")
+    );
+}
+
+#[test]
+fn a_deb_s_recipe_names_no_install_step_only_a_deb_names_icons_and_musl_is_refused() {
+    let step = format!("{GOOGLE_CHROME}\n[install]\nrun = [\"x\"]\ncreates = [\".local/bin/x\"]\n");
+    let error = parse(&step).unwrap_err();
+    assert!(error.contains("names no install step"), "{error}");
+    let icons = T3_CODE.replace("[desktop]", "[desktop]\nicons = \"x_{size}.png\"");
+    let error = parse(&icons).unwrap_err();
+    assert!(error.contains("`desktop.icons` is for a `.deb`"), "{error}");
+    let chrome = parse(GOOGLE_CHROME).unwrap();
+    assert!(chrome.machine("x86_64", false).is_ok());
+    assert!(chrome.machine("x86_64", true).unwrap_err().contains("glibc"));
+}
+
+#[test]
+fn the_shipped_claude_code_recipe_reads_and_is_supported() {
+    let recipe = parse(CLAUDE_CODE).unwrap();
+    recipe.check_supported().unwrap();
+    assert_eq!(recipe.format, Format::Binary);
+    assert!(recipe.updates_itself);
+    assert_eq!(
+        recipe.origin.url.as_deref(),
+        Some("https://downloads.claude.ai/claude-code-releases")
+    );
+    assert_eq!(recipe.machine("x86_64", false).unwrap(), "x86_64");
+    assert_eq!(recipe.machine("x86_64", true).unwrap(), "x86_64-musl");
+    assert_eq!(recipe.machine("aarch64", true).unwrap(), "aarch64-musl");
+    assert_eq!(
+        recipe.asset_of("x86_64", "2.1.332").unwrap(),
+        "2.1.332/linux-x64/claude.zst"
+    );
+    let Checksum::Manifest { file, field } = &recipe.checksum else {
+        panic!("{:?}", recipe.checksum)
+    };
+    assert_eq!(file, "{version}/manifest.zst.json");
+    assert_eq!(
+        field.for_machine("x86_64-musl").unwrap(),
+        "platforms.linux-x64-musl.checksum"
+    );
+    let step = recipe.install.as_ref().unwrap();
+    assert_eq!(step.run, ["claude", "install", "{version}"]);
+    assert!(step.makes_program("claude"));
+    assert!(recipe.links.is_empty());
+    assert!(recipe.signature.is_some());
+}
+
+#[test]
+fn a_machine_with_musl_takes_its_architecture_s_file_where_no_musl_one_is_named() {
+    let recipe = parse(CODEX).unwrap();
+    assert_eq!(recipe.machine("x86_64", true).unwrap(), "x86_64");
+    assert!(recipe.machine("riscv64", false).unwrap_err().contains("riscv64"));
+    let error = parse(&CODEX.replace("aarch64 =", "aarch64-glibc =")).unwrap_err();
+    assert!(error.contains("`aarch64-glibc`"), "{error}");
+}
+
+#[test]
+fn a_vendor_s_site_needs_where_its_latest_version_is_and_paths_under_it() {
+    for (change, what) in [
+        (("latest = \"latest\"\n", ""), "`origin.latest`"),
+        (("latest = \"latest\"", "latest = \"../latest\""), "`origin.latest`"),
+        (("latest = \"latest\"", "latest = \"latest?x=1\""), "`origin.latest`"),
+        (
+            (
+                "url = \"https://downloads.claude.ai/claude-code-releases\"",
+                "url = \"ftp://example.org\"",
+            ),
+            "`origin.url`",
+        ),
+        (
+            (
+                "x86_64 = \"{version}/linux-x64/claude.zst\"",
+                "x86_64 = \"/etc/passwd\"",
+            ),
+            "`assets.x86_64`",
+        ),
+        (
+            ("file = \"{version}/manifest.zst.json\"", "file = \"../m.json\""),
+            "`checksum.file`",
+        ),
+    ] {
+        assert!(CLAUDE_CODE.contains(change.0), "{}", change.0);
+        let error = parse(&CLAUDE_CODE.replace(change.0, change.1)).unwrap_err();
+        assert!(error.contains(what), "{what}: {error}");
+    }
+    let pinned = CLAUDE_CODE.replace("latest = \"latest\"", "tag = \"2.1.332\"");
+    parse(&pinned).unwrap();
+    let both = CODEX.replace(
+        "github = \"openai/codex\"",
+        "github = \"openai/codex\"\nlatest = \"latest\"",
+    );
+    assert!(parse(&both).unwrap_err().contains("`origin.latest`"));
+}
+
+#[test]
+fn a_manifest_s_field_is_named_for_every_machine_or_for_all() {
+    let missing = CLAUDE_CODE.replace("aarch64 = \"platforms.linux-arm64.checksum\"\n", "");
+    let error = parse(&missing).unwrap_err();
+    assert!(error.contains("no field for `aarch64`"), "{error}");
+    let extra = CLAUDE_CODE.replace("aarch64 = \"{version}/linux-arm64/claude.zst\"\n", "");
+    let error = parse(&extra).unwrap_err();
+    assert!(error.contains("`checksum.field.aarch64`"), "{error}");
+    let empty = CLAUDE_CODE.replace("platforms.linux-x64.checksum", "platforms..checksum");
+    assert!(parse(&empty).unwrap_err().contains("`checksum.field.x86_64`"));
+    let one = CODEX.replace(
+        "source = \"github-digest\"",
+        "source = \"manifest\"\nfile = \"manifest.json\"\nfield = \"sha256\"",
+    );
+    let recipe = parse(&one).unwrap();
+    recipe.check_supported().unwrap();
+    let Checksum::Manifest { field, .. } = &recipe.checksum else {
+        panic!()
+    };
+    assert_eq!(field.for_machine("aarch64").unwrap(), "sha256");
+    let old = CODEX.replace(
+        "source = \"github-digest\"",
+        "source = \"manifest\"\nurl = \"https://example.org/m.json\"\nfield = \"sha\"",
+    );
+    assert!(parse(&old).unwrap_err().contains("`url`"));
+}
+
+#[test]
+fn an_install_step_lists_what_it_makes_and_never_a_folder_other_apps_share() {
+    let creates =
+        "creates = [\".local/bin/claude\", \".local/share/claude\", \".local/state/claude\", \".cache/claude\"]";
+    assert!(CLAUDE_CODE.contains(creates));
+    for (bad, what) in [
+        ("creates = []", "names nothing"),
+        ("creates = [\".local/share\"]", "holds more than this app's files"),
+        ("creates = [\".local/bin/\"]", "written plainly"),
+        ("creates = [\".local//bin\"]", "written plainly"),
+        ("creates = [\".local/./bin\"]", "written plainly"),
+        ("creates = [\".local/.\"]", "written plainly"),
+        ("creates = [\".cache/.\"]", "written plainly"),
+        ("creates = [\".cache/claude/..\"]", "written plainly"),
+        (
+            "creates = [\".local/share/crowbaros/x\"]",
+            "holds more than this app's files",
+        ),
+        ("creates = [\".cache\"]", "holds more than this app's files"),
+        (
+            "creates = [\".local/share/crowbaros/apps\"]",
+            "holds more than this app's files",
+        ),
+        ("creates = [\"../elsewhere\"]", "`install.creates`"),
+        ("creates = [\".ssh\"]", "must be under .local or .cache"),
+        (
+            "creates = [\".claude\", \".local/bin/claude\"]",
+            "must be under .local or .cache",
+        ),
+        ("creates = [\".localx/bin\"]", "must be under .local or .cache"),
+        ("creates = [\"/usr/bin/claude\"]", "`install.creates`"),
+    ] {
+        let error = parse(&CLAUDE_CODE.replace(creates, bad)).unwrap_err();
+        assert!(error.contains(what), "{bad}: {error}");
+    }
+    let error = parse(&CLAUDE_CODE.replace("run = [\"claude\", \"install\", \"{version}\"]", "run = []")).unwrap_err();
+    assert!(error.contains("`install.run`"), "{error}");
+    let error = parse(&CLAUDE_CODE.replace("run = [\"claude\",", "run = [\"../claude\",")).unwrap_err();
+    assert!(error.contains("`install.run`"), "{error}");
+}
+
+#[test]
+fn the_version_command_s_program_is_one_the_recipe_links_or_its_step_makes() {
+    let recipe = parse(&CLAUDE_CODE.replace("creates = [\".local/bin/claude\", ", "creates = [")).unwrap();
+    let error = recipe.check_supported().unwrap_err();
+    assert!(error.contains("nor .local/bin/claude in `install.creates`"), "{error}");
+    let recipe = parse(&format!("{CLAUDE_CODE}\n[links]\nclaude = \"claude\"\n")).unwrap();
+    recipe.check_supported().unwrap();
+    let bare = CLAUDE_CODE.split("# The version is given").next().unwrap();
+    let error = parse(bare).unwrap().check_supported().unwrap_err();
+    assert!(error.contains("or name an install step"), "{error}");
+}
+
+#[test]
+fn the_shipped_codex_recipe_reads_and_is_supported() {
+    let recipe = parse(CODEX).unwrap();
+    recipe.check_supported().unwrap();
+    assert_eq!(recipe.origin.github.as_deref(), Some("openai/codex"));
+    assert_eq!(recipe.checksum, Checksum::GithubDigest {});
+    assert!(!recipe.updates_itself);
+    assert_eq!(
+        recipe.asset("x86_64").unwrap(),
+        "codex-package-x86_64-unknown-linux-musl.tar.gz"
+    );
+    assert_eq!(
+        recipe.asset("aarch64").unwrap(),
+        "codex-package-aarch64-unknown-linux-musl.tar.gz"
+    );
+    assert_eq!(recipe.links_for("x86_64")["codex"], "bin/codex");
+    assert_eq!(recipe.version, ["codex", "--version"]);
+}
+
+#[test]
+fn an_unknown_key_is_refused_by_its_name() {
+    for (text, key) in [
+        (format!("homepage = \"https://example.org\"\n{CODEX}"), "homepage"),
+        (CODEX.replace("[origin]\n", "[origin]\nbranch = \"main\"\n"), "branch"),
+        (
+            CODEX.replace(
+                "source = \"github-digest\"",
+                "source = \"github-digest\"\nalgorithm = \"sha256\"",
+            ),
+            "algorithm",
+        ),
+    ] {
+        let error = parse(&text).unwrap_err();
+        assert!(error.contains(&format!("`{key}`")), "{error}");
+    }
+}
+
+#[test]
+fn a_missing_key_is_refused_by_its_name() {
+    for key in ["description", "format", "updates_itself", "version"] {
+        let text: String = CODEX
+            .lines()
+            .filter(|line| !line.starts_with(&format!("{key} =")))
+            .map(|line| format!("{line}\n"))
+            .collect();
+        let error = parse(&text).unwrap_err();
+        assert!(error.contains(&format!("`{key}`")), "{key}: {error}");
+    }
+    let error = parse(&CODEX.replace("source = \"github-digest\"", "")).unwrap_err();
+    assert!(error.contains("`source`"), "{error}");
+    let error = parse(&CODEX.replace("source = \"github-digest\"", "source = \"sums\"")).unwrap_err();
+    assert!(error.contains("`file`"), "{error}");
+}
+
+#[test]
+fn an_unknown_architecture_is_refused_by_its_name() {
+    let error = parse(&CODEX.replace("aarch64 =", "arm64 =")).unwrap_err();
+    assert!(error.contains("`arm64`"), "{error}");
+}
+
+#[test]
+fn the_parts_left_for_later_are_refused_as_not_supported_yet() {
+    let recipe = parse(&format!("{CODEX}\n[desktop]\nentry = \"x.desktop\"\n")).unwrap();
+    let error = recipe.check_supported().unwrap_err();
+    assert!(
+        error.contains("`[desktop]`") && error.ends_with("is not supported yet"),
+        "{error}"
+    );
+}
+
+#[test]
+fn the_shipped_t3_code_recipe_reads_and_is_supported() {
+    let recipe = parse(T3_CODE).unwrap();
+    recipe.check_supported().unwrap();
+    assert_eq!(recipe.format, Format::Appimage);
+    assert_eq!(recipe.origin.github.as_deref(), Some("pingdotgg/t3code"));
+    assert_eq!(recipe.checksum, Checksum::GithubDigest {});
+    assert!(recipe.updates_itself);
+    assert_eq!(recipe.asset("x86_64").unwrap(), "T3-Code-x86_64.AppImage");
+    assert_eq!(recipe.asset("aarch64").unwrap(), "T3-Code-arm64.AppImage");
+    assert_eq!(recipe.desktop.unwrap().entry.as_deref(), Some("t3code.desktop"));
+    assert!(recipe.version.is_empty() && recipe.links.is_empty());
+}
+
+#[test]
+fn an_appimage_s_recipe_names_no_version_and_links_no_program() {
+    let error = parse(&format!("version = [\"t3code\"]\n{T3_CODE}")).unwrap_err();
+    assert!(error.contains("names no `version`"), "{error}");
+    let recipe = parse(&format!("{T3_CODE}\n[links]\nt3code = \"t3-code.AppImage\"\n")).unwrap();
+    assert!(recipe.check_supported().unwrap_err().contains("links no program"));
+    let recipe = parse(&format!(
+        "{T3_CODE}\n[install]\nrun = [\"t3code\"]\ncreates = [\".local/bin/t3code\"]\n"
+    ))
+    .unwrap();
+    assert!(recipe.check_supported().unwrap_err().contains("names no install step"));
+    for entry in ["../x.desktop", "x.txt", ""] {
+        let text = T3_CODE.replace("entry = \"t3code.desktop\"", &format!("entry = {entry:?}"));
+        assert!(parse(&text).unwrap_err().contains("`desktop.entry`"), "{entry}");
+    }
+    let error = parse(&T3_CODE.replace("[desktop]", "[desktop]\nicon = \"x\"")).unwrap_err();
+    assert!(error.contains("`icon`"), "{error}");
+}
+
+#[test]
+fn a_signature_has_its_place_and_is_not_refused() {
+    let recipe = parse(&format!("{CODEX}\n[signature]\nsigstore = \"x.sigstore\"\n")).unwrap();
+    recipe.check_supported().unwrap();
+    assert!(recipe.signature.is_some());
+}
+
+#[test]
+fn a_link_out_of_the_apps_folder_is_refused() {
+    for target in ["../../.bashrc", "/usr/bin/sh", ""] {
+        let text = CODEX.replace("codex = \"bin/codex\"", &format!("codex = {target:?}"));
+        assert!(parse(&text).unwrap_err().contains("`links.codex`"), "{target}");
+    }
+}
+
+#[test]
+fn a_name_cannot_reach_out_of_the_recipe_folder() {
+    for name in ["../codex", "Codex", "", ".hidden", "a/b"] {
+        assert!(check_name(name).is_err(), "{name}");
+    }
+    for name in ["codex", "claude-code", "t3-code", "app.2"] {
+        check_name(name).unwrap();
+    }
+}
+
+#[test]
+fn a_person_s_recipe_wins_and_says_so() {
+    let dir = crate::vendor_apps::testdir::TestDir::new();
+    let (person, shipped) = (dir.path().join("person"), dir.path().join("shipped"));
+    std::fs::create_dir_all(&person).unwrap();
+    std::fs::create_dir_all(&shipped).unwrap();
+    std::fs::write(shipped.join("codex.toml"), CODEX).unwrap();
+    let places = Places {
+        person: person.clone(),
+        shipped: shipped.clone(),
+    };
+    let found = places.find("codex").unwrap().unwrap();
+    assert_eq!(found.path, shipped.join("codex.toml"));
+    assert!(found.replaces.is_none());
+    assert!(found.describe().starts_with("Using CrowbarOS's recipe"));
+    std::fs::write(person.join("codex.toml"), CODEX.replace("OpenAI's", "My")).unwrap();
+    let found = places.find("codex").unwrap().unwrap();
+    assert_eq!(found.path, person.join("codex.toml"));
+    assert_eq!(found.replaces.as_deref(), Some(shipped.join("codex.toml").as_path()));
+    assert!(found.describe().contains("takes the place of CrowbarOS's"));
+    assert!(places.find("nothing").unwrap().is_none());
+    std::fs::write(person.join("codex.toml"), "broken = ").unwrap();
+    assert!(places.find("codex").is_err());
+    std::fs::remove_file(person.join("codex.toml")).unwrap();
+    std::os::unix::fs::symlink(dir.path().join("gone.toml"), person.join("codex.toml")).unwrap();
+    let error = places.find("codex").err().unwrap();
+    assert!(error.contains("cannot read the recipe"), "{error}");
+}
+
+#[test]
+fn root_steps_validate_expand_and_round_trip_through_toml() {
+    let with_root = format!(
+        "{CODEX}\n\
+         [root]\n\
+         packages = [\"libfoo\", \"bar\"]\n\n\
+         [[root.install]]\n\
+         argv = [\"/usr/bin/install\", \"-d\", \"/etc/codex-{{version}}\"]\n\
+         cwd = \"/tmp\"\n\n\
+         [[root.remove]]\n\
+         argv = [\"/usr/bin/rm\", \"-rf\", \"/etc/codex-{{version}}\"]\n"
+    );
+    let recipe = parse(&with_root).unwrap();
+    recipe.check_supported().unwrap();
+    assert!(recipe.needs_root());
+    let acts = recipe.install_root_acts("1.2.3").unwrap();
+    assert_eq!(acts.len(), 2);
+    assert_eq!(
+        acts[0],
+        RootAct::Action {
+            thing: "software".into(),
+            act: "install".into(),
+            args: json!({ "packages": ["libfoo", "bar"] }),
+        }
+    );
+    assert_eq!(
+        acts[1],
+        RootAct::Command {
+            argv: vec!["/usr/bin/install".into(), "-d".into(), "/etc/codex-1.2.3".into()],
+            cwd: "/tmp".into(),
+        }
+    );
+    let remove = recipe.remove_root_commands("1.2.3").unwrap();
+    assert_eq!(remove.len(), 1);
+    assert_eq!(remove[0].argv, vec!["/usr/bin/rm", "-rf", "/etc/codex-1.2.3"]);
+    assert_eq!(remove[0].cwd, "/");
+
+    for bad_tag in ["", "../etc", "-rf", ".hidden", "1.0/../../etc", "1.0;id"] {
+        assert!(recipe.install_root_acts(bad_tag).is_err(), "tag {bad_tag:?} must fail");
+        assert!(
+            recipe.remove_root_commands(bad_tag).is_err(),
+            "tag {bad_tag:?} must fail"
+        );
+    }
+
+    for sample in [CODEX, CLAUDE_CODE, T3_CODE, GOOGLE_CHROME, with_root.as_str()] {
+        let parsed = parse(sample).unwrap();
+        let rendered = parsed.to_toml();
+        let reparsed =
+            parse(&rendered).unwrap_or_else(|e| panic!("failed to reparse rendered TOML:\n{rendered}\nerror: {e}"));
+        assert_eq!(parsed, reparsed);
+    }
+
+    for (bad_root, needle) in [
+        ("[root]\n", "names no packages"),
+        ("[root]\npackages = [\"-y\"]\n", "valid Void package"),
+        ("[[root.install]]\nargv = []\n", "must name a program"),
+        (
+            "[[root.install]]\nargv = [\"./rel\"]\n",
+            "absolute path or a plain program",
+        ),
+        (
+            "[[root.install]]\nargv = [\"/usr/bin/{version}\"]\n",
+            "must not substitute",
+        ),
+        (
+            "[[root.install]]\nargv = [\"/usr/bin/true\"]\ncwd = \"relative\"\n",
+            "absolute path",
+        ),
+    ] {
+        let err = parse(&format!("{CODEX}\n{bad_root}")).unwrap_err();
+        assert!(err.contains(needle), "{bad_root} -> {err}");
+    }
+}
+
+#[test]
+fn list_all_merges_person_over_shipped_and_collects_warnings() {
+    let dir = crate::vendor_apps::testdir::TestDir::new();
+    let (person, shipped) = (dir.path().join("person"), dir.path().join("shipped"));
+    std::fs::create_dir_all(&person).unwrap();
+    std::fs::create_dir_all(&shipped).unwrap();
+    std::fs::write(shipped.join("codex.toml"), CODEX).unwrap();
+    std::fs::write(shipped.join("t3-code.toml"), T3_CODE).unwrap();
+    std::fs::write(person.join("codex.toml"), CODEX.replace("OpenAI's", "My")).unwrap();
+    std::fs::write(person.join("broken.toml"), "not valid = [").unwrap();
+    let places = Places { person, shipped };
+    let (found, warnings) = places.list_all();
+    let names: Vec<&str> = found.iter().map(|f| f.name.as_str()).collect();
+    assert_eq!(names, vec!["codex", "t3-code"]);
+    assert!(found[0].mine && found[0].replaces.is_some());
+    assert!(!found[1].mine && found[1].replaces.is_none());
+    assert_eq!(warnings.len(), 1);
+    assert!(warnings[0].contains("broken.toml"));
+}

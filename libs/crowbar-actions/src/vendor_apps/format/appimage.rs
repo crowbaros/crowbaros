@@ -13,9 +13,9 @@ use std::path::{Component, Path, PathBuf};
 use backhand::{FilesystemReader, InnerNode, Node, SquashfsFileReader};
 
 /// The largest icon taken from an AppImage.
-pub const MAX_ICON_BYTES: usize = 1 << 20;
+pub(crate) const MAX_ICON_BYTES: usize = 1 << 20;
 /// The most icons taken from one AppImage.
-pub const MAX_ICONS: usize = 32;
+pub(crate) const MAX_ICONS: usize = 32;
 /// Where an AppImage keeps its icons, in the hicolor theme.
 const HICOLOR: &str = "/usr/share/icons/hicolor";
 /// How many symbolic links inside the image are followed to reach a file.
@@ -24,17 +24,17 @@ const PNG: &[u8] = b"\x89PNG\r\n\x1a\n";
 /// The sizes the hicolor theme has folders for, which a launcher looks in.
 /// A PNG of another size goes at the top of `~/.local/share/icons`, which a
 /// launcher looks in too.
-pub const HICOLOR_SIZES: &[u32] = &[16, 22, 24, 32, 36, 48, 64, 72, 96, 128, 192, 256, 512, 1024];
+pub(crate) const HICOLOR_SIZES: &[u32] = &[16, 22, 24, 32, 36, 48, 64, 72, 96, 128, 192, 256, 512, 1024];
 
 /// The AppImage's name in the app's folder: the app's name, with no version,
 /// so the app's own updater, which replaces the file it was started from,
 /// keeps it where the launcher entry points.
-pub fn file_name(app: &str) -> String {
+pub(crate) fn file_name(app: &str) -> String {
     format!("{app}.AppImage")
 }
 
 /// An AppImage opened for reading.
-pub struct AppImage {
+pub(crate) struct AppImage {
     fs: FilesystemReader<'static>,
     /// Each node's place in `fs.files()`, by its path in the image.
     index: HashMap<PathBuf, usize>,
@@ -44,10 +44,10 @@ pub struct AppImage {
 /// it goes in, such as `hicolor/64x64/apps`, or none for its top, its kind,
 /// and its bytes.
 #[derive(Debug, PartialEq, Eq)]
-pub struct Icon {
-    pub folder: String,
-    pub extension: &'static str,
-    pub bytes: Vec<u8>,
+pub(crate) struct Icon {
+    pub(crate) folder: String,
+    pub(crate) extension: &'static str,
+    pub(crate) bytes: Vec<u8>,
 }
 
 /// Where the squashfs starts, from the runtime's first 64 bytes: past the
@@ -64,14 +64,18 @@ fn payload_offset(head: &[u8]) -> Result<u64, String> {
         return Err("the AppImage's runtime is not a 64-bit little-endian program".into());
     }
     let u16_at = |at: usize| u64::from(u16::from_le_bytes([head[at], head[at + 1]]));
-    let shoff = u64::from_le_bytes(head[0x28..0x30].try_into().unwrap());
+    let shoff_bytes: [u8; 8] = head
+        .get(0x28..0x30)
+        .and_then(|s| s.try_into().ok())
+        .ok_or_else(|| "the AppImage's runtime has a broken header".to_string())?;
+    let shoff = u64::from_le_bytes(shoff_bytes);
     shoff
         .checked_add(u16_at(0x3a) * u16_at(0x3c))
         .ok_or_else(|| "the AppImage's runtime has a broken header".to_string())
 }
 
 impl AppImage {
-    pub fn open(path: &Path) -> Result<AppImage, String> {
+    pub(crate) fn open(path: &Path) -> Result<AppImage, String> {
         let mut file = File::open(path).map_err(|e| format!("cannot open {}: {e}", path.display()))?;
         let mut head = [0; 64];
         let read = file
@@ -115,7 +119,7 @@ impl AppImage {
 
     /// The launcher entry at the image's top: its file name and its text.
     /// `named` picks one where there are more.
-    pub fn entry(&self, named: Option<&str>) -> Result<(String, String), String> {
+    pub(crate) fn entry(&self, named: Option<&str>) -> Result<(String, String), String> {
         let at_top: Vec<String> = self
             .fs
             .files()
@@ -148,7 +152,7 @@ impl AppImage {
 
     /// The icons the image holds for the icon its entry names: each size in
     /// its hicolor theme, or else the icon at its top, or its `.DirIcon`.
-    pub fn icons(&self, icon: &str) -> Vec<Icon> {
+    pub(crate) fn icons(&self, icon: &str) -> Vec<Icon> {
         if icon.is_empty() || icon.contains('/') || icon.starts_with('.') {
             return Vec::new();
         }
@@ -220,7 +224,7 @@ impl AppImage {
 /// The version the AppImage at `path` gives in its launcher entry,
 /// `X-AppImage-Version`. Read from the file each time, so it is the version
 /// of what the app's own updater last put there.
-pub fn version(path: &Path, entry: &str) -> Result<String, String> {
+pub(crate) fn version(path: &Path, entry: &str) -> Result<String, String> {
     let (_, text) = AppImage::open(path)?.entry(Some(entry))?;
     crate::vendor_apps::desktop_entry::value(&text, "X-AppImage-Version")
         .filter(|v| !v.is_empty())
@@ -250,7 +254,7 @@ fn resolve(at: &Path, link: &Path) -> PathBuf {
 
 /// A PNG icon where a launcher finds it: in hicolor's folder for its size,
 /// when hicolor has one, else at the top of `~/.local/share/icons`.
-pub fn png_at_its_size(edge: Option<u32>, bytes: Vec<u8>) -> Icon {
+pub(crate) fn png_at_its_size(edge: Option<u32>, bytes: Vec<u8>) -> Icon {
     let folder = match edge {
         Some(edge) if HICOLOR_SIZES.contains(&edge) => format!("hicolor/{edge}x{edge}/apps"),
         _ => String::new(),
@@ -269,7 +273,7 @@ fn square_size(folder: &str) -> Option<u32> {
     (w == h).then_some(edge)
 }
 
-pub fn is_kind(bytes: &[u8], extension: &str) -> bool {
+pub(crate) fn is_kind(bytes: &[u8], extension: &str) -> bool {
     match extension {
         "png" => bytes.starts_with(PNG),
         "svg" => std::str::from_utf8(bytes).is_ok_and(|text| text.contains("<svg")),

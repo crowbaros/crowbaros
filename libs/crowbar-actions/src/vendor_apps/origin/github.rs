@@ -6,7 +6,7 @@ use serde::Deserialize;
 use super::{Asset, Release};
 use crate::vendor_apps::fetch;
 
-pub const API: &str = "https://api.github.com";
+pub(crate) const API: &str = "https://api.github.com";
 
 #[derive(Deserialize)]
 struct ApiRelease {
@@ -22,7 +22,7 @@ struct ApiAsset {
 }
 
 /// The release of `repository` with this tag, or its latest.
-pub fn release(api: Option<&str>, repository: &str, tag: Option<&str>) -> Result<Release, String> {
+pub(crate) fn release(api: Option<&str>, repository: &str, tag: Option<&str>) -> Result<Release, String> {
     let api = api.unwrap_or(API).trim_end_matches('/');
     let url = match tag {
         Some(tag) => {

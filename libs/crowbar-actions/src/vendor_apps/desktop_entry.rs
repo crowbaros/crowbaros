@@ -5,7 +5,7 @@
 use std::path::Path;
 
 /// The largest entry the command takes from an app.
-pub const MAX_BYTES: usize = 64 << 10;
+pub(crate) const MAX_BYTES: usize = 64 << 10;
 
 /// The group every launcher entry starts with.
 const MAIN: &str = "[Desktop Entry]";
@@ -18,7 +18,7 @@ const MAIN: &str = "[Desktop Entry]";
 /// code, or with a control character such as a newline, which would end the
 /// line: launchers disagree on those, and a wrong reading starts something
 /// other than the app.
-pub fn exec_argument(path: &Path) -> Result<String, String> {
+pub(crate) fn exec_argument(path: &Path) -> Result<String, String> {
     let text = path
         .to_str()
         .ok_or_else(|| format!("{} is not UTF-8", path.display()))?;
@@ -38,7 +38,7 @@ pub fn exec_argument(path: &Path) -> Result<String, String> {
 }
 
 /// The value of `key` in the entry's `[Desktop Entry]` group, as written.
-pub fn value<'a>(text: &'a str, key: &str) -> Option<&'a str> {
+pub(crate) fn value<'a>(text: &'a str, key: &str) -> Option<&'a str> {
     let mut main = false;
     for line in text.lines().map(str::trim) {
         if line.starts_with('[') {
@@ -62,7 +62,7 @@ pub fn value<'a>(text: &'a str, key: &str) -> Option<&'a str> {
 /// arguments the vendor gave; `TryExec` names it; `DBusActivatable` goes,
 /// so a launcher starts the app by its `Exec` line and nothing else. The
 /// rest is kept as the vendor wrote it.
-pub fn rewrite(text: &str, kept: &Path, icon: Option<&str>) -> Result<String, String> {
+pub(crate) fn rewrite(text: &str, kept: &Path, icon: Option<&str>) -> Result<String, String> {
     if text.len() > MAX_BYTES {
         return Err(format!("its launcher entry is larger than {MAX_BYTES} bytes"));
     }

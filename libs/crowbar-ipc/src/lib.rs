@@ -26,11 +26,11 @@ pub mod frames;
 pub mod line;
 pub mod login;
 pub mod notifications;
-#[allow(unsafe_code)]
+#[expect(unsafe_code, reason = "peer identity ioctls/sockopts and geteuid use libc")]
 pub mod peer;
 pub mod protocol;
 pub mod root_helper;
-#[allow(unsafe_code)]
+#[expect(unsafe_code, reason = "volatile secret zeroing uses ptr::write_volatile")]
 pub mod secret;
 
-pub use peer::{PeerCred, peer_cred, peer_uid};
+pub use peer::{PeerCred, current_euid, peer_cred, peer_uid};

@@ -1,0 +1,383 @@
+use super::*;
+use crate::describe::describe;
+use crate::error::ErrorKind;
+use crate::windows::WindowList;
+use serde_json::json;
+use std::fs;
+use std::path::PathBuf;
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::time::{SystemTime, UNIX_EPOCH};
+
+static SEQ: AtomicU64 = AtomicU64::new(0);
+
+#[test]
+fn a_window_list_for_a_person_never_writes_a_titles_control_characters() {
+    let list = crate::windows::WindowList {
+        workspace: 1,
+        windows: vec![crate::windows::WindowInfo {
+            id: "0x2".into(),
+            app_id: "evil\u{1b}]0;x\u{7}".into(),
+            title: "two\nlines\u{1b}[2J\u{202e}".into(),
+            workspace: 1,
+            display: Some("DP-1".into()),
+            focused: true,
+        }],
+    };
+    let out = super::format_window_list(&list);
+    assert!(!out.chars().any(|c| c.is_control() && c != '\n'), "{out:?}");
+    assert_eq!(out.lines().count(), 3, "{out}");
+    assert!(out.contains("two\\nlines\\u{1b}[2J\\u{202e}"), "{out}");
+    assert!(!out.contains('\u{202e}'), "{out:?}");
+}
+
+#[test]
+fn a_window_in_an_agents_workspace_is_listed_as_the_agents() {
+    let window = |id: &str, workspace| crate::windows::WindowInfo {
+        id: id.into(),
+        app_id: "foot".into(),
+        title: "t".into(),
+        workspace,
+        display: None,
+        focused: false,
+    };
+    let list = crate::windows::WindowList {
+        workspace: 1,
+        windows: vec![window("0x2", 1), window("0x7", 0)],
+    };
+    let out = super::format_window_list(&list);
+    let row = |id: &str| {
+        out.lines()
+            .find(|l| l.contains(id))
+            .unwrap()
+            .split_whitespace()
+            .nth(1)
+            .unwrap()
+            .to_string()
+    };
+    assert_eq!(row("0x2"), "1", "{out}");
+    assert_eq!(row("0x7"), "agent", "{out}");
+}
+
+fn fixture(label: &str) -> (PathBuf, AppearancePaths) {
+    let stamp = SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_nanos();
+    let id = SEQ.fetch_add(1, Ordering::Relaxed);
+    let root = std::env::temp_dir().join(format!(
+        "cb-actions-dispatch-{label}-{}-{stamp}-{id}",
+        std::process::id()
+    ));
+    let cfg = root.join("xdg/crowbaros");
+    let sys = root.join("system-themes");
+    fs::create_dir_all(&sys).unwrap();
+    (root, AppearancePaths::in_dir(cfg, sys))
+}
+
+#[test]
+fn every_described_action_dispatches_and_unknown_action_is_invalid_input() {
+    let (root, paths) = fixture("all");
+    let catalog = describe();
+    for desc in &catalog.actions {
+        assert!(
+            ActionId::from_parts(&desc.thing, &desc.act).is_some(),
+            "Described action {} {} is not in ActionId",
+            desc.thing,
+            desc.act
+        );
+    }
+
+    let (id, out) = run_json("appearance", "get", json!({}), &paths).unwrap();
+    assert_eq!(id, ActionId::AppearanceGet);
+    assert_eq!(out["theme"], "dark");
+    assert!(format_human(id, &out).contains("theme: dark"));
+
+    let (id, out) = run_json(
+        "appearance",
+        "set",
+        json!({"theme": "warm-paper", "studio": true}),
+        &paths,
+    )
+    .unwrap();
+    assert_eq!(id, ActionId::AppearanceSet);
+    assert_eq!(out["theme"], "warm-paper");
+    assert_eq!(out["studio"], true);
+
+    let (id, out) = run_json("input", "get", json!({}), &paths).unwrap();
+    assert_eq!(id, ActionId::InputGet);
+    assert_eq!(out["layout"], "us");
+    assert!(format_human(id, &out).contains("layout: us"));
+
+    let (id, out) = run_json(
+        "input",
+        "set",
+        json!({"layout": "gb", "repeat_rate": 50, "pointer_speed": -3, "natural_scroll": true}),
+        &paths,
+    )
+    .unwrap();
+    assert_eq!(id, ActionId::InputSet);
+    assert_eq!(out["layout"], "gb");
+    assert_eq!(out["repeat_rate"], 50);
+    assert_eq!(out["pointer_speed"], -3);
+    assert_eq!(out["natural_scroll"], true);
+    assert!(format_human(id, &out).contains("pointer-speed: -3"));
+
+    let err = run_json("input", "set", json!({"repeat_rate": 500}), &paths).unwrap_err();
+    assert_eq!(err.kind, ErrorKind::InvalidInput);
+    let (_, after_input) = run_json("input", "get", json!({}), &paths).unwrap();
+    assert_eq!(after_input["repeat_rate"], 50);
+
+    let one_input = serde_json::to_value(InputSetArgs {
+        pointer_speed: Some(4),
+        ..Default::default()
+    })
+    .unwrap();
+    let (_, out) = run_json("input", "set", one_input, &paths).unwrap();
+    assert_eq!(out["pointer_speed"], 4);
+
+    let (id, out) = run_json("power", "get", json!({}), &paths).unwrap();
+    assert_eq!(id, ActionId::PowerGet);
+    assert_eq!(out["lock_after_secs"], 300);
+    assert!(format_human(id, &out).contains("lock-after: 5 minutes (300s)"));
+
+    let (id, out) = run_json(
+        "power",
+        "set",
+        json!({"lock_after_secs": 900, "suspend_after_secs": 3600}),
+        &paths,
+    )
+    .unwrap();
+    assert_eq!(id, ActionId::PowerSet);
+    assert_eq!(out["lock_after_secs"], 900);
+    assert_eq!(out["suspend_after_secs"], 3600);
+    assert!(format_human(id, &out).contains("suspend-after: 1 hour (3600s)"));
+
+    let one_power = serde_json::to_value(PowerSetArgs {
+        lock_after_secs: Some(600),
+        suspend_after_secs: None,
+    })
+    .unwrap();
+    let (_, out) = run_json("power", "set", one_power, &paths).unwrap();
+    assert_eq!(out["lock_after_secs"], 600);
+    assert_eq!(out["suspend_after_secs"], 3600);
+
+    let err = run_json("power", "set", json!({"lock_after_secs": 99999}), &paths).unwrap_err();
+    assert_eq!(err.kind, ErrorKind::InvalidInput);
+    let (_, after_power) = run_json("power", "get", json!({}), &paths).unwrap();
+    assert_eq!(after_power["lock_after_secs"], 600);
+
+    let err = run_json("appearance", "set", json!({"theme": "neon"}), &paths).unwrap_err();
+    assert_eq!(err.kind, ErrorKind::InvalidInput);
+    let (_, after) = run_json("appearance", "get", json!({}), &paths).unwrap();
+    assert_eq!(after["theme"], "warm-paper");
+
+    let err = run_json("appearance", "set", json!({"unknown": 1}), &paths).unwrap_err();
+    assert_eq!(err.kind, ErrorKind::InvalidInput);
+
+    let err = run_json("appearance", "bogus", json!({}), &paths).unwrap_err();
+    assert_eq!(err.kind, ErrorKind::InvalidInput);
+
+    let _ = fs::remove_dir_all(&root);
+}
+
+struct FakeWindows {
+    sent: std::cell::RefCell<Vec<windows::WindowOp>>,
+}
+
+impl WindowsPort for FakeWindows {
+    fn list(&self) -> Result<windows::Answer<WindowList>, ActionError> {
+        Ok(windows::Answer::Done(WindowList {
+            workspace: 1,
+            windows: vec![
+                windows::WindowInfo {
+                    id: "0x2".into(),
+                    app_id: "foot".into(),
+                    title: "~/src".into(),
+                    workspace: 1,
+                    display: Some("HDMI-A-1".into()),
+                    focused: true,
+                },
+                windows::WindowInfo {
+                    id: "0x1f".into(),
+                    app_id: String::new(),
+                    title: "Notes".into(),
+                    workspace: 4,
+                    display: None,
+                    focused: false,
+                },
+            ],
+        }))
+    }
+
+    fn perform(&self, op: &windows::WindowOp) -> Result<windows::Answer<()>, ActionError> {
+        self.sent.borrow_mut().push(op.clone());
+        Ok(windows::Answer::Done(()))
+    }
+}
+
+#[test]
+fn actions_on_windows_dispatch_through_the_port_and_refuse_bad_input_before_sending() {
+    let port = FakeWindows {
+        sent: Default::default(),
+    };
+    let fulcrum = SocketFulcrumBridge::disabled();
+    let socket = PathBuf::from("/nonexistent/root-helper");
+    let ctx = DispatchContext {
+        appearance_paths: None,
+        input_paths: None,
+        power_paths: None,
+        fulcrum: &fulcrum,
+        windows: &port,
+        root_helper_socket: &socket,
+    };
+
+    let (id, out) = run_json_in("windows", "list", json!({}), &ctx).unwrap();
+    assert_eq!(id, ActionId::WindowsList);
+    assert_eq!(
+        out,
+        json!({
+            "workspace": 1,
+            "windows": [
+                {"id": "0x2", "app_id": "foot", "title": "~/src", "workspace": 1, "display": "HDMI-A-1", "focused": true},
+                {"id": "0x1f", "app_id": "", "title": "Notes", "workspace": 4, "display": null, "focused": false}
+            ]
+        })
+    );
+    let human = format_human(id, &out);
+    assert_eq!(
+        human,
+        "Workspace 1 shows.\n  ID    WORKSPACE  DISPLAY   APP   TITLE\n* 0x2   1          HDMI-A-1  foot  ~/src\n  0x1f  4          -         -     Notes"
+    );
+
+    let (id, out) = run_json_in("workspaces", "show", json!({"workspace": 2}), &ctx).unwrap();
+    assert_eq!(out, json!({"workspace": 2, "shown": true}));
+    assert_eq!(format_human(id, &out), "Workspace 2 shows.");
+    let (id, out) = run_json_in("windows", "move", json!({"window": "0x2", "workspace": 3}), &ctx).unwrap();
+    assert_eq!(out, json!({"window": "0x2", "workspace": 3, "moved": true}));
+    assert_eq!(format_human(id, &out), "Moved 0x2 to workspace 3.");
+    let (id, out) = run_json_in("windows", "focus", json!({"window": "0x2"}), &ctx).unwrap();
+    assert_eq!(out, json!({"window": "0x2", "focused": true}));
+    assert_eq!(format_human(id, &out), "0x2 has the keyboard.");
+    let (id, out) = run_json_in("windows", "close", json!({"window": "0x1f"}), &ctx).unwrap();
+    assert_eq!(out, json!({"window": "0x1f", "asked_to_close": true}));
+    assert_eq!(format_human(id, &out), "Asked 0x1f to close.");
+    assert_eq!(port.sent.borrow().len(), 4);
+
+    for (thing, act, args) in [
+        ("windows", "list", json!({"all": true})),
+        ("workspaces", "show", json!({})),
+        ("workspaces", "show", json!({"workspace": 0})),
+        ("workspaces", "show", json!({"workspace": 10})),
+        ("workspaces", "show", json!({"workspace": -1})),
+        ("workspaces", "show", json!({"workspace": "2"})),
+        ("workspaces", "show", json!({"workspace": 2, "extra": 1})),
+        ("windows", "move", json!({"window": "0x2"})),
+        ("windows", "move", json!({"window": "0x2", "workspace": 12})),
+        ("windows", "move", json!({"window": "2", "workspace": 2})),
+        ("windows", "focus", json!({"window": "0xABC"})),
+        ("windows", "focus", json!({"window": "0x2", "workspace": 1})),
+        ("windows", "close", json!({})),
+        ("windows", "close", json!({"window": "0x123456789abcdef01"})),
+    ] {
+        let err = run_json_in(thing, act, args.clone(), &ctx).unwrap_err();
+        assert_eq!(err.kind, ErrorKind::InvalidInput, "{thing} {act} {args}");
+    }
+    assert_eq!(port.sent.borrow().len(), 4, "bad input must send nothing");
+}
+
+#[test]
+fn post_commit_warnings_appear_in_json_and_human_output() {
+    let (root, paths) = fixture("warnings");
+    fs::create_dir_all(paths.xdg_config_dir().join("gtk-4.0/colors.css")).unwrap();
+
+    let (id, out) = run_json("appearance", "set", json!({"theme": "light"}), &paths).unwrap();
+    assert_eq!(id, ActionId::AppearanceSet);
+    assert_eq!(out["theme"], "light");
+    let warnings = out["warnings"]
+        .as_array()
+        .expect("warnings array should be present when theme sync fails");
+    assert!(!warnings.is_empty());
+    let human = format_human(id, &out);
+    assert!(human.contains("warning: Appearance saved"), "{human}");
+
+    let _ = fs::remove_dir_all(&root);
+}
+
+#[test]
+fn software_search_and_show_reject_bad_json_inputs_and_format_human_output() {
+    let (_root, paths) = fixture("software");
+    for (act, args) in [
+        ("search", json!({})),
+        ("search", json!({"query": "rg", "limit": 0})),
+        ("search", json!({"query": "rg", "limit": 501})),
+        ("search", json!({"query": "rg", "limit": null})),
+        ("search", json!({"query": "rg", "extra": true})),
+        ("show", json!({})),
+        ("show", json!({"package": "--repository"})),
+        ("show", json!({"package": "ripgrep", "extra": 1})),
+    ] {
+        let err = run_json("software", act, args.clone(), &paths).unwrap_err();
+        assert_eq!(err.kind, ErrorKind::InvalidInput, "software {act} {args}");
+    }
+
+    let empty_human = format_human(
+        ActionId::SoftwareSearch,
+        &json!({ "query": "no\nsuch", "packages": [], "total": 0, "truncated": false }),
+    );
+    assert_eq!(empty_human, "No packages matching 'no\\nsuch'.");
+
+    let list_human = format_human(
+        ActionId::SoftwareSearch,
+        &json!({
+            "query": "rg",
+            "packages": [
+                {
+                    "name": "ripgrep",
+                    "version": "16.0.0_1",
+                    "description": "Fast\x1b[2J search",
+                    "installed": true,
+                    "installed_version": "16.0.0_1"
+                },
+                {
+                    "name": "a-lib",
+                    "version": "2_1",
+                    "description": "Old installed",
+                    "installed": true,
+                    "installed_version": "1_1"
+                },
+                {
+                    "name": "tree",
+                    "version": "2.3.2_1",
+                    "description": "Directory tree",
+                    "installed": false,
+                    "installed_version": null
+                }
+            ],
+            "total": 10,
+            "truncated": true
+        }),
+    );
+    assert!(list_human.contains("ripgrep-16.0.0_1"), "{list_human}");
+    assert!(list_human.contains("installed 1_1"), "{list_human}");
+    assert!(list_human.contains("available"), "{list_human}");
+    assert!(list_human.contains("Fast\\u{1b}[2J search"), "{list_human}");
+    assert!(list_human.contains("Showing 3 of 10 matches."), "{list_human}");
+
+    let show_human = format_human(
+        ActionId::SoftwareShow,
+        &json!({
+            "name": "ripgrep",
+            "version": "16.0.0_1",
+            "description": "Fast search",
+            "installed": true,
+            "installed_version": "16.0.0_1",
+            "installed_size": "5388KB",
+            "download_size": "1692KB",
+            "license": "MIT",
+            "homepage": null,
+            "repository": null,
+            "architecture": "x86_64"
+        }),
+    );
+    assert!(show_human.contains("name: ripgrep\n"), "{show_human}");
+    assert!(show_human.contains("installed: yes (16.0.0_1)\n"), "{show_human}");
+    assert!(show_human.contains("installed-size: 5388KB\n"), "{show_human}");
+    assert!(!show_human.contains("homepage:"), "{show_human}");
+}

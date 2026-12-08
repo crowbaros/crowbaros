@@ -1,0 +1,217 @@
+// SPDX-License-Identifier: MIT
+
+use super::{ThemeStore, atomic_write, backgrounds::copy_background_image, refuse_symlink_ancestors};
+use crate::{
+    ActiveTheme, Appearance, SCHEMA_VERSION, Theme, ThemeColors,
+    builtin::is_builtin_id,
+    generators::{build_legacy_appearance, render_foot_ini, render_gtk_css},
+    slugify, validate_filename, validate_slug,
+};
+use std::{
+    fs,
+    path::{Path, PathBuf},
+};
+
+impl ThemeStore {
+    /// Activate `theme_id` with optional `background` filename and `studio` override.
+    ///
+    /// Atomically updates `<config_dir>/current-theme.json`, syncs backwards-compatible
+    /// `<config_dir>/appearance.json`, and generates per-app theme files for Foot and GTK 3/4.
+    pub fn apply_theme(
+        &self,
+        theme_id: &str,
+        background: Option<&str>,
+        studio: Option<bool>,
+    ) -> Result<ActiveTheme, String> {
+        validate_slug(theme_id)?;
+        if let Some(bg) = background {
+            validate_filename(bg)?;
+        }
+
+        let theme = self
+            .get_theme(theme_id)
+            .ok_or_else(|| format!("Theme '{theme_id}' not found."))?;
+
+        if background.is_some_and(|bg| !theme.backgrounds.iter().any(|b| b == bg)) {
+            return Err("Background does not belong to this theme.".into());
+        }
+        let prev_current = self.read_current_theme();
+        let prev_legacy = self.read_legacy_appearance();
+        let prev_active = self.load_active();
+
+        let studio_enabled = studio.unwrap_or(prev_active.studio);
+
+        let selected_bg: Option<String> = match background {
+            Some(bg) => Some(bg.to_string()),
+            None => {
+                if prev_active.theme_id == theme.id
+                    && let Some(curr_bg) = prev_active.background.as_ref()
+                    && theme.backgrounds.iter().any(|b| b == curr_bg)
+                {
+                    Some(curr_bg.clone())
+                } else {
+                    theme.backgrounds.first().cloned()
+                }
+            }
+        };
+
+        let background_path = selected_bg
+            .as_deref()
+            .and_then(|bg| self.resolve_background_path(&theme, Some(bg)));
+
+        let colors = if studio_enabled {
+            ThemeColors::studio_neutral()
+        } else {
+            theme.colors.clone()
+        };
+
+        let generation = prev_current
+            .as_ref()
+            .map(|p| p.generation.saturating_add(1))
+            .unwrap_or(1)
+            .max(1);
+
+        let active = ActiveTheme {
+            schema_version: SCHEMA_VERSION,
+            theme_id: theme.id.clone(),
+            theme_name: theme.name.clone(),
+            appearance: theme.appearance,
+            studio: studio_enabled,
+            background: selected_bg,
+            background_path,
+            colors,
+            generation,
+        };
+
+        let legacy = build_legacy_appearance(&active, prev_legacy.as_ref());
+        let mut legacy_bytes =
+            serde_json::to_vec_pretty(&legacy).map_err(|e| format!("Failed to serialize appearance.json: {e}"))?;
+        legacy_bytes.push(b'\n');
+        atomic_write(&self.appearance_path(), &legacy_bytes)?;
+
+        // Write current-theme.json after appearance.json so its mtime stays >= appearance.json for load_active().
+        let mut active_bytes =
+            serde_json::to_vec_pretty(&active).map_err(|e| format!("Failed to serialize active theme: {e}"))?;
+        active_bytes.push(b'\n');
+        atomic_write(&self.current_theme_path(), &active_bytes)?;
+
+        let foot_ini = render_foot_ini(&active);
+        atomic_write(&self.xdg_config_dir.join("foot/theme.ini"), foot_ini.as_bytes())?;
+
+        let foot_config = self.xdg_config_dir.join("foot/foot.ini");
+        if !foot_config.exists() {
+            let inherited = if Path::new("/etc/xdg/foot/foot.ini").is_file() {
+                "include=/etc/xdg/foot/foot.ini\n"
+            } else {
+                ""
+            };
+            atomic_write(
+                &foot_config,
+                format!(
+                    "{inherited}include={}\n",
+                    self.xdg_config_dir.join("foot/theme.ini").display()
+                )
+                .as_bytes(),
+            )?;
+        }
+        let gtk_css = render_gtk_css(&active);
+        atomic_write(&self.xdg_config_dir.join("gtk-3.0/colors.css"), gtk_css.as_bytes())?;
+        atomic_write(&self.xdg_config_dir.join("gtk-4.0/colors.css"), gtk_css.as_bytes())?;
+
+        for version in ["gtk-3.0", "gtk-4.0"] {
+            let config = self.xdg_config_dir.join(version).join("gtk.css");
+            if !config.exists() {
+                atomic_write(&config, b"@import url(\"colors.css\");\n")?;
+            }
+        }
+        Ok(active)
+    }
+
+    /// Save a custom theme under `<config_dir>/themes/<slug>/`, copying valid background images
+    /// into `<config_dir>/themes/<slug>/backgrounds/`.
+    pub fn save_custom_theme(
+        &self,
+        name: &str,
+        colors: ThemeColors,
+        appearance: Appearance,
+        background_sources: &[PathBuf],
+    ) -> Result<Theme, String> {
+        if background_sources.len() > 16 {
+            return Err("A theme can hold at most 16 backgrounds.".into());
+        }
+        let trimmed = name.trim();
+        if trimmed.len() > 128 {
+            return Err("Theme names must be at most 128 bytes.".into());
+        }
+        if trimmed.is_empty() {
+            return Err("Theme name must not be empty.".into());
+        }
+        if trimmed.contains("..") || trimmed.contains('/') || trimmed.contains('\\') || trimmed.contains('\0') {
+            return Err(format!("Invalid theme name '{name}': path characters are not allowed."));
+        }
+
+        let slug = slugify(trimmed);
+        validate_slug(&slug)?;
+        if is_builtin_id(&slug) {
+            return Err("Choose a name other than a built-in theme name.".into());
+        }
+
+        let theme_dir = self.user_themes_dir().join(&slug);
+        let bg_dir = theme_dir.join("backgrounds");
+        refuse_symlink_ancestors(&bg_dir)?;
+        fs::create_dir_all(&bg_dir)
+            .map_err(|e| format!("Failed to create theme directory '{}': {e}", bg_dir.display()))?;
+
+        let mut backgrounds = Vec::with_capacity(background_sources.len());
+        for src in background_sources {
+            let copied_name = copy_background_image(src, &bg_dir, &backgrounds)?;
+            backgrounds.push(copied_name);
+        }
+
+        let theme = Theme {
+            schema_version: SCHEMA_VERSION,
+            id: slug.clone(),
+            name: trimmed.to_string(),
+            author: "Custom".to_string(),
+            appearance,
+            colors,
+            backgrounds,
+            root_dir: Some(theme_dir.clone()),
+            builtin: is_builtin_id(&slug),
+        };
+
+        write_theme_json(&theme_dir, &theme)?;
+        Ok(theme)
+    }
+
+    /// Delete a user-created custom theme. Refuses to delete built-in themes.
+    pub fn delete_custom_theme(&self, theme_id: &str) -> Result<(), String> {
+        validate_slug(theme_id)?;
+        if is_builtin_id(theme_id) {
+            return Err(format!("Cannot delete built-in theme '{theme_id}'."));
+        }
+
+        let theme_dir = self.user_themes_dir().join(theme_id);
+        if !theme_dir.exists() {
+            return Err(format!("Custom theme '{theme_id}' not found."));
+        }
+
+        refuse_symlink_ancestors(&theme_dir)?;
+        fs::remove_dir_all(&theme_dir).map_err(|e| format!("Failed to delete theme '{theme_id}': {e}"))?;
+
+        if let Some(active) = self.read_current_theme()
+            && active.theme_id == theme_id
+        {
+            let _ = self.apply_theme("nullkeel-dark", None, Some(active.studio));
+        }
+
+        Ok(())
+    }
+}
+
+pub(super) fn write_theme_json(theme_dir: &Path, theme: &Theme) -> Result<(), String> {
+    let mut bytes =
+        serde_json::to_vec_pretty(theme).map_err(|e| format!("Failed to serialize theme '{}': {e}", theme.id))?;
+    bytes.push(b'\n');
+    atomic_write(&theme_dir.join("theme.json"), &bytes)
+}

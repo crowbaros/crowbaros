@@ -13,10 +13,10 @@ use super::checksum::Hashes;
 /// The most a release's description or a file of checksums may take.
 const SMALL_LIMIT: u64 = 16 * 1024 * 1024;
 /// The most a download may take: far more than any app's release.
-pub const DOWNLOAD_LIMIT: u64 = 2 << 30;
+pub(crate) const DOWNLOAD_LIMIT: u64 = 2 << 30;
 
 /// Whether the command may fetch from this URL.
-pub fn check_url(url: &str) -> Result<(), String> {
+pub(crate) fn check_url(url: &str) -> Result<(), String> {
     if url.starts_with("https://") || is_loopback(url) {
         Ok(())
     } else {
@@ -69,7 +69,7 @@ fn get(url: &str, accept: &str) -> Result<ureq::http::Response<ureq::Body>, Stri
 }
 
 /// A small text, such as a release's description or a file of checksums.
-pub fn text(url: &str, accept: &str) -> Result<String, String> {
+pub(crate) fn text(url: &str, accept: &str) -> Result<String, String> {
     get(url, accept)?
         .into_body()
         .with_config()
@@ -80,7 +80,7 @@ pub fn text(url: &str, accept: &str) -> Result<String, String> {
 
 /// A small text fetched only from under `prefix`: redirects are followed
 /// only when they stay on the same origin and beneath `prefix`'s path.
-pub fn text_under(url: &str, accept: &str, prefix: &str) -> Result<String, String> {
+pub(crate) fn text_under(url: &str, accept: &str, prefix: &str) -> Result<String, String> {
     check_url(url)?;
     check_url(prefix)?;
     let prefix = prefix.trim_end_matches('/');
@@ -251,7 +251,7 @@ fn resolve_redirect(current: &str, location: &str) -> Option<String> {
 
 /// Downloads `url` into a new file at `to`, and returns its SHA-256 and
 /// its SHA-512.
-pub fn download(url: &str, to: &Path) -> Result<Hashes, String> {
+pub(crate) fn download(url: &str, to: &Path) -> Result<Hashes, String> {
     download_at_most(url, to, DOWNLOAD_LIMIT)
 }
 
@@ -314,7 +314,7 @@ fn read_into(
     })
 }
 
-pub fn hex(bytes: &[u8]) -> String {
+pub(crate) fn hex(bytes: &[u8]) -> String {
     bytes.iter().map(|b| format!("{b:02x}")).collect()
 }
 

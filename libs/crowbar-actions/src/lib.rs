@@ -16,6 +16,7 @@ pub mod input;
 pub mod power;
 pub mod root_helper;
 pub mod services;
+pub(crate) mod settings_store;
 pub mod snapshots;
 pub mod software;
 pub mod terminal;

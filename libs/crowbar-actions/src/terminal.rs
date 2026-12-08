@@ -110,7 +110,8 @@ impl LineEditor {
 /// it with echo off ([`LineEditor::feed`]); the end of input cancels. Every
 /// byte read is held only in the [`Secret`] returned, or in one that is
 /// zeroed.
-pub fn read_password(input: &mut impl Read) -> io::Result<PasswordAnswer> {
+#[cfg(test)]
+pub(crate) fn read_password(input: &mut impl Read) -> io::Result<PasswordAnswer> {
     let mut editor = LineEditor::new();
     let mut byte = [0u8; 1];
     let answer = loop {
@@ -438,7 +439,7 @@ mod tests {
     fn lock_signal_handlers() -> std::sync::MutexGuard<'static, ()> {
         crate::terminal::SIGNAL_HANDLER_LOCK
             .lock()
-            .unwrap_or_else(|e| e.into_inner())
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
     }
 
     fn typed(keys: &[u8]) -> PasswordAnswer {

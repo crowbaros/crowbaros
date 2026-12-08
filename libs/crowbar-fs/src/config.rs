@@ -144,7 +144,7 @@ pub fn create_private_temp(dir: &Path, prefix: &str, file_mode: u32) -> io::Resu
             .open(&temp_path)
         {
             Ok(file) => return Ok((temp_path, file)),
-            Err(e) if e.kind() == io::ErrorKind::AlreadyExists => continue,
+            Err(e) if e.kind() == io::ErrorKind::AlreadyExists => {}
             Err(e) => return Err(e),
         }
     }
@@ -164,6 +164,35 @@ pub fn write_private_atomic(path: &Path, data: &[u8]) -> io::Result<()> {
 ///
 /// Always cleans up the temporary file if writing, syncing, or renaming fails.
 pub fn write_atomic(path: &Path, data: &[u8], options: WriteOptions) -> io::Result<()> {
+    write_atomic_inner(path, data, options, None)
+}
+
+/// Atomically write `data` to `path`, preserving existing regular-file permissions.
+///
+/// When `path` already exists, it must be a regular file (never a symlink, directory, or special
+/// file) and its permissions are preserved on the replacement file. When `path` does not exist,
+/// `options.file_mode` is applied via [`write_atomic`].
+pub fn write_atomic_preserving_mode(path: &Path, data: &[u8], options: WriteOptions) -> io::Result<()> {
+    let permissions = match fs::symlink_metadata(path) {
+        Ok(meta) if meta.file_type().is_file() => Some(meta.permissions()),
+        Ok(_) => {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                format!("Target '{}' is not a regular file.", path.display()),
+            ));
+        }
+        Err(err) if err.kind() == io::ErrorKind::NotFound => None,
+        Err(err) => return Err(err),
+    };
+    write_atomic_inner(path, data, options, permissions)
+}
+
+fn write_atomic_inner(
+    path: &Path,
+    data: &[u8],
+    options: WriteOptions,
+    permissions: Option<fs::Permissions>,
+) -> io::Result<()> {
     let parent = resolved_parent(path)?;
     if options.refuse_symlink_ancestors {
         refuse_symlink_ancestors(parent)?;
@@ -175,6 +204,9 @@ pub fn write_atomic(path: &Path, data: &[u8], options: WriteOptions) -> io::Resu
 
     let res = (|| -> io::Result<()> {
         file.write_all(data)?;
+        if let Some(perms) = permissions {
+            file.set_permissions(perms)?;
+        }
         file.sync_all()?;
         drop(file);
         fs::rename(&temp_path, path)?;
@@ -265,5 +297,29 @@ mod tests {
     fn resolved_parent_treats_bare_relative_filename_as_current_dir() {
         assert_eq!(resolved_parent(Path::new("state.json")).unwrap(), Path::new("."));
         assert!(sync_parent_dir(Path::new("state.json")).is_ok());
+    }
+
+    #[test]
+    fn write_atomic_preserving_mode_keeps_existing_mode_and_refuses_non_regular() {
+        let root = temp_root("preserve-mode");
+        let target = root.join("script.sh");
+        fs::write(&target, b"old\n").unwrap();
+        fs::set_permissions(&target, fs::Permissions::from_mode(0o750)).unwrap();
+
+        write_atomic_preserving_mode(&target, b"new\n", WriteOptions::private().with_file_mode(0o600)).unwrap();
+        assert_eq!(fs::read(&target).unwrap(), b"new\n");
+        let mode = fs::metadata(&target).unwrap().permissions().mode() & 0o777;
+        assert_eq!(mode, 0o750);
+
+        let link = root.join("link.sh");
+        symlink(&target, &link).unwrap();
+        let err = write_atomic_preserving_mode(&link, b"x", WriteOptions::private()).unwrap_err();
+        assert_eq!(err.kind(), io::ErrorKind::InvalidInput);
+        assert_eq!(fs::read(&target).unwrap(), b"new\n");
+
+        let dir_err = write_atomic_preserving_mode(&root, b"x", WriteOptions::private()).unwrap_err();
+        assert_eq!(dir_err.kind(), io::ErrorKind::InvalidInput);
+
+        let _ = fs::remove_dir_all(&root);
     }
 }

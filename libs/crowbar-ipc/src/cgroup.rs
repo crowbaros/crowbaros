@@ -95,7 +95,8 @@ pub fn thread_cgroup_dir(lever_cgroup_root: &Path, thread_id: &str) -> Option<Pa
 
 /// Returns the cgroup v2 hierarchy path `<lever_subtree>/threads/<thread_id>`
 /// when both `lever_subtree` and `thread_id` are valid.
-pub fn thread_cgroup_path(lever_subtree: &str, thread_id: &str) -> Option<String> {
+#[cfg(test)]
+fn thread_cgroup_path(lever_subtree: &str, thread_id: &str) -> Option<String> {
     if !is_valid_cgroup_subtree(lever_subtree) || !is_valid_thread_cgroup_name(thread_id) {
         return None;
     }
@@ -320,21 +321,6 @@ pub fn thread_id_for_pid_under(pid: u32, lever_subtree: &str) -> io::Result<Opti
     Ok(thread_id_from_proc_cgroup_bytes_under(&content, lever_subtree))
 }
 
-/// Reads `/proc/<pid>/cgroup` and classifies `pid` under `lever_subtree`.
-pub fn caller_for_pid_under(pid: u32, lever_subtree: &str) -> io::Result<CgroupCaller> {
-    if pid == 0 {
-        return Err(io::Error::new(io::ErrorKind::InvalidInput, "pid must be non-zero"));
-    }
-    if !is_valid_cgroup_subtree(lever_subtree) {
-        return Err(io::Error::new(
-            io::ErrorKind::InvalidInput,
-            "invalid lever cgroup subtree path",
-        ));
-    }
-    let content = std::fs::read(format!("/proc/{pid}/cgroup"))?;
-    Ok(caller_from_proc_cgroup_bytes_under(&content, lever_subtree))
-}
-
 /// Parses the `Pid:` line from `/proc/self/fdinfo/<pidfd>`.
 fn parse_fdinfo_pid(content: &str) -> Option<u32> {
     content.lines().find_map(|line| {
@@ -407,7 +393,7 @@ fn is_valid_v1_cgroup_line(line: &[u8]) -> bool {
         return false;
     };
     let id = &line[..first_colon];
-    if id.is_empty() || !id.iter().all(|b| b.is_ascii_digit()) || id.iter().all(|&b| b == b'0') {
+    if id.is_empty() || !id.iter().all(u8::is_ascii_digit) || id.iter().all(|&b| b == b'0') {
         return false;
     }
     let rest = &line[first_colon + 1..];
@@ -417,9 +403,9 @@ fn is_valid_v1_cgroup_line(line: &[u8]) -> bool {
     let controllers = &rest[..second_colon];
     let path = &rest[second_colon + 1..];
     !controllers.is_empty()
-        && !controllers.iter().any(|b| b.is_ascii_control())
+        && !controllers.iter().any(u8::is_ascii_control)
         && path.starts_with(b"/")
-        && !path.iter().any(|b| b.is_ascii_control())
+        && !path.iter().any(u8::is_ascii_control)
 }
 
 fn is_valid_cgroup_subtree(path: &str) -> bool {

@@ -7,16 +7,24 @@
 
 use crate::error::ActionError;
 use crate::fulcrum::{FulcrumBridge, FulcrumError, SocketFulcrumBridge};
+use crate::settings_store::{self, StoreSpec};
 use serde::{Deserialize, Serialize};
-use std::fs::{self, OpenOptions};
-use std::io::Write;
-use std::os::unix::fs::OpenOptionsExt;
+use std::fs;
 use std::path::{Path, PathBuf};
 
 /// Schema version of `$XDG_CONFIG_HOME/crowbaros/input.json`.
 pub const INPUT_SCHEMA_VERSION: u32 = 1;
 
-const MAX_INPUT_BYTES: u64 = 64 * 1024;
+const INPUT_SPEC: StoreSpec = StoreSpec {
+    title: "Input settings",
+    noun: "input settings",
+    temp_prefix: "input",
+    max_bytes: 64 * 1024,
+    expected_schema: INPUT_SCHEMA_VERSION,
+    write_denied_hint: None,
+    save_failed_hint: None,
+    lock_conflict_msg: "Another input settings save is in progress. Try again.",
+};
 
 /// Validation bounds aligned with Fulcrum's `configure_input` handler.
 pub const MAX_LAYOUT_LEN: usize = 32;
@@ -215,14 +223,6 @@ impl Input {
 #[serde(deny_unknown_fields)]
 pub struct InputGetArgs {}
 
-fn deserialize_some<'de, T, D>(deserializer: D) -> Result<Option<T>, D::Error>
-where
-    T: Deserialize<'de>,
-    D: serde::Deserializer<'de>,
-{
-    T::deserialize(deserializer).map(Some)
-}
-
 /// Typed arguments for `input set`. At least one field must be specified.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -230,31 +230,31 @@ pub struct InputSetArgs {
     #[serde(
         default,
         skip_serializing_if = "Option::is_none",
-        deserialize_with = "deserialize_some"
+        deserialize_with = "settings_store::deserialize_some"
     )]
     pub layout: Option<String>,
     #[serde(
         default,
         skip_serializing_if = "Option::is_none",
-        deserialize_with = "deserialize_some"
+        deserialize_with = "settings_store::deserialize_some"
     )]
     pub repeat_rate: Option<i32>,
     #[serde(
         default,
         skip_serializing_if = "Option::is_none",
-        deserialize_with = "deserialize_some"
+        deserialize_with = "settings_store::deserialize_some"
     )]
     pub repeat_delay: Option<i32>,
     #[serde(
         default,
         skip_serializing_if = "Option::is_none",
-        deserialize_with = "deserialize_some"
+        deserialize_with = "settings_store::deserialize_some"
     )]
     pub pointer_speed: Option<i32>,
     #[serde(
         default,
         skip_serializing_if = "Option::is_none",
-        deserialize_with = "deserialize_some"
+        deserialize_with = "settings_store::deserialize_some"
     )]
     pub natural_scroll: Option<bool>,
 }
@@ -300,10 +300,8 @@ impl InputPaths {
     /// Resolve paths for the current person's account (`$XDG_CONFIG_HOME/crowbaros`,
     /// falling back to `$HOME/.config/crowbaros`).
     pub fn for_user() -> Result<Self, ActionError> {
-        let xdg_config_dir = crowbar_fs::xdg_config_dir()
-            .map_err(|_| ActionError::unavailable("Cannot find your configuration directory."))?;
         Ok(Self {
-            config_dir: xdg_config_dir.join("crowbaros"),
+            config_dir: settings_store::user_crowbar_config_dir()?,
         })
     }
 
@@ -328,37 +326,12 @@ impl InputPaths {
 /// Load the raw schema-1 `input.json` settings, returning `Ok(None)` when the
 /// file does not exist yet.
 pub fn load_saved(paths: &InputPaths) -> Result<Option<InputSettings>, ActionError> {
-    let path = paths.input_path();
-    let bytes = match crowbar_fs::read_regular_bounded(&path, MAX_INPUT_BYTES) {
-        Ok(bytes) => bytes,
-        Err(crowbar_fs::ReadError::NotFound(_)) => return Ok(None),
-        Err(crowbar_fs::ReadError::TooLarge { .. }) => {
-            return Err(ActionError::corrupt_state(
-                "Input settings exceed the 64 KiB limit; file left unchanged.",
-            ));
-        }
-        Err(crowbar_fs::ReadError::Io(source)) if source.kind() == std::io::ErrorKind::PermissionDenied => {
-            return Err(ActionError::permission_denied(format!(
-                "Cannot read input settings: {source}"
-            )));
-        }
-        Err(e) => return Err(ActionError::io(format!("Cannot read input settings: {e}"))),
-    };
-    let parsed: InputSettings = serde_json::from_slice(&bytes)
-        .map_err(|e| ActionError::corrupt_state(format!("Input settings are invalid; file left unchanged: {e}")))?;
-    if parsed.schema_version != INPUT_SCHEMA_VERSION {
-        return Err(ActionError::corrupt_state(format!(
-            "Input settings use schema {}. This version supports schema {}; file left unchanged.",
-            parsed.schema_version, INPUT_SCHEMA_VERSION
-        )));
-    }
-    parsed.validate().map_err(|e| {
-        ActionError::corrupt_state(format!(
-            "Input settings contain an out-of-range value; file left unchanged: {}",
-            e.message
-        ))
-    })?;
-    Ok(Some(parsed))
+    settings_store::load_bounded_json(
+        &INPUT_SPEC,
+        &paths.input_path(),
+        |parsed: &InputSettings| parsed.schema_version,
+        InputSettings::validate,
+    )
 }
 
 /// Read current input settings (`input get`), querying Fulcrum's settings bridge
@@ -385,32 +358,6 @@ pub fn set(paths: &InputPaths, args: &InputSetArgs) -> Result<Input, ActionError
     set_with(paths, args, &SocketFulcrumBridge::from_env())
 }
 
-fn write_error(config_dir: &Path, error: std::io::Error) -> ActionError {
-    let folder = config_dir.display();
-    if error.kind() == std::io::ErrorKind::PermissionDenied {
-        ActionError::permission_denied(format!("Cannot write input settings in {folder}: {error}"))
-    } else {
-        ActionError::io(format!("Cannot save input settings in {folder}: {error}"))
-    }
-}
-
-fn acquire_lock(lock: &fs::File) -> Result<(), ActionError> {
-    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(1);
-    loop {
-        match lock.try_lock() {
-            Ok(()) => return Ok(()),
-            Err(fs::TryLockError::WouldBlock) if std::time::Instant::now() < deadline => {
-                std::thread::sleep(std::time::Duration::from_millis(15));
-            }
-            Err(_) => {
-                return Err(ActionError::conflict(
-                    "Another input settings save is in progress. Try again.",
-                ));
-            }
-        }
-    }
-}
-
 /// Apply a partial input settings change (`input set`) with an explicit
 /// [`FulcrumBridge`].
 ///
@@ -423,17 +370,7 @@ pub fn set_with(paths: &InputPaths, args: &InputSetArgs, bridge: &dyn FulcrumBri
 
     let parent = paths.config_dir();
     let input_path = paths.input_path();
-    crowbar_fs::ensure_dir(parent, 0o700).map_err(|e| write_error(parent, e))?;
-
-    let lock = OpenOptions::new()
-        .read(true)
-        .write(true)
-        .create(true)
-        .truncate(false)
-        .mode(0o600)
-        .open(paths.lock_path())
-        .map_err(|e| write_error(parent, e))?;
-    acquire_lock(&lock)?;
+    let _lock = settings_store::open_and_acquire_lock(&INPUT_SPEC, parent, &paths.lock_path())?;
 
     // Reject corrupt input.json before contacting Fulcrum, even though live state takes precedence.
     let saved = load_saved(paths)?;
@@ -469,44 +406,34 @@ pub fn set_with(paths: &InputPaths, args: &InputSetArgs, bridge: &dyn FulcrumBri
     next.schema_version = INPUT_SCHEMA_VERSION;
     next.validate()?;
 
-    let (temp, mut file) =
-        crowbar_fs::create_private_temp(parent, "input", 0o600).map_err(|e| write_error(parent, e))?;
-    let commit = (|| -> Result<bool, ActionError> {
-        let bytes = serde_json::to_vec_pretty(&next).map_err(|e| ActionError::internal(e.to_string()))?;
-        file.write_all(&bytes)
-            .and_then(|_| file.write_all(b"\n"))
-            .and_then(|_| file.sync_all())
-            .map_err(|e| write_error(parent, e))?;
-        drop(file);
-
-        let live = match bridge.configure_input(&next) {
-            Ok(()) => true,
+    let live = settings_store::commit_staged_json(
+        &INPUT_SPEC,
+        parent,
+        &input_path,
+        &next,
+        || match bridge.configure_input(&next) {
+            Ok(()) => Ok(true),
             Err(FulcrumError::NotConfigured(_)) => {
                 if let Some(layout) = &args.layout {
                     validate_layout(layout)?;
                 }
-                false
+                Ok(false)
             }
-            Err(err) => return Err(err.into_action_error()),
-        };
-
-        if let Err(e) = fs::rename(&temp, &input_path) {
+            Err(err) => Err(err.into_action_error()),
+        },
+        |live, e| {
             if live && let Some(prev) = &previous_live {
-                return Err(ActionError::io(match bridge.configure_input(prev) {
+                return ActionError::io(match bridge.configure_input(prev) {
                     Ok(()) => format!("Could not save input settings; live input settings were restored: {e}"),
                     Err(rb) => format!(
                         "Could not save input settings ({e}); live input settings could not be restored ({}).",
                         rb.message()
                     ),
-                }));
+                });
             }
-            return Err(write_error(parent, e));
-        }
-        let _ = crowbar_fs::sync_parent_dir(&input_path);
-        Ok(live)
-    })();
-    let _ = fs::remove_file(temp);
-    let live = commit?;
+            settings_store::write_error(&INPUT_SPEC, parent, e)
+        },
+    )?;
 
     Ok(Input::from_settings(&next, live))
 }
@@ -689,7 +616,7 @@ mod tests {
         for bad in [
             InputSetArgs::default(),
             InputSetArgs {
-                layout: Some("".into()),
+                layout: Some(String::new()),
                 ..Default::default()
             },
             InputSetArgs {

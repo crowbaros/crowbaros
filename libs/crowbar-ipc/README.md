@@ -13,10 +13,10 @@ Shared local IPC primitives for CrowbarOS Rust components (`base/helpers`, `base
   which every Lever thread ID (`t-<12 lowercase hex digits>`) satisfies
   literally with no escaping, no `.` / `..` traversal, and no collision with
   cgroup interface files or `.probe-<pid>`. Exposes `thread_cgroup_dir`,
-  `thread_cgroup_path`, `cgroup_path_from_dir`, `thread_id_from_proc_cgroup`,
+  `cgroup_path_from_dir`, `thread_id_from_proc_cgroup`,
   `thread_id_from_proc_cgroup_bytes_under`, `thread_id_from_cgroup_path`,
   `thread_id_for_pid`, `CgroupCaller`, `caller_from_proc_cgroup`,
-  `caller_for_pid_under`, `caller_for_peer_under` (using `SO_PEERPIDFD` when
+  `caller_for_peer_under` (using `SO_PEERPIDFD` when
   supported to rule out PID reuse), and `*_under` variants for custom test
   subtrees: processes in `/crowbar-lever/threads/<thread_id>` (including nested
   subgroups) map to `CgroupCaller::Thread(thread_id)` / `Some(thread_id)`,
@@ -33,14 +33,14 @@ Shared local IPC primitives for CrowbarOS Rust components (`base/helpers`, `base
   I/O. (`compositor/src/frames.rs` stays independent and zero-`serde`.)
 - **`line`**: Bounded newline-delimited JSON request/reply exchange over Unix
   stream sockets (`line_exchange`, `line_exchange_stream`, `write_json_line`,
-  `read_bounded_line`), with best-effort zeroing of serialized request buffers
+  `read_bounded_line`, `read_buffered_bounded_bytes`), with best-effort zeroing of serialized request buffers
   before drop.
 - **`notifications`**: The versioned link from the person's notification
   service (`base/notify`) to the shell: `ToShell`, `ToService`, `CloseReason`,
   `Urgency`, how long a card stays (`timeout_for`, `clamp_timeout`), and
   `clean_text`, which both ends use to bound and clean what an app sent.
-- **`peer`**: Safe `SO_PEERCRED` (`peer_cred`, `peer_uid`) and `SO_PEERPIDFD`
-  (`peer_pidfd`) peer identity lookups.
+- **`peer`**: Safe `SO_PEERCRED` (`peer_cred`, `peer_uid`), `SO_PEERPIDFD`
+  (`peer_pidfd`), and `current_euid` identity lookups.
 - **`protocol`**: Strongly typed `serde` contract for Lever's surface, person,
   and tool sockets (`ClientRequest`, `Reply`, `Event`, `ServerMessage`,
   `DesktopContext`, `TurnWire`, `ActWire`, `RequestWire`, `SubagentWire`,

@@ -8,7 +8,7 @@ use crate::vendor_apps::recipe::{Checksum, Recipe, with_version};
 
 /// The release the recipe names: the version `origin.tag` gives, or the
 /// one the site's `origin.latest` file holds.
-pub fn release(recipe: &Recipe, url: &str) -> Result<Release, String> {
+pub(crate) fn release(recipe: &Recipe, url: &str) -> Result<Release, String> {
     let url = url.trim_end_matches('/');
     let version = match (&recipe.origin.tag, &recipe.origin.latest) {
         (Some(tag), _) => check_version(tag).map_err(|e| format!("`origin.tag`: {e}"))?,

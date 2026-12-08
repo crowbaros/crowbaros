@@ -5,7 +5,7 @@ use super::{Expected, sha256_hex};
 use crate::vendor_apps::fetch;
 use crate::vendor_apps::origin::Release;
 
-pub fn expected(release: &Release, sums: &str, file: &str) -> Result<Expected, String> {
+pub(crate) fn expected(release: &Release, sums: &str, file: &str) -> Result<Expected, String> {
     let asset = release.asset(sums)?;
     let text = fetch::text(&asset.url, "text/plain")?;
     let sha256 = find(&text, file).map_err(|e| format!("{sums}: {e}"))?;

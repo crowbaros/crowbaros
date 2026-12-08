@@ -1,0 +1,526 @@
+use crate::appearance::Appearance;
+use crate::apps::{self, AppList, AppStartResult};
+use crate::describe::ActionId;
+use crate::input::Input;
+use crate::power::{self, Power, PowerActResult};
+use crate::services::{self, Service, ServiceActResult, ServiceList};
+use crate::snapshots::{SnapshotChange, SnapshotInventory};
+use crate::software::{SoftwarePackage, SoftwareResult, SoftwareSearchResult};
+use crate::vendor_apps::{
+    VendorAppDetails, VendorAppInstallResult, VendorAppList, VendorAppRemoveResult, VendorAppSaveResult,
+    VendorAppUpdateResult,
+};
+use crate::windows::{WindowCloseAsked, WindowFocused, WindowList, WindowMoved, WorkspaceShown};
+use serde_json::Value;
+
+/// Format an action's typed JSON output for a person at a terminal.
+pub fn format_human(id: ActionId, output: &Value) -> String {
+    match id {
+        ActionId::AppearanceGet | ActionId::AppearanceSet => {
+            if let Ok(app) = serde_json::from_value::<Appearance>(output.clone()) {
+                let mut lines = vec![
+                    format!("theme: {}", app.theme),
+                    format!("wallpaper: {}", app.wallpaper),
+                    format!("studio: {}", app.studio),
+                    format!("reduced-motion: {}", app.reduced_motion),
+                ];
+                if app.custom_wallpaper {
+                    lines.push("custom-wallpaper: true".to_string());
+                }
+                if let Some(warnings) = output.get("warnings").and_then(Value::as_array) {
+                    for warning in warnings.iter().filter_map(Value::as_str) {
+                        lines.push(format!("warning: {warning}"));
+                    }
+                }
+                lines.join("\n")
+            } else {
+                serde_json::to_string_pretty(output).unwrap_or_default()
+            }
+        }
+        ActionId::AppsList => {
+            if let Ok(list) = serde_json::from_value::<AppList>(output.clone()) {
+                if list.apps.is_empty() {
+                    "No startable apps found.".to_string()
+                } else {
+                    list.apps
+                        .iter()
+                        .map(|app| {
+                            if app.mime_types.is_empty() {
+                                format!("{}\t{}", app.id, app.name)
+                            } else {
+                                format!("{}\t{}\t{}", app.id, app.name, app.mime_types.join(", "))
+                            }
+                        })
+                        .collect::<Vec<_>>()
+                        .join("\n")
+                }
+            } else {
+                serde_json::to_string_pretty(output).unwrap_or_default()
+            }
+        }
+        ActionId::AppsStart => {
+            if let Ok(started) = serde_json::from_value::<AppStartResult>(output.clone()) {
+                match started.started_for {
+                    apps::StartFor::Agent => {
+                        format!(
+                            "Started {} ({}) in this thread's Agent's workspace.",
+                            started.name, started.id
+                        )
+                    }
+                    apps::StartFor::Person => format!("Started {} ({}).", started.name, started.id),
+                }
+            } else {
+                serde_json::to_string_pretty(output).unwrap_or_default()
+            }
+        }
+        ActionId::InputGet | ActionId::InputSet => {
+            if let Ok(cfg) = serde_json::from_value::<Input>(output.clone()) {
+                [
+                    format!("layout: {}", cfg.layout),
+                    format!("repeat-rate: {} keys/s", cfg.repeat_rate),
+                    format!("repeat-delay: {} ms", cfg.repeat_delay),
+                    format!("pointer-speed: {:+}", cfg.pointer_speed),
+                    format!("natural-scroll: {}", cfg.natural_scroll),
+                    format!("live: {}", cfg.live),
+                ]
+                .join("\n")
+            } else {
+                serde_json::to_string_pretty(output).unwrap_or_default()
+            }
+        }
+        ActionId::PowerGet | ActionId::PowerSet => {
+            if let Ok(cfg) = serde_json::from_value::<Power>(output.clone()) {
+                [
+                    format!(
+                        "lock-after: {} ({}s)",
+                        power::format_timeout(cfg.lock_after_secs),
+                        cfg.lock_after_secs
+                    ),
+                    format!(
+                        "suspend-after: {} ({}s)",
+                        power::format_timeout(cfg.suspend_after_secs),
+                        cfg.suspend_after_secs
+                    ),
+                    format!("live: {}", cfg.live),
+                ]
+                .join("\n")
+            } else {
+                serde_json::to_string_pretty(output).unwrap_or_default()
+            }
+        }
+        ActionId::SnapshotsList => {
+            if let Ok(inv) = serde_json::from_value::<SnapshotInventory>(output.clone()) {
+                let mut lines = Vec::new();
+                if let Some(pending) = &inv.pending {
+                    lines.push(format!("pending: {pending}"));
+                }
+                if inv.snapshots.is_empty() {
+                    lines.push("No system snapshots yet.".to_string());
+                } else {
+                    for snap in &inv.snapshots {
+                        let size = snap
+                            .exclusive_bytes
+                            .map_or_else(|| "size unavailable".to_string(), |n| format!("{n} bytes exclusive"));
+                        lines.push(format!("{}\t{}\t{size}", snap.label, snap.created));
+                    }
+                }
+                lines.join("\n")
+            } else {
+                serde_json::to_string_pretty(output).unwrap_or_default()
+            }
+        }
+        ActionId::PowerRestart | ActionId::PowerOff | ActionId::PowerSleep => {
+            match serde_json::from_value::<PowerActResult>(output.clone()) {
+                Ok(res) if res.action == "restart" => "Restarting.".to_string(),
+                Ok(res) if res.action == "off" => "Powering off.".to_string(),
+                Ok(res) if res.action == "sleep" => "Awake again.".to_string(),
+                _ => serde_json::to_string_pretty(output).unwrap_or_default(),
+            }
+        }
+        ActionId::SnapshotsCreate | ActionId::SnapshotsRestore => {
+            match serde_json::from_value::<SnapshotChange>(output.clone()) {
+                Ok(res) if res.action == "create" => format!("Created snapshot '{}'.", res.label),
+                Ok(res) if res.action == "restore" => format!(
+                    "Snapshot '{}' is staged: the system files return to it at the next boot.",
+                    res.label
+                ),
+                _ => serde_json::to_string_pretty(output).unwrap_or_default(),
+            }
+        }
+        ActionId::SoftwareSearch => match serde_json::from_value::<SoftwareSearchResult>(output.clone()) {
+            Ok(res) => format_software_search(&res),
+            Err(_) => serde_json::to_string_pretty(output).unwrap_or_default(),
+        },
+        ActionId::SoftwareShow => match serde_json::from_value::<SoftwarePackage>(output.clone()) {
+            Ok(pkg) => format_software_show(&pkg),
+            Err(_) => serde_json::to_string_pretty(output).unwrap_or_default(),
+        },
+        ActionId::SoftwareInstall | ActionId::SoftwareRemove | ActionId::SoftwareUpdate => {
+            if let Ok(res) = serde_json::from_value::<SoftwareResult>(output.clone()) {
+                match res.action.as_str() {
+                    "install" => format!("Installed: {}", res.packages.join(", ")),
+                    "remove" => format!("Removed: {}", res.packages.join(", ")),
+                    "update" => "System updates applied.".to_string(),
+                    other => format!("Completed software {other}."),
+                }
+            } else {
+                serde_json::to_string_pretty(output).unwrap_or_default()
+            }
+        }
+        ActionId::ServicesList => match serde_json::from_value::<ServiceList>(output.clone()) {
+            Ok(list) => {
+                let width = list.services.iter().map(|s| s.name.len()).max().unwrap_or(0);
+                list.services
+                    .iter()
+                    .map(|s| {
+                        let kept = if s.kept_up.is_some() { "\tkept up" } else { "" };
+                        format!("{:<width$}\t{}{kept}", s.name, printable(&services::describe_state(s)))
+                    })
+                    .collect::<Vec<_>>()
+                    .join("\n")
+            }
+            Err(_) => serde_json::to_string_pretty(output).unwrap_or_default(),
+        },
+        ActionId::ServicesShow => match serde_json::from_value::<Service>(output.clone()) {
+            Ok(s) => {
+                let mut lines = vec![
+                    format!("{}: {}", s.name, printable(&services::describe_state(&s))),
+                    format!("pid: {}", s.pid.map_or_else(|| "none".to_string(), |p| p.to_string())),
+                    format!(
+                        "at boot: {}",
+                        match s.normally_up {
+                            Some(true) => "up",
+                            Some(false) => "down",
+                            None => "unknown",
+                        }
+                    ),
+                ];
+                if let Some(what) = &s.kept_up {
+                    lines.push(format!("kept up: {what}; services stop and services restart refuse it"));
+                }
+                lines.join("\n")
+            }
+            Err(_) => serde_json::to_string_pretty(output).unwrap_or_default(),
+        },
+        ActionId::ServicesStart | ActionId::ServicesStop | ActionId::ServicesRestart => {
+            match serde_json::from_value::<ServiceActResult>(output.clone()) {
+                Ok(res) if res.action == "start" => format!("Started {}.", res.service),
+                Ok(res) if res.action == "stop" => format!("Stopped {}.", res.service),
+                Ok(res) if res.action == "restart" => format!("Restarted {}.", res.service),
+                _ => serde_json::to_string_pretty(output).unwrap_or_default(),
+            }
+        }
+        ActionId::WindowsList => match serde_json::from_value::<WindowList>(output.clone()) {
+            Ok(list) => format_window_list(&list),
+            Err(_) => serde_json::to_string_pretty(output).unwrap_or_default(),
+        },
+        ActionId::WorkspacesShow => match serde_json::from_value::<WorkspaceShown>(output.clone()) {
+            Ok(shown) => format!("Workspace {} shows.", shown.workspace),
+            Err(_) => serde_json::to_string_pretty(output).unwrap_or_default(),
+        },
+        ActionId::WindowsMove => match serde_json::from_value::<WindowMoved>(output.clone()) {
+            Ok(moved) => format!("Moved {} to workspace {}.", moved.window, moved.workspace),
+            Err(_) => serde_json::to_string_pretty(output).unwrap_or_default(),
+        },
+        ActionId::WindowsFocus => match serde_json::from_value::<WindowFocused>(output.clone()) {
+            Ok(focused) => format!("{} has the keyboard.", focused.window),
+            Err(_) => serde_json::to_string_pretty(output).unwrap_or_default(),
+        },
+        ActionId::WindowsClose => match serde_json::from_value::<WindowCloseAsked>(output.clone()) {
+            Ok(asked) => format!("Asked {} to close.", asked.window),
+            Err(_) => serde_json::to_string_pretty(output).unwrap_or_default(),
+        },
+        ActionId::VendorAppsList => match serde_json::from_value::<VendorAppList>(output.clone()) {
+            Ok(list) => format_vendor_app_list(&list),
+            Err(_) => serde_json::to_string_pretty(output).unwrap_or_default(),
+        },
+        ActionId::VendorAppsShow => match serde_json::from_value::<VendorAppDetails>(output.clone()) {
+            Ok(details) => format_vendor_app_show(&details),
+            Err(_) => serde_json::to_string_pretty(output).unwrap_or_default(),
+        },
+        ActionId::VendorAppsSave => match serde_json::from_value::<VendorAppSaveResult>(output.clone()) {
+            Ok(saved) => format_vendor_app_save(&saved),
+            Err(_) => serde_json::to_string_pretty(output).unwrap_or_default(),
+        },
+        ActionId::VendorAppsInstall => match serde_json::from_value::<VendorAppInstallResult>(output.clone()) {
+            Ok(res) => match &res.version {
+                Some(v) => format!("Installed {} ({}).", printable(&res.name), printable(v)),
+                None => format!("Installed {} ({}).", printable(&res.name), printable(&res.release)),
+            },
+            Err(_) => serde_json::to_string_pretty(output).unwrap_or_default(),
+        },
+        ActionId::VendorAppsRemove => match serde_json::from_value::<VendorAppRemoveResult>(output.clone()) {
+            Ok(res) => format!("Removed {}.", printable(&res.name)),
+            Err(_) => serde_json::to_string_pretty(output).unwrap_or_default(),
+        },
+        ActionId::VendorAppsUpdate => match serde_json::from_value::<VendorAppUpdateResult>(output.clone()) {
+            Ok(res) => {
+                if res.results.is_empty() {
+                    "No vendor apps are installed.".to_string()
+                } else {
+                    res.results
+                        .iter()
+                        .map(|item| match &item.message {
+                            Some(msg) => printable(msg),
+                            None => format!("{}: {}", printable(&item.name), printable(&item.status)),
+                        })
+                        .collect::<Vec<_>>()
+                        .join("\n")
+                }
+            }
+            Err(_) => serde_json::to_string_pretty(output).unwrap_or_default(),
+        },
+    }
+}
+
+fn format_vendor_app_list(list: &VendorAppList) -> String {
+    let mut lines = Vec::new();
+    if list.apps.is_empty() {
+        lines.push("No vendor apps known.".to_string());
+    } else {
+        let rows: Vec<[String; 4]> = list
+            .apps
+            .iter()
+            .map(|app| {
+                let state = if app.installed {
+                    match (&app.version, &app.version_error) {
+                        (Some(v), _) => format!("installed ({})", printable(v)),
+                        (None, Some(err)) => format!("installed (no version: {})", printable(err)),
+                        (None, None) => "installed".to_string(),
+                    }
+                } else {
+                    "available".to_string()
+                };
+                let mut src = app.source.clone();
+                if app.needs_root {
+                    src.push_str(", root");
+                }
+                [printable(&app.name), state, src, printable(&app.description)]
+            })
+            .collect();
+        let w0 = rows.iter().map(|r| r[0].chars().count()).max().unwrap_or(0);
+        let w1 = rows.iter().map(|r| r[1].chars().count()).max().unwrap_or(0);
+        let w2 = rows.iter().map(|r| r[2].chars().count()).max().unwrap_or(0);
+        for [name, state, src, desc] in rows {
+            lines.push(
+                format!("{name:<w0$}  {state:<w1$}  {src:<w2$}  {desc}")
+                    .trim_end()
+                    .to_string(),
+            );
+        }
+    }
+    for warning in &list.warnings {
+        lines.push(format!("warning: {}", printable(warning)));
+    }
+    lines.join("\n")
+}
+
+fn format_vendor_app_show(details: &VendorAppDetails) -> String {
+    let mut lines = vec![format!("name: {}", printable(&details.name))];
+    if !details.description.is_empty() {
+        lines.push(format!("description: {}", printable(&details.description)));
+    }
+    lines.push(format!("source: {}", printable(&details.source)));
+    if details.replaces_shipped {
+        lines.push("replaces-shipped: true".to_string());
+    }
+    if let Some(format) = &details.format {
+        lines.push(format!("format: {}", printable(format)));
+    }
+    if let Some(origin) = &details.origin {
+        lines.push(format!("origin: {}", printable(origin)));
+    }
+    if let Some(updates_itself) = details.updates_itself {
+        lines.push(format!("updates-itself: {updates_itself}"));
+    }
+    lines.push(format!("needs-root: {}", details.needs_root));
+    if details.installed {
+        let ver = match (&details.version, &details.version_error) {
+            (Some(v), _) => format!("yes ({})", printable(v)),
+            (None, Some(err)) => format!("yes (no version: {})", printable(err)),
+            (None, None) => "yes".to_string(),
+        };
+        lines.push(format!("installed: {ver}"));
+    } else {
+        lines.push("installed: no".to_string());
+    }
+    if let Some(path) = &details.recipe_path {
+        lines.push(format!("recipe: {}", printable(path)));
+    }
+    if !details.root_packages.is_empty() {
+        lines.push(format!("root-packages: {}", details.root_packages.join(", ")));
+    }
+    for cmd in &details.root_install {
+        lines.push(format!(
+            "root-install: {} (in {})",
+            printable(&cmd.argv.join(" ")),
+            printable(&cmd.cwd)
+        ));
+    }
+    for cmd in &details.root_remove {
+        lines.push(format!(
+            "root-remove: {} (in {})",
+            printable(&cmd.argv.join(" ")),
+            printable(&cmd.cwd)
+        ));
+    }
+    lines.join("\n")
+}
+
+fn format_vendor_app_save(saved: &VendorAppSaveResult) -> String {
+    let mut lines = vec![format!(
+        "Saved recipe {} to {}.",
+        printable(&saved.name),
+        printable(&saved.path)
+    )];
+    if saved.replaces_shipped {
+        lines.push("This recipe takes the place of CrowbarOS's shipped recipe of the same name.".to_string());
+    }
+    if let Some(rel) = &saved.checked_release {
+        let checksum = match (&rel.sha512, &rel.sha256) {
+            (Some(hex), _) => format!("sha512 {}", printable(hex)),
+            (None, Some(hex)) => format!("sha256 {}", printable(hex)),
+            (None, None) => "no checksum".to_string(),
+        };
+        lines.push(format!(
+            "Verified release {} ({}, {checksum}).",
+            printable(&rel.release),
+            printable(&rel.asset),
+        ));
+    }
+    lines.join("\n")
+}
+
+/// A cell as a terminal may show it: an app chooses its own title and app
+/// ID, so a control character in one (a newline, or an escape that would
+/// redraw the terminal) is written as an escape of Rust's instead.
+fn printable(text: &str) -> String {
+    text.chars()
+        .map(|c| {
+            // Also escape zero-width marks and bidi overrides that hide or reorder terminal text.
+            if c.is_control()
+                || matches!(c, '\u{200B}'..='\u{200F}' | '\u{202A}'..='\u{202E}' | '\u{2066}'..='\u{2069}')
+            {
+                c.escape_default().to_string()
+            } else {
+                c.to_string()
+            }
+        })
+        .collect()
+}
+
+/// A table of windows for a person: the workspace that shows, then one row
+/// per window, with `*` marking the one that has the keyboard.
+pub(super) fn format_window_list(list: &WindowList) -> String {
+    let mut lines = vec![format!("Workspace {} shows.", list.workspace)];
+    if list.windows.is_empty() {
+        lines.push("No windows.".to_string());
+        return lines.join("\n");
+    }
+    let header = ["ID", "WORKSPACE", "DISPLAY", "APP", "TITLE"];
+    let rows: Vec<[String; 5]> = list
+        .windows
+        .iter()
+        .map(|w| {
+            [
+                printable(&w.id),
+                if w.workspace == crate::windows::AGENT_WORKSPACE {
+                    "agent".to_string()
+                } else {
+                    w.workspace.to_string()
+                },
+                w.display.as_deref().map_or_else(|| "-".to_string(), printable),
+                if w.app_id.is_empty() {
+                    "-".to_string()
+                } else {
+                    printable(&w.app_id)
+                },
+                printable(&w.title),
+            ]
+        })
+        .collect();
+    let mut widths = header.map(str::len);
+    for row in &rows {
+        for (width, cell) in widths.iter_mut().zip(row) {
+            *width = (*width).max(cell.chars().count());
+        }
+    }
+    let line = |mark: &str, cells: [&str; 5]| {
+        let mut out = String::from(mark);
+        for (i, cell) in cells.iter().enumerate() {
+            out.push_str(cell);
+            if i + 1 < cells.len() {
+                out.push_str(&" ".repeat(widths[i] - cell.chars().count() + 2));
+            }
+        }
+        out.trim_end().to_string()
+    };
+    lines.push(line("  ", header));
+    for (window, row) in list.windows.iter().zip(&rows) {
+        let mark = if window.focused { "* " } else { "  " };
+        lines.push(line(mark, [&row[0], &row[1], &row[2], &row[3], &row[4]]));
+    }
+    lines.join("\n")
+}
+
+fn format_software_search(res: &SoftwareSearchResult) -> String {
+    if res.packages.is_empty() {
+        return if res.query.is_empty() {
+            "No packages found.".to_string()
+        } else {
+            format!("No packages matching '{}'.", printable(&res.query))
+        };
+    }
+    let rows: Vec<[String; 3]> = res
+        .packages
+        .iter()
+        .map(|hit| {
+            let id = format!("{}-{}", printable(&hit.name), printable(&hit.version));
+            let state = match &hit.installed_version {
+                Some(v) if v == &hit.version => "installed".to_string(),
+                Some(v) => format!("installed {}", printable(v)),
+                None => "available".to_string(),
+            };
+            [id, state, printable(&hit.description)]
+        })
+        .collect();
+    let id_w = rows.iter().map(|r| r[0].chars().count()).max().unwrap_or(0);
+    let st_w = rows.iter().map(|r| r[1].chars().count()).max().unwrap_or(0);
+    let mut lines: Vec<String> = rows
+        .iter()
+        .map(|[id, state, desc]| format!("{id:<id_w$}\t{state:<st_w$}\t{desc}").trim_end().to_string())
+        .collect();
+    if res.truncated {
+        lines.push(format!("Showing {} of {} matches.", res.packages.len(), res.total));
+    }
+    lines.join("\n")
+}
+
+fn format_software_show(pkg: &SoftwarePackage) -> String {
+    let mut lines = vec![
+        format!("name: {}", printable(&pkg.name)),
+        format!("version: {}", printable(&pkg.version)),
+    ];
+    if !pkg.description.is_empty() {
+        lines.push(format!("description: {}", printable(&pkg.description)));
+    }
+    let installed_line = match &pkg.installed_version {
+        Some(v) => format!("installed: yes ({})", printable(v)),
+        None if pkg.installed => "installed: yes".to_string(),
+        None => "installed: no".to_string(),
+    };
+    lines.push(installed_line);
+    for (label, value) in [
+        ("installed-size", pkg.installed_size.as_deref()),
+        ("download-size", pkg.download_size.as_deref()),
+        ("license", pkg.license.as_deref()),
+        ("homepage", pkg.homepage.as_deref()),
+        ("repository", pkg.repository.as_deref()),
+        ("architecture", pkg.architecture.as_deref()),
+    ] {
+        if let Some(val) = value {
+            lines.push(format!("{label}: {}", printable(val)));
+        }
+    }
+    lines.join("\n")
+}

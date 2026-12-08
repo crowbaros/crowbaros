@@ -50,16 +50,17 @@ pub fn read_header(header: &[u8], file_len: u64) -> Result<Info, String> {
     if header.len() != HEADER_LEN || &header[..8] != MAGIC {
         return Err("Wallpaper has an invalid header".into());
     }
-    let width = u32::from_le_bytes(header[8..12].try_into().expect("four-byte width"));
-    let height = u32::from_le_bytes(header[12..16].try_into().expect("four-byte height"));
+    let width = u32::from_le_bytes([header[8], header[9], header[10], header[11]]);
+    let height = u32::from_le_bytes([header[12], header[13], header[14], header[15]]);
     let bytes = pixel_bytes(width, height)?;
     if file_len != (HEADER_LEN + bytes) as u64 {
         return Err("Wallpaper pixel length does not match its dimensions".into());
     }
+    const HEX: &[u8; 16] = b"0123456789abcdef";
     let mut revision = String::with_capacity(32);
-    for byte in &header[16..32] {
-        use std::fmt::Write;
-        write!(&mut revision, "{byte:02x}").expect("writing into a String cannot fail");
+    for &byte in &header[16..32] {
+        revision.push(HEX[(byte >> 4) as usize] as char);
+        revision.push(HEX[(byte & 0x0f) as usize] as char);
     }
     Ok(Info {
         revision,

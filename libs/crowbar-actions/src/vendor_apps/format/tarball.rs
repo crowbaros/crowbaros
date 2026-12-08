@@ -13,9 +13,9 @@ use tar::{Archive, EntryType};
 use crate::vendor_apps::store::RECORD;
 
 /// The most a tarball may unpack to: far more than any app's release.
-pub const UNPACKED_LIMIT: u64 = 4 << 30;
+pub(crate) const UNPACKED_LIMIT: u64 = 4 << 30;
 /// The most entries a tarball or `.deb` may hold.
-pub const MAX_ENTRIES: usize = 65_536;
+pub(crate) const MAX_ENTRIES: usize = 65_536;
 /// The most decoded bytes allowed for tar headers, extension metadata,
 /// padding, and trailers beyond the entry body limit.
 const METADATA_LIMIT: u64 = 128 << 20;
@@ -23,7 +23,7 @@ const METADATA_LIMIT: u64 = 128 << 20;
 /// and buffer before yielding a single entry (caps PAX/GNU long-name OOM).
 const HEADER_BUDGET: u64 = 1 << 20;
 
-pub fn unpack(download: &Path, into: &Path) -> Result<(), String> {
+pub(crate) fn unpack(download: &Path, into: &Path) -> Result<(), String> {
     unpack_at_most(download, into, UNPACKED_LIMIT)
 }
 
@@ -98,7 +98,7 @@ impl<R: Read> Read for TarStream<R> {
 /// Unpacks the tar archive `tar` reads into `into`, as `unpack` does,
 /// passing over each entry whose path, with no `./` before it, `keep`
 /// refuses, and what is under it.
-pub fn unpack_tar(tar: impl Read, into: &Path, limit: u64, keep: &dyn Fn(&Path) -> bool) -> Result<(), String> {
+pub(crate) fn unpack_tar(tar: impl Read, into: &Path, limit: u64, keep: &dyn Fn(&Path) -> bool) -> Result<(), String> {
     unpack_tar_with_limits(tar, into, limit, MAX_ENTRIES, METADATA_LIMIT, HEADER_BUDGET, keep)
 }
 
@@ -177,9 +177,8 @@ fn unpack_tar_with_limits(
                 }
                 EntryType::Regular => {
                     let (parent, name) = split_parent_name(&plain, &shown)?;
-                    let dir = crate::vendor_apps::beneath::dir(into, parent, true)
-                        .map_err(|e| format!("cannot unpack {shown}: {e}"))?
-                        .expect("made when missing");
+                    let dir = crate::vendor_apps::beneath::ensure_dir(into, parent)
+                        .map_err(|e| format!("cannot unpack {shown}: {e}"))?;
                     let mode = entry
                         .header()
                         .mode()
@@ -206,9 +205,8 @@ fn unpack_tar_with_limits(
                     if target.as_os_str().is_empty() {
                         return Err(format!("the tarball's link {shown} names no target"));
                     }
-                    let dir = crate::vendor_apps::beneath::dir(into, parent, true)
-                        .map_err(|e| format!("cannot unpack {shown}: {e}"))?
-                        .expect("made when missing");
+                    let dir = crate::vendor_apps::beneath::ensure_dir(into, parent)
+                        .map_err(|e| format!("cannot unpack {shown}: {e}"))?;
                     dir.create_symlink(name, &target)
                         .map_err(|e| format!("cannot unpack {shown}: {e}"))?;
                     step_remaining.set(header_budget);
@@ -231,9 +229,8 @@ fn unpack_tar_with_limits(
                     let target_dir = crate::vendor_apps::beneath::dir(into, target_parent, false)
                         .map_err(|e| format!("cannot unpack {shown}: {e}"))?
                         .ok_or_else(|| format!("the tarball's hard link {shown} points at missing {target_shown}"))?;
-                    let dir = crate::vendor_apps::beneath::dir(into, parent, true)
-                        .map_err(|e| format!("cannot unpack {shown}: {e}"))?
-                        .expect("made when missing");
+                    let dir = crate::vendor_apps::beneath::ensure_dir(into, parent)
+                        .map_err(|e| format!("cannot unpack {shown}: {e}"))?;
                     dir.hard_link(name, &target_dir, target_name)
                         .map_err(|e| format!("cannot unpack {shown}: {e}"))?;
                     step_remaining.set(header_budget);
@@ -289,12 +286,12 @@ fn split_parent_name<'a>(plain: &'a Path, shown: &str) -> Result<(&'a Path, &'a 
 /// part is opened with no link followed, so a link the tarball made on the
 /// way is refused, and nothing outside the app's folder is made or changed.
 fn make_folder(into: &Path, plain: &Path) -> Result<(), String> {
-    let folder = crate::vendor_apps::beneath::dir(into, plain, true)?.expect("made when missing");
+    let folder = crate::vendor_apps::beneath::ensure_dir(into, plain)?;
     folder.set_mode(0o755)
 }
 
 #[cfg(test)]
-pub mod tests {
+pub(crate) mod tests {
     use super::*;
     use crate::vendor_apps::testdir::TestDir;
     use flate2::Compression;
@@ -302,7 +299,7 @@ pub mod tests {
     use std::os::unix::fs::PermissionsExt;
 
     /// A tarball holding each `(path, mode, contents)`.
-    pub fn tarball(files: &[(&str, u32, &[u8])]) -> Vec<u8> {
+    pub(crate) fn tarball(files: &[(&str, u32, &[u8])]) -> Vec<u8> {
         let mut builder = tar::Builder::new(GzEncoder::new(Vec::new(), Compression::fast()));
         for (path, mode, contents) in files {
             let mut header = tar::Header::new_gnu();

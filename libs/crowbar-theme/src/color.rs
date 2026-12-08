@@ -130,6 +130,14 @@ pub fn relative_luminance(color: u32) -> f64 {
     0.2126 * linearize(r) + 0.7152 * linearize(g) + 0.0722 * linearize(b)
 }
 
+/// Choose dark (`0x080d12`) or light (`0xf4f7f9`) foreground ink for `bg`
+/// using sRGB luma threshold `0.45`.
+pub fn contrast_fg(bg: u32) -> u32 {
+    let channel = |shift: u32| ((bg >> shift) & 0xff) as f32 / 255.0;
+    let lum = 0.2126 * channel(16) + 0.7152 * channel(8) + 0.0722 * channel(0);
+    if lum > 0.45 { 0x080d12 } else { 0xf4f7f9 }
+}
+
 /// Compute WCAG 2.1 contrast ratio in `[1.0, 21.0]`.
 pub fn contrast_ratio(a: u32, b: u32) -> f64 {
     let la = relative_luminance(a);
@@ -221,11 +229,11 @@ pub fn ensure_contrast(fg: u32, bg: u32, min_ratio: f64) -> u32 {
 pub(crate) mod hex_rgb {
     use super::*;
 
-    pub fn serialize<S: Serializer>(value: &u32, serializer: S) -> Result<S::Ok, S::Error> {
+    pub(crate) fn serialize<S: Serializer>(value: &u32, serializer: S) -> Result<S::Ok, S::Error> {
         serializer.serialize_str(&hex(*value))
     }
 
-    pub fn deserialize<'de, D: Deserializer<'de>>(deserializer: D) -> Result<u32, D::Error> {
+    pub(crate) fn deserialize<'de, D: Deserializer<'de>>(deserializer: D) -> Result<u32, D::Error> {
         let s = String::deserialize(deserializer)?;
         parse_hex(&s).map_err(de::Error::custom)
     }
@@ -236,7 +244,7 @@ pub(crate) mod hex_ansi {
     use super::*;
     use serde::ser::SerializeSeq;
 
-    pub fn serialize<S: Serializer>(values: &[u32; 16], serializer: S) -> Result<S::Ok, S::Error> {
+    pub(crate) fn serialize<S: Serializer>(values: &[u32; 16], serializer: S) -> Result<S::Ok, S::Error> {
         let mut seq = serializer.serialize_seq(Some(16))?;
         for &c in values {
             seq.serialize_element(&hex(c))?;
@@ -244,7 +252,7 @@ pub(crate) mod hex_ansi {
         seq.end()
     }
 
-    pub fn deserialize<'de, D: Deserializer<'de>>(deserializer: D) -> Result<[u32; 16], D::Error> {
+    pub(crate) fn deserialize<'de, D: Deserializer<'de>>(deserializer: D) -> Result<[u32; 16], D::Error> {
         let raw = Vec::<String>::deserialize(deserializer)?;
         if raw.len() != 16 {
             return Err(de::Error::custom(format!(

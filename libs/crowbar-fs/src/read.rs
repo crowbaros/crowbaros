@@ -2,11 +2,13 @@
 //! FIFO-safe `O_NONBLOCK` regular-file opens and bounded readers.
 
 use std::{
+    ffi::CString,
     fmt,
     fs::{File, Metadata, OpenOptions},
     io::{self, Read},
-    os::unix::fs::OpenOptionsExt,
-    path::Path,
+    os::fd::{AsFd, AsRawFd, BorrowedFd, FromRawFd, OwnedFd},
+    os::unix::{ffi::OsStrExt, fs::OpenOptionsExt},
+    path::{Component, Path},
 };
 
 /// Typed error returned by bounded regular-file opens and reads.
@@ -104,6 +106,120 @@ pub fn open_regular_nofollow_nonblock(path: &Path, max_bytes: Option<u64>) -> Re
     open_regular_flags(path, libc::O_NOFOLLOW | libc::O_NONBLOCK | libc::O_CLOEXEC, max_bytes)
 }
 
+/// Open an existing path relative to `dir` (or `AT_FDCWD` when `dir` is `None`), always adding
+/// `O_NOFOLLOW | O_CLOEXEC`. Rejects `O_CREAT` / `O_TMPFILE` because no mode is accepted.
+#[expect(unsafe_code, reason = "POSIX openat(2) with O_NOFOLLOW has no std wrapper")]
+pub fn open_at_nofollow(dir: Option<BorrowedFd<'_>>, path: &Path, flags: i32) -> io::Result<OwnedFd> {
+    if (flags & libc::O_CREAT) != 0 {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "open_at_nofollow does not create files",
+        ));
+    }
+    let c_path = CString::new(path.as_os_str().as_bytes())
+        .map_err(|_| io::Error::new(io::ErrorKind::InvalidInput, "path contains NUL"))?;
+    let dir_fd = dir.map_or(libc::AT_FDCWD, |fd| fd.as_raw_fd());
+    // SAFETY: `c_path` is NUL-terminated and valid for the call; `dir_fd` is `AT_FDCWD` or an open
+    // `BorrowedFd`; `O_CREAT` is rejected above so 3-argument `openat` is well-defined.
+    let fd = unsafe { libc::openat(dir_fd, c_path.as_ptr(), flags | libc::O_NOFOLLOW | libc::O_CLOEXEC) };
+    if fd < 0 {
+        return Err(io::Error::last_os_error());
+    }
+    // SAFETY: `fd >= 0` is a newly opened, owned descriptor returned by `openat`.
+    Ok(unsafe { OwnedFd::from_raw_fd(fd) })
+}
+
+#[expect(unsafe_code, reason = "POSIX fstatat(2) with AT_SYMLINK_NOFOLLOW has no std wrapper")]
+fn fstatat_nofollow(dir: BorrowedFd<'_>, name: &Path) -> io::Result<libc::stat> {
+    let c_name = CString::new(name.as_os_str().as_bytes())
+        .map_err(|_| io::Error::new(io::ErrorKind::InvalidInput, "path contains NUL"))?;
+    let mut stat = std::mem::MaybeUninit::<libc::stat>::uninit();
+    // SAFETY: `dir` is a valid open fd, `c_name` is NUL-terminated, and `stat` points to
+    // properly aligned writable stack storage for `libc::stat`.
+    let rc = unsafe {
+        libc::fstatat(
+            dir.as_raw_fd(),
+            c_name.as_ptr(),
+            stat.as_mut_ptr(),
+            libc::AT_SYMLINK_NOFOLLOW,
+        )
+    };
+    if rc != 0 {
+        return Err(io::Error::last_os_error());
+    }
+    // SAFETY: `fstatat` succeeded and populated all fields of `stat`.
+    Ok(unsafe { stat.assume_init() })
+}
+
+fn plain_components(relative: &Path) -> io::Result<Vec<&Path>> {
+    relative
+        .components()
+        .map(|part| match part {
+            Component::Normal(name) => Ok(Path::new(name)),
+            _ => Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "Only plain names are opened",
+            )),
+        })
+        .collect()
+}
+
+/// Open a directory at `relative` beneath `root`, refusing symbolic links at `root` and every
+/// segment of `relative`.
+pub fn open_dir_beneath_nofollow(root: &Path, relative: &Path) -> io::Result<File> {
+    let parts = plain_components(relative)?;
+    let mut dir = open_at_nofollow(None, root, libc::O_RDONLY | libc::O_DIRECTORY)?;
+    for part in parts {
+        dir = open_at_nofollow(Some(dir.as_fd()), part, libc::O_RDONLY | libc::O_DIRECTORY)?;
+    }
+    Ok(File::from(dir))
+}
+
+/// Open a regular file at `relative` beneath `root` without following symbolic links at `root`,
+/// any intermediate segment, or the leaf, with `O_NONBLOCK | O_CLOEXEC`.
+pub fn open_regular_beneath_nofollow(
+    root: &Path,
+    relative: &Path,
+    max_bytes: Option<u64>,
+) -> Result<(File, Metadata), ReadError> {
+    let parts = plain_components(relative).map_err(ReadError::from_io)?;
+    let Some((leaf, folders)) = parts.split_last() else {
+        return Err(ReadError::Io(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "No path to open",
+        )));
+    };
+    let mut dir = open_at_nofollow(None, root, libc::O_RDONLY | libc::O_DIRECTORY).map_err(ReadError::from_io)?;
+    for folder in folders {
+        dir = open_at_nofollow(Some(dir.as_fd()), folder, libc::O_RDONLY | libc::O_DIRECTORY)
+            .map_err(ReadError::from_io)?;
+    }
+
+    let pre = fstatat_nofollow(dir.as_fd(), leaf).map_err(ReadError::from_io)?;
+    if (pre.st_mode & libc::S_IFMT) != libc::S_IFREG {
+        return Err(ReadError::NotRegularFile);
+    }
+    if let Some(limit) = max_bytes
+        && u64::try_from(pre.st_size).unwrap_or(u64::MAX) > limit
+    {
+        return Err(ReadError::TooLarge { max_bytes: limit });
+    }
+
+    let fd =
+        open_at_nofollow(Some(dir.as_fd()), leaf, libc::O_RDONLY | libc::O_NONBLOCK).map_err(ReadError::from_io)?;
+    let file = File::from(fd);
+    let meta = file.metadata().map_err(ReadError::from_io)?;
+    if !meta.is_file() {
+        return Err(ReadError::NotRegularFile);
+    }
+    if let Some(limit) = max_bytes
+        && meta.len() > limit
+    {
+        return Err(ReadError::TooLarge { max_bytes: limit });
+    }
+    Ok((file, meta))
+}
+
 /// Read an entire regular file into memory with `O_NONBLOCK | O_CLOEXEC`, failing with
 /// [`ReadError::TooLarge`] if the file exceeds `max_bytes`.
 pub fn read_regular_bounded(path: &Path, max_bytes: u64) -> Result<Vec<u8>, ReadError> {
@@ -181,10 +297,12 @@ mod tests {
     }
 
     #[test]
+    #[expect(unsafe_code, reason = "test creates a FIFO via libc::mkfifo")]
     fn nonblock_rejects_fifo_without_blocking_and_nofollow_rejects_symlink() {
         let root = temp_root("fifo-symlink");
         let fifo = root.join("pipe");
         let c_fifo = CString::new(fifo.as_os_str().as_bytes()).unwrap();
+        // SAFETY: `c_fifo` is NUL-terminated and valid for `mkfifo`.
         let rc = unsafe { libc::mkfifo(c_fifo.as_ptr(), 0o600) };
         assert_eq!(rc, 0, "mkfifo failed");
 
@@ -201,6 +319,46 @@ mod tests {
 
         assert_eq!(read_regular_bounded(&link, 64).unwrap(), b"hello");
         assert!(open_regular_nofollow_nonblock(&link, Some(64)).is_err());
+
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn beneath_nofollow_walks_directories_and_rejects_symlinks_and_special_files() {
+        let root = temp_root("beneath");
+        let sub = root.join("a/b");
+        fs::create_dir_all(&sub).unwrap();
+        let file = sub.join("entry.desktop");
+        fs::write(&file, b"hello").unwrap();
+
+        let opened_dir = open_dir_beneath_nofollow(&root, Path::new("a/b")).unwrap();
+        assert!(opened_dir.metadata().unwrap().is_dir());
+
+        let (mut opened_file, meta) =
+            open_regular_beneath_nofollow(&root, Path::new("a/b/entry.desktop"), Some(64)).unwrap();
+        assert_eq!(meta.len(), 5);
+        let mut content = String::new();
+        opened_file.read_to_string(&mut content).unwrap();
+        assert_eq!(content, "hello");
+
+        assert!(matches!(
+            open_regular_beneath_nofollow(&root, Path::new("a/b/entry.desktop"), Some(4)),
+            Err(ReadError::TooLarge { max_bytes: 4 })
+        ));
+        assert!(matches!(
+            open_regular_beneath_nofollow(&root, Path::new("a/b"), Some(64)),
+            Err(ReadError::NotRegularFile)
+        ));
+
+        symlink(&sub, root.join("a/link_dir")).unwrap();
+        assert!(open_dir_beneath_nofollow(&root, Path::new("a/link_dir")).is_err());
+        assert!(open_regular_beneath_nofollow(&root, Path::new("a/link_dir/entry.desktop"), Some(64)).is_err());
+
+        symlink(&file, sub.join("link.desktop")).unwrap();
+        assert!(matches!(
+            open_regular_beneath_nofollow(&root, Path::new("a/b/link.desktop"), Some(64)),
+            Err(ReadError::NotRegularFile)
+        ));
 
         let _ = fs::remove_dir_all(&root);
     }

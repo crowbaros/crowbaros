@@ -3,7 +3,7 @@
 use super::{Expected, sha256_hex};
 use crate::vendor_apps::origin::Asset;
 
-pub fn expected(asset: &Asset) -> Result<Expected, String> {
+pub(crate) fn expected(asset: &Asset) -> Result<Expected, String> {
     let digest = asset
         .digest
         .as_deref()

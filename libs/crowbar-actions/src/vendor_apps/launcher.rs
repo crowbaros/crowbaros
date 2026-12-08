@@ -12,11 +12,11 @@ use crate::vendor_apps::store::Home;
 
 /// The files an app's launcher needs, each by its path relative to the
 /// home, with its bytes.
-pub type Files = Vec<(PathBuf, Vec<u8>)>;
+pub(crate) type Files = Vec<(PathBuf, Vec<u8>)>;
 
 /// The entry and icons of `app`, at their places in the home.
-pub fn files(home: &Home, app: &str, entry: String, icons: Vec<Icon>) -> Files {
-    let relative = |path: PathBuf| home.relative(&path).expect("the launcher's folders are in the home");
+pub(crate) fn files(home: &Home, app: &str, entry: String, icons: Vec<Icon>) -> Files {
+    let relative = |path: PathBuf| home.relative(&path).unwrap_or(path);
     let mut files = vec![(
         relative(home.applications().join(format!("{app}.desktop"))),
         entry.into_bytes(),
@@ -38,9 +38,9 @@ pub fn files(home: &Home, app: &str, entry: String, icons: Vec<Icon>) -> Files {
 /// A file the record names counts as the app's only while it is a file: a
 /// link or a folder put there since is someone's, and refuses the install
 /// before anything is put in place.
-pub fn check_free(home: &Home, files: &Files, ours: &[PathBuf]) -> Result<(), String> {
+pub(crate) fn check_free(home: &Home, files: &Files, ours: &[PathBuf]) -> Result<(), String> {
     for (relative, _) in files {
-        let (folder, name) = split(relative);
+        let (folder, name) = split(relative)?;
         let there = beneath::dir(home.root(), folder, false)?.and_then(|dir| dir.kind(name));
         let shown = home.show(&home.join(relative));
         let why = match there {
@@ -70,17 +70,19 @@ fn kind_name(kind: beneath::Kind) -> &'static str {
 }
 
 /// A launcher file's folder, from the home, and its name.
-fn split(relative: &Path) -> (&Path, &std::ffi::OsStr) {
-    let name = relative.file_name().expect("a launcher's file has a name");
-    (relative.parent().unwrap_or(Path::new("")), name)
+fn split(relative: &Path) -> Result<(&Path, &std::ffi::OsStr), String> {
+    let name = relative
+        .file_name()
+        .ok_or_else(|| format!("{} has no file name", relative.display()))?;
+    Ok((relative.parent().unwrap_or(Path::new("")), name))
 }
 
 /// Writes each file, each in one step, in place of the app's own, with no
 /// link followed on the way to it.
-pub fn write(home: &Home, files: &Files) -> Result<(), String> {
+pub(crate) fn write(home: &Home, files: &Files) -> Result<(), String> {
     for (relative, bytes) in files {
-        let (folder, name) = split(relative);
-        let dir = beneath::dir(home.root(), folder, true)?.expect("made when missing");
+        let (folder, name) = split(relative)?;
+        let dir = beneath::ensure_dir(home.root(), folder)?;
         dir.write(name, bytes, 0o644)?;
     }
     Ok(())
@@ -89,7 +91,7 @@ pub fn write(home: &Home, files: &Files) -> Result<(), String> {
 /// Removes each file a record names, and returns how many there were. A
 /// path outside the launcher's two folders is never touched, whatever the
 /// record says, nor is a folder.
-pub fn remove(home: &Home, recorded: &[PathBuf]) -> Result<usize, String> {
+pub(crate) fn remove(home: &Home, recorded: &[PathBuf]) -> Result<usize, String> {
     let mut removed = 0;
     for relative in recorded {
         let path = home.join(relative);
@@ -100,7 +102,7 @@ pub fn remove(home: &Home, recorded: &[PathBuf]) -> Result<usize, String> {
         if !plain || !inside {
             continue;
         }
-        let (folder, name) = split(relative);
+        let (folder, name) = split(relative)?;
         let Some(dir) = beneath::dir(home.root(), folder, false)? else {
             continue;
         };
@@ -113,7 +115,7 @@ pub fn remove(home: &Home, recorded: &[PathBuf]) -> Result<usize, String> {
 }
 
 /// The entry's path, as the person reads it, from the app's files.
-pub fn shown_entry(home: &Home, files: &[PathBuf]) -> Option<String> {
+pub(crate) fn shown_entry(home: &Home, files: &[PathBuf]) -> Option<String> {
     files
         .iter()
         .find(|p| p.extension().is_some_and(|e| e == "desktop"))
@@ -121,7 +123,7 @@ pub fn shown_entry(home: &Home, files: &[PathBuf]) -> Option<String> {
 }
 
 /// Whether a path, relative to the home, is one of the app's icons.
-pub fn is_icon(home: &Home, relative: &Path) -> bool {
+pub(crate) fn is_icon(home: &Home, relative: &Path) -> bool {
     home.join(relative).starts_with(home.icons())
 }
 

@@ -15,7 +15,7 @@ use crate::vendor_apps::recipe::Recipe;
 /// The release the machine's manifest names. `machine` is the key the
 /// recipe's `assets` names this machine by, whose value is the manifest's
 /// path under `folder`.
-pub fn release(recipe: &Recipe, folder: &str, machine: &str) -> Result<Release, String> {
+pub(crate) fn release(recipe: &Recipe, folder: &str, machine: &str) -> Result<Release, String> {
     let folder = folder.trim_end_matches('/');
     let manifest = recipe.asset(machine)?;
     let address = format!("{folder}/{manifest}");

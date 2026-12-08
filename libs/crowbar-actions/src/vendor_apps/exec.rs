@@ -13,7 +13,7 @@ const TRIES: u32 = 20;
 const LONGEST_WAIT: Duration = Duration::from_millis(100);
 
 /// `command.spawn()`, tried again while the program is busy being written.
-pub fn spawn(command: &mut Command) -> std::io::Result<Child> {
+pub(crate) fn spawn(command: &mut Command) -> std::io::Result<Child> {
     let mut wait = Duration::from_millis(5);
     for _ in 1..TRIES {
         match command.spawn() {

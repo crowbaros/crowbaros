@@ -100,9 +100,8 @@ fn serve(mut conn: Connection, script: Script, deadline: Instant) -> Vec<String>
     let mut registry = 0;
     let mut windows = 0;
     while Instant::now() < deadline {
-        let msg = match conn.next_message().unwrap() {
-            Some(msg) => msg,
-            None => match conn.fill() {
+        let Some(msg) = conn.next_message().unwrap() else {
+            match conn.fill() {
                 Ok(0) => {
                     std::thread::sleep(Duration::from_millis(2));
                     continue;
@@ -110,7 +109,7 @@ fn serve(mut conn: Connection, script: Script, deadline: Instant) -> Vec<String>
                 Ok(_) => continue,
                 Err(ConnectionError::Closed) => break,
                 Err(e) => panic!("peer read failed: {e}"),
-            },
+            }
         };
         let mut reader = ArgReader::new(&msg.body, conn.fds());
         if msg.header.object == 1 {

@@ -12,7 +12,7 @@ use crate::vendor_apps::recipe::Recipe;
 
 /// The release of the recipe's package for `machine`, the key `assets`
 /// names this machine's Debian architecture by.
-pub fn release(recipe: &Recipe, machine: &str) -> Result<Release, String> {
+pub(crate) fn release(recipe: &Recipe, machine: &str) -> Result<Release, String> {
     let origin = &recipe.origin;
     let need = |value: &Option<String>, key: &str| {
         value

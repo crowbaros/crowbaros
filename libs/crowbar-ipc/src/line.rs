@@ -53,6 +53,46 @@ impl std::error::Error for LineError {
     }
 }
 
+/// Reads one `\n`-terminated line of at most `max_bytes` bytes (including the
+/// trailing `\n`) from an existing [`BufRead`] and returns the bytes before `\n`.
+///
+/// When `wipe_on_error` is `true`, any partial bytes buffered before an I/O,
+/// EOF, or size error are zeroed via [`crate::secret::wipe`] before returning.
+pub fn read_buffered_bounded_bytes(
+    reader: &mut impl BufRead,
+    max_bytes: usize,
+    wipe_on_error: bool,
+) -> Result<Vec<u8>, LineError> {
+    let mut buf = Vec::new();
+    let limit = (max_bytes as u64).saturating_add(1);
+    let read = match reader.take(limit).read_until(b'\n', &mut buf) {
+        Ok(read) => read,
+        Err(err) => {
+            if wipe_on_error {
+                crate::secret::wipe(&mut buf);
+            }
+            return Err(LineError::Io(err));
+        }
+    };
+    let fail = |buf: &mut Vec<u8>, err: LineError| {
+        if wipe_on_error {
+            crate::secret::wipe(buf);
+        }
+        Err(err)
+    };
+    if read == 0 {
+        return fail(&mut buf, LineError::Incomplete);
+    }
+    if buf.len() > max_bytes {
+        return fail(&mut buf, LineError::Oversized { limit: max_bytes });
+    }
+    if !buf.ends_with(b"\n") {
+        return fail(&mut buf, LineError::Incomplete);
+    }
+    buf.pop();
+    Ok(buf)
+}
+
 /// Reads one newline-terminated line of at most `max_bytes` bytes (including
 /// the trailing `\n`). Returns the line without its trailing `\n` (or `\r\n`).
 ///
@@ -60,22 +100,8 @@ impl std::error::Error for LineError {
 /// discard bytes arriving after the first `\n`. Use it only for one-shot
 /// request/reply exchanges, not multi-line streaming over a shared reader.
 pub fn read_bounded_line(reader: impl Read, max_bytes: usize) -> Result<String, LineError> {
-    let mut buf = Vec::new();
-    let limit = (max_bytes as u64).saturating_add(1);
-    let read = BufReader::new(reader)
-        .take(limit)
-        .read_until(b'\n', &mut buf)
-        .map_err(LineError::Io)?;
-    if read == 0 {
-        return Err(LineError::Incomplete);
-    }
-    if buf.len() > max_bytes {
-        return Err(LineError::Oversized { limit: max_bytes });
-    }
-    if !buf.ends_with(b"\n") {
-        return Err(LineError::Incomplete);
-    }
-    buf.pop();
+    let mut reader = BufReader::new(reader);
+    let mut buf = read_buffered_bounded_bytes(&mut reader, max_bytes, false)?;
     if buf.ends_with(b"\r") {
         buf.pop();
     }
@@ -243,5 +269,22 @@ mod tests {
 
         let ok = read_bounded_line(b"{\"ok\":true}\n".as_slice(), usize::MAX).unwrap();
         assert_eq!(ok, "{\"ok\":true}");
+    }
+
+    #[test]
+    fn read_buffered_bounded_bytes_preserves_remaining_stream_and_bounds() {
+        let mut reader = BufReader::new(b"first\nsecond\n".as_slice());
+        assert_eq!(read_buffered_bounded_bytes(&mut reader, 16, true).unwrap(), b"first");
+        assert_eq!(read_buffered_bounded_bytes(&mut reader, 16, true).unwrap(), b"second");
+        assert!(matches!(
+            read_buffered_bounded_bytes(&mut reader, 16, true),
+            Err(LineError::Incomplete)
+        ));
+
+        let mut short_reader = BufReader::new(b"12345\n".as_slice());
+        assert!(matches!(
+            read_buffered_bounded_bytes(&mut short_reader, 5, true),
+            Err(LineError::Oversized { limit: 5 })
+        ));
     }
 }

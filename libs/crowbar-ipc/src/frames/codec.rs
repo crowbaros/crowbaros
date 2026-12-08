@@ -1,0 +1,241 @@
+// SPDX-License-Identifier: MIT
+
+use serde::Serialize;
+use serde::de::DeserializeOwned;
+use serde_json::{Value, json};
+use std::fmt;
+use std::io::{self, ErrorKind, Read, Write};
+
+/// Protocol version 1 used on Fulcrum's and Lever's framed Unix sockets.
+pub const VERSION_1: u32 = 1;
+
+/// Standard frame size limit (4 MiB).
+pub const DEFAULT_MAX_FRAME: usize = 4 * 1024 * 1024;
+
+/// Large frame size limit (64 MiB), used by clients that resume long threads.
+pub const LARGE_MAX_FRAME: usize = 64 * 1024 * 1024;
+
+/// Error returned when a peer advertises a frame longer than the limit.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct FrameTooLong {
+    pub len: usize,
+    pub limit: usize,
+}
+
+impl fmt::Display for FrameTooLong {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "a frame is longer than the {} bytes taken", self.limit)
+    }
+}
+
+impl std::error::Error for FrameTooLong {}
+
+/// Error returned by framed JSON I/O operations.
+#[derive(Debug)]
+pub enum FrameError {
+    TooLong { len: usize, limit: usize },
+    TimedOut,
+    Closed,
+    VersionMismatch { expected: u32 },
+    Json(serde_json::Error),
+    Io(io::Error),
+}
+
+impl fmt::Display for FrameError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::TooLong { len, limit } => {
+                write!(f, "frame too long ({len} bytes, limit {limit})")
+            }
+            Self::TimedOut => f.write_str("timed out waiting for peer"),
+            Self::Closed => f.write_str("peer closed the connection"),
+            Self::VersionMismatch { expected } => {
+                write!(f, "peer does not speak protocol version {expected}")
+            }
+            Self::Json(err) => write!(f, "invalid JSON frame: {err}"),
+            Self::Io(err) => write!(f, "frame I/O error: {err}"),
+        }
+    }
+}
+
+impl std::error::Error for FrameError {
+    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
+        match self {
+            Self::Json(err) => Some(err),
+            Self::Io(err) => Some(err),
+            _ => None,
+        }
+    }
+}
+
+impl From<FrameTooLong> for FrameError {
+    fn from(err: FrameTooLong) -> Self {
+        Self::TooLong {
+            len: err.len,
+            limit: err.limit,
+        }
+    }
+}
+
+impl From<io::Error> for FrameError {
+    fn from(err: io::Error) -> Self {
+        match err.kind() {
+            ErrorKind::TimedOut | ErrorKind::WouldBlock => Self::TimedOut,
+            ErrorKind::UnexpectedEof => Self::Closed,
+            _ => Self::Io(err),
+        }
+    }
+}
+
+impl From<serde_json::Error> for FrameError {
+    fn from(err: serde_json::Error) -> Self {
+        Self::Json(err)
+    }
+}
+
+impl From<FrameError> for io::Error {
+    fn from(err: FrameError) -> Self {
+        match err {
+            FrameError::TooLong { .. } | FrameError::VersionMismatch { .. } => {
+                io::Error::new(ErrorKind::InvalidData, err.to_string())
+            }
+            FrameError::TimedOut => io::Error::new(ErrorKind::TimedOut, err.to_string()),
+            FrameError::Closed => io::Error::new(ErrorKind::UnexpectedEof, err.to_string()),
+            FrameError::Json(e) => io::Error::from(e),
+            FrameError::Io(e) => e,
+        }
+    }
+}
+
+fn encode_bytes(payload: &[u8]) -> Result<Vec<u8>, FrameError> {
+    let len = u32::try_from(payload.len()).map_err(|_| FrameError::TooLong {
+        len: payload.len(),
+        limit: u32::MAX as usize,
+    })?;
+    let mut out = Vec::with_capacity(4 + payload.len());
+    out.extend_from_slice(&len.to_be_bytes());
+    out.extend_from_slice(payload);
+    Ok(out)
+}
+
+/// Serializes `message` as JSON and wraps it in a 4-byte big-endian length frame.
+pub fn try_encode_frame<T: Serialize + ?Sized>(message: &T) -> Result<Vec<u8>, FrameError> {
+    let body = serde_json::to_vec(message)?;
+    encode_bytes(&body)
+}
+
+/// Serializes `message` as JSON and wraps it in a 4-byte big-endian length frame.
+#[expect(
+    clippy::expect_used,
+    reason = "infallible public signature retained for external IPC callers"
+)]
+pub fn encode_frame<T: Serialize + ?Sized>(message: &T) -> Vec<u8> {
+    try_encode_frame(message).expect("frame JSON serialization failed")
+}
+
+/// Writes one JSON message as one length-prefixed frame.
+pub fn write_frame<T: Serialize + ?Sized>(stream: &mut impl Write, message: &T) -> io::Result<()> {
+    let bytes = try_encode_frame(message).map_err(io::Error::from)?;
+    stream.write_all(&bytes)
+}
+
+/// Reads one length-prefixed frame payload, rejecting lengths above `max_bytes`
+/// before allocating.
+pub fn read_frame_bytes(stream: &mut impl Read, max_bytes: usize) -> Result<Vec<u8>, FrameError> {
+    let mut header = [0u8; 4];
+    stream.read_exact(&mut header)?;
+    let len = u32::from_be_bytes(header) as usize;
+    if len > max_bytes {
+        return Err(FrameError::TooLong { len, limit: max_bytes });
+    }
+    let mut body = vec![0u8; len];
+    stream.read_exact(&mut body)?;
+    Ok(body)
+}
+
+/// Reads and deserializes one length-prefixed JSON frame.
+pub fn read_frame<T: DeserializeOwned>(stream: &mut impl Read, max_bytes: usize) -> Result<T, FrameError> {
+    let body = read_frame_bytes(stream, max_bytes)?;
+    Ok(serde_json::from_slice(&body)?)
+}
+
+/// Returns `true` if `frame` is the exact JSON object `{"version": version}`
+/// with no extra fields.
+pub fn states_version(frame: &[u8], version: u32) -> bool {
+    let Ok(Value::Object(map)) = serde_json::from_slice::<Value>(frame) else {
+        return false;
+    };
+    map.len() == 1 && map.get("version").and_then(Value::as_u64) == Some(u64::from(version))
+}
+
+/// Performs the blocking version handshake: sends `{"version": version}`, reads
+/// the peer's handshake frame (bounded by `max_bytes`), and verifies an exact
+/// match.
+pub fn state_version(stream: &mut (impl Read + Write), version: u32, max_bytes: usize) -> Result<(), FrameError> {
+    write_frame(stream, &json!({ "version": version })).map_err(FrameError::from)?;
+    let body = read_frame_bytes(stream, max_bytes)?;
+    if !states_version(&body, version) {
+        return Err(FrameError::VersionMismatch { expected: version });
+    }
+    Ok(())
+}
+
+/// Incremental frame decoder that checks advertised frame lengths before
+/// buffering an oversized payload.
+#[derive(Debug)]
+pub struct FrameDecoder {
+    limit: usize,
+    waiting: Vec<u8>,
+}
+
+impl FrameDecoder {
+    pub fn new(limit: usize) -> Self {
+        Self {
+            limit,
+            waiting: Vec::new(),
+        }
+    }
+
+    pub fn push(&mut self, bytes: &[u8]) {
+        self.waiting.extend_from_slice(bytes);
+    }
+
+    pub fn pending_len(&self) -> usize {
+        self.waiting.len()
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.waiting.is_empty()
+    }
+
+    pub(super) fn bytes_needed_for_next_frame(&self) -> Option<usize> {
+        if self.waiting.len() < 4 {
+            return Some(4 - self.waiting.len());
+        }
+        let header = self.waiting.first_chunk::<4>()?;
+        let len = u32::from_be_bytes(*header) as usize;
+        if len > self.limit {
+            return None;
+        }
+        (4 + len).checked_sub(self.waiting.len()).filter(|n| *n > 0)
+    }
+
+    /// Returns the next complete frame payload, `Ok(None)` if more bytes are
+    /// needed, or `Err(FrameTooLong)` as soon as a 4-byte header exceeds
+    /// `self.limit`.
+    pub fn next_frame(&mut self) -> Result<Option<Vec<u8>>, FrameTooLong> {
+        let Some(header) = self.waiting.first_chunk::<4>() else {
+            return Ok(None);
+        };
+        let len = u32::from_be_bytes(*header) as usize;
+        if len > self.limit {
+            return Err(FrameTooLong { len, limit: self.limit });
+        }
+        if self.waiting.len() < 4 + len {
+            return Ok(None);
+        }
+        let payload = self.waiting[4..4 + len].to_vec();
+        self.waiting.drain(..4 + len);
+        Ok(Some(payload))
+    }
+}

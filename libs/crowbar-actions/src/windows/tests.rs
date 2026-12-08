@@ -1,0 +1,255 @@
+use std::cell::RefCell;
+use std::collections::HashMap;
+use std::ffi::OsString;
+use std::path::PathBuf;
+
+use super::*;
+use crate::error::ErrorKind;
+
+/// A fake Fulcrum that answers from a script and records what it was asked.
+struct FakeWindows {
+    list: Result<Answer<WindowList>, ActionError>,
+    op: Result<Answer<()>, ActionError>,
+    seen: RefCell<Vec<WindowOp>>,
+    listed: RefCell<usize>,
+}
+
+impl FakeWindows {
+    fn answering(op: Answer<()>) -> Self {
+        Self {
+            list: Ok(Answer::Done(sample_list())),
+            op: Ok(op),
+            seen: RefCell::new(Vec::new()),
+            listed: RefCell::new(0),
+        }
+    }
+}
+
+impl WindowsPort for FakeWindows {
+    fn list(&self) -> Result<Answer<WindowList>, ActionError> {
+        *self.listed.borrow_mut() += 1;
+        self.list.clone()
+    }
+
+    fn perform(&self, op: &WindowOp) -> Result<Answer<()>, ActionError> {
+        self.seen.borrow_mut().push(op.clone());
+        self.op.clone()
+    }
+}
+
+fn sample_list() -> WindowList {
+    WindowList {
+        workspace: 2,
+        windows: vec![WindowInfo {
+            id: "0x2a".into(),
+            app_id: "foot".into(),
+            title: "~".into(),
+            workspace: 2,
+            display: Some("HDMI-A-1".into()),
+            focused: true,
+        }],
+    }
+}
+
+fn refused(reason: u32, message: &str) -> Answer<()> {
+    Answer::Refused(Refusal {
+        reason,
+        message: message.into(),
+    })
+}
+
+#[test]
+fn each_action_sends_one_request_and_echoes_what_it_did() {
+    let port = FakeWindows::answering(Answer::Done(()));
+    assert_eq!(list(&port).unwrap(), sample_list());
+    assert_eq!(
+        show_workspace(&port, &WorkspacesShowArgs { workspace: 3 }).unwrap(),
+        WorkspaceShown {
+            workspace: 3,
+            shown: true
+        }
+    );
+    assert_eq!(
+        move_window(
+            &port,
+            &WindowsMoveArgs {
+                window: "0x2a".into(),
+                workspace: 9
+            }
+        )
+        .unwrap(),
+        WindowMoved {
+            window: "0x2a".into(),
+            workspace: 9,
+            moved: true
+        }
+    );
+    assert!(
+        focus_window(&port, &WindowsFocusArgs { window: "0x1".into() })
+            .unwrap()
+            .focused
+    );
+    assert!(
+        close_window(
+            &port,
+            &WindowsCloseArgs {
+                window: "0xffffffffffffffff".into()
+            }
+        )
+        .unwrap()
+        .asked_to_close
+    );
+    assert_eq!(
+        *port.seen.borrow(),
+        vec![
+            WindowOp::ShowWorkspace { workspace: 3 },
+            WindowOp::MoveWindow {
+                window: "0x2a".into(),
+                workspace: 9
+            },
+            WindowOp::FocusWindow { window: "0x1".into() },
+            WindowOp::CloseWindow {
+                window: "0xffffffffffffffff".into()
+            },
+        ]
+    );
+}
+
+#[test]
+fn bad_workspaces_and_window_ids_are_refused_before_anything_is_sent() {
+    let port = FakeWindows::answering(Answer::Done(()));
+    for workspace in [0, 10, u32::MAX] {
+        let err = show_workspace(&port, &WorkspacesShowArgs { workspace }).unwrap_err();
+        assert_eq!(err.kind, ErrorKind::InvalidInput, "{workspace}");
+    }
+    for window in [
+        "",
+        "0x",
+        "2a",
+        "0X2a",
+        "0x2A",
+        "0x2g",
+        " 0x2",
+        "0x2 ",
+        "0x00000000000000001",
+    ] {
+        let err = focus_window(&port, &WindowsFocusArgs { window: window.into() }).unwrap_err();
+        assert_eq!(err.kind, ErrorKind::InvalidInput, "{window:?}");
+        let err = close_window(&port, &WindowsCloseArgs { window: window.into() }).unwrap_err();
+        assert_eq!(err.kind, ErrorKind::InvalidInput, "{window:?}");
+    }
+    let err = move_window(
+        &port,
+        &WindowsMoveArgs {
+            window: "0x2".into(),
+            workspace: 0,
+        },
+    )
+    .unwrap_err();
+    assert_eq!(err.kind, ErrorKind::InvalidInput);
+    assert!(port.seen.borrow().is_empty());
+}
+
+#[test]
+fn fulcrums_refusals_map_to_error_kinds_and_keep_its_message() {
+    use crowbar_windows_op_v1::reason;
+    let cases = [
+        (reason::LOCKED, ErrorKind::Unavailable),
+        (reason::TYPING, ErrorKind::Conflict),
+        (reason::NOT_FOUND, ErrorKind::InvalidInput),
+        (reason::INVALID_REQUEST, ErrorKind::InvalidInput),
+        (99, ErrorKind::Internal),
+    ];
+    for (code, kind) in cases {
+        let port = FakeWindows::answering(refused(code, "Fulcrum says why"));
+        let err = focus_window(&port, &WindowsFocusArgs { window: "0x2".into() }).unwrap_err();
+        assert_eq!(err.kind, kind, "reason {code}");
+        assert_eq!(err.message, "Fulcrum says why");
+    }
+    let port = FakeWindows::answering(refused(reason::TYPING, ""));
+    let err = show_workspace(&port, &WorkspacesShowArgs { workspace: 1 }).unwrap_err();
+    assert_eq!(err.kind, ErrorKind::Conflict);
+    assert!(err.message.contains("typing"), "{}", err.message);
+
+    let port = FakeWindows {
+        list: Ok(Answer::Refused(Refusal {
+            reason: reason::LOCKED,
+            message: "The desktop is locked.".into(),
+        })),
+        ..FakeWindows::answering(Answer::Done(()))
+    };
+    let err = list(&port).unwrap_err();
+    assert_eq!(err.kind, ErrorKind::Unavailable);
+    assert_eq!(*port.listed.borrow(), 1);
+}
+
+#[test]
+fn a_transport_failure_passes_through() {
+    let port = FakeWindows {
+        op: Err(ActionError::unavailable("gone")),
+        ..FakeWindows::answering(Answer::Done(()))
+    };
+    let err = show_workspace(&port, &WorkspacesShowArgs { workspace: 1 }).unwrap_err();
+    assert_eq!(err.kind, ErrorKind::Unavailable);
+    assert_eq!(err.message, "gone");
+}
+
+fn door(vars: &[(&str, &str)]) -> Result<Door, ActionError> {
+    let map: HashMap<String, OsString> = vars.iter().map(|(k, v)| (k.to_string(), OsString::from(v))).collect();
+    resolve_door(|name| map.get(name).cloned())
+}
+
+#[test]
+fn a_threads_call_goes_to_its_own_wayland_socket_and_never_falls_back() {
+    assert_eq!(
+        door(&[
+            ("CROWBAR_THREAD_ID", "t-1"),
+            ("WAYLAND_DISPLAY", "/run/fulcrum/t-1"),
+            ("CROWBAR_ACTIONS_SOCKET", "/tmp/person")
+        ])
+        .unwrap(),
+        Door::Thread(PathBuf::from("/run/fulcrum/t-1"))
+    );
+    assert_eq!(
+        door(&[
+            ("CROWBAR_THREAD_ID", "t-1"),
+            ("WAYLAND_DISPLAY", "wayland-thread"),
+            ("XDG_RUNTIME_DIR", "/run/user/1000")
+        ])
+        .unwrap(),
+        Door::Thread(PathBuf::from("/run/user/1000/wayland-thread"))
+    );
+    for vars in [
+        &[("CROWBAR_THREAD_ID", "t-1"), ("CROWBAR_ACTIONS_SOCKET", "/tmp/person")][..],
+        &[
+            ("CROWBAR_THREAD_ID", "t-1"),
+            ("WAYLAND_DISPLAY", ""),
+            ("CROWBAR_ACTIONS_SOCKET", "/tmp/person"),
+        ][..],
+        &[("CROWBAR_THREAD_ID", "t-1"), ("WAYLAND_DISPLAY", "wayland-thread")][..],
+    ] {
+        let err = door(vars).unwrap_err();
+        assert_eq!(err.kind, ErrorKind::Unavailable, "{vars:?}");
+    }
+}
+
+#[test]
+fn the_persons_call_goes_to_the_actions_socket() {
+    assert_eq!(door(&[]).unwrap(), Door::Person(PathBuf::from(DEFAULT_ACTIONS_SOCKET)));
+    assert_eq!(
+        door(&[("CROWBAR_THREAD_ID", ""), ("WAYLAND_DISPLAY", "wayland-1")]).unwrap(),
+        Door::Person(PathBuf::from(DEFAULT_ACTIONS_SOCKET))
+    );
+    assert_eq!(
+        door(&[("CROWBAR_ACTIONS_SOCKET", "/tmp/actions")]).unwrap(),
+        Door::Person(PathBuf::from("/tmp/actions"))
+    );
+    let err = door(&[("CROWBAR_ACTIONS_SOCKET", "")]).unwrap_err();
+    assert_eq!(err.kind, ErrorKind::Unavailable);
+}
+
+#[test]
+fn a_disabled_client_never_connects() {
+    let err = SocketWindows::disabled().list().unwrap_err();
+    assert_eq!(err.kind, ErrorKind::Unavailable);
+}

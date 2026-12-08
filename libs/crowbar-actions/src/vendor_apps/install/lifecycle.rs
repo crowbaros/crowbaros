@@ -1,0 +1,388 @@
+use std::collections::BTreeMap;
+use std::path::Path;
+
+use super::apply::{Preflight, classify_install_error, preflight_install, put_in_place};
+use super::{Context, check_home, refuse_systems_root, reported_version, run_root_acts};
+use crate::error::ActionError;
+use crate::root_helper;
+use crate::vendor_apps::output::Output;
+use crate::vendor_apps::recipe::{Format, RootCommand};
+use crate::vendor_apps::store::Record;
+use crate::vendor_apps::{
+    VendorAppRemoveResult, VendorAppUpdateItem, VendorAppUpdateResult, checksum, launcher, origin, version,
+};
+
+/// `crowbar-install --update [name ...]`.
+pub fn update(cx: &Context, names: &[String]) -> Result<(), String> {
+    let mut out = Output::Stdio;
+    update_apps(cx, &root_helper::default_socket_path(), names, &mut out)
+        .map(|_| ())
+        .map_err(|e| e.message)
+}
+
+/// Typed `vendor-apps update`.
+pub(crate) fn update_apps(
+    cx: &Context,
+    root_helper_socket: &Path,
+    names: &[String],
+    out: &mut Output<'_>,
+) -> Result<VendorAppUpdateResult, ActionError> {
+    refuse_systems_root()?;
+    // Acquire and drop the lock first to finish any interrupted recovery before listing installed apps.
+    drop(cx.home.lock_with(out).map_err(ActionError::io)?);
+    let mut installed = cx.home.installed().map_err(ActionError::io)?;
+    if !names.is_empty() {
+        let mut chosen = BTreeMap::new();
+        for name in names {
+            crate::vendor_apps::recipe::check_name(name).map_err(ActionError::invalid_input)?;
+            let record = installed
+                .remove(name)
+                .ok_or_else(|| ActionError::invalid_input(format!("{name} is not installed")))?;
+            chosen.insert(name.clone(), record);
+        }
+        installed = chosen;
+    }
+    if installed.is_empty() {
+        out.out_line("No vendor apps are installed.");
+    }
+    let mut failed = Vec::new();
+    let mut first_error: Option<ActionError> = None;
+    let mut results = Vec::new();
+    for (name, record) in &installed {
+        match update_one(cx, root_helper_socket, name, record, out) {
+            Ok(item) => results.push(item),
+            Err(err) => {
+                out.err_line(&format!("crowbar-install: {name}: {}", err.message));
+                results.push(VendorAppUpdateItem {
+                    name: name.clone(),
+                    status: "failed".to_string(),
+                    release: None,
+                    version: None,
+                    message: Some(err.message.clone()),
+                    root_acts_ran: 0,
+                });
+                if first_error.is_none() {
+                    first_error = Some(err);
+                }
+                failed.push(name.as_str());
+            }
+        }
+    }
+    if failed.is_empty() {
+        Ok(VendorAppUpdateResult { results })
+    } else if failed.len() == 1
+        && let Some(err) = first_error
+    {
+        Err(err)
+    } else {
+        let (kind, detail) = match first_error {
+            Some(err) => (
+                err.kind,
+                format!("not updated: {} ({})", failed.join(", "), err.message),
+            ),
+            None => (
+                crate::error::ErrorKind::IoError,
+                format!("not updated: {}", failed.join(", ")),
+            ),
+        };
+        Err(ActionError::new(kind, detail))
+    }
+}
+
+fn update_one(
+    cx: &Context,
+    root_helper_socket: &Path,
+    name: &str,
+    record: &Record,
+    out: &mut Output<'_>,
+) -> Result<VendorAppUpdateItem, ActionError> {
+    let Some(found) = cx.places.find(name).map_err(ActionError::invalid_input)? else {
+        return Err(ActionError::invalid_input(
+            "its recipe is gone, so it cannot be updated",
+        ));
+    };
+    if found.recipe.updates_itself {
+        out.out_line(&format!("{name} updates itself, so it is left to."));
+        return Ok(VendorAppUpdateItem {
+            name: name.to_string(),
+            status: "updates_itself".to_string(),
+            release: None,
+            version: reported_version(cx, name, record).ok(),
+            message: Some(format!("{name} updates itself, so it is left to.")),
+            root_acts_ran: 0,
+        });
+    }
+    found.recipe.check_supported().map_err(ActionError::invalid_input)?;
+    check_home(cx, &found).map_err(ActionError::invalid_input)?;
+    let machine = found
+        .recipe
+        .machine(cx.arch, cx.musl)
+        .map_err(ActionError::invalid_input)?;
+    let release = origin::release(&found.recipe, &machine).map_err(ActionError::unavailable)?;
+    let reported = reported_version(cx, name, record);
+    if found.recipe.format == Format::Deb {
+        let asset_name = found
+            .recipe
+            .asset_of(&machine, &release.tag)
+            .map_err(ActionError::invalid_input)?;
+        let asset = release.asset(&asset_name).map_err(ActionError::unavailable)?;
+        let expected =
+            checksum::expected(&found.recipe.checksum, &release, asset, &machine).map_err(ActionError::unavailable)?;
+        if record.is_file(&asset.name, &expected) {
+            let msg = match &reported {
+                Ok(line) => format!("{name} is up to date: {line}"),
+                Err(_) => format!(
+                    "{name} is up to date: the release {} is the one installed.",
+                    release.tag
+                ),
+            };
+            out.out_line(&msg);
+            return Ok(VendorAppUpdateItem {
+                name: name.to_string(),
+                status: "up_to_date".to_string(),
+                release: Some(release.tag),
+                version: reported.ok(),
+                message: Some(msg),
+                root_acts_ran: 0,
+            });
+        }
+        if let Some(installed) = &record.deb_version
+            && crate::vendor_apps::origin::apt::compare(&release.tag, installed) == std::cmp::Ordering::Less
+        {
+            let msg = format!(
+                "{name} has {installed} installed, which is newer than the repository's {}; leaving it.",
+                release.tag
+            );
+            out.out_line(&msg);
+            return Ok(VendorAppUpdateItem {
+                name: name.to_string(),
+                status: "up_to_date".to_string(),
+                release: Some(release.tag),
+                version: reported.ok(),
+                message: Some(msg),
+                root_acts_ran: 0,
+            });
+        }
+    } else {
+        let latest = version::number(&release.tag);
+        if let Ok(line) = &reported
+            && latest.is_some()
+            && version::number(line) == latest
+        {
+            let msg = format!("{name} is up to date: {line}");
+            out.out_line(&msg);
+            return Ok(VendorAppUpdateItem {
+                name: name.to_string(),
+                status: "up_to_date".to_string(),
+                release: Some(release.tag),
+                version: Some(line.clone()),
+                message: Some(msg),
+                root_acts_ran: 0,
+            });
+        }
+        // Fall back to asset/checksum match when tag has no version or differs from --version output.
+        let asset_name = found
+            .recipe
+            .asset_of(&machine, &release.tag)
+            .map_err(ActionError::invalid_input)?;
+        let asset = release.asset(&asset_name).map_err(ActionError::unavailable)?;
+        let expected =
+            checksum::expected(&found.recipe.checksum, &release, asset, &machine).map_err(ActionError::unavailable)?;
+        if record.is_file(&asset.name, &expected) {
+            let msg = format!(
+                "{name} is up to date: the release {} is the one installed.",
+                release.tag
+            );
+            out.out_line(&msg);
+            return Ok(VendorAppUpdateItem {
+                name: name.to_string(),
+                status: "up_to_date".to_string(),
+                release: Some(release.tag),
+                version: reported.ok(),
+                message: Some(msg),
+                root_acts_ran: 0,
+            });
+        }
+    }
+    match reported {
+        Ok(line) => out.out_line(&format!(
+            "{name} reports {line}; the latest release is {}.",
+            release.tag
+        )),
+        Err(e) => out.out_line(&format!(
+            "{name} gives no version ({e}); the latest release is {}.",
+            release.tag
+        )),
+    }
+    out.out_line(&found.describe());
+    let root_acts = found
+        .recipe
+        .install_root_acts(&release.tag)
+        .map_err(ActionError::invalid_input)?;
+    let _ = found
+        .recipe
+        .remove_root_commands(&release.tag)
+        .map_err(ActionError::invalid_input)?;
+    let (preflighted, root_acts_ran) = if root_acts.is_empty() {
+        (None, 0)
+    } else {
+        match preflight_install(cx, &found, &release, &machine, Some(record), out)? {
+            Preflight::Skipped(msg) => {
+                out.out_line(&msg);
+                return Ok(VendorAppUpdateItem {
+                    name: name.to_string(),
+                    status: "skipped".to_string(),
+                    release: Some(release.tag),
+                    version: None,
+                    message: Some(msg),
+                    root_acts_ran: 0,
+                });
+            }
+            Preflight::Proceed(expected) => {
+                let ran = run_root_acts(root_helper_socket, "root", &root_acts, out)?;
+                (Some(expected), ran)
+            }
+        }
+    };
+    let lock = cx.home.lock_with(out).map_err(ActionError::io)?;
+    // Re-verify installed record under lock because lookup/preflight ran unlocked.
+    let root_note = if root_acts_ran > 0 {
+        " Note: the recipe's root acts already ran."
+    } else {
+        ""
+    };
+    match cx.home.record(name).map_err(ActionError::io)? {
+        Some(now) if now == *record => {}
+        None => {
+            let msg =
+                format!("{name} was removed while its update was looked up, so it is not installed again.{root_note}");
+            out.out_line(&msg);
+            return Ok(VendorAppUpdateItem {
+                name: name.to_string(),
+                status: "skipped".to_string(),
+                release: Some(release.tag),
+                version: None,
+                message: Some(msg),
+                root_acts_ran,
+            });
+        }
+        Some(_) => {
+            let msg = format!(
+                "{name} was installed again while its update was looked up, so it is left as it now is.{root_note}"
+            );
+            out.out_line(&msg);
+            return Ok(VendorAppUpdateItem {
+                name: name.to_string(),
+                status: "skipped".to_string(),
+                release: Some(release.tag),
+                version: None,
+                message: Some(msg),
+                root_acts_ran,
+            });
+        }
+    }
+    let res =
+        put_in_place(cx, &found, &release, &lock, root_acts_ran, preflighted, out).map_err(classify_install_error)?;
+    Ok(VendorAppUpdateItem {
+        name: res.name,
+        status: "updated".to_string(),
+        release: Some(res.release),
+        version: res.version,
+        message: None,
+        root_acts_ran: res.root_acts_ran,
+    })
+}
+
+/// `crowbar-install --remove <name>`.
+pub fn remove(cx: &Context, name: &str) -> Result<(), String> {
+    let mut out = Output::Stdio;
+    remove_app(cx, &root_helper::default_socket_path(), name, &mut out)
+        .map(|_| ())
+        .map_err(|e| e.message)
+}
+
+/// Typed `vendor-apps remove`: runs any recorded `root_remove` commands behind
+/// one Fulcrum ask before removing files in home (on a `no`, nothing is
+/// removed), then deletes the app's folder, links, `creates`, and launcher
+/// files while keeping the app's own settings and data.
+pub(crate) fn remove_app(
+    cx: &Context,
+    root_helper_socket: &Path,
+    name: &str,
+    out: &mut Output<'_>,
+) -> Result<VendorAppRemoveResult, ActionError> {
+    refuse_systems_root()?;
+    crate::vendor_apps::recipe::check_name(name).map_err(ActionError::invalid_input)?;
+    let (expected_install_id, root_remove): (String, Vec<RootCommand>) = {
+        let _lock = cx.home.lock_with(out).map_err(ActionError::io)?;
+        crate::vendor_apps::journal::refuse_while_kept(&cx.home, name, "removed").map_err(ActionError::conflict)?;
+        let record = cx
+            .home
+            .record(name)
+            .map_err(ActionError::io)?
+            .ok_or_else(|| ActionError::invalid_input(format!("{name} is not installed")))?;
+        (record.install_id, record.root_remove)
+    };
+
+    let mut root_acts_ran = 0usize;
+    if !root_remove.is_empty() {
+        let mut acts = Vec::with_capacity(root_remove.len());
+        for cmd in &root_remove {
+            acts.push(cmd.to_root_act(None).map_err(ActionError::corrupt_state)?);
+        }
+        root_acts_ran = run_root_acts(root_helper_socket, "root removal", &acts, out)?;
+    }
+
+    let _lock = cx.home.lock_with(out).map_err(ActionError::io)?;
+    crate::vendor_apps::journal::refuse_while_kept(&cx.home, name, "removed").map_err(ActionError::conflict)?;
+    let record = cx
+        .home
+        .record(name)
+        .map_err(ActionError::io)?
+        .ok_or_else(|| ActionError::invalid_input(format!("{name} is not installed")))?;
+    if !expected_install_id.is_empty() && record.install_id != expected_install_id {
+        return Err(ActionError::conflict(format!(
+            "{name} was reinstalled while waiting to remove it, so the newer install is left in place"
+        )));
+    }
+    let mut removed_links = Vec::new();
+    for link in record.links.keys() {
+        if cx.home.unlink(link, name).map_err(ActionError::io)? {
+            let link_path = cx.home.bin().join(link);
+            out.out_line(&format!("Removed the link {}.", cx.home.show(&link_path)));
+            removed_links.push(link_path.display().to_string());
+        }
+    }
+    let mut removed_creates = Vec::new();
+    for path in &record.creates {
+        // A record that names more than a step may make is not followed.
+        if let Err(e) = crate::vendor_apps::recipe::check_creates(path) {
+            out.err_line(&format!(
+                "crowbar-install: {name}'s record is not followed here, and the path is left: {e}"
+            ));
+            continue;
+        }
+        if cx.home.remove(path).map_err(ActionError::io)? {
+            out.out_line(&format!("Removed ~/{path}, which {name}'s install step made."));
+            removed_creates.push(path.clone());
+        }
+    }
+    let removed_desktop_files = launcher::remove(&cx.home, &record.desktop).map_err(ActionError::io)?;
+    if removed_desktop_files > 0 {
+        out.out_line(&format!(
+            "Removed its launcher entry and icons, {removed_desktop_files} files."
+        ));
+    }
+    let folder = cx.home.app(name);
+    cx.home.remove_app(name).map_err(ActionError::io)?;
+    out.out_line(&format!("Removed {}.", cx.home.show(&folder)));
+    out.out_line(&format!("{name}'s own settings and data in your home are kept."));
+    Ok(VendorAppRemoveResult {
+        name: name.to_string(),
+        removed_path: folder.display().to_string(),
+        removed_links,
+        removed_creates,
+        removed_desktop_files,
+        root_acts_ran,
+    })
+}

@@ -11,12 +11,13 @@ use serde::{Deserialize, Serialize};
 
 use crate::vendor_apps::beneath;
 use crate::vendor_apps::checksum::{Algorithm, Expected};
+use crate::vendor_apps::output::Output;
 
 /// The record of an install, kept in the app's own folder, so the folder
 /// and its record are put in place, and removed, as one. It is written
 /// last, once all else is in place: a folder with no record is an install
 /// that did not finish.
-pub const RECORD: &str = ".crowbar-install.json";
+pub(crate) const RECORD: &str = ".crowbar-install.json";
 /// Where an app's installed folder waits while a new one takes its place,
 /// `apps/.backup-<name>`, until the new one's record is written.
 const BACKUP: &str = ".backup-";
@@ -27,73 +28,74 @@ const BIN: &str = ".local/bin";
 
 /// The app's folder, as it is made in a staging folder before it is put in
 /// place.
-pub const STAGED: &str = "app";
+pub(crate) const STAGED: &str = "app";
 
-pub struct Home {
+pub(crate) struct Home {
     home: PathBuf,
 }
 
 impl Home {
-    pub fn from_env() -> Result<Home, String> {
+    pub(crate) fn from_env() -> Result<Home, String> {
         match std::env::var_os("HOME").map(PathBuf::from) {
             Some(home) if home.is_absolute() => Ok(Home { home }),
             _ => Err("HOME is not set to a folder's full path".into()),
         }
     }
 
-    pub fn at(home: &Path) -> Home {
+    #[cfg(test)]
+    pub(crate) fn at(home: &Path) -> Home {
         Home { home: home.into() }
     }
 
     /// The home itself.
-    pub fn root(&self) -> &Path {
+    pub(crate) fn root(&self) -> &Path {
         &self.home
     }
 
     /// `~/.local/share/crowbaros/apps`, which holds a folder for each app.
-    pub fn apps(&self) -> PathBuf {
+    pub(crate) fn apps(&self) -> PathBuf {
         self.home.join(APPS)
     }
 
-    pub fn app(&self, name: &str) -> PathBuf {
+    pub(crate) fn app(&self, name: &str) -> PathBuf {
         self.apps().join(name)
     }
 
     /// `~/.local/bin`, where each program a recipe names is linked.
-    pub fn bin(&self) -> PathBuf {
+    pub(crate) fn bin(&self) -> PathBuf {
         self.home.join(BIN)
     }
 
     /// `~/.local/share/applications`, where an app's launcher entry goes.
-    pub fn applications(&self) -> PathBuf {
+    pub(crate) fn applications(&self) -> PathBuf {
         self.home.join(".local/share/applications")
     }
 
     /// `~/.local/share/icons`, where an app's icons go.
-    pub fn icons(&self) -> PathBuf {
+    pub(crate) fn icons(&self) -> PathBuf {
         self.home.join(".local/share/icons")
     }
 
     /// A path inside the home, given relative to it.
-    pub fn join(&self, relative: &Path) -> PathBuf {
+    pub(crate) fn join(&self, relative: &Path) -> PathBuf {
         self.home.join(relative)
     }
 
     /// A path relative to the home, or None when it is outside it.
-    pub fn relative(&self, path: &Path) -> Option<PathBuf> {
+    pub(crate) fn relative(&self, path: &Path) -> Option<PathBuf> {
         path.strip_prefix(&self.home).ok().map(Path::to_path_buf)
     }
 
     /// `~/.config/crowbaros/recipes`, where the person's own recipes are.
-    pub fn recipes(&self) -> PathBuf {
+    pub(crate) fn recipes(&self) -> PathBuf {
         self.home.join(".config/crowbaros/recipes")
     }
 
     /// Writes a person's recipe atomically into `~/.config/crowbaros/recipes/<name>.toml`,
     /// refusing any symlink on the way or at the destination.
-    pub fn write_recipe(&self, name: &str, toml: &str) -> Result<PathBuf, String> {
+    pub(crate) fn write_recipe(&self, name: &str, toml: &str) -> Result<PathBuf, String> {
         crate::vendor_apps::recipe::check_name(name)?;
-        let dir = beneath::dir(&self.home, Path::new(".config/crowbaros/recipes"), true)?.expect("made when missing");
+        let dir = beneath::ensure_dir(&self.home, Path::new(".config/crowbaros/recipes"))?;
         let file = format!("{name}.toml");
         if let Some(kind) = dir.kind(file.as_ref())
             && kind != beneath::Kind::File
@@ -121,7 +123,7 @@ impl Home {
 
     /// Whether anything, even a link that leads nowhere, is at this path
     /// from the home. A folder on the way that is a link is refused.
-    pub fn exists(&self, path: &str) -> Result<bool, String> {
+    pub(crate) fn exists(&self, path: &str) -> Result<bool, String> {
         let (folder, name) = self.in_home(path)?;
         Ok(beneath::dir(&self.home, folder, false)?.is_some_and(|dir| dir.kind(name).is_some()))
     }
@@ -131,7 +133,7 @@ impl Home {
     /// leads to, and nothing beneath a folder on the way that is a link.
     /// The path must be one a step may make (`check_creates`), whatever a
     /// record says. Whether there was anything.
-    pub fn remove(&self, path: &str) -> Result<bool, String> {
+    pub(crate) fn remove(&self, path: &str) -> Result<bool, String> {
         crate::vendor_apps::recipe::check_creates(path)?;
         let (folder, name) = self.in_home(path)?;
         let Some(dir) = beneath::dir(&self.home, folder, false)? else {
@@ -141,7 +143,7 @@ impl Home {
     }
 
     /// A path as the person reads it, with `~` for their home.
-    pub fn show(&self, path: &Path) -> String {
+    pub(crate) fn show(&self, path: &Path) -> String {
         match path.strip_prefix(&self.home) {
             Ok(rest) if rest.as_os_str().is_empty() => "~".into(),
             Ok(rest) => format!("~/{}", rest.display()),
@@ -155,7 +157,12 @@ impl Home {
     /// an app whose new folder was not finished gets back the folder it
     /// had; and a folder with no record and no earlier one to go back to
     /// goes.
-    pub fn lock(&self) -> Result<Lock, String> {
+    #[cfg(test)]
+    pub(crate) fn lock(&self) -> Result<Lock, String> {
+        self.lock_with(&mut Output::Stdio)
+    }
+
+    pub(crate) fn lock_with(&self, out: &mut Output<'_>) -> Result<Lock, String> {
         let file = self.apps_dir()?.open_file(".lock".as_ref())?;
         file.lock().map_err(|e| format!("cannot take the apps' lock: {e}"))?;
         let apps = self.apps();
@@ -169,21 +176,21 @@ impl Home {
                 let _ = fs::remove_dir_all(apps.join(name));
             }
         }
-        for app in crate::vendor_apps::journal::journals(&names) {
-            crate::vendor_apps::journal::recover(self, &app)?;
+        for app in crate::vendor_apps::journal::journals(&names, out) {
+            crate::vendor_apps::journal::recover(self, &app, out)?;
         }
         for name in &names {
             let Some(app) = name.strip_prefix(BACKUP) else {
                 continue;
             };
             if crate::vendor_apps::recipe::check_name(app).is_err() {
-                crate::vendor_apps::emit_err_line(&format!(
+                out.err_line(&format!(
                     "crowbar-install: {name} is not an app's set-aside folder, so it is left as it is"
                 ));
             } else if crate::vendor_apps::journal::kept(self, app) {
                 // The journal kept is what decides for this app, next time.
             } else if self.backup(app).exists() {
-                self.recover(app)?;
+                self.recover(app, out)?;
             }
         }
         for name in &names {
@@ -191,13 +198,13 @@ impl Home {
                 continue;
             }
             if crate::vendor_apps::recipe::check_name(name).is_err() {
-                crate::vendor_apps::emit_err_line(&format!(
+                out.err_line(&format!(
                     "crowbar-install: {name} is not an app's folder, so it is left as it is"
                 ));
             } else if crate::vendor_apps::journal::kept(self, name) {
                 // The journal kept is what decides for this app, next time.
             } else if let Err(e) = self.remove_app(name) {
-                crate::vendor_apps::emit_err_line(&format!("crowbar-install: {e}"));
+                out.err_line(&format!("crowbar-install: {e}"));
             }
         }
         Ok(Lock { _file: file })
@@ -205,13 +212,13 @@ impl Home {
 
     /// After a swap that was stopped: the new folder, if it has its record,
     /// stays, and the old one goes; else the old one comes back.
-    fn recover(&self, name: &str) -> Result<(), String> {
+    fn recover(&self, name: &str, out: &mut Output<'_>) -> Result<(), String> {
         crate::vendor_apps::recipe::check_name(name)?;
         let (app, backup) = (self.app(name), self.backup(name));
         if app.join(RECORD).exists() {
             // Backup cleanup after a committed record is best-effort; retry on the next run.
             if let Err(e) = self.drop_backup(name) {
-                crate::vendor_apps::emit_err_line(&format!(
+                out.err_line(&format!(
                     "crowbar-install: {name} is installed, but {e}; the next run tries again"
                 ));
             }
@@ -222,24 +229,24 @@ impl Home {
             _ => {}
         }
         fs::rename(&backup, &app).map_err(|e| format!("cannot put back {name}'s folder: {e}"))?;
-        crate::vendor_apps::emit_out_line(&format!(
+        out.out_line(&format!(
             "{name}'s last install was stopped partway, so the one before it is back in place."
         ));
         Ok(())
     }
 
-    pub fn backup(&self, name: &str) -> PathBuf {
+    pub(crate) fn backup(&self, name: &str) -> PathBuf {
         self.apps().join(format!("{BACKUP}{name}"))
     }
 
     /// The apps' folder, opened, and made if missing, with no link followed.
-    pub fn apps_dir(&self) -> Result<beneath::Dir, String> {
-        Ok(beneath::dir(&self.home, Path::new(APPS), true)?.expect("made when missing"))
+    pub(crate) fn apps_dir(&self) -> Result<beneath::Dir, String> {
+        beneath::ensure_dir(&self.home, Path::new(APPS))
     }
 
     /// Puts an app's staged folder, which holds no record, where the app
     /// lives. The folder that was there waits at `apps/.backup-<name>`.
-    pub fn swap_in(&self, name: &str, staged: &Path) -> Result<(), String> {
+    pub(crate) fn swap_in(&self, name: &str, staged: &Path) -> Result<(), String> {
         crate::vendor_apps::recipe::check_name(name)?;
         let (app, backup) = (self.app(name), self.backup(name));
         let had_old = match fs::rename(&app, &backup) {
@@ -258,7 +265,7 @@ impl Home {
 
     /// Undoes `swap_in`: the folder set aside comes back; with none, a
     /// folder that has no record goes.
-    pub fn put_back(&self, name: &str) -> Result<(), String> {
+    pub(crate) fn put_back(&self, name: &str) -> Result<(), String> {
         crate::vendor_apps::recipe::check_name(name)?;
         let apps = self.apps_dir()?;
         let backup = format!("{BACKUP}{name}");
@@ -273,7 +280,7 @@ impl Home {
     }
 
     /// Removes the folder `swap_in` set aside.
-    pub fn drop_backup(&self, name: &str) -> Result<(), String> {
+    pub(crate) fn drop_backup(&self, name: &str) -> Result<(), String> {
         crate::vendor_apps::recipe::check_name(name)?;
         let backup = self.backup(name);
         match fs::remove_dir_all(&backup) {
@@ -283,7 +290,7 @@ impl Home {
     }
 
     /// Writes the app's record in its folder, in one step.
-    pub fn write_record(&self, name: &str, record: &Record) -> Result<(), String> {
+    pub(crate) fn write_record(&self, name: &str, record: &Record) -> Result<(), String> {
         let text = serde_json::to_string_pretty(record).map_err(|e| e.to_string())? + "\n";
         let relative = Path::new(APPS).join(name);
         let folder = beneath::dir(&self.home, &relative, false)?.ok_or_else(|| format!("{name}'s folder is gone"))?;
@@ -294,7 +301,7 @@ impl Home {
 
     /// A folder to download and unpack into before anything is put in
     /// place. Dropped, it is removed with all it holds.
-    pub fn staging(&self, name: &str, _lock: &Lock) -> Result<Staging, String> {
+    pub(crate) fn staging(&self, name: &str, _lock: &Lock) -> Result<Staging, String> {
         let path = self.apps().join(format!(".staging-{name}-{}", std::process::id()));
         let _ = fs::remove_dir_all(&path);
         fs::create_dir_all(&path).map_err(|e| format!("cannot make {}: {e}", path.display()))?;
@@ -302,7 +309,7 @@ impl Home {
     }
 
     /// Each installed app's record, by name.
-    pub fn installed(&self) -> Result<BTreeMap<String, Record>, String> {
+    pub(crate) fn installed(&self) -> Result<BTreeMap<String, Record>, String> {
         let mut apps = BTreeMap::new();
         let entries = match fs::read_dir(self.apps()) {
             Ok(entries) => entries,
@@ -322,7 +329,7 @@ impl Home {
     }
 
     /// The record of this app, or None when it is not installed.
-    pub fn record(&self, name: &str) -> Result<Option<Record>, String> {
+    pub(crate) fn record(&self, name: &str) -> Result<Option<Record>, String> {
         let path = self.app(name).join(RECORD);
         match fs::read_to_string(&path) {
             Ok(text) => serde_json::from_str(&text)
@@ -334,7 +341,7 @@ impl Home {
     }
 
     /// Removes the app's folder, with no link followed on the way to it.
-    pub fn remove_app(&self, name: &str) -> Result<(), String> {
+    pub(crate) fn remove_app(&self, name: &str) -> Result<(), String> {
         crate::vendor_apps::recipe::check_name(name)?;
         if let Some(apps) = beneath::dir(&self.home, Path::new(APPS), false)? {
             apps.remove_all(name.as_ref())?;
@@ -344,7 +351,7 @@ impl Home {
 
     /// Whether `~/.local/bin/<link>` is free for this app: nothing is there,
     /// or a link of this app's own.
-    pub fn link_is_free(&self, link: &str, app: &str) -> Result<(), String> {
+    pub(crate) fn link_is_free(&self, link: &str, app: &str) -> Result<(), String> {
         let Some(bin) = beneath::dir(&self.home, Path::new(BIN), false)? else {
             return Ok(());
         };
@@ -360,15 +367,15 @@ impl Home {
 
     /// Links `~/.local/bin/<link>` to the file in the app's folder,
     /// replacing a link of the app's own in one step.
-    pub fn link(&self, link: &str, app: &str, target: &str) -> Result<PathBuf, String> {
+    pub(crate) fn link(&self, link: &str, app: &str, target: &str) -> Result<PathBuf, String> {
         self.link_is_free(link, app)?;
-        let bin = beneath::dir(&self.home, Path::new(BIN), true)?.expect("made when missing");
+        let bin = beneath::ensure_dir(&self.home, Path::new(BIN))?;
         bin.symlink(link.as_ref(), &self.app(app).join(target))?;
         Ok(self.bin().join(link))
     }
 
     /// Removes `~/.local/bin/<link>` if it is this app's link.
-    pub fn unlink(&self, link: &str, app: &str) -> Result<bool, String> {
+    pub(crate) fn unlink(&self, link: &str, app: &str) -> Result<bool, String> {
         let Some(bin) = beneath::dir(&self.home, Path::new(BIN), false)? else {
             return Ok(false);
         };
@@ -379,13 +386,13 @@ impl Home {
     }
 
     /// Whether the link `name` in `bin` is this app's: one into its folder.
-    pub fn link_is_ours(&self, bin: &beneath::Dir, name: &std::ffi::OsStr, app: &str) -> bool {
+    pub(crate) fn link_is_ours(&self, bin: &beneath::Dir, name: &std::ffi::OsStr, app: &str) -> bool {
         bin.read_link(name)
             .is_some_and(|target| target.starts_with(self.app(app)))
     }
 
     /// Whether `~/.local/bin/<link>` is this app's link.
-    pub fn owns_link(&self, link: &str, app: &str) -> Result<bool, String> {
+    pub(crate) fn owns_link(&self, link: &str, app: &str) -> Result<bool, String> {
         Ok(beneath::dir(&self.home, Path::new(BIN), false)?.is_some_and(|bin| self.is_ours(&bin, link, app)))
     }
 
@@ -396,12 +403,12 @@ impl Home {
 }
 
 /// The apps' folder, held by this process.
-pub struct Lock {
+pub(crate) struct Lock {
     _file: File,
 }
 
-pub struct Staging {
-    pub path: PathBuf,
+pub(crate) struct Staging {
+    pub(crate) path: PathBuf,
 }
 
 impl Drop for Staging {
@@ -414,49 +421,49 @@ impl Drop for Staging {
 /// the app with no recipe at hand. No version: an app that updates itself
 /// would make it wrong (ADR 0040).
 #[derive(Debug, Serialize, Deserialize, PartialEq, Eq)]
-pub struct Record {
-    pub recipe: PathBuf,
-    pub origin: String,
-    pub asset: String,
+pub(crate) struct Record {
+    pub(crate) recipe: PathBuf,
+    pub(crate) origin: String,
+    pub(crate) asset: String,
     /// The SHA-256 of the file installed.
-    pub sha256: String,
+    pub(crate) sha256: String,
     /// Its SHA-512. A record written before these were kept has none.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub sha512: Option<String>,
+    pub(crate) sha512: Option<String>,
     /// Each program linked into `~/.local/bin`, and its file in the folder.
-    pub links: BTreeMap<String, String>,
+    pub(crate) links: BTreeMap<String, String>,
     /// The command that prints the app's version, its first word a link or
     /// a program in `~/.local/bin` the vendor's install step made. An
     /// AppImage names none: its version is read from the AppImage.
-    pub version: Vec<String>,
+    pub(crate) version: Vec<String>,
     /// What the vendor's install step made, as paths from the home.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub creates: Vec<String>,
+    pub(crate) creates: Vec<String>,
     /// The install that wrote this record, as its journal names it: the
     /// record of an install that was stopped is told from the one before.
     #[serde(default)]
-    pub install_id: String,
+    pub(crate) install_id: String,
     /// For an AppImage, the file in the app's folder and its launcher entry.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub appimage: Option<AppImageRecord>,
+    pub(crate) appimage: Option<AppImageRecord>,
     /// The launcher entry and icons written for the app, each relative to
     /// the home, so removing the app takes them.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub desktop: Vec<PathBuf>,
+    pub(crate) desktop: Vec<PathBuf>,
     /// For a Debian package (which never updates itself), the full Debian
     /// version installed from the apt index, including epoch and revision.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub deb_version: Option<String>,
+    pub(crate) deb_version: Option<String>,
     /// Expanded root commands to run behind one ask when this app is removed.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub root_remove: Vec<crate::vendor_apps::recipe::RootCommand>,
+    pub(crate) root_remove: Vec<crate::vendor_apps::recipe::RootCommand>,
 }
 
 impl Record {
     /// Whether the file installed is `asset`, with the checksum expected.
     /// A record from before SHA-512s were kept has none, so a file checked
     /// against one is never taken for it.
-    pub fn is_file(&self, asset: &str, expected: &Expected) -> bool {
+    pub(crate) fn is_file(&self, asset: &str, expected: &Expected) -> bool {
         let hex = match expected.algorithm {
             Algorithm::Sha256 => Some(self.sha256.as_str()),
             Algorithm::Sha512 => self.sha512.as_deref(),
@@ -468,9 +475,9 @@ impl Record {
 /// An AppImage as installed: its file name in the app's folder, and the
 /// name of the launcher entry inside it that gives its version.
 #[derive(Debug, Serialize, Deserialize, PartialEq, Eq)]
-pub struct AppImageRecord {
-    pub file: String,
-    pub entry: String,
+pub(crate) struct AppImageRecord {
+    pub(crate) file: String,
+    pub(crate) entry: String,
 }
 
 #[cfg(test)]

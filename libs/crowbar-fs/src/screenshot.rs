@@ -60,7 +60,7 @@ pub fn save(home: &Path, stamp: &str, len: u64, input: &mut impl Read) -> io::Re
                     let _ = crate::sync_parent_dir(&dest);
                     return Ok(name);
                 }
-                Err(err) if err.kind() == io::ErrorKind::AlreadyExists => continue,
+                Err(err) if err.kind() == io::ErrorKind::AlreadyExists => {}
                 Err(err) => return Err(err),
             }
         }

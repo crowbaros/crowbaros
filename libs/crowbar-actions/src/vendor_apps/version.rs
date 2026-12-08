@@ -12,7 +12,7 @@ const TIMEOUT: Duration = Duration::from_secs(20);
 /// The first version number in the text: digits with at least one dot
 /// between them, and any `-pre` or `+build` after: `0.172.0` in both
 /// `codex-cli 0.172.0` and `rust-v0.172.0`.
-pub fn number(text: &str) -> Option<&str> {
+pub(crate) fn number(text: &str) -> Option<&str> {
     let bytes = text.as_bytes();
     let mut start = 0;
     while start < bytes.len() {
@@ -51,7 +51,7 @@ pub fn number(text: &str) -> Option<&str> {
 }
 
 /// What the app prints when asked its version: the first line it writes.
-pub fn reported(program: &Path, args: &[String]) -> Result<String, String> {
+pub(crate) fn reported(program: &Path, args: &[String]) -> Result<String, String> {
     reported_within(program, args, TIMEOUT)
 }
 

@@ -2,23 +2,23 @@
 //! a SHA-256, or a SHA-512 where that is all the origin publishes. Each
 //! source is published by the origin the recipe pins.
 
-pub mod github;
-pub mod manifest;
-pub mod sums;
+pub(crate) mod github;
+pub(crate) mod manifest;
+pub(crate) mod sums;
 
 use crate::vendor_apps::origin::{Asset, Release};
 use crate::vendor_apps::recipe::{Checksum, with_version};
 
 /// The kind of hash a checksum is.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Algorithm {
+pub(crate) enum Algorithm {
     Sha256,
     Sha512,
 }
 
 impl Algorithm {
     /// Its name, as the command shows it.
-    pub const fn name(self) -> &'static str {
+    pub(crate) const fn name(self) -> &'static str {
         match self {
             Self::Sha256 => "SHA-256",
             Self::Sha512 => "SHA-512",
@@ -27,15 +27,15 @@ impl Algorithm {
 }
 
 /// The checksum a file must have, in lowercase hex, and where it was read.
-pub struct Expected {
-    pub algorithm: Algorithm,
-    pub hex: String,
-    pub source: String,
+pub(crate) struct Expected {
+    pub(crate) algorithm: Algorithm,
+    pub(crate) hex: String,
+    pub(crate) source: String,
 }
 
 impl Expected {
     /// A SHA-256 read from `source`.
-    pub fn sha256(hex: String, source: String) -> Expected {
+    pub(crate) fn sha256(hex: String, source: String) -> Expected {
         Expected {
             algorithm: Algorithm::Sha256,
             hex,
@@ -44,20 +44,20 @@ impl Expected {
     }
 
     /// Whether a file of these hashes is the one expected.
-    pub fn matches(&self, hashes: &Hashes) -> bool {
+    pub(crate) fn matches(&self, hashes: &Hashes) -> bool {
         hashes.of(self.algorithm) == self.hex
     }
 }
 
 /// Both hashes of a file, in lowercase hex.
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub struct Hashes {
-    pub sha256: String,
-    pub sha512: String,
+pub(crate) struct Hashes {
+    pub(crate) sha256: String,
+    pub(crate) sha512: String,
 }
 
 impl Hashes {
-    pub fn of(&self, algorithm: Algorithm) -> &str {
+    pub(crate) fn of(&self, algorithm: Algorithm) -> &str {
         match algorithm {
             Algorithm::Sha256 => &self.sha256,
             Algorithm::Sha512 => &self.sha512,
@@ -67,7 +67,12 @@ impl Hashes {
 
 /// The checksum `asset`, this machine's file, must have. `machine` is the
 /// key the recipe's `assets` names it by.
-pub fn expected(checksum: &Checksum, release: &Release, asset: &Asset, machine: &str) -> Result<Expected, String> {
+pub(crate) fn expected(
+    checksum: &Checksum,
+    release: &Release,
+    asset: &Asset,
+    machine: &str,
+) -> Result<Expected, String> {
     match checksum {
         Checksum::GithubDigest {} => github::expected(asset),
         Checksum::Sums { file } => {
@@ -118,12 +123,12 @@ fn apt(asset: &Asset) -> Result<Expected, String> {
 }
 
 /// A SHA-256 as 64 hex digits, in lowercase, or None.
-pub fn sha256_hex(text: &str) -> Option<String> {
+pub(crate) fn sha256_hex(text: &str) -> Option<String> {
     hex_of_length(text, 64)
 }
 
 /// A SHA-512 as 128 hex digits, in lowercase, or None.
-pub fn sha512_hex(text: &str) -> Option<String> {
+pub(crate) fn sha512_hex(text: &str) -> Option<String> {
     hex_of_length(text, 128)
 }
 

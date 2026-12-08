@@ -4,13 +4,13 @@
 
 use std::process::{Command, Stdio};
 
-pub enum Carried {
+pub(crate) enum Carried {
     Yes,
     No,
     Unknown(String),
 }
 
-pub fn carries(name: &str) -> Carried {
+pub(crate) fn carries(name: &str) -> Carried {
     let output = Command::new("xbps-query")
         .arg("-R")
         .arg(name)

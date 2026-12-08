@@ -1,0 +1,414 @@
+use super::{
+    DEFAULT_XBPS_QUERY, ENV_XBPS_QUERY, MAX_QUERY_CHARS, MAX_SEARCH_LIMIT, SoftwarePackage, SoftwareResult,
+    SoftwareSearchHit, SoftwareSearchResult, is_valid_xbps_package_selector, validate_packages,
+};
+use crate::error::ActionError;
+use crate::root_helper;
+use crowbar_ipc::root_helper::{OutputStream, is_valid_xbps_package_name};
+use serde_json::{Map, Value, json};
+use std::collections::HashMap;
+use std::io;
+use std::path::{Path, PathBuf};
+use std::process::{Command, Output, Stdio};
+
+/// Path to the `xbps-query` binary (`CROWBAR_XBPS_QUERY` when set and
+/// non-empty, otherwise [`DEFAULT_XBPS_QUERY`]).
+pub fn xbps_query_path() -> PathBuf {
+    match std::env::var_os(ENV_XBPS_QUERY) {
+        Some(path) if !path.is_empty() => PathBuf::from(path),
+        _ => PathBuf::from(DEFAULT_XBPS_QUERY),
+    }
+}
+
+fn split_pkgver(id: &str) -> Result<(&str, &str), ActionError> {
+    id.rsplit_once('-')
+        .filter(|(name, version)| is_valid_xbps_package_name(name) && !version.is_empty())
+        .ok_or_else(|| ActionError::corrupt_state(format!("Invalid XBPS package identifier: '{id}'.")))
+}
+
+fn has_xbps_stderr_error(stderr: &str) -> bool {
+    stderr
+        .lines()
+        .any(|line| line.starts_with("ERROR:") || line.contains("failed to fetch"))
+}
+
+fn xbps_unavailable_error(xbps_query: &Path, out: &Output, err: &str) -> ActionError {
+    let detail = if err.trim().is_empty() {
+        String::from_utf8_lossy(&out.stdout).trim().to_string()
+    } else {
+        err.trim().to_string()
+    };
+    let name = xbps_query.file_name().and_then(|s| s.to_str()).unwrap_or("xbps-query");
+    if detail.is_empty() {
+        ActionError::unavailable(format!("{name} failed ({}).", out.status))
+    } else {
+        ActionError::unavailable(format!("{name} ({}): {detail}", out.status))
+    }
+}
+
+fn run_xbps_raw(xbps_query: &Path, args: &[&str]) -> Result<Output, ActionError> {
+    Command::new(xbps_query)
+        .args(args)
+        .env("LC_ALL", "C")
+        .stdin(Stdio::null())
+        .output()
+        .map_err(|e| {
+            if e.kind() == io::ErrorKind::NotFound {
+                ActionError::unavailable(format!(
+                    "XBPS query command '{}' is unavailable: {e}",
+                    xbps_query.display()
+                ))
+            } else {
+                ActionError::io(format!("Failed to run {}: {e}", xbps_query.display()))
+            }
+        })
+}
+
+fn decode_xbps_stdout(xbps_query: &Path, stdout: Vec<u8>) -> Result<String, ActionError> {
+    String::from_utf8(stdout)
+        .map_err(|_| ActionError::corrupt_state(format!("{} returned invalid UTF-8.", xbps_query.display())))
+}
+
+fn run_xbps_ok(xbps_query: &Path, args: &[&str]) -> Result<String, ActionError> {
+    let out = run_xbps_raw(xbps_query, args)?;
+    let err = String::from_utf8_lossy(&out.stderr);
+    // Some XBPS queries exit 0 even when a repository mirror failed to fetch.
+    if !out.status.success() || has_xbps_stderr_error(&err) {
+        return Err(xbps_unavailable_error(xbps_query, &out, &err));
+    }
+    decode_xbps_stdout(xbps_query, out.stdout)
+}
+
+fn run_xbps_optional(xbps_query: &Path, args: &[&str]) -> Result<Option<String>, ActionError> {
+    let out = run_xbps_raw(xbps_query, args)?;
+    let err = String::from_utf8_lossy(&out.stderr);
+    // Check mirror/fetch diagnostics before treating exit code 2 (ENOENT) as missing.
+    if has_xbps_stderr_error(&err) {
+        return Err(xbps_unavailable_error(xbps_query, &out, &err));
+    }
+    if out.status.code() == Some(2) && err.trim().is_empty() {
+        return Ok(None);
+    }
+    if !out.status.success() {
+        return Err(xbps_unavailable_error(xbps_query, &out, &err));
+    }
+    decode_xbps_stdout(xbps_query, out.stdout).map(Some)
+}
+
+/// Parses `xbps-query -L` output to decide whether any configured repository
+/// lacks a cached local index (`-1`), requiring `-M` in-memory sync.
+pub fn parse_repos_need_index(text: &str) -> Result<bool, ActionError> {
+    let mut any = false;
+    for line in text.lines() {
+        let Some(first) = line.split_whitespace().next() else {
+            continue;
+        };
+        any = true;
+        if first == "-1" {
+            return Ok(true);
+        }
+    }
+    if !any {
+        return Err(ActionError::unavailable("No XBPS repositories are configured."));
+    }
+    Ok(false)
+}
+
+/// Reports whether any configured Void repository lacks a cached index on disk.
+pub fn needs_index() -> Result<bool, ActionError> {
+    needs_index_with(&xbps_query_path())
+}
+
+/// Same as [`needs_index`] targeting an explicit `xbps-query` binary path.
+pub fn needs_index_with(xbps_query: &Path) -> Result<bool, ActionError> {
+    let text = run_xbps_ok(xbps_query, &["-L"])?;
+    parse_repos_need_index(&text)
+}
+
+/// Parses `xbps-query -l` output into a map from package name to installed
+/// version for fully installed (`ii`) packages.
+pub fn parse_installed(text: &str) -> Result<HashMap<String, String>, ActionError> {
+    let mut installed = HashMap::new();
+    for line in text.lines().map(str::trim).filter(|s| !s.is_empty()) {
+        let (status, rest) = line
+            .split_once(char::is_whitespace)
+            .ok_or_else(|| ActionError::corrupt_state(format!("Incomplete XBPS inventory row: '{line}'.")))?;
+        if !matches!(status, "ii" | "uu" | "hr" | "??") {
+            return Err(ActionError::corrupt_state(format!(
+                "Unexpected XBPS package state '{status}'."
+            )));
+        }
+        let rest = rest.trim_start();
+        let (id, _) = rest.split_once(char::is_whitespace).unwrap_or((rest, ""));
+        let (name, version) = split_pkgver(id)?;
+        if status == "ii" {
+            installed.insert(name.to_owned(), version.to_owned());
+        }
+    }
+    Ok(installed)
+}
+
+/// Parses `xbps-query -Rs` / `-MRs` output, joining each match with the local
+/// `installed` version map (`ii` rows only).
+pub fn parse_search(text: &str, installed: &HashMap<String, String>) -> Result<Vec<SoftwareSearchHit>, ActionError> {
+    let mut hits = Vec::new();
+    for line in text.lines() {
+        let trimmed = line.trim();
+        if trimmed.is_empty() || trimmed.starts_with("[*] Updating repository ") {
+            continue;
+        }
+        let (marker, rest) = trimmed
+            .split_once(' ')
+            .ok_or_else(|| ActionError::corrupt_state(format!("Incomplete XBPS search result: '{line}'.")))?;
+        if marker != "[*]" && marker != "[-]" {
+            return Err(ActionError::corrupt_state(format!(
+                "Unexpected XBPS search result: '{line}'."
+            )));
+        }
+        let rest = rest.trim_start();
+        let (id, desc) = rest.split_once(char::is_whitespace).unwrap_or((rest, ""));
+        let (name, version) = split_pkgver(id)?;
+        let installed_version = installed.get(name).cloned();
+        hits.push(SoftwareSearchHit {
+            name: name.to_owned(),
+            version: version.to_owned(),
+            description: desc.trim().to_owned(),
+            installed: installed_version.is_some(),
+            installed_version,
+        });
+    }
+    Ok(hits)
+}
+
+fn parse_show_record(text: &str) -> Result<(SoftwarePackage, Option<String>), ActionError> {
+    let mut pkgname: Option<String> = None;
+    let mut pkgver: Option<String> = None;
+    let mut description = String::new();
+    let mut installed_size: Option<String> = None;
+    let mut download_size: Option<String> = None;
+    let mut license: Option<String> = None;
+    let mut homepage: Option<String> = None;
+    let mut repository: Option<String> = None;
+    let mut architecture: Option<String> = None;
+    let mut state: Option<String> = None;
+
+    for line in text.lines() {
+        if line.trim().is_empty()
+            || line.starts_with("[*] Updating repository ")
+            || line.starts_with(char::is_whitespace)
+        {
+            continue;
+        }
+        let Some((key, raw_val)) = line.split_once(':') else {
+            return Err(ActionError::corrupt_state(format!(
+                "Unexpected XBPS package detail line: '{line}'."
+            )));
+        };
+        let val = raw_val.trim();
+        if val.is_empty() {
+            continue;
+        }
+        match key {
+            "pkgname" => pkgname = Some(val.to_owned()),
+            "pkgver" => pkgver = Some(val.to_owned()),
+            "short_desc" => description = val.to_owned(),
+            "installed_size" => installed_size = Some(val.to_owned()),
+            "filename-size" => download_size = Some(val.to_owned()),
+            "license" => license = Some(val.to_owned()),
+            "homepage" => homepage = Some(val.to_owned()),
+            "repository" => repository = Some(val.to_owned()),
+            "architecture" => architecture = Some(val.to_owned()),
+            "state" => state = Some(val.to_owned()),
+            _ => {}
+        }
+    }
+
+    let pkgver = pkgver.ok_or_else(|| ActionError::corrupt_state("XBPS package details did not include pkgver."))?;
+    let (name, version) = split_pkgver(&pkgver)?;
+    if let Some(ref declared) = pkgname
+        && declared != name
+    {
+        return Err(ActionError::corrupt_state(format!(
+            "XBPS pkgname '{declared}' did not match pkgver '{pkgver}'."
+        )));
+    }
+
+    Ok((
+        SoftwarePackage {
+            name: name.to_owned(),
+            version: version.to_owned(),
+            description,
+            installed: false,
+            installed_version: None,
+            installed_size,
+            download_size,
+            license,
+            homepage,
+            repository,
+            architecture,
+        },
+        state,
+    ))
+}
+
+/// Parses `xbps-query -R` (or local `xbps-query`) package details output.
+pub fn parse_show(text: &str) -> Result<SoftwarePackage, ActionError> {
+    parse_show_record(text).map(|(pkg, _)| pkg)
+}
+
+/// Validates an explicit `software search` result limit (`1..=MAX_SEARCH_LIMIT`).
+pub fn validate_search_limit(limit: usize) -> Result<usize, ActionError> {
+    if limit == 0 || limit > MAX_SEARCH_LIMIT {
+        return Err(ActionError::invalid_input(format!(
+            "Search limit must be between 1 and {MAX_SEARCH_LIMIT}."
+        )));
+    }
+    Ok(limit)
+}
+
+/// Searches Void repositories as the person (no root, no ask).
+pub fn search(query: &str, limit: Option<usize>) -> Result<SoftwareSearchResult, ActionError> {
+    search_with(&xbps_query_path(), query, limit)
+}
+
+/// Same as [`search`] targeting an explicit `xbps-query` binary path.
+pub fn search_with(xbps_query: &Path, query: &str, limit: Option<usize>) -> Result<SoftwareSearchResult, ActionError> {
+    if query.chars().count() > MAX_QUERY_CHARS {
+        return Err(ActionError::invalid_input(format!(
+            "Search query exceeds {MAX_QUERY_CHARS} characters."
+        )));
+    }
+    if query.chars().any(char::is_control) {
+        return Err(ActionError::invalid_input(
+            "Search query must not contain control characters.",
+        ));
+    }
+    if let Some(max) = limit {
+        validate_search_limit(max)?;
+    }
+
+    let mode = if needs_index_with(xbps_query)? { "-MRs" } else { "-Rs" };
+    let search_text = run_xbps_ok(xbps_query, &[mode, "--", query])?;
+    let has_rows = search_text.lines().any(|line| {
+        let trimmed = line.trim();
+        !trimmed.is_empty() && !trimmed.starts_with("[*] Updating repository ")
+    });
+    let installed = if has_rows {
+        parse_installed(&run_xbps_ok(xbps_query, &["-l"])?)?
+    } else {
+        HashMap::new()
+    };
+    let mut hits = parse_search(&search_text, &installed)?;
+    let total = hits.len();
+    if let Some(max) = limit
+        && hits.len() > max
+    {
+        hits.truncate(max);
+    }
+    let truncated = total > hits.len();
+    Ok(SoftwareSearchResult {
+        query: query.to_owned(),
+        packages: hits,
+        total,
+        truncated,
+    })
+}
+
+/// Shows metadata and installed status for one Void package as the person (no
+/// root, no ask).
+pub fn show(package: &str) -> Result<SoftwarePackage, ActionError> {
+    show_with(&xbps_query_path(), package)
+}
+
+/// Same as [`show`] targeting an explicit `xbps-query` binary path.
+pub fn show_with(xbps_query: &Path, package: &str) -> Result<SoftwarePackage, ActionError> {
+    if !is_valid_xbps_package_selector(package) {
+        return Err(ActionError::invalid_input(format!(
+            "Invalid XBPS package name '{package}'."
+        )));
+    }
+    let mode = if needs_index_with(xbps_query)? { "-MR" } else { "-R" };
+    if let Some(repo_text) = run_xbps_optional(xbps_query, &[mode, "--", package])? {
+        let mut pkg = parse_show(&repo_text)?;
+        // Query local pkgdb by canonical pkg.name so "<name>-<repo_ver>" still finds older installed versions.
+        if let Some(local_text) = run_xbps_optional(xbps_query, &["--", &pkg.name])? {
+            let (local_pkg, state) = parse_show_record(&local_text)?;
+            if state.as_deref() == Some("installed") {
+                pkg.installed = true;
+                pkg.installed_version = Some(local_pkg.version);
+            }
+        }
+        return Ok(pkg);
+    }
+    if let Some(local_text) = run_xbps_optional(xbps_query, &["--", package])? {
+        let (mut pkg, state) = parse_show_record(&local_text)?;
+        if state.as_deref() == Some("installed") {
+            pkg.installed = true;
+            pkg.installed_version = Some(pkg.version.clone());
+            return Ok(pkg);
+        }
+    }
+    Err(ActionError::invalid_input(format!(
+        "Package '{package}' was not found."
+    )))
+}
+
+/// Installs one or more Void packages through Base's root helper behind
+/// Fulcrum's ask, streaming XBPS output chunks directly to `on_output`.
+pub fn install(
+    packages: &[String],
+    sync: Option<bool>,
+    on_output: impl FnMut(OutputStream, &str),
+) -> Result<SoftwareResult, ActionError> {
+    install_at(&root_helper::default_socket_path(), packages, sync, on_output)
+}
+
+/// Same as [`install`] targeting an explicit root helper socket path.
+pub fn install_at(
+    socket: &Path,
+    packages: &[String],
+    sync: Option<bool>,
+    on_output: impl FnMut(OutputStream, &str),
+) -> Result<SoftwareResult, ActionError> {
+    validate_packages(packages, "software install")?;
+    let mut map = Map::new();
+    map.insert("packages".into(), json!(packages));
+    if let Some(sync) = sync {
+        map.insert("sync".into(), Value::Bool(sync));
+    }
+    let value = root_helper::run_action_streaming(socket, "software", "install", Value::Object(map), on_output)?;
+    serde_json::from_value(value)
+        .map_err(|e| ActionError::corrupt_state(format!("Unreadable software install result from root helper: {e}")))
+}
+
+/// Removes one or more Void packages recursively through Base's root helper
+/// behind Fulcrum's ask, streaming XBPS output chunks directly to `on_output`.
+pub fn remove(packages: &[String], on_output: impl FnMut(OutputStream, &str)) -> Result<SoftwareResult, ActionError> {
+    remove_at(&root_helper::default_socket_path(), packages, on_output)
+}
+
+/// Same as [`remove`] targeting an explicit root helper socket path.
+pub fn remove_at(
+    socket: &Path,
+    packages: &[String],
+    on_output: impl FnMut(OutputStream, &str),
+) -> Result<SoftwareResult, ActionError> {
+    validate_packages(packages, "software remove")?;
+    let value =
+        root_helper::run_action_streaming(socket, "software", "remove", json!({ "packages": packages }), on_output)?;
+    serde_json::from_value(value)
+        .map_err(|e| ActionError::corrupt_state(format!("Unreadable software remove result from root helper: {e}")))
+}
+
+/// Applies available Void system updates (`xbps-install -Suy`) through Base's
+/// root helper behind Fulcrum's ask, streaming output directly to `on_output`.
+pub fn update(on_output: impl FnMut(OutputStream, &str)) -> Result<SoftwareResult, ActionError> {
+    update_at(&root_helper::default_socket_path(), on_output)
+}
+
+/// Same as [`update`] targeting an explicit root helper socket path.
+pub fn update_at(socket: &Path, on_output: impl FnMut(OutputStream, &str)) -> Result<SoftwareResult, ActionError> {
+    let value = root_helper::run_action_streaming(socket, "software", "update", json!({}), on_output)?;
+    serde_json::from_value(value)
+        .map_err(|e| ActionError::corrupt_state(format!("Unreadable software update result from root helper: {e}")))
+}

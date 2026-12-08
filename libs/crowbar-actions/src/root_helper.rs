@@ -16,7 +16,7 @@ use crowbar_ipc::root_helper::{
 };
 use serde_json::Value;
 use std::io;
-use std::os::fd::BorrowedFd;
+use std::os::fd::{AsFd, BorrowedFd};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
@@ -180,7 +180,7 @@ pub fn call(socket: &Path, request: &RootRequest) -> Result<RootReply, ActionErr
             .read_frame_before::<RootReply>(deadline)
             .map_err(|e| map_frame_error(e, "reply"))?
         {
-            RootReply::Output { .. } | RootReply::Running => continue,
+            RootReply::Output { .. } | RootReply::Running => {}
             // A query that takes a password is not one to ask in 10 seconds.
             RootReply::Password { .. } => return Err(no_terminal()),
             terminal => return Ok(terminal),
@@ -252,7 +252,7 @@ fn call_streaming_with(
         .map_err(|e| ActionError::io(format!("Root helper failed clearing read timeout: {e}")))?;
     loop {
         // Wait on helper fd and signal wake pipe so signals restore the terminal and abort cleanly.
-        match prompt.wait_for_helper(framed_fd(&framed)) {
+        match prompt.wait_for_helper(framed.as_fd()) {
             Waited::Helper => {}
             Waited::Cancelled => {
                 prompt.done();
@@ -286,8 +286,7 @@ fn call_streaming_with(
                 "The root helper's socket is served by user ID {peer}, not root, so no password was asked for or sent. Nothing ran."
             )));
         }
-        let helper = framed_fd(&framed);
-        let password = match prompt.ask(&act, &account, wrong, helper) {
+        let password = match prompt.ask(&act, &account, wrong, framed.as_fd()) {
             PasswordAnswer::Password(password) => password,
             PasswordAnswer::Cancelled => {
                 prompt.done();
@@ -313,12 +312,6 @@ fn call_streaming_with(
             .write_secret_frame_before(frame.as_bytes(), Instant::now() + PASSWORD_SEND_TIMEOUT)
             .map_err(|e| map_frame_error(e, "password"))?;
     }
-}
-
-/// The root helper's socket, for the prompt to watch while it reads.
-fn framed_fd(framed: &FramedStream) -> BorrowedFd<'_> {
-    // SAFETY: `framed.raw_fd()` remains open for the borrow of `framed`.
-    unsafe { BorrowedFd::borrow_raw(framed.raw_fd()) }
 }
 
 /// Invokes a named typed OS action (`<thing> <act>`) through the root helper at

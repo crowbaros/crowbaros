@@ -14,6 +14,7 @@ use std::process::{Command, ExitStatus, Stdio};
 use std::sync::atomic::{AtomicI32, Ordering};
 use std::time::{Duration, Instant};
 
+use crate::vendor_apps::output::Output;
 use crate::vendor_apps::recipe::{InstallStep, with_version};
 use crate::vendor_apps::store::Home;
 
@@ -27,7 +28,7 @@ const XDG: &[&str] = &["XDG_DATA_HOME", "XDG_CONFIG_HOME", "XDG_CACHE_HOME", "XD
 
 /// Refuses a step that would take over what is in the home already. What
 /// the step of an install before made, `made_before`, is the app's own.
-pub fn check_free(home: &Home, name: &str, step: &InstallStep, made_before: &[String]) -> Result<(), String> {
+pub(crate) fn check_free(home: &Home, name: &str, step: &InstallStep, made_before: &[String]) -> Result<(), String> {
     for path in &step.creates {
         if !made_before.contains(path) && home.exists(path)? {
             return Err(format!(
@@ -43,14 +44,14 @@ pub fn check_free(home: &Home, name: &str, step: &InstallStep, made_before: &[St
 /// and when its leader started, so a group with the same number later is
 /// not taken for it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
-pub struct Group {
-    pub id: i32,
-    pub started: u64,
+pub(crate) struct Group {
+    pub(crate) id: i32,
+    pub(crate) started: u64,
 }
 
 impl Group {
     /// The group the process `pid` leads, read from `/proc`.
-    pub fn of(pid: u32) -> Option<Group> {
+    pub(crate) fn of(pid: u32) -> Option<Group> {
         Some(Group {
             id: pid as i32,
             started: started(pid)?,
@@ -88,7 +89,7 @@ fn group_runs(id: i32) -> bool {
 
 /// What a step, and every process it starts, carries in its environment:
 /// the install's journal id, written before the step runs.
-pub const MARKER: &str = "CROWBAR_INSTALL_STEP";
+pub(crate) const MARKER: &str = "CROWBAR_INSTALL_STEP";
 
 /// The processes that carry this install's marker, but this one.
 fn marked(id: &str) -> Vec<i32> {
@@ -112,7 +113,7 @@ fn marked(id: &str) -> Vec<i32> {
 /// be in its exec, with no environment to read yet, for a moment after
 /// `spawn` returns, so a test that looks for it at once can miss it.
 #[cfg(test)]
-pub fn wait_until_marked(pid: u32, id: &str) {
+pub(crate) fn wait_until_marked(pid: u32, id: &str) {
     let deadline = Instant::now() + Duration::from_secs(5);
     while !marked(id).contains(&(pid as i32)) {
         assert!(Instant::now() < deadline, "{pid} never showed the marker {id}");
@@ -129,14 +130,14 @@ fn still_the_step_s(group: Group) -> bool {
 }
 
 /// How long stopping what is left of a step may take.
-pub const STOP_WAIT: Duration = Duration::from_secs(10);
+pub(crate) const STOP_WAIT: Duration = Duration::from_secs(10);
 
 /// Stops what is left of a step, before what it made is undone: every
 /// process in its group, if the group is still that one, and every process
 /// that carries the install's marker, wherever it went. Waits, up to
 /// `wait`, until none runs. Whether any was there; an error names what
 /// still runs then, and nothing it made may be undone yet.
-pub fn stop_left(group: Option<Group>, id: &str, wait: Duration) -> Result<bool, String> {
+pub(crate) fn stop_left(group: Option<Group>, id: &str, wait: Duration) -> Result<bool, String> {
     let mut found = false;
     let deadline = Instant::now() + wait;
     loop {
@@ -168,16 +169,21 @@ pub fn stop_left(group: Option<Group>, id: &str, wait: Duration) -> Result<bool,
     }
 }
 
+pub(crate) struct StepPaths<'a> {
+    pub(crate) staged: &'a Path,
+    pub(crate) staging: &'a Path,
+}
+
 /// Runs the step: the program `run` names in the app's staged folder,
 /// from the staging folder, with `{version}` the release's. `started` is
 /// told the step's process group as soon as it runs, for the journal.
-pub fn run(
+pub(crate) fn run(
     name: &str,
     step: &InstallStep,
-    staged: &Path,
-    staging: &Path,
+    paths: StepPaths<'_>,
     version: &str,
     id: &str,
+    out: &mut Output<'_>,
     started: &mut dyn FnMut(Group) -> Result<(), String>,
 ) -> Result<(), String> {
     let args: Vec<String> = step.run[1..].iter().map(|arg| with_version(arg, version)).collect();
@@ -185,11 +191,11 @@ pub fn run(
         .chain(args.iter().map(String::as_str))
         .collect::<Vec<_>>()
         .join(" ");
-    crate::vendor_apps::emit_out_line(&format!("Running {name}'s own install step: {shown}"));
-    let program = staged.join(&step.run[0]);
+    out.out_line(&format!("Running {name}'s own install step: {shown}"));
+    let program = paths.staged.join(&step.run[0]);
     let mut command = Command::new(&program);
-    command.args(&args).current_dir(staging).stdin(Stdio::null());
-    let capture = crate::vendor_apps::has_output_sink();
+    command.args(&args).current_dir(paths.staging).stdin(Stdio::null());
+    let capture = out.is_captured();
     if capture {
         command.stdout(Stdio::piped()).stderr(Stdio::piped());
     }
@@ -209,7 +215,7 @@ pub fn run(
             Ok(())
         });
     }
-    let failed = match wait_in_own_group(command, TIMEOUT, STOP_WAIT, started) {
+    let failed = match wait_in_own_group(command, TIMEOUT, STOP_WAIT, out, started) {
         Ok(status) if status.success() => None,
         Ok(status) => Some(format!("{name} {version}'s install step failed ({status})")),
         Err(e) => Some(format!("{name} {version}'s install step did not run to its end: {e}")),
@@ -270,12 +276,13 @@ fn wait_in_own_group(
     mut command: Command,
     timeout: Duration,
     reap_wait: Duration,
+    out: &mut Output<'_>,
     started: &mut dyn FnMut(Group) -> Result<(), String>,
 ) -> Result<ExitStatus, String> {
     // Serialize process-wide signal handler swaps with terminal prompts and concurrent tests.
     let _signal_lock = crate::terminal::SIGNAL_HANDLER_LOCK
         .lock()
-        .unwrap_or_else(|e| e.into_inner());
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
     // Preserve ignored signals (e.g. nohup SIGHUP); use sigaction so in-process callers keep flags/masks.
     let mut new_action: libc::sigaction = unsafe { std::mem::zeroed() };
     new_action.sa_sigaction = stop_step as extern "C" fn(libc::c_int) as libc::sighandler_t;
@@ -341,9 +348,9 @@ fn wait_in_own_group(
         crowbar_ipc::root_helper::OutputStream::Stderr,
         out_tx,
     );
-    let drain_output = || {
+    let mut drain_output = || {
         while let Ok((stream, chunk)) = out_rx.try_recv() {
-            crate::vendor_apps::emit_chunk(stream, &chunk);
+            out.chunk(stream, &chunk);
         }
     };
     let group = child.id() as i32;
@@ -412,7 +419,7 @@ mod tests {
     fn step(creates: &[&str]) -> InstallStep {
         InstallStep {
             run: vec!["tool".into(), "install".into(), "{version}".into()],
-            creates: creates.iter().map(|c| c.to_string()).collect(),
+            creates: creates.iter().map(ToString::to_string).collect(),
         }
     }
 
@@ -440,10 +447,13 @@ mod tests {
         run(
             "tool",
             &step(&[".local/share/tool"]),
-            &staged,
-            &staging,
+            StepPaths {
+                staged: &staged,
+                staging: &staging,
+            },
             "1.2.3",
             "test",
+            &mut Output::Stdio,
             &mut |_| Ok(()),
         )
         .unwrap();
@@ -453,10 +463,13 @@ mod tests {
         let error = run(
             "tool",
             &step(&[".local/share/tool"]),
-            &staged,
-            &staging,
+            StepPaths {
+                staged: &staged,
+                staging: &staging,
+            },
             "1.2.3",
             "test",
+            &mut Output::Stdio,
             &mut |_| Ok(()),
         )
         .unwrap_err();
@@ -489,7 +502,14 @@ mod tests {
             .arg("-c")
             .arg(format!("sleep 60 & echo $! > '{}'; wait", pid_file.display()));
         let start = Instant::now();
-        let error = wait_in_own_group(command, Duration::from_secs(1), STOP_WAIT, &mut |_| Ok(())).unwrap_err();
+        let error = wait_in_own_group(
+            command,
+            Duration::from_secs(1),
+            STOP_WAIT,
+            &mut Output::Stdio,
+            &mut |_| Ok(()),
+        )
+        .unwrap_err();
         assert!(error.contains("was stopped"), "{error}");
         assert!(start.elapsed() < Duration::from_secs(10));
         let pid = fs::read_to_string(&pid_file).unwrap();
@@ -549,6 +569,7 @@ mod tests {
             },
             Duration::from_millis(200),
             Duration::ZERO,
+            &mut Output::Stdio,
             &mut |_| Ok(()),
         )
         .unwrap_err();

@@ -1,0 +1,381 @@
+use std::collections::BTreeMap;
+
+use crowbar_ipc::root_helper::RootAct;
+use serde::{Deserialize, Serialize};
+use serde_json::json;
+
+use super::validate::{check_root_command, check_root_version_tag, makes_program};
+
+/// The architectures a recipe may name a file for, as Rust names them.
+pub(super) const ARCHITECTURES: &[&str] = &["x86_64", "aarch64"];
+/// What a machine's key in `assets` ends with when its file is for musl's
+/// libc: `x86_64-musl`. A machine with musl takes that file where a recipe
+/// names one, and its architecture's otherwise.
+pub(super) const MUSL: &str = "-musl";
+
+/// Maximum packages declared in `[root] packages` (matches `crowbar-root-helper`).
+pub(crate) const MAX_ROOT_PACKAGES: usize = 64;
+/// Maximum total root acts in one recipe batch (matches `crowbar-root-helper`).
+pub(super) const MAX_ROOT_ACTS: usize = 32;
+/// Maximum arguments in one explicit root command (matches `crowbar-root-helper`).
+pub(crate) const MAX_ROOT_COMMAND_ARGS: usize = 256;
+/// Maximum bytes in one argument or working directory of a root command.
+pub(super) const MAX_ROOT_COMMAND_ARG_BYTES: usize = 4096;
+/// Maximum bytes in a release tag substituted into `[root]` command arguments.
+pub(super) const MAX_ROOT_VERSION_BYTES: usize = 64;
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Recipe {
+    /// One line that says what the app is.
+    pub description: String,
+    pub format: Format,
+    /// Whether the app keeps itself up to date, so `--update` leaves it.
+    pub updates_itself: bool,
+    /// The command that prints the app's version. Its first word is one of
+    /// the programs in `links`. An AppImage names none: its version is read
+    /// from its launcher entry.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub version: Vec<String>,
+    pub origin: Origin,
+    /// The file to take from a release, for each machine: an architecture,
+    /// or one with musl's libc, `<arch>-musl`.
+    pub assets: BTreeMap<String, String>,
+    pub checksum: Checksum,
+    /// The programs linked into `~/.local/bin`: each name, and the file in
+    /// the app's folder it points at. `{arch}` stands for the architecture.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub links: BTreeMap<String, String>,
+    /// The vendor's own install step, run after the download is checked.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub install: Option<InstallStep>,
+    /// What the app's launcher entry and icons are made from.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub desktop: Option<Desktop>,
+    /// Privileged system acts run through Base's root helper behind one Fulcrum
+    /// ask (ADR 0054). When omitted, the recipe runs solely as the person with
+    /// no root and no ask.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub root: Option<RootSteps>,
+    /// The place for the signature a release carries. It is read, and no
+    /// signature is checked yet: each install says so.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub signature: Option<toml::Table>,
+}
+
+#[derive(Debug, Serialize, Deserialize, PartialEq, Eq, Clone, Copy)]
+#[serde(rename_all = "lowercase")]
+pub enum Format {
+    /// A tar archive compressed with gzip, unpacked into the app's folder.
+    Tarball,
+    /// An AppImage, kept whole and mounted with FUSE.
+    Appimage,
+    /// One program, plain or compressed with zstd.
+    Binary,
+    /// A Debian package from a vendor's apt repository: its files, and none
+    /// of its scripts, unpacked into the app's folder.
+    Deb,
+}
+
+impl Format {
+    pub(crate) const fn as_str(self) -> &'static str {
+        match self {
+            Self::Tarball => "tarball",
+            Self::Appimage => "appimage",
+            Self::Binary => "binary",
+            Self::Deb => "deb",
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Origin {
+    /// A GitHub repository, `owner/name`, whose releases the app comes from.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub github: Option<String>,
+    /// A vendor's own site, for an app not released on GitHub.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub url: Option<String>,
+    /// A vendor's apt repository, for an app it publishes as a `.deb`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub apt: Option<String>,
+    /// The apt repository's suite, such as `stable`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub suite: Option<String>,
+    /// The apt repository's component, such as `main`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub component: Option<String>,
+    /// The package to take from the apt repository.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub package: Option<String>,
+    /// A vendor's folder of release manifests, one for each machine, each
+    /// a JSON object that gives the latest version, its file's address,
+    /// and the file's checksum. `assets` names each machine's manifest.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub manifests: Option<String>,
+    /// The file on a vendor's site that holds the latest version, a path
+    /// under `url`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub latest: Option<String>,
+    /// Where GitHub's API answers. Only the tests name another.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub api: Option<String>,
+    /// One release, by its tag, in place of the latest. On a vendor's site,
+    /// its version.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tag: Option<String>,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(tag = "source", rename_all = "kebab-case", deny_unknown_fields)]
+pub enum Checksum {
+    /// GitHub's own SHA-256 of the release file.
+    GithubDigest {},
+    /// A file of checksums in the same release, one `<sha256>  <file>` a line.
+    Sums { file: String },
+    /// A named field in a JSON manifest in the same release.
+    Manifest { file: String, field: Field },
+    /// The SHA-256 an apt repository's index gives the package.
+    Apt {},
+    /// The SHA-512, or SHA-256, the machine's release manifest gives the
+    /// file, from `origin.manifests`.
+    Manifests {},
+}
+
+/// Where in a JSON manifest the SHA-256 is: keys joined by `.`, the same
+/// for every machine or one for each machine the recipe names a file for.
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(untagged)]
+pub enum Field {
+    One(String),
+    ByMachine(BTreeMap<String, String>),
+}
+
+impl Field {
+    pub(crate) fn for_machine(&self, machine: &str) -> Result<&str, String> {
+        match self {
+            Field::One(field) => Ok(field),
+            Field::ByMachine(fields) => fields
+                .get(machine)
+                .map(String::as_str)
+                .ok_or_else(|| format!("`checksum.field` names no field for {machine}")),
+        }
+    }
+}
+
+/// What an app's launcher entry and icons are made from.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Desktop {
+    /// The launcher entry to take: for an AppImage, one at its top; for a
+    /// `.deb`, one in its `usr/share/applications`. Needed only where there
+    /// is more than one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub entry: Option<String>,
+    /// For a `.deb` that keeps its icons outside the hicolor theme, where
+    /// each size is in the app's folder: a path in which `{size}` stands
+    /// for the edge, such as `opt/google/chrome/product_logo_{size}.png`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub icons: Option<String>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct InstallStep {
+    /// The vendor's program, a file in the app's folder, and its arguments.
+    /// `{version}` stands for the release's version.
+    pub run: Vec<String>,
+    /// What the step creates, as paths from the person's home, so that
+    /// removing the app can undo it.
+    pub creates: Vec<String>,
+}
+
+fn default_root_cwd() -> String {
+    "/".to_string()
+}
+
+/// One explicit root command (`argv` and working directory, never a shell
+/// string) executed by Base's root helper behind Fulcrum's ask (ADR 0054).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct RootCommand {
+    pub argv: Vec<String>,
+    #[serde(default = "default_root_cwd")]
+    pub cwd: String,
+}
+
+impl RootCommand {
+    /// Whether any argument contains `{version}`.
+    pub(super) fn uses_version(&self) -> bool {
+        self.argv.iter().any(|a| a.contains("{version}"))
+    }
+
+    /// Expands `{version}` placeholders in `argv` (re-validating the tag and
+    /// expanded command) and converts into a wire [`RootAct::Command`].
+    pub(crate) fn to_root_act(&self, version: Option<&str>) -> Result<RootAct, String> {
+        let expanded = match version {
+            Some(v) => self.expanded(v)?,
+            None => {
+                check_root_command(self)?;
+                self.clone()
+            }
+        };
+        Ok(RootAct::Command {
+            argv: expanded.argv,
+            cwd: expanded.cwd,
+        })
+    }
+
+    /// Returns a validated copy with `{version}` expanded in `argv`.
+    pub(super) fn expanded(&self, version: &str) -> Result<Self, String> {
+        if self.uses_version() {
+            check_root_version_tag(version)?;
+        }
+        let expanded = Self {
+            argv: self.argv.iter().map(|a| with_version(a, version)).collect(),
+            cwd: self.cwd.clone(),
+        };
+        check_root_command(&expanded)?;
+        Ok(expanded)
+    }
+}
+
+/// Privileged acts a recipe declares for Base's root helper behind one ask.
+#[derive(Clone, Debug, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct RootSteps {
+    /// Void XBPS packages to install via `software install` before installing
+    /// the vendor app.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub packages: Vec<String>,
+    /// Explicit root commands to run in order during install/update.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub install: Vec<RootCommand>,
+    /// Explicit root commands to run in order during remove.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub remove: Vec<RootCommand>,
+}
+
+impl RootSteps {
+    /// Ordered list of privileged acts to run behind one ask during install or
+    /// update, validating `{version}` expansion and every resulting command.
+    pub(super) fn install_acts(&self, version: &str) -> Result<Vec<RootAct>, String> {
+        let mut acts = Vec::with_capacity(usize::from(!self.packages.is_empty()) + self.install.len());
+        if !self.packages.is_empty() {
+            acts.push(RootAct::Action {
+                thing: "software".to_string(),
+                act: "install".to_string(),
+                args: json!({ "packages": self.packages }),
+            });
+        }
+        for cmd in &self.install {
+            acts.push(cmd.to_root_act(Some(version))?);
+        }
+        Ok(acts)
+    }
+
+    /// Expanded remove commands recorded at install time so removal works even
+    /// if the recipe changes later, validating `{version}` expansion and every
+    /// resulting command.
+    pub(super) fn expanded_remove(&self, version: &str) -> Result<Vec<RootCommand>, String> {
+        self.remove.iter().map(|cmd| cmd.expanded(version)).collect()
+    }
+}
+
+impl Recipe {
+    /// Whether this recipe declares any privileged acts for the root helper.
+    pub(crate) fn needs_root(&self) -> bool {
+        self.root.is_some()
+    }
+
+    /// Ordered list of root acts to run behind one ask during install or update.
+    pub(crate) fn install_root_acts(&self, version: &str) -> Result<Vec<RootAct>, String> {
+        match &self.root {
+            Some(r) => r.install_acts(version),
+            None => Ok(Vec::new()),
+        }
+    }
+
+    /// Expanded root remove commands to persist in `.crowbar-install.json`.
+    pub(crate) fn remove_root_commands(&self, version: &str) -> Result<Vec<RootCommand>, String> {
+        match &self.root {
+            Some(r) => r.expanded_remove(version),
+            None => Ok(Vec::new()),
+        }
+    }
+
+    /// Human-readable origin summary for listing and details views.
+    pub(crate) fn origin_summary(&self) -> String {
+        if let Some(repo) = &self.origin.github {
+            format!("github:{repo}")
+        } else if let Some(url) = &self.origin.url {
+            url.clone()
+        } else if let Some(folder) = &self.origin.manifests {
+            folder.clone()
+        } else if let Some(apt) = &self.origin.apt {
+            let pkg = self.origin.package.as_deref().unwrap_or("");
+            if pkg.is_empty() {
+                apt.clone()
+            } else {
+                format!("{apt} ({pkg})")
+            }
+        } else {
+            String::new()
+        }
+    }
+
+    /// The machine this one is, as `assets` names it: `<arch>-musl` with
+    /// musl's libc where the recipe names a file for that, else `<arch>`.
+    pub(crate) fn machine(&self, arch: &str, musl: bool) -> Result<String, String> {
+        if musl && self.format == Format::Deb {
+            return Err(
+                "a Debian package is built for glibc, not musl, so it is not installed on a musl system".into(),
+            );
+        }
+        let musl_key = format!("{arch}{MUSL}");
+        if musl && self.assets.contains_key(&musl_key) {
+            Ok(musl_key)
+        } else if self.assets.contains_key(arch) {
+            Ok(arch.to_string())
+        } else {
+            Err(format!(
+                "the recipe names no file for this machine's architecture, {arch}"
+            ))
+        }
+    }
+
+    /// The file to take for this machine.
+    pub(crate) fn asset(&self, arch: &str) -> Result<&str, String> {
+        self.assets
+            .get(arch)
+            .map(String::as_str)
+            .ok_or_else(|| format!("the recipe names no file for this machine's architecture, {arch}"))
+    }
+
+    /// The name of the file to take for this machine from the release of
+    /// this version.
+    pub(crate) fn asset_of(&self, machine: &str, version: &str) -> Result<String, String> {
+        Ok(with_version(self.asset(machine)?, version))
+    }
+
+    /// Each link's name and the file it points at, for this architecture.
+    pub(crate) fn links_for(&self, arch: &str) -> BTreeMap<String, String> {
+        self.links
+            .iter()
+            .map(|(name, target)| (name.clone(), target.replace("{arch}", arch)))
+            .collect()
+    }
+}
+
+impl InstallStep {
+    /// Whether the step makes `~/.local/bin/<program>`.
+    pub(crate) fn makes_program(&self, program: &str) -> bool {
+        makes_program(&self.creates, program)
+    }
+}
+
+/// `{version}` in a recipe's text stands for the release's version.
+pub(crate) fn with_version(text: &str, version: &str) -> String {
+    text.replace("{version}", version)
+}
