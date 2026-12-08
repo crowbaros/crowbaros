@@ -182,16 +182,7 @@ where
 }
 
 /// Connects to `path`, sends one newline-delimited JSON request, and reads one
-/// bounded newline-delimited JSON reply using `timeout` for both read and write.
-pub fn line_exchange<Req, Resp>(path: &Path, req: &Req, max_bytes: usize, timeout: Duration) -> Result<Resp, LineError>
-where
-    Req: Serialize + ?Sized,
-    Resp: DeserializeOwned,
-{
-    line_exchange_with_timeouts(path, req, max_bytes, timeout, timeout)
-}
-
-/// Like [`line_exchange`], with separate read and write timeouts.
+/// bounded newline-delimited JSON reply, with separate read and write timeouts.
 pub fn line_exchange_with_timeouts<Req, Resp>(
     path: &Path,
     req: &Req,
@@ -234,7 +225,9 @@ mod tests {
             stream.write_all(b"{\"reply\":\"pong\"}\n").unwrap();
         });
 
-        let reply: Value = line_exchange(&path, &json!({ "op": "ping" }), 4096, Duration::from_secs(2)).unwrap();
+        let timeout = Duration::from_secs(2);
+        let reply: Value =
+            line_exchange_with_timeouts(&path, &json!({ "op": "ping" }), 4096, timeout, timeout).unwrap();
         assert_eq!(reply, json!({ "reply": "pong" }));
         server.join().unwrap();
         let _ = std::fs::remove_file(&path);
@@ -280,7 +273,8 @@ mod tests {
     fn line_exchange_reports_connect_error_for_missing_socket() {
         let path = temp_sock("missing");
         let _ = std::fs::remove_file(&path);
-        let err = line_exchange::<Value, Value>(&path, &json!({}), 1024, Duration::from_secs(1)).unwrap_err();
+        let timeout = Duration::from_secs(1);
+        let err = line_exchange_with_timeouts::<Value, Value>(&path, &json!({}), 1024, timeout, timeout).unwrap_err();
         assert!(matches!(err, LineError::Connect(_)), "{err:?}");
     }
 
