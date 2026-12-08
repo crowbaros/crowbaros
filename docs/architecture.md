@@ -141,7 +141,9 @@ CrowbarOS organizes its Rust crates into two Cargo workspaces:
   and its own contract and none of the desktop's contracts in
   `crowbar-protocol`; and it pins every crate Cargo resolves into
   `crowbar-helpers` when the whole workspace is built, so a feature another
-  crate turns on cannot add code to the root helper unseen. Inside every
+  crate turns on cannot add code to the root helper unseen. It follows
+  packages by their IDs, so a crate that only another version of one of
+  the helper's dependencies links is not counted. Inside every
   crate of both workspaces, it reads the source outside tests and fails when
   the modules directly inside the crate root, or inside any module at any
   depth, depend on each other in a cycle, printed as `a -> b -> a`. No
@@ -154,14 +156,21 @@ CrowbarOS organizes its Rust crates into two Cargo workspaces:
   directory extend with `impl` blocks, as Fulcrum's `State` and Lever's
   `Service` are, hides a dependency no path shows: a call from one
   module's block to a method another module defines. The test finds every
-  such struct in both workspaces by itself and follows those calls too:
-  the modules that are on a cycle of them today are listed in
-  `xtask/src/struct_knots.rs`, no other may join one, and a listed module
-  that leaves every cycle must leave the list. For `State` and `Service`
-  it also lists, in `xtask/src/field_users.rs`, the modules that name each
-  field, and no module may start naming one. Both lists are printed from
-  the code (`cargo run -p xtask -- knots`, `-- fields`, and `-- shared`
-  for the structs found) and may only shrink. The
+  such struct in both workspaces by itself and follows those calls too.
+  A call or a field is seen on `self` in the struct's own blocks and on
+  any name written with the struct's type: a parameter of a function, of
+  another type's method, or of a closure, a `let` written with the type,
+  and a `let` that gives one of these another name. A call spelled
+  `Type::method(…)` counts wherever it is written. The modules on a cycle
+  of such calls would be listed in `xtask/src/struct_knots.rs`; that list
+  is empty, and no module may join one. In both programs the parts call
+  one way: a part does its own work and returns what should happen next,
+  and a step above the parts acts on it. For `State`, `Service`, and the
+  shell's `AgentController` the test also lists, in
+  `xtask/src/field_users.rs`, the modules that name each field, and no
+  module may start naming one. Both lists are printed from the code
+  (`cargo run -p xtask -- knots`, `-- fields`, and `-- shared` for the
+  structs found) and may only shrink. The
   same test holds every crate of both workspaces to no `unsafe` code outside
   tests, except in the files `UNSAFE_FILES` names with the reason each must:
   the compiler refuses `unsafe` code that no `expect` declares, and this
@@ -182,7 +191,16 @@ CrowbarOS organizes its Rust crates into two Cargo workspaces:
   are words that carry a meaning between programs: the words the root
   helper reports a no at Fulcrum's ask with, which only `crowbar-ipc`
   writes and reads, and the prefix of the names a harness calls the Agent's
-  tools by, which only `crowbar-protocol` writes. Lever's own suite fails when one harness adapter names
+  tools by, which only `crowbar-protocol` writes. The place of OpenCode's
+  program and the environment names `OPENCODE_CONFIG_DIR` and
+  `CLAUDE_CONFIG_DIR`, matched as whole words, are named by
+  `crowbar-protocol` alone. Code can have an owner too:
+  `ServerMessage::Reply(`, which tells one of Lever's replies from its
+  events, is written outside tests only in `crowbar-protocol` and in
+  Lever, and is looked for among the code's tokens, so a comment or a
+  string that holds it is not it. Every client of Lever's socket reads a
+  reply through the one reader `crowbar-protocol` gives and says what it
+  does with the events it meets on the way. Lever's own suite fails when one harness adapter names
   another's module, and when a request its wire defines has no handler.
 - **Acts go through actions**: the parity test in `crowbar-actions` scans the
   sources of every app in the workspace and of Base's launcher for a setting
@@ -216,4 +234,9 @@ CrowbarOS organizes its Rust crates into two Cargo workspaces:
   the crates that read each directory, so a change to a fixture runs both
   ends' tests. A base unit test holds the person's user ID, every
   socket path, and the snapshot helper's mount point to one value across
-  `base/image.py`, the service scripts, and the Rust defaults.
+  `base/image.py`, the service scripts, and the Rust defaults. Another
+  holds every program Cargo builds in either workspace to be one Base
+  installs (`PROGRAMS` or `LAB_PROGRAMS` in `base/image.py`) or a tool the
+  test names with its reason, so a program that exists only for tests is
+  an example of its crate, built by `cargo test` and by nothing that
+  builds the product.
