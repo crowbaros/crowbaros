@@ -4,12 +4,7 @@
 #[cfg(test)]
 mod tests {
     use std::fs;
-    use std::path::PathBuf;
-    use std::sync::{
-        Arc, Mutex,
-        atomic::{AtomicUsize, Ordering},
-        mpsc::Sender,
-    };
+    use std::sync::{Arc, Mutex, mpsc::Sender};
 
     use crowbar_actions::appearance::{AppearancePaths, NoAnimations};
     use crowbar_actions::fulcrum::{FulcrumBridge, FulcrumError};
@@ -33,25 +28,6 @@ mod tests {
     use crate::storage::{StorageReport, Volume};
     use crate::system_info::SystemSummary;
     use crowbar_actions::displays::{DisplayMode, OutputDraft, OutputInfo};
-
-    struct TempDir(PathBuf);
-
-    impl TempDir {
-        fn new(label: &str) -> Self {
-            static SEQ: AtomicUsize = AtomicUsize::new(0);
-            let id = SEQ.fetch_add(1, Ordering::Relaxed);
-            let dir = std::env::temp_dir().join(format!("cb-studio-tree-{}-{label}-{id}", std::process::id()));
-            let _ = fs::remove_dir_all(&dir);
-            fs::create_dir_all(&dir).unwrap();
-            Self(dir)
-        }
-    }
-
-    impl Drop for TempDir {
-        fn drop(&mut self) {
-            let _ = fs::remove_dir_all(&self.0);
-        }
-    }
 
     struct FakeFulcrumControl;
     impl FulcrumControl for FakeFulcrumControl {
@@ -297,9 +273,9 @@ mod tests {
         fn spawn_watcher(&self, _tx: Sender<SoundSnapshot>) {}
     }
 
-    fn fake_backends(root: &TempDir) -> (AppearancePaths, Backends) {
-        let config_dir = root.0.join("config");
-        let apps_dir = root.0.join("applications");
+    fn fake_backends(root: &tempfile::TempDir) -> (AppearancePaths, Backends) {
+        let config_dir = root.path().join("config");
+        let apps_dir = root.path().join("applications");
         fs::create_dir_all(&config_dir).unwrap();
         fs::create_dir_all(&apps_dir).unwrap();
         fs::write(
@@ -308,7 +284,7 @@ mod tests {
     )
     .unwrap();
 
-        let paths = AppearancePaths::in_dir(config_dir.clone(), root.0.join("themes"));
+        let paths = AppearancePaths::in_dir(config_dir.clone(), root.path().join("themes"));
         crowbar_actions::appearance::save_checked(
             &paths,
             &crowbar_actions::appearance::AppearancePreferences::default(),
@@ -382,7 +358,7 @@ mod tests {
 
     #[gpui::test]
     fn studio_settings_passes_shared_tree_audit_across_every_page_and_clicks_land(cx: &mut TestAppContext) {
-        let dir = TempDir::new("all-pages");
+        let dir = tempfile::Builder::new().prefix("cb-studio-tree-").tempdir().unwrap();
         let (paths, backends) = fake_backends(&dir);
         cx.update(bind_text_input_keys);
 

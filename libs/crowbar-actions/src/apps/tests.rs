@@ -2,8 +2,7 @@ use std::fs;
 use std::io::{BufRead, BufReader, Write};
 use std::os::unix::fs::PermissionsExt;
 use std::os::unix::net::UnixListener;
-use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::path::Path;
 
 use serde_json::{Value, json};
 
@@ -12,30 +11,15 @@ use super::*;
 use crate::error::{ActionError, ErrorKind};
 use crate::windows::WindowOp;
 
-struct TempDir(PathBuf);
-
-impl TempDir {
-    fn new(label: &str) -> Self {
-        static SEQ: AtomicUsize = AtomicUsize::new(0);
-        let id = SEQ.fetch_add(1, Ordering::Relaxed);
-        let path = PathBuf::from("/tmp").join(format!("cb-apps-{}-{label}-{id}", std::process::id()));
-        let _ = fs::remove_dir_all(&path);
-        fs::create_dir_all(&path).unwrap();
-        Self(path)
-    }
-}
-
-impl Drop for TempDir {
-    fn drop(&mut self) {
-        let _ = fs::remove_dir_all(&self.0);
-    }
+fn temp_dir() -> tempfile::TempDir {
+    tempfile::Builder::new().prefix("cb-apps-").tempdir_in("/tmp").unwrap()
 }
 
 #[test]
 fn catalog_reads_system_and_personal_entries_respects_masking_locale_visibility_and_mimes() {
-    let tmp = TempDir::new("catalog");
-    let personal = tmp.0.join("personal/.local/share/applications");
-    let system = tmp.0.join("system/applications");
+    let tmp = temp_dir();
+    let personal = tmp.path().join("personal/.local/share/applications");
+    let system = tmp.path().join("system/applications");
     fs::create_dir_all(&personal).unwrap();
     fs::create_dir_all(&system).unwrap();
 
@@ -99,7 +83,7 @@ fn catalog_reads_system_and_personal_entries_respects_masking_locale_visibility_
          MimeType=x-scheme-handler/http;x-scheme-handler/https;\n",
     )
     .unwrap();
-    let outside = tmp.0.join("outside.desktop");
+    let outside = tmp.path().join("outside.desktop");
     fs::write(
         &outside,
         "[Desktop Entry]\nType=Application\nName=Symlinked Editor\nExec=fake\n",
@@ -112,7 +96,7 @@ fn catalog_reads_system_and_personal_entries_respects_masking_locale_visibility_
         "[Desktop Entry]\nType=Application\nName=Hardlinked\nExec=fake\n",
     )
     .unwrap();
-    fs::hard_link(&linked, tmp.0.join("hardlinked-second")).unwrap();
+    fs::hard_link(&linked, tmp.path().join("hardlinked-second")).unwrap();
 
     let list = list_in(Some(&personal), std::slice::from_ref(&system), "fr_CA");
     let ids: Vec<&str> = list.apps.iter().map(|a| a.id.as_str()).collect();
@@ -133,9 +117,9 @@ fn catalog_reads_system_and_personal_entries_respects_masking_locale_visibility_
 
 #[test]
 fn start_resolves_relative_files_validates_links_and_handles_errors() {
-    let tmp = TempDir::new("start");
-    let apps_dir = tmp.0.join("applications");
-    let work_dir = tmp.0.join("project");
+    let tmp = temp_dir();
+    let apps_dir = tmp.path().join("applications");
+    let work_dir = tmp.path().join("project");
     fs::create_dir_all(&apps_dir).unwrap();
     fs::create_dir_all(&work_dir).unwrap();
     let editor_path = apps_dir.join("com.crowbaros.Editor.desktop");
@@ -165,7 +149,7 @@ fn start_resolves_relative_files_validates_links_and_handles_errors() {
     )
     .unwrap();
 
-    let sock = tmp.0.join("launcher.sock");
+    let sock = tmp.path().join("launcher.sock");
     let listener = UnixListener::bind(&sock).unwrap();
     let server = std::thread::spawn(move || {
         let mut requests = Vec::new();
@@ -401,7 +385,7 @@ fn start_resolves_relative_files_validates_links_and_handles_errors() {
         std::slice::from_ref(&apps_dir),
         "en_US",
         &work_dir,
-        &tmp.0.join("never-contacted.sock"),
+        &tmp.path().join("never-contacted.sock"),
     )
     .unwrap_err();
     assert_eq!(oversized_req.kind, ErrorKind::InvalidInput);
@@ -475,7 +459,7 @@ fn start_resolves_relative_files_validates_links_and_handles_errors() {
         std::slice::from_ref(&apps_dir),
         "en_US",
         &work_dir,
-        &tmp.0.join("missing.sock"),
+        &tmp.path().join("missing.sock"),
     )
     .unwrap_err();
     assert_eq!(missing.kind, ErrorKind::Unavailable);
@@ -524,22 +508,22 @@ impl crate::windows::WindowsPort for Answering {
 
 #[test]
 fn a_threads_failed_launch_says_what_gio_said_in_the_apps_log() {
-    let tmp = TempDir::new("thread-gio-fails");
-    let apps_dir = tmp.0.join("applications");
+    let tmp = temp_dir();
+    let apps_dir = tmp.path().join("applications");
     fs::create_dir_all(&apps_dir).unwrap();
     fs::write(
         apps_dir.join("gone.desktop"),
         "[Desktop Entry]\nType=Application\nName=Gone\nExec=gone\n",
     )
     .unwrap();
-    let gio = tmp.0.join("gio");
+    let gio = tmp.path().join("gio");
     fs::write(
         &gio,
         "#!/bin/sh\necho 'an app writing as it runs'\necho 'gio: Failed to execute child process \u{201c}gone\u{201d}' >&2\nexit 2\n",
     )
     .unwrap();
     fs::set_permissions(&gio, fs::Permissions::from_mode(0o755)).unwrap();
-    let log = tmp.0.join("apps.log");
+    let log = tmp.path().join("apps.log");
     fs::write(&log, "gio: an earlier failure that is not this one\n").unwrap();
 
     let err = start_as(
@@ -551,14 +535,14 @@ fn a_threads_failed_launch_says_what_gio_said_in_the_apps_log() {
         },
         &Caller::Thread {
             id: "t-1".into(),
-            socket: tmp.0.join("thread"),
+            socket: tmp.path().join("thread"),
         },
         None,
         std::slice::from_ref(&apps_dir),
         "en_US",
-        &tmp.0,
+        tmp.path(),
         &Launch {
-            launcher_socket: &tmp.0.join("no-launcher"),
+            launcher_socket: &tmp.path().join("no-launcher"),
             windows: &Answering,
             gio: &gio,
             apps_log: &log,

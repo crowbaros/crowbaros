@@ -169,7 +169,7 @@ fn write_script(path: &Path, content: &str) {
 
 #[test]
 fn a_fake_script_runs_while_other_threads_start_programs() {
-    let dir = TempDir::new("busy");
+    let dir = temp_dir();
     let stop = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
     let spawners: Vec<_> = (0..4)
         .map(|_| {
@@ -183,7 +183,7 @@ fn a_fake_script_runs_while_other_threads_start_programs() {
         .collect();
     let failures: Vec<String> = (0..300)
         .filter_map(|_| {
-            let script = write_fake_xbps_query(&dir.0, "exit 0");
+            let script = write_fake_xbps_query(dir.path(), "exit 0");
             Command::new(&script).status().err().map(|e| e.to_string())
         })
         .collect();
@@ -199,23 +199,8 @@ fn a_fake_script_runs_while_other_threads_start_programs() {
     );
 }
 
-struct TempDir(PathBuf);
-
-impl TempDir {
-    fn new(label: &str) -> Self {
-        static SEQ: AtomicUsize = AtomicUsize::new(0);
-        let id = SEQ.fetch_add(1, Ordering::Relaxed);
-        let path = std::env::temp_dir().join(format!("cb-act-sw-dir-{}-{label}-{id}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&path);
-        std::fs::create_dir_all(&path).unwrap();
-        Self(path)
-    }
-}
-
-impl Drop for TempDir {
-    fn drop(&mut self) {
-        let _ = std::fs::remove_dir_all(&self.0);
-    }
+fn temp_dir() -> tempfile::TempDir {
+    tempfile::Builder::new().prefix("cb-act-sw-dir-").tempdir().unwrap()
 }
 
 #[test]
@@ -399,10 +384,10 @@ sourcepkg: foot
 
 #[test]
 fn search_with_handles_indexes_limits_empty_results_and_errors() {
-    let dir = TempDir::new("search");
-    let log = dir.0.join("calls.log");
+    let dir = temp_dir();
+    let log = dir.path().join("calls.log");
     let script = write_fake_xbps_query(
-        &dir.0,
+        dir.path(),
         &format!(
             r#"
 echo "$*" >> "{log}"
@@ -505,7 +490,7 @@ esac
     assert_eq!(std::fs::read_to_string(&log).unwrap(), log_before);
 
     assert_eq!(
-        search_with(&dir.0.join("no-such-xbps-query"), "ripgrep", None)
+        search_with(&dir.path().join("no-such-xbps-query"), "ripgrep", None)
             .unwrap_err()
             .kind,
         ErrorKind::Unavailable
@@ -514,9 +499,9 @@ esac
 
 #[test]
 fn search_with_uses_memory_sync_for_unindexed_repo_and_flags_mirror_errors() {
-    let dir = TempDir::new("search-env");
+    let dir = temp_dir();
     let script = write_fake_xbps_query(
-        &dir.0,
+        dir.path(),
         r#"
 case "${1:-}" in
   -L) echo "-1 https://repo.example.org/current" ;;
@@ -547,10 +532,10 @@ esac
 
 #[test]
 fn show_with_handles_installed_older_available_local_only_missing_and_errors() {
-    let dir = TempDir::new("show");
-    let log = dir.0.join("show.log");
+    let dir = temp_dir();
+    let log = dir.path().join("show.log");
     let script = write_fake_xbps_query(
-        &dir.0,
+        dir.path(),
         &format!(
             r#"
 echo "$*" >> "{log}"

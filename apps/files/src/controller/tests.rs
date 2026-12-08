@@ -1,12 +1,6 @@
 // SPDX-License-Identifier: MIT
 use super::*;
-use std::{
-    fs,
-    sync::{
-        Mutex,
-        atomic::{AtomicUsize, Ordering},
-    },
-};
+use std::{fs, sync::Mutex};
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 enum LaunchCall {
@@ -57,27 +51,11 @@ impl ExternalLauncher for MockLauncher {
     }
 }
 
-struct TempDir(PathBuf);
-
-impl TempDir {
-    fn new(label: &str) -> Self {
-        static COUNTER: AtomicUsize = AtomicUsize::new(0);
-        let id = COUNTER.fetch_add(1, Ordering::Relaxed);
-        let p = std::env::temp_dir().join(format!("crowbaros-files-ctrl-{}-{id}-{label}", std::process::id()));
-        let _ = fs::remove_dir_all(&p);
-        fs::create_dir_all(&p).unwrap();
-        Self(p)
-    }
-
-    fn path(&self) -> &Path {
-        &self.0
-    }
-}
-
-impl Drop for TempDir {
-    fn drop(&mut self) {
-        let _ = fs::remove_dir_all(&self.0);
-    }
+fn temp_dir() -> tempfile::TempDir {
+    tempfile::Builder::new()
+        .prefix("crowbaros-files-ctrl-")
+        .tempdir()
+        .unwrap()
 }
 
 fn drain_reload(ctrl: &mut FilesController, batch: ReloadBatch) {
@@ -91,7 +69,7 @@ fn drain_reload(ctrl: &mut FilesController, batch: ReloadBatch) {
 
 #[test]
 fn external_launcher_seam_opens_files_and_terminals_without_spawning_processes() {
-    let dir = TempDir::new("launcher");
+    let dir = temp_dir();
     let note = dir.path().join("readme.txt");
     fs::write(&note, "hello").unwrap();
 
@@ -136,7 +114,7 @@ fn external_launcher_seam_opens_files_and_terminals_without_spawning_processes()
 #[test]
 fn two_files_controllers_transfer_a_cut_and_refuse_a_replacement() {
     use crate::transfer::{FILES_CUT, offer};
-    let dir = TempDir::new("two-windows");
+    let dir = temp_dir();
     let destination = dir.path().join("target");
     fs::create_dir(&destination).unwrap();
     let source = dir.path().join("example");
@@ -188,7 +166,7 @@ fn two_files_controllers_transfer_a_cut_and_refuse_a_replacement() {
 
 #[test]
 fn external_cut_validates_the_whole_batch_then_moves_under_free_names() {
-    let dir = TempDir::new("external-cut");
+    let dir = temp_dir();
     let destination = dir.path().join("destination");
     fs::create_dir(&destination).unwrap();
     let one = dir.path().join("one");
@@ -212,7 +190,7 @@ fn external_cut_validates_the_whole_batch_then_moves_under_free_names() {
 
 #[test]
 fn dropped_files_use_the_target_folder_and_report_partial_completion() {
-    let dir = TempDir::new("drop");
+    let dir = temp_dir();
     let destination = dir.path().join("folder");
     fs::create_dir(&destination).unwrap();
     let src = dir.path().join("example");
@@ -242,7 +220,7 @@ fn dropped_files_use_the_target_folder_and_report_partial_completion() {
 
 #[test]
 fn mutation_workflows_run_off_thread_and_preserve_prompts_when_busy() {
-    let dir = TempDir::new("mutations");
+    let dir = temp_dir();
     let sub = dir.path().join("dest");
     fs::create_dir(&sub).unwrap();
     let file = dir.path().join("notes.txt");
@@ -320,7 +298,7 @@ fn mutation_workflows_run_off_thread_and_preserve_prompts_when_busy() {
 
 #[test]
 fn miller_columns_and_image_probing_populate_caches_with_zero_render_io() {
-    let dir = TempDir::new("caches");
+    let dir = temp_dir();
     let child = dir.path().join("photos");
     fs::create_dir(&child).unwrap();
     let pic = child.join("sample.png");
@@ -391,7 +369,7 @@ fn miller_columns_and_image_probing_populate_caches_with_zero_render_io() {
 
 #[test]
 fn selection_survives_a_refresh_and_extraction_respects_later_navigation() {
-    let dir = TempDir::new("archive-pane");
+    let dir = temp_dir();
     for name in ["a", "b", "c"] {
         fs::write(dir.path().join(name), name).unwrap();
     }
@@ -428,7 +406,7 @@ fn selection_survives_a_refresh_and_extraction_respects_later_navigation() {
 
 #[test]
 fn failed_duplicate_reloads_both_panes_when_the_source_disappears() {
-    let dir = TempDir::new("failed-duplicate");
+    let dir = temp_dir();
     let source = dir.path().join("notes.txt");
     fs::write(&source, "notes").unwrap();
     let (mut ctrl, init, _) = FilesController::new(
@@ -453,7 +431,7 @@ fn failed_duplicate_reloads_both_panes_when_the_source_disappears() {
 
 #[test]
 fn stale_cut_paste_is_refused_and_path_prompt_resolves_off_thread() {
-    let dir = TempDir::new("stale-cut");
+    let dir = temp_dir();
     let sub = dir.path().join("sub");
     fs::create_dir(&sub).unwrap();
     let file = dir.path().join("doc.txt");
@@ -492,7 +470,7 @@ fn stale_cut_paste_is_refused_and_path_prompt_resolves_off_thread() {
 
 #[test]
 fn cut_uses_listed_identity_and_refuses_replacement_made_after_listing() {
-    let dir = TempDir::new("cut-listed-id");
+    let dir = temp_dir();
     let sub = dir.path().join("dest");
     fs::create_dir(&sub).unwrap();
     let file = dir.path().join("draft.txt");
@@ -526,7 +504,7 @@ fn cut_uses_listed_identity_and_refuses_replacement_made_after_listing() {
 
 #[test]
 fn context_menu_actions_target_captured_entry_across_in_flight_reload() {
-    let dir = TempDir::new("ctx-target");
+    let dir = temp_dir();
     let file_a = dir.path().join("a.txt");
     let file_b = dir.path().join("b.txt");
     fs::write(&file_a, "a").unwrap();
@@ -570,7 +548,7 @@ fn context_menu_actions_target_captured_entry_across_in_flight_reload() {
 
 #[test]
 fn quit_is_deferred_while_mutation_or_preference_save_is_in_flight() {
-    let dir = TempDir::new("quit-guard");
+    let dir = temp_dir();
     fs::write(dir.path().join("one.txt"), "1").unwrap();
 
     let (mut ctrl, init, _sidebar) = FilesController::new(
@@ -606,7 +584,7 @@ fn quit_is_deferred_while_mutation_or_preference_save_is_in_flight() {
 
 #[test]
 fn returning_to_grid_does_not_decode_replaced_animated_webp_before_reprobe() {
-    let dir = TempDir::new("webp-reprobe");
+    let dir = temp_dir();
     let pic = dir.path().join("banner.webp");
 
     let make_vp8x = |animated: bool, w: u32, h: u32| -> Vec<u8> {
@@ -663,7 +641,7 @@ fn returning_to_grid_does_not_decode_replaced_animated_webp_before_reprobe() {
 
 #[test]
 fn older_path_resolve_cannot_close_newer_prompt() {
-    let dir = TempDir::new("path-race");
+    let dir = temp_dir();
     let sub = dir.path().join("sub");
     fs::create_dir(&sub).unwrap();
     let file = dir.path().join("keep.txt");
@@ -690,7 +668,7 @@ fn older_path_resolve_cannot_close_newer_prompt() {
 
 #[test]
 fn mutation_prefer_select_only_applies_to_originating_pane_and_directory() {
-    let dir = TempDir::new("mut-pane-target");
+    let dir = temp_dir();
     let dir_a = dir.path().join("a");
     let dir_b = dir.path().join("b");
     fs::create_dir(&dir_a).unwrap();
@@ -732,7 +710,7 @@ fn mutation_prefer_select_only_applies_to_originating_pane_and_directory() {
 
 #[test]
 fn over_budget_grid_image_replaced_with_animated_webp_revalidates_before_quick_preview() {
-    let dir = TempDir::new("over-budget-webp");
+    let dir = temp_dir();
     let make_vp8x = |animated: bool, w: u32, h: u32| -> Vec<u8> {
         let mut buf = Vec::from(&b"RIFF\x18\x00\x00\x00WEBPVP8X\x0a\x00\x00\x00"[..]);
         buf.push(if animated { 0x02 } else { 0x00 });
@@ -789,7 +767,7 @@ fn over_budget_grid_image_replaced_with_animated_webp_revalidates_before_quick_p
 
 #[test]
 fn refresh_before_initial_open_finishes_does_not_break_file_argument_startup() {
-    let dir = TempDir::new("startup-file-arg");
+    let dir = temp_dir();
     let file = dir.path().join("target.txt");
     fs::write(&file, "hello").unwrap();
 
@@ -848,7 +826,7 @@ fn refresh_before_initial_open_finishes_does_not_break_file_argument_startup() {
 
 #[test]
 fn mutation_in_search_results_keeps_selection_on_renamed_item() {
-    let dir = TempDir::new("search-rename");
+    let dir = temp_dir();
     let nested = dir.path().join("sub");
     fs::create_dir(&nested).unwrap();
     let file = nested.join("report-old.txt");
@@ -886,7 +864,7 @@ fn mutation_in_search_results_keeps_selection_on_renamed_item() {
 
 #[test]
 fn permanent_delete_refuses_replacement_item_with_different_identity() {
-    let dir = TempDir::new("perm-delete-id");
+    let dir = temp_dir();
     let target = dir.path().join("important.txt");
     fs::write(&target, "original").unwrap();
 
@@ -915,7 +893,7 @@ fn permanent_delete_refuses_replacement_item_with_different_identity() {
 
 #[test]
 fn inspector_revalidates_over_budget_grid_image_on_context_menu_and_pane_switch() {
-    let dir = TempDir::new("over-budget-inspector");
+    let dir = temp_dir();
     let make_vp8x = |animated: bool, w: u32, h: u32| -> Vec<u8> {
         let mut buf = Vec::from(&b"RIFF\x18\x00\x00\x00WEBPVP8X\x0a\x00\x00\x00"[..]);
         buf.push(if animated { 0x02 } else { 0x00 });
@@ -991,7 +969,7 @@ fn inspector_revalidates_over_budget_grid_image_on_context_menu_and_pane_switch(
 
 #[test]
 fn split_pane_search_revalidates_over_budget_grid_image_before_decoding_thumbnail() {
-    let dir = TempDir::new("split-budget-reprobe");
+    let dir = temp_dir();
     let make_vp8x = |animated: bool, w: u32, h: u32| -> Vec<u8> {
         let mut buf = Vec::from(&b"RIFF\x18\x00\x00\x00WEBPVP8X\x0a\x00\x00\x00"[..]);
         buf.push(if animated { 0x02 } else { 0x00 });
@@ -1055,7 +1033,7 @@ fn split_pane_search_revalidates_over_budget_grid_image_before_decoding_thumbnai
 
 #[test]
 fn blocked_or_oversized_pin_state_surfaces_error_and_unpin_clears_stale_error() {
-    let dir = TempDir::new("pin-errors");
+    let dir = temp_dir();
 
     let blocked_state = SavedState {
         persist_blocked: true,

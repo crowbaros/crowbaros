@@ -388,28 +388,8 @@ mod tests {
     use crowbar_actions::input::InputSettings;
     use crowbar_actions::watch::PowerWatcher;
     use std::fs;
-    use std::path::PathBuf;
     use std::sync::Mutex;
-    use std::sync::atomic::{AtomicUsize, Ordering};
     use std::time::Duration;
-
-    struct TempDir(PathBuf);
-
-    impl TempDir {
-        fn new(label: &str) -> Self {
-            static SEQ: AtomicUsize = AtomicUsize::new(0);
-            let id = SEQ.fetch_add(1, Ordering::Relaxed);
-            let dir = std::env::temp_dir().join(format!("cb-power-page-{}-{label}-{id}", std::process::id()));
-            let _ = fs::remove_dir_all(&dir);
-            Self(dir)
-        }
-    }
-
-    impl Drop for TempDir {
-        fn drop(&mut self) {
-            let _ = fs::remove_dir_all(&self.0);
-        }
-    }
 
     struct LiveBridge {
         power: Mutex<PowerSettings>,
@@ -440,8 +420,8 @@ mod tests {
 
     #[test]
     fn power_state_uses_actions_and_updates_from_external_watcher() {
-        let dir = TempDir::new("live");
-        let paths = PowerPaths::in_dir(dir.0.join("crowbaros"));
+        let dir = tempfile::Builder::new().prefix("cb-power-page-").tempdir().unwrap();
+        let paths = PowerPaths::in_dir(dir.path().join("crowbaros"));
 
         let bridge = LiveBridge {
             power: Mutex::new(PowerSettings {

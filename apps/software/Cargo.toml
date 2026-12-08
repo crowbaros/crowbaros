@@ -25,6 +25,7 @@ crowbar-ui = { path = "../../libs/crowbar-ui", features = ["gpui-component"], op
 [dev-dependencies]
 crowbar-ipc = { path = "../../libs/crowbar-ipc" }
 serde_json = { workspace = true }
+tempfile = { workspace = true }
 [[bin]]
 name = "crowbaros-software"
 path = "src/main.rs"

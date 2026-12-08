@@ -292,26 +292,6 @@ pub fn execute_at(socket: &Path, op: &Operation, mut progress: impl FnMut(&str))
 mod tests {
     use super::*;
     use std::path::PathBuf;
-    use std::sync::atomic::{AtomicU64, Ordering};
-
-    struct TempDir(PathBuf);
-
-    impl TempDir {
-        fn new(label: &str) -> Self {
-            static SEQ: AtomicU64 = AtomicU64::new(0);
-            let id = SEQ.fetch_add(1, Ordering::Relaxed);
-            let path = std::env::temp_dir().join(format!("cb-sw-tx-{}-{label}-{id}", std::process::id()));
-            let _ = fs::remove_dir_all(&path);
-            fs::create_dir_all(&path).unwrap();
-            Self(path)
-        }
-    }
-
-    impl Drop for TempDir {
-        fn drop(&mut self) {
-            let _ = fs::remove_dir_all(&self.0);
-        }
-    }
 
     #[test]
     fn an_identifier_splits_at_its_last_hyphen_into_a_name_of_any_length_and_a_version() {
@@ -344,8 +324,8 @@ mod tests {
     fn search_and_details_use_crowbar_actions_for_results_older_versions_empty_and_missing() {
         use std::os::unix::fs::PermissionsExt;
 
-        let dir = TempDir::new("search-details");
-        let script = dir.0.join("fake-xbps-query.sh");
+        let dir = tempfile::Builder::new().prefix("cb-sw-tx-").tempdir().unwrap();
+        let script = dir.path().join("fake-xbps-query.sh");
         fs::write(
             &script,
             r#"#!/bin/sh

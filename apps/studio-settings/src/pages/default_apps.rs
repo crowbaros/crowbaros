@@ -287,41 +287,21 @@ impl SettingsPage for DefaultAppsPage {
 mod tests {
     use super::*;
     use std::fs;
-    use std::path::PathBuf;
-    use std::sync::atomic::{AtomicUsize, Ordering};
-
-    struct TempDir(PathBuf);
-
-    impl TempDir {
-        fn new(label: &str) -> Self {
-            static SEQ: AtomicUsize = AtomicUsize::new(0);
-            let id = SEQ.fetch_add(1, Ordering::Relaxed);
-            let dir = std::env::temp_dir().join(format!("cb-defaults-page-{}-{label}-{id}", std::process::id()));
-            let _ = fs::remove_dir_all(&dir);
-            Self(dir)
-        }
-    }
-
-    impl Drop for TempDir {
-        fn drop(&mut self) {
-            let _ = fs::remove_dir_all(&self.0);
-        }
-    }
 
     #[test]
     fn default_apps_state_discovers_and_updates_against_temp_directory() {
-        let dir = TempDir::new("discover");
-        let apps_dir = dir.0.join("applications");
+        let dir = tempfile::Builder::new().prefix("cb-defaults-page-").tempdir().unwrap();
+        let apps_dir = dir.path().join("applications");
         fs::create_dir_all(&apps_dir).unwrap();
         fs::write(
             apps_dir.join("firefox.desktop"),
             "[Desktop Entry]\nName=Firefox\nMimeType=x-scheme-handler/http;x-scheme-handler/https;\nCategories=WebBrowser;\n",
         )
         .unwrap();
-        let user_mime = dir.0.join("config/mimeapps.list");
+        let user_mime = dir.path().join("config/mimeapps.list");
         let paths = DefaultAppsPaths {
             user_mimeapps: Some(user_mime.clone()),
-            system_mimeapps: dir.0.join("etc/mimeapps.list"),
+            system_mimeapps: dir.path().join("etc/mimeapps.list"),
             desktop_dirs: vec![apps_dir],
         };
 

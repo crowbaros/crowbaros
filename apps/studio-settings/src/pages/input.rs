@@ -583,28 +583,8 @@ mod tests {
     use crowbar_actions::power::PowerSettings;
     use crowbar_actions::watch::InputWatcher;
     use std::fs;
-    use std::path::PathBuf;
     use std::sync::Mutex;
-    use std::sync::atomic::{AtomicUsize, Ordering};
     use std::time::Duration;
-
-    struct TempDir(PathBuf);
-
-    impl TempDir {
-        fn new(label: &str) -> Self {
-            static SEQ: AtomicUsize = AtomicUsize::new(0);
-            let id = SEQ.fetch_add(1, Ordering::Relaxed);
-            let dir = std::env::temp_dir().join(format!("cb-input-page-{}-{label}-{id}", std::process::id()));
-            let _ = fs::remove_dir_all(&dir);
-            Self(dir)
-        }
-    }
-
-    impl Drop for TempDir {
-        fn drop(&mut self) {
-            let _ = fs::remove_dir_all(&self.0);
-        }
-    }
 
     struct FakeBridge {
         state: Mutex<InputSettings>,
@@ -643,8 +623,8 @@ mod tests {
 
     #[test]
     fn input_state_uses_actions_and_updates_from_external_watcher() {
-        let dir = TempDir::new("actions");
-        let paths = InputPaths::in_dir(dir.0.join("crowbaros"));
+        let dir = tempfile::Builder::new().prefix("cb-input-page-").tempdir().unwrap();
+        let paths = InputPaths::in_dir(dir.path().join("crowbaros"));
         let offline = FakeBridge {
             state: Mutex::new(InputSettings::default()),
             live: false,

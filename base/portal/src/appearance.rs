@@ -64,30 +64,23 @@ impl Watcher {
 mod tests {
     use super::*;
     use std::path::{Path, PathBuf};
-    use std::time::{Duration, SystemTime, UNIX_EPOCH};
+    use std::time::Duration;
 
-    struct TempDir(PathBuf);
+    struct TempDir(tempfile::TempDir);
 
     impl TempDir {
         fn new() -> Self {
-            let unique = SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_nanos();
-            let path = std::env::temp_dir().join(format!("crowbar-portal-{}-{unique}", std::process::id()));
-            std::fs::create_dir_all(path.join("crowbaros")).unwrap();
-            Self(path)
+            let dir = tempfile::Builder::new().prefix("crowbar-portal-").tempdir().unwrap();
+            std::fs::create_dir_all(dir.path().join("crowbaros")).unwrap();
+            Self(dir)
         }
 
         fn store(&self) -> ThemeStore {
-            ThemeStore::new(self.0.join("crowbaros"), self.0.join("system"))
+            ThemeStore::new(self.0.path().join("crowbaros"), self.0.path().join("system"))
         }
 
         fn appearance(&self) -> PathBuf {
-            self.0.join("crowbaros/appearance.json")
-        }
-    }
-
-    impl Drop for TempDir {
-        fn drop(&mut self) {
-            let _ = std::fs::remove_dir_all(&self.0);
+            self.0.path().join("crowbaros/appearance.json")
         }
     }
 
