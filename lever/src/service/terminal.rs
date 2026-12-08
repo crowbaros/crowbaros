@@ -12,8 +12,8 @@
 use super::Service;
 use super::shares::{PendingInputOp, WaitingShare, format_input_refusal, normalize_window_id};
 use super::wire::{
-    Broadcast, PeerReply, RequestOutcome, error_outcome, error_outcome_for_request, mcp_result, ok_reply,
-    share_request_event, unix_now,
+    Broadcast, PeerReply, RequestOutcome, error_outcome_for_request, mcp_result, ok_reply, share_request_event,
+    unix_now,
 };
 use crate::fulcrum::{self, DesktopWindow, FulcrumError};
 use crate::mcp;
@@ -613,35 +613,15 @@ impl Service {
 
     /// Handles `op: "terminal-text"` sent by `crowbar-foot-pipe` on Lever's
     /// person socket, pairing it with the single in-flight `foot` read.
-    pub(super) fn handle_terminal_text(&mut self, value: &Value) -> RequestOutcome {
-        let Some(obj) = value.as_object() else {
-            return error_outcome("invalid-request", "Expected a JSON object.");
-        };
-        let Some(scope) = obj
-            .get("scope")
-            .and_then(Value::as_str)
-            .filter(|s| matches!(*s, SCOPE_VISIBLE | SCOPE_SCROLLBACK))
-        else {
-            return error_outcome(
-                "invalid-request",
-                "terminal-text requires scope 'visible' or 'scrollback'.",
-            );
-        };
-        let Some(text) = obj.get("text").and_then(Value::as_str) else {
-            return error_outcome("invalid-request", "terminal-text requires a string text field.");
-        };
-        let truncated = match obj.get("truncated") {
-            None | Some(Value::Null) => false,
-            Some(Value::Bool(b)) => *b,
-            _ => return error_outcome("invalid-request", "terminal-text truncated must be a boolean."),
-        };
-        let total_bytes = match obj.get("total_bytes") {
-            None | Some(Value::Null) => text.len() as u64,
-            Some(v) => match v.as_u64() {
-                Some(n) => n,
-                None => return error_outcome("invalid-request", "terminal-text total_bytes must be an integer."),
-            },
-        };
+    pub(super) fn handle_terminal_text(
+        &mut self,
+        scope: &str,
+        text: &str,
+        truncated: Option<bool>,
+        total_bytes: Option<u64>,
+    ) -> RequestOutcome {
+        let truncated = truncated.unwrap_or(false);
+        let total_bytes = total_bytes.unwrap_or(text.len() as u64);
 
         let matches_active = self
             .terminal_reads

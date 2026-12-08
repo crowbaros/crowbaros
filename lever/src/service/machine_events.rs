@@ -369,10 +369,7 @@ impl Service {
     }
 
     /// `notified`: the shell was given a notification by `app`.
-    pub(super) fn handle_notified(&mut self, value: &Value, log: &mut Log) -> RequestOutcome {
-        let Some(raw) = value.get("app").and_then(Value::as_str) else {
-            return error_outcome("invalid-request", "Expected a string app field.");
-        };
+    pub(super) fn handle_notified(&mut self, raw: &str, log: &mut Log) -> RequestOutcome {
         let app = crowbar_protocol::notifications::clean_text(raw, MAX_APP_NAME, false);
         let app = app.trim().to_string();
         if app.is_empty() {

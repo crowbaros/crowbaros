@@ -14,7 +14,6 @@ use crate::fulcrum::DesktopContext;
 use crate::log::Log;
 use crate::store::{QueuedRecord, RequestRecord, StreamingPngRedactor, ThreadMeta};
 use crowbar_protocol::lever::{Event as WireEvent, NoteWire, ShareAudit, StoppedAll};
-use serde_json::Value;
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::time::{Duration, Instant};
 
@@ -755,18 +754,12 @@ impl Service {
         }
     }
 
-    pub(super) fn handle_stop(&mut self, value: &Value, log: &mut Log) -> RequestOutcome {
-        let Some(thread_id) = value.get("thread").and_then(Value::as_str).filter(|s| !s.is_empty()) else {
-            return error_outcome("invalid-request", "Expected a non-empty string thread field.");
-        };
-        let requested_turn = match value.get("turn") {
-            None | Some(Value::Null) => None,
-            Some(v) => match v.as_u64() {
-                Some(t) => Some(t),
-                None => return error_outcome("invalid-request", "Expected turn to be a number or null."),
-            },
-        };
-
+    pub(super) fn handle_stop(
+        &mut self,
+        thread_id: &str,
+        requested_turn: Option<u64>,
+        log: &mut Log,
+    ) -> RequestOutcome {
         // Skip SQLite lookup when the thread has live work so Stop succeeds even on DB error.
         let live = self.turns.working_turns.contains_key(thread_id)
             || self.turns.has_working_subagent(thread_id)

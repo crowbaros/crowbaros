@@ -1,5 +1,6 @@
 //! Thread archive and delete lifecycle handlers.
 
+use super::decode::ThreadEnd;
 use super::turns::{DeleteTarget, PendingDelete};
 use super::wire::{
     Broadcast, Effects, PeerReply, RequestOutcome, error_outcome, error_reply, refusal_about, store_failed, unix_now,
@@ -23,10 +24,13 @@ fn is_plain_name(thread: &str) -> bool {
 }
 
 impl Service {
-    pub(super) fn handle_lifecycle(&mut self, peer_id: u64, op: &str, value: &Value, log: &mut Log) -> RequestOutcome {
-        let Some(thread) = value.get("thread").and_then(Value::as_str).filter(|s| !s.is_empty()) else {
-            return error_outcome("invalid-request", "Expected a non-empty thread ID.");
-        };
+    pub(super) fn handle_lifecycle(
+        &mut self,
+        peer_id: u64,
+        thread: &str,
+        end: ThreadEnd<'_>,
+        log: &mut Log,
+    ) -> RequestOutcome {
         let meta = match self.store.thread_meta(thread) {
             Ok(Some(meta)) => meta,
             Ok(None) => return error_outcome("no-thread", "This thread no longer exists."),
@@ -35,8 +39,8 @@ impl Service {
         if self.turns.deleting(thread) {
             return error_outcome("working", "This thread is being deleted.");
         }
-        if op == "archive" {
-            let archived = match value.get("archived") {
+        if let ThreadEnd::Archive { archived } = end {
+            let archived = match archived {
                 None => true,
                 Some(Value::Bool(b)) => *b,
                 _ => return error_outcome("invalid-request", "Expected archived to be a boolean."),

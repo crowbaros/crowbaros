@@ -19,13 +19,11 @@ use super::Service;
 use super::captures::{AnswerShareCtx, CaptureSite, PostInputOutcome, VisualCaptureRequest, ZoomRegion};
 use super::share_audit::{ShareActState, ShareAuditMatch};
 use super::wire::{
-    Broadcast, PeerReply, RequestOutcome, error_outcome, error_outcome_for_request, mcp_result, ok_reply,
-    share_request_event,
+    Broadcast, PeerReply, RequestOutcome, error_outcome_for_request, mcp_result, ok_reply, share_request_event,
 };
 use crate::fulcrum::{self, FulcrumError};
 use crate::mcp;
 use crowbar_protocol::lever::ShareRequestWire;
-use serde_json::Value;
 use std::time::{Duration, Instant};
 
 pub(super) struct ShareActTarget<'a> {
@@ -135,16 +133,13 @@ impl Service {
     }
 
     /// Handles `op: "answer-share"` from the drawer's inline Share card.
-    pub(super) fn handle_answer_share(&mut self, peer_id: u64, value: &Value) -> RequestOutcome {
-        let Some(thread_id) = value.get("thread").and_then(Value::as_str).filter(|s| !s.is_empty()) else {
-            return error_outcome("invalid-request", "Expected a non-empty string thread field.");
-        };
-        let Some(request_id) = value.get("request").and_then(Value::as_str).filter(|s| !s.is_empty()) else {
-            return error_outcome("invalid-request", "Expected a non-empty string request field.");
-        };
-        let Some(answer) = value.get("answer").and_then(Value::as_str) else {
-            return error_outcome_for_request("invalid-request", "Expected a string answer field.", request_id);
-        };
+    pub(super) fn handle_answer_share(
+        &mut self,
+        peer_id: u64,
+        thread_id: &str,
+        request_id: &str,
+        answer: &str,
+    ) -> RequestOutcome {
         if !matches!(answer, "once" | "allowance" | "no") {
             return error_outcome_for_request(
                 "invalid-answer",

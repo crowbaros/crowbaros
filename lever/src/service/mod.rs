@@ -6,6 +6,7 @@ mod action_worker;
 mod captures;
 mod catalog;
 mod coords;
+mod decode;
 mod discovery;
 mod events;
 mod instances;

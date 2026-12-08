@@ -288,14 +288,6 @@ fn titling_changed(thread_id: &str, titling: bool) -> Broadcast {
     )
 }
 
-fn thread_of(value: &Value) -> Result<&str, RequestOutcome> {
-    value
-        .get("thread")
-        .and_then(Value::as_str)
-        .filter(|s| !s.is_empty())
-        .ok_or_else(|| error_outcome("invalid-request", "Expected a non-empty thread ID."))
-}
-
 /// Says a refusal is of a request about a thread in the list: a client that
 /// has another thread open, or a message on its way, does not take the
 /// refusal to be about those.
@@ -351,14 +343,7 @@ impl Service {
     }
 
     /// The person names a thread. Their title stands until they ask for another.
-    pub(super) fn handle_rename(&mut self, value: &Value, log: &mut Log) -> RequestOutcome {
-        let thread = match thread_of(value) {
-            Ok(thread) => thread,
-            Err(outcome) => return outcome,
-        };
-        let Some(raw) = value.get("title").and_then(Value::as_str) else {
-            return error_outcome("invalid-request", "Expected a string title field.");
-        };
+    pub(super) fn handle_rename(&mut self, thread: &str, raw: &str, log: &mut Log) -> RequestOutcome {
         let title = one_line(raw);
         if title.is_empty() {
             return error_outcome("invalid-request", "A thread's title cannot be empty.");
@@ -387,22 +372,14 @@ impl Service {
     /// the title was asked for, at once: a peer's next request, a Stop among
     /// them, never waits on a Model. The title comes as `thread-updated`,
     /// and that none was written as `title-failed`.
-    pub(super) fn handle_regenerate_title(&mut self, value: &Value, log: &mut Log) -> RequestOutcome {
-        let thread = match thread_of(value) {
-            Ok(thread) => thread,
-            Err(outcome) => return outcome,
-        };
+    pub(super) fn handle_regenerate_title(&mut self, thread: &str, log: &mut Log) -> RequestOutcome {
         match self.ask_for_title(thread, true, log) {
             Ok(broadcasts) => ok_with(broadcasts),
             Err(outcome) => outcome,
         }
     }
 
-    pub(super) fn handle_set_unread(&mut self, value: &Value, unread: bool) -> RequestOutcome {
-        let thread = match thread_of(value) {
-            Ok(thread) => thread,
-            Err(outcome) => return outcome,
-        };
+    pub(super) fn handle_set_unread(&mut self, thread: &str, unread: bool) -> RequestOutcome {
         let meta = match self.thread_meta_or_refuse(thread) {
             Ok(meta) => meta,
             // Ignore missing-thread errors on "seen" (!unread) so closing a deleted thread never surfaces an error.
@@ -434,11 +411,7 @@ impl Service {
     }
 
     /// The thread as Markdown, from Lever's record of it.
-    pub(super) fn handle_transcript(&mut self, value: &Value) -> RequestOutcome {
-        let thread = match thread_of(value) {
-            Ok(thread) => thread,
-            Err(outcome) => return outcome,
-        };
+    pub(super) fn handle_transcript(&mut self, thread: &str) -> RequestOutcome {
         let meta = match self.thread_meta_or_refuse(thread) {
             Ok(meta) => meta,
             Err(outcome) => return outcome,
@@ -470,17 +443,7 @@ impl Service {
     }
 
     /// Which harness instance and Model write titles.
-    pub(super) fn handle_set_title_model(&mut self, value: &Value, log: &mut Log) -> RequestOutcome {
-        if let Some(outcome) = self.refuse_if_settings_error() {
-            return outcome;
-        }
-        let Some(raw) = value.get("titles") else {
-            return error_outcome("invalid-request", "Expected a titles object.");
-        };
-        let mut titles: TitleModel = match serde_json::from_value(raw.clone()) {
-            Ok(v) => v,
-            Err(e) => return error_outcome("invalid-request", &format!("Invalid titles settings: {e}")),
-        };
+    pub(super) fn handle_set_title_model(&mut self, mut titles: TitleModel, log: &mut Log) -> RequestOutcome {
         titles.instance = titles.instance.map(|s| s.trim().to_string()).filter(|s| !s.is_empty());
         titles.model = titles.model.map(|s| s.trim().to_string()).filter(|s| !s.is_empty());
         if let Err(err) = settings::validate_titles(&titles) {

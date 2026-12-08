@@ -46,7 +46,7 @@ use std::time::{Duration, Instant};
 
 impl Service {
     /// Reads the waits from the record once, after Lever starts.
-    fn load_later_waits(&mut self, log: &mut Log) {
+    pub(super) fn load_later_waits(&mut self, log: &mut Log) {
         if self.later.loaded {
             return;
         }
@@ -853,18 +853,8 @@ impl Service {
 
     /// `waits`: every wait, or one thread's. With `watch`, the peer is told of
     /// each change after.
-    pub(super) fn handle_waits(&mut self, value: &Value, log: &mut Log) -> RequestOutcome {
+    pub(super) fn handle_waits(&mut self, thread: Option<&str>, watch: bool, log: &mut Log) -> RequestOutcome {
         self.load_later_waits(log);
-        let thread = match value.get("thread") {
-            None | Some(Value::Null) => None,
-            Some(Value::String(s)) if !s.is_empty() => Some(s.as_str()),
-            Some(_) => return error_outcome("invalid-request", "Expected thread to be a thread ID."),
-        };
-        let watch = match value.get("watch") {
-            None | Some(Value::Null) => false,
-            Some(Value::Bool(b)) => *b,
-            Some(_) => return error_outcome("invalid-request", "Expected watch to be a boolean."),
-        };
         match self.store.waits(thread) {
             Ok(waits) => {
                 let list: Vec<WaitWire> = waits.iter().map(wait_wire).collect();
@@ -879,11 +869,8 @@ impl Service {
     }
 
     /// `end-wait`: the person ends a wait.
-    pub(super) fn handle_end_wait(&mut self, value: &Value, log: &mut Log) -> RequestOutcome {
+    pub(super) fn handle_end_wait(&mut self, id: &str, log: &mut Log) -> RequestOutcome {
         self.load_later_waits(log);
-        let Some(id) = value.get("wait").and_then(Value::as_str).filter(|s| !s.is_empty()) else {
-            return error_outcome("invalid-request", "Expected a non-empty string wait field.");
-        };
         match self.store.wait(id) {
             Ok(Some(record)) => match self.end_later_wait(record, "ended", log) {
                 Ok(broadcasts) => RequestOutcome {

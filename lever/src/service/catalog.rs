@@ -11,7 +11,6 @@ use super::{HarnessKey, Service};
 use crate::harness::{self, EffortOption, EffortSelector, HarnessCommand, ModelCatalog};
 use crate::log::Log;
 use crowbar_protocol::lever::{Event as WireEvent, HarnessKind, InstanceState, Reply as WireReply, STARTING_MODES};
-use serde_json::Value;
 use std::collections::{HashMap, HashSet};
 use std::time::{Duration, Instant};
 
@@ -378,22 +377,14 @@ impl Service {
         }
     }
 
-    pub(super) fn handle_models(&mut self, peer_id: u64, value: &Value, log: &mut Log) -> RequestOutcome {
-        let refresh = match value.get("refresh") {
-            None | Some(Value::Null) => false,
-            Some(Value::Bool(b)) => *b,
-            _ => return error_outcome("invalid-request", "Expected refresh to be a boolean."),
-        };
-        let include_hidden = match value.get("include_hidden") {
-            None | Some(Value::Null) => false,
-            Some(Value::Bool(b)) => *b,
-            _ => return error_outcome("invalid-request", "Expected include_hidden to be a boolean."),
-        };
-        let requested_instance = match value.get("instance") {
-            None | Some(Value::Null) => None,
-            Some(Value::String(s)) if !s.trim().is_empty() => Some(s.as_str()),
-            _ => return error_outcome("invalid-request", "Expected instance to be a non-empty string or null."),
-        };
+    pub(super) fn handle_models(
+        &mut self,
+        peer_id: u64,
+        requested_instance: Option<&str>,
+        refresh: bool,
+        include_hidden: bool,
+        log: &mut Log,
+    ) -> RequestOutcome {
         let inst = match self.resolve_query_instance(requested_instance) {
             Ok(inst) => inst,
             Err(outcome) => return outcome,
@@ -474,17 +465,12 @@ impl Service {
         }
     }
 
-    pub(super) fn handle_commands(&mut self, value: &Value, log: &mut Log) -> RequestOutcome {
-        let thread_id = match value.get("thread") {
-            None | Some(Value::Null) => None,
-            Some(Value::String(s)) if !s.is_empty() => Some(s.as_str()),
-            _ => return error_outcome("invalid-request", "Expected thread to be a string or null."),
-        };
-        let requested_instance = match value.get("instance") {
-            None | Some(Value::Null) => None,
-            Some(Value::String(s)) if !s.trim().is_empty() => Some(s.as_str()),
-            _ => return error_outcome("invalid-request", "Expected instance to be a non-empty string or null."),
-        };
+    pub(super) fn handle_commands(
+        &mut self,
+        thread_id: Option<&str>,
+        requested_instance: Option<&str>,
+        log: &mut Log,
+    ) -> RequestOutcome {
         let instance_id = if let Some(tid) = thread_id {
             match self.store.thread_meta(tid) {
                 Ok(Some(meta)) => {
@@ -531,19 +517,13 @@ impl Service {
         }
     }
 
-    pub(super) fn handle_efforts(&mut self, peer_id: u64, value: &Value, log: &mut Log) -> RequestOutcome {
-        let Some(model) = value
-            .get("model")
-            .and_then(Value::as_str)
-            .filter(|s| !s.trim().is_empty())
-        else {
-            return error_outcome("invalid-request", "Expected a non-empty string model field.");
-        };
-        let requested_instance = match value.get("instance") {
-            None | Some(Value::Null) => None,
-            Some(Value::String(s)) if !s.trim().is_empty() => Some(s.as_str()),
-            _ => return error_outcome("invalid-request", "Expected instance to be a non-empty string or null."),
-        };
+    pub(super) fn handle_efforts(
+        &mut self,
+        peer_id: u64,
+        requested_instance: Option<&str>,
+        model: &str,
+        log: &mut Log,
+    ) -> RequestOutcome {
         let inst = match self.resolve_query_instance(requested_instance) {
             Ok(inst) => inst,
             Err(outcome) => return outcome,
@@ -617,15 +597,7 @@ impl Service {
         Ok(())
     }
 
-    pub(super) fn handle_set_effort(&mut self, value: &Value, log: &mut Log) -> RequestOutcome {
-        let Some(thread_id) = value.get("thread").and_then(Value::as_str).filter(|s| !s.is_empty()) else {
-            return error_outcome("invalid-request", "Expected a non-empty string thread field.");
-        };
-        let effort = match value.get("effort") {
-            None | Some(Value::Null) => None,
-            Some(Value::String(s)) if !s.trim().is_empty() => Some(s.as_str()),
-            _ => return error_outcome("invalid-request", "Expected effort to be a non-empty string or null."),
-        };
+    pub(super) fn handle_set_effort(&mut self, thread_id: &str, effort: Option<&str>, log: &mut Log) -> RequestOutcome {
         self.save_endings();
         let meta = match self.store.thread_meta(thread_id) {
             Ok(Some(meta)) => {
@@ -741,18 +713,12 @@ impl Service {
         self.save_effort(thread_id, effort.as_deref(), log)
     }
 
-    pub(super) fn handle_set_free_models(&mut self, value: &Value, log: &mut Log) -> RequestOutcome {
-        if let Some(outcome) = self.refuse_if_settings_error() {
-            return outcome;
-        }
-        let Some(enabled) = value.get("enabled").and_then(Value::as_bool) else {
-            return error_outcome("invalid-request", "Expected a boolean enabled field.");
-        };
-        let requested_instance = match value.get("instance") {
-            None | Some(Value::Null) => None,
-            Some(Value::String(s)) if !s.trim().is_empty() => Some(s.as_str()),
-            _ => return error_outcome("invalid-request", "Expected instance to be a non-empty string or null."),
-        };
+    pub(super) fn handle_set_free_models(
+        &mut self,
+        requested_instance: Option<&str>,
+        enabled: bool,
+        log: &mut Log,
+    ) -> RequestOutcome {
         let target_id = match requested_instance {
             Some(id) => match self.instance_config(id) {
                 Some(inst) if inst.kind == HarnessKind::OpenCode => id.to_string(),
@@ -850,17 +816,13 @@ impl Service {
         }
     }
 
-    pub(super) fn handle_set_model(&mut self, peer_id: u64, value: &Value, log: &mut Log) -> RequestOutcome {
-        let Some(thread_id) = value.get("thread").and_then(Value::as_str).filter(|s| !s.is_empty()) else {
-            return error_outcome("invalid-request", "Expected a non-empty string thread field.");
-        };
-        let Some(model) = value
-            .get("model")
-            .and_then(Value::as_str)
-            .filter(|s| !s.trim().is_empty())
-        else {
-            return error_outcome("invalid-request", "Expected a non-empty string model field.");
-        };
+    pub(super) fn handle_set_model(
+        &mut self,
+        peer_id: u64,
+        thread_id: &str,
+        model: &str,
+        log: &mut Log,
+    ) -> RequestOutcome {
         let meta = match self.store.thread_meta(thread_id) {
             Ok(Some(meta)) => {
                 if meta.working_turn.is_some() || self.thread_busy(thread_id) {
@@ -1024,13 +986,13 @@ impl Service {
         Ok(())
     }
 
-    pub(super) fn handle_set_mode(&mut self, peer_id: u64, value: &Value, log: &mut Log) -> RequestOutcome {
-        let Some(thread_id) = value.get("thread").and_then(Value::as_str).filter(|s| !s.is_empty()) else {
-            return error_outcome("invalid-request", "Expected a non-empty string thread field.");
-        };
-        let Some(mode) = value.get("mode").and_then(Value::as_str) else {
-            return error_outcome("invalid-request", "Expected a string mode field.");
-        };
+    pub(super) fn handle_set_mode(
+        &mut self,
+        peer_id: u64,
+        thread_id: &str,
+        mode: &str,
+        log: &mut Log,
+    ) -> RequestOutcome {
         self.save_endings();
         let meta = match self.store.thread_meta(thread_id) {
             Ok(Some(meta)) => {
@@ -1156,13 +1118,7 @@ impl Service {
         }
     }
 
-    pub(super) fn handle_set_default_mode(&mut self, value: &Value, log: &mut Log) -> RequestOutcome {
-        if let Some(outcome) = self.refuse_if_settings_error() {
-            return outcome;
-        }
-        let Some(mode) = value.get("mode").and_then(Value::as_str) else {
-            return error_outcome("invalid-request", "Expected a string mode field.");
-        };
+    pub(super) fn handle_set_default_mode(&mut self, mode: &str, log: &mut Log) -> RequestOutcome {
         if !STARTING_MODES.contains(&mode) {
             return error_outcome("invalid-mode", "New threads start in ask-first or full-access.");
         }

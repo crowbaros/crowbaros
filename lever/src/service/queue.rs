@@ -460,13 +460,7 @@ impl Service {
     }
 
     /// `unqueue`: the person takes back a message that waits.
-    pub(super) fn handle_unqueue(&mut self, value: &Value, log: &mut Log) -> RequestOutcome {
-        let (Some(thread_id), Some(id)) = (
-            value.get("thread").and_then(Value::as_str).filter(|s| !s.is_empty()),
-            value.get("queued").and_then(Value::as_str).filter(|s| !s.is_empty()),
-        ) else {
-            return error_outcome("invalid-request", "Expected non-empty string thread and queued fields.");
-        };
+    pub(super) fn handle_unqueue(&mut self, thread_id: &str, id: &str, log: &mut Log) -> RequestOutcome {
         let waiting = match self.store.queued_of(thread_id, false) {
             Ok(waiting) => waiting,
             Err(err) => return error_outcome("storage-error", &err),

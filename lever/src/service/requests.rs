@@ -9,7 +9,6 @@ use super::wire::{
 use crate::log::Log;
 use crate::store::{ActPatch, NewRequest, SubagentActPatch};
 use crowbar_protocol::lever::RequestQuestion;
-use serde_json::Value;
 use std::collections::BTreeMap;
 
 pub(super) struct RecordedRequest<'a> {
@@ -27,38 +26,14 @@ pub(super) struct RecordedRequest<'a> {
 }
 
 impl Service {
-    pub(super) fn handle_answer(&mut self, value: &Value, log: &mut Log) -> RequestOutcome {
-        let Some(thread_id) = value.get("thread").and_then(Value::as_str).filter(|s| !s.is_empty()) else {
-            return error_outcome("invalid-request", "Expected a non-empty string thread field.");
-        };
-        let Some(request_id) = value.get("request").and_then(Value::as_str).filter(|s| !s.is_empty()) else {
-            return error_outcome("invalid-request", "Expected a non-empty string request field.");
-        };
-        let Some(answer) = value.get("answer").and_then(Value::as_str) else {
-            return error_outcome("invalid-request", "Expected a string answer field.");
-        };
-        let responses: Option<BTreeMap<String, String>> = match value.get("responses") {
-            None | Some(Value::Null) => None,
-            Some(Value::Object(map)) => {
-                let mut parsed = BTreeMap::new();
-                for (k, v) in map {
-                    let Some(val) = v.as_str() else {
-                        return error_outcome("invalid-request", "Expected question responses to be strings.");
-                    };
-                    if k.is_empty() || val.contains('\0') {
-                        return error_outcome("invalid-request", "Invalid question response.");
-                    }
-                    parsed.insert(k.clone(), val.to_string());
-                }
-                Some(parsed)
-            }
-            Some(_) => {
-                return error_outcome(
-                    "invalid-request",
-                    "Expected responses to be an object mapping question IDs to answers.",
-                );
-            }
-        };
+    pub(super) fn handle_answer(
+        &mut self,
+        thread_id: &str,
+        request_id: &str,
+        answer: &str,
+        responses: Option<BTreeMap<String, String>>,
+        log: &mut Log,
+    ) -> RequestOutcome {
         // Query SQLite only on miss to explain why no request is held.
         let no_request = || error_outcome("no-request", "That request no longer waits.");
         let Some(waiting) = self.turns.waiting.get(request_id).filter(|w| w.thread_id == thread_id) else {

@@ -1,6 +1,7 @@
 //! Peer request routing (`status`, `list`, `resume`, `watch`, `send`) and
 //! decomposed turn-initiation flow.
 
+use super::decode::{self, McpCall, ThreadEnd};
 use super::discovery::PendingSend;
 use super::shares::{AttachedSharePayload, parse_send_shares};
 use super::titles::refused_for_thread;
@@ -18,7 +19,7 @@ use crate::log::Log;
 use crate::store::NewThread;
 use crate::sys;
 use crate::version::LEVER_VERSION;
-use crowbar_protocol::lever::{Event as WireEvent, Reply as WireReply, SendShare, ThreadSummary};
+use crowbar_protocol::lever::{ClientRequest, Event as WireEvent, Reply as WireReply, SendShare, ThreadSummary};
 use serde_json::Value;
 use std::path::Path;
 
@@ -115,23 +116,67 @@ impl Service {
         };
 
         if is_tool {
-            return match op {
-                "mcp-list-tools" => self.handle_mcp_list_tools(value),
-                "mcp-call" => self.handle_mcp_call(peer_id, value, log),
-                _ => error_outcome("unsupported", "This request is not supported on the tool socket."),
-            };
-        }
-        if !is_person {
-            let is_new_surface = self.surface_peers.insert(peer_id);
-            self.maybe_reconnect_fulcrum(is_new_surface);
+            if !matches!(op, "mcp-list-tools" | "mcp-call") {
+                return error_outcome("unsupported", "This request is not supported on the tool socket.");
+            }
+        } else {
+            if !is_person {
+                let is_new_surface = self.surface_peers.insert(peer_id);
+                self.maybe_reconnect_fulcrum(is_new_surface);
+            }
+            if !taken_from_a_client(op, is_person) {
+                return error_outcome("unsupported", "This request is not supported.");
+            }
+            if matches!(op, "waits" | "end-wait") {
+                self.load_later_waits(log);
+            }
+            if decode::writes_settings(op)
+                && let Some(outcome) = self.refuse_if_settings_error()
+            {
+                return outcome;
+            }
         }
 
+        let outcome = match decode::request(op, value) {
+            Ok(request) => self.handle(peer_id, is_person, request, value, log),
+            Err(outcome) => outcome,
+        };
         match op {
-            "answer" => self.handle_answer(value, log),
-            "answer-share" => self.handle_answer_share(peer_id, value),
-            "set-mode" => self.handle_set_mode(peer_id, value, log),
-            "set-default-mode" => self.handle_set_default_mode(value, log),
-            "watch" => {
+            "archive" | "delete" => {
+                let mut outcome = outcome;
+                if let Some(thread) = value.get("thread").and_then(Value::as_str) {
+                    outcome.reply = outcome.reply.map(|reply| refusal_about(reply, thread));
+                }
+                outcome
+            }
+            "rename" | "regenerate-title" | "mark-unread" | "seen" | "transcript" => refused_for_thread(outcome, value),
+            _ => outcome,
+        }
+    }
+
+    fn handle(
+        &mut self,
+        peer_id: u64,
+        is_person: bool,
+        request: ClientRequest,
+        value: &Value,
+        log: &mut Log,
+    ) -> RequestOutcome {
+        match request {
+            ClientRequest::Answer {
+                thread,
+                request,
+                answer,
+                responses,
+            } => self.handle_answer(&thread, &request, &answer, responses, log),
+            ClientRequest::AnswerShare {
+                thread,
+                request,
+                answer,
+            } => self.handle_answer_share(peer_id, &thread, &request, &answer),
+            ClientRequest::SetMode { thread, mode } => self.handle_set_mode(peer_id, &thread, &mode, log),
+            ClientRequest::SetDefaultMode { mode } => self.handle_set_default_mode(&mode, log),
+            ClientRequest::Watch => {
                 let (working, waiting) = self.turns.current_activity();
                 RequestOutcome {
                     reply: Some(WireReply::Activity { working, waiting }.into()),
@@ -139,24 +184,31 @@ impl Service {
                     broadcasts: Vec::new(),
                 }
             }
-            "status" => self.handle_status(is_person),
-            "list" => self.handle_list(value),
-            "archive" | "delete" => {
-                let mut outcome = self.handle_lifecycle(peer_id, op, value, log);
-                if let Some(thread) = value.get("thread").and_then(Value::as_str) {
-                    outcome.reply = outcome.reply.map(|reply| refusal_about(reply, thread));
-                }
-                outcome
-            }
-            "rename" => refused_for_thread(self.handle_rename(value, log), value),
-            "regenerate-title" => refused_for_thread(self.handle_regenerate_title(value, log), value),
-            "mark-unread" => refused_for_thread(self.handle_set_unread(value, true), value),
-            "seen" => refused_for_thread(self.handle_set_unread(value, false), value),
-            "transcript" => refused_for_thread(self.handle_transcript(value), value),
-            "set-title-model" if is_person => self.handle_set_title_model(value, log),
-            "make-project" => self.handle_make_project(value, log),
-            "list-dirs" => self.handle_list_dirs(value),
-            "send" => {
+            ClientRequest::Status => self.handle_status(is_person),
+            ClientRequest::List { watch, archived } => self.handle_list(watch, archived),
+            ClientRequest::Archive { thread, .. } => self.handle_lifecycle(
+                peer_id,
+                &thread,
+                ThreadEnd::Archive {
+                    archived: value.get("archived"),
+                },
+                log,
+            ),
+            ClientRequest::Delete { thread } => self.handle_lifecycle(peer_id, &thread, ThreadEnd::Delete, log),
+            ClientRequest::Rename { thread, title } => self.handle_rename(&thread, &title, log),
+            ClientRequest::RegenerateTitle { thread } => self.handle_regenerate_title(&thread, log),
+            ClientRequest::MarkUnread { thread } => self.handle_set_unread(&thread, true),
+            ClientRequest::Seen { thread } => self.handle_set_unread(&thread, false),
+            ClientRequest::Transcript { thread } => self.handle_transcript(&thread),
+            ClientRequest::SetTitleModel { titles } => self.handle_set_title_model(titles, log),
+            ClientRequest::MakeProject {
+                thread,
+                name,
+                place,
+                path,
+            } => self.handle_make_project(&thread, name.as_deref(), place.as_deref(), path.as_deref(), log),
+            ClientRequest::ListDirs { path } => self.handle_list_dirs(path.as_deref()),
+            ClientRequest::Send { .. } => {
                 let outcome = self.send_message(peer_id, is_person, value, false, log);
                 // Only user-initiated sends lift a Stop wait hold; thread-originated sends do not (ADR 0058).
                 if self.request_from_thread() {
@@ -165,32 +217,69 @@ impl Service {
                     self.lift_holds_on_message(outcome, log)
                 }
             }
-            "waits" => self.handle_waits(value, log),
-            "end-wait" => self.handle_end_wait(value, log),
-            "unqueue" => self.handle_unqueue(value, log),
-            "resume" => self.handle_resume(peer_id, value, log),
-            "stop" => self.handle_stop(value, log),
-            "stop-all" => self.handle_stop_all(log),
-            "models" => self.handle_models(peer_id, value, log),
-            "set-free-models" => self.handle_set_free_models(value, log),
-            "set-model" => self.handle_set_model(peer_id, value, log),
-            "commands" => self.handle_commands(value, log),
-            "efforts" => self.handle_efforts(peer_id, value, log),
-            "set-effort" => self.handle_set_effort(value, log),
-            "instances" => self.handle_instances(peer_id, is_person),
-            "check-instances" => self.handle_check_instances(peer_id, is_person, value),
-            "add-instance" if is_person => self.handle_add_instance(value, log),
-            "update-instance" if is_person => self.handle_update_instance(value, log),
-            "remove-instance" if is_person => self.handle_remove_instance(value, log),
-            "reset-instance" if is_person => self.handle_reset_instance(value, log),
-            "set-instance-secret" if is_person => self.handle_set_instance_secret(value, log),
-            "remove-instance-secret" if is_person => self.handle_remove_instance_secret(value, log),
-            "set-new-thread" if is_person => self.handle_set_new_thread(value, log),
-            "set-last-pick" => self.handle_set_last_pick(value, log),
-            "terminal-text" if is_person => self.handle_terminal_text(value),
-            // Surface socket (`!is_person`) accepts notifications only from the shell's account.
-            "notified" if !is_person => self.handle_notified(value, log),
-            _ => error_outcome("unsupported", "This request is not supported."),
+            ClientRequest::Waits { thread, watch } => self.handle_waits(thread.as_deref(), watch, log),
+            ClientRequest::EndWait { wait } => self.handle_end_wait(&wait, log),
+            ClientRequest::Unqueue { thread, queued } => self.handle_unqueue(&thread, &queued, log),
+            ClientRequest::Resume { thread } => self.handle_resume(peer_id, &thread, log),
+            ClientRequest::Stop { thread, turn } => self.handle_stop(&thread, turn, log),
+            ClientRequest::StopAll => self.handle_stop_all(log),
+            ClientRequest::Models {
+                instance,
+                refresh,
+                include_hidden,
+            } => self.handle_models(peer_id, instance.as_deref(), refresh, include_hidden, log),
+            ClientRequest::SetFreeModels { instance, enabled } => {
+                self.handle_set_free_models(instance.as_deref(), enabled, log)
+            }
+            ClientRequest::SetModel { thread, model } => self.handle_set_model(peer_id, &thread, &model, log),
+            ClientRequest::Commands { thread, instance } => {
+                self.handle_commands(thread.as_deref(), instance.as_deref(), log)
+            }
+            ClientRequest::Efforts { instance, model } => {
+                self.handle_efforts(peer_id, instance.as_deref(), &model, log)
+            }
+            ClientRequest::SetEffort { thread, effort } => self.handle_set_effort(&thread, effort.as_deref(), log),
+            ClientRequest::Instances => self.handle_instances(peer_id, is_person),
+            ClientRequest::CheckInstances { id } => self.handle_check_instances(peer_id, is_person, id.as_deref()),
+            ClientRequest::AddInstance { instance, secrets } => self.handle_add_instance(instance, secrets, log),
+            ClientRequest::UpdateInstance { instance } => self.handle_update_instance(instance, log),
+            ClientRequest::RemoveInstance { id } => self.handle_remove_instance(&id, log),
+            ClientRequest::ResetInstance { id } => self.handle_reset_instance(&id, log),
+            ClientRequest::SetInstanceSecret {
+                instance,
+                name,
+                value: secret,
+            } => self.handle_set_instance_secret(&instance, &name, secret, log),
+            ClientRequest::RemoveInstanceSecret { instance, name } => {
+                self.handle_remove_instance_secret(&instance, &name, log)
+            }
+            ClientRequest::SetNewThread { new_thread } => self.handle_set_new_thread(new_thread, log),
+            ClientRequest::SetLastPick { last_pick } => self.handle_set_last_pick(last_pick, log),
+            ClientRequest::TerminalText {
+                scope,
+                text,
+                truncated,
+                total_bytes,
+            } => self.handle_terminal_text(&scope, &text, truncated, total_bytes),
+            ClientRequest::Notified { app } => self.handle_notified(&app, log),
+            ClientRequest::McpListTools { auth } => self.handle_mcp_list_tools(&auth),
+            ClientRequest::McpCall {
+                auth,
+                session,
+                meta_session,
+                tool,
+                arguments,
+            } => self.handle_mcp_call(
+                peer_id,
+                McpCall {
+                    auth: &auth,
+                    session: &session,
+                    meta_session: meta_session.as_deref(),
+                    tool: &tool,
+                    arguments: &arguments,
+                },
+                log,
+            ),
         }
     }
 
@@ -247,14 +336,7 @@ impl Service {
         }
     }
 
-    fn handle_list(&self, value: &Value) -> RequestOutcome {
-        for field in ["watch", "archived"] {
-            if value.get(field).is_some_and(|v| !v.is_boolean()) {
-                return error_outcome("invalid-request", "Expected watch and archived to be booleans.");
-            }
-        }
-        let watch = value.get("watch").and_then(Value::as_bool).unwrap_or(false);
-        let archived = value.get("archived").and_then(Value::as_bool).unwrap_or(false);
+    fn handle_list(&self, watch: bool, archived: bool) -> RequestOutcome {
         match self.thread_summaries(watch || archived) {
             Ok(threads) => RequestOutcome {
                 reply: Some(WireReply::List { threads }.into()),
@@ -300,10 +382,7 @@ impl Service {
         )
     }
 
-    fn handle_resume(&mut self, peer_id: u64, value: &Value, log: &mut Log) -> RequestOutcome {
-        let Some(thread_id) = value.get("thread").and_then(Value::as_str).filter(|s| !s.is_empty()) else {
-            return error_outcome("invalid-request", "Expected a non-empty string thread field.");
-        };
+    fn handle_resume(&mut self, peer_id: u64, thread_id: &str, log: &mut Log) -> RequestOutcome {
         let meta = match self.store.thread_meta(thread_id) {
             Ok(Some(meta)) => meta,
             Ok(None) => return error_outcome("no-thread", &format!("There is no thread {thread_id}.")),
@@ -1052,6 +1131,26 @@ impl Service {
             prompt: Some(prompt),
             snapshot: Some((seq, snapshot)),
         }
+    }
+}
+
+/// Whether Lever takes `op` from a client on the socket it came by: the
+/// surface socket, or the person socket when `is_person`. The tool socket's
+/// requests are taken from neither.
+fn taken_from_a_client(op: &str, is_person: bool) -> bool {
+    match op {
+        "set-title-model"
+        | "add-instance"
+        | "update-instance"
+        | "remove-instance"
+        | "reset-instance"
+        | "set-instance-secret"
+        | "remove-instance-secret"
+        | "set-new-thread"
+        | "terminal-text" => is_person,
+        "notified" => !is_person,
+        "mcp-list-tools" | "mcp-call" => false,
+        _ => true,
     }
 }
 

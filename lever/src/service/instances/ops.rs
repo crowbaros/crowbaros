@@ -10,7 +10,6 @@ use crate::settings;
 use crowbar_protocol::lever::{
     HarnessInstanceConfig, HarnessKind, InstanceState, LastPick, NewThreadStart, Reply as WireReply, SecretValue,
 };
-use serde_json::Value;
 use std::collections::BTreeMap;
 
 fn keyring_error_outcome(err: KeyringError) -> RequestOutcome {
@@ -51,13 +50,8 @@ impl Service {
         &mut self,
         peer_id: u64,
         is_person: bool,
-        value: &Value,
+        target_id: Option<&str>,
     ) -> RequestOutcome {
-        let target_id = match value.get("id") {
-            None | Some(Value::Null) => None,
-            Some(Value::String(s)) if !s.trim().is_empty() => Some(s.as_str()),
-            _ => return error_outcome("invalid-request", "Expected id to be a non-empty string or null."),
-        };
         let to_probe: Vec<HarnessInstanceConfig> = match target_id {
             Some(id) => match self.instance_config(id) {
                 Some(inst) => vec![inst.clone()],
@@ -128,24 +122,13 @@ impl Service {
         }
     }
 
-    pub(in super::super) fn handle_add_instance(&mut self, value: &Value, log: &mut Log) -> RequestOutcome {
-        if let Some(outcome) = self.refuse_if_settings_error() {
-            return outcome;
-        }
-        let Some(raw) = value.get("instance") else {
-            return error_outcome("invalid-request", "Expected an instance object.");
-        };
-        let mut inst: HarnessInstanceConfig = match serde_json::from_value(raw.clone()) {
-            Ok(i) => settings::normalize_instance(i),
-            Err(e) => return error_outcome("invalid-request", &format!("Invalid harness instance: {e}")),
-        };
-        let secrets: BTreeMap<String, SecretValue> = match value.get("secrets") {
-            None | Some(Value::Null) => BTreeMap::new(),
-            Some(raw_secrets) => match serde_json::from_value(raw_secrets.clone()) {
-                Ok(map) => map,
-                Err(_) => return error_outcome("invalid-request", "Expected secrets to be an object of strings."),
-            },
-        };
+    pub(in super::super) fn handle_add_instance(
+        &mut self,
+        instance: HarnessInstanceConfig,
+        secrets: BTreeMap<String, SecretValue>,
+        log: &mut Log,
+    ) -> RequestOutcome {
+        let mut inst = settings::normalize_instance(instance);
         for (k, v) in &secrets {
             if !settings::is_valid_env_name(k) {
                 return error_outcome(
@@ -210,17 +193,12 @@ impl Service {
         }
     }
 
-    pub(in super::super) fn handle_update_instance(&mut self, value: &Value, log: &mut Log) -> RequestOutcome {
-        if let Some(outcome) = self.refuse_if_settings_error() {
-            return outcome;
-        }
-        let Some(raw) = value.get("instance") else {
-            return error_outcome("invalid-request", "Expected an instance object.");
-        };
-        let mut inst: HarnessInstanceConfig = match serde_json::from_value(raw.clone()) {
-            Ok(i) => settings::normalize_instance(i),
-            Err(e) => return error_outcome("invalid-request", &format!("Invalid harness instance: {e}")),
-        };
+    pub(in super::super) fn handle_update_instance(
+        &mut self,
+        instance: HarnessInstanceConfig,
+        log: &mut Log,
+    ) -> RequestOutcome {
+        let mut inst = settings::normalize_instance(instance);
         let prev = self.instances.settings.settings().clone();
         let Some(pos) = prev.instances.iter().position(|i| i.id == inst.id) else {
             return error_outcome("no-instance", &format!("There is no harness instance '{}'.", inst.id));
@@ -256,13 +234,7 @@ impl Service {
         }
     }
 
-    pub(in super::super) fn handle_remove_instance(&mut self, value: &Value, log: &mut Log) -> RequestOutcome {
-        if let Some(outcome) = self.refuse_if_settings_error() {
-            return outcome;
-        }
-        let Some(id) = value.get("id").and_then(Value::as_str).filter(|s| !s.is_empty()) else {
-            return error_outcome("invalid-request", "Expected a non-empty string id field.");
-        };
+    pub(in super::super) fn handle_remove_instance(&mut self, id: &str, log: &mut Log) -> RequestOutcome {
         if settings::is_builtin(id) {
             return error_outcome(
                 "refused",
@@ -306,13 +278,7 @@ impl Service {
         }
     }
 
-    pub(in super::super) fn handle_reset_instance(&mut self, value: &Value, log: &mut Log) -> RequestOutcome {
-        if let Some(outcome) = self.refuse_if_settings_error() {
-            return outcome;
-        }
-        let Some(id) = value.get("id").and_then(Value::as_str).filter(|s| !s.is_empty()) else {
-            return error_outcome("invalid-request", "Expected a non-empty string id field.");
-        };
+    pub(in super::super) fn handle_reset_instance(&mut self, id: &str, log: &mut Log) -> RequestOutcome {
         let Some(default_cfg) = settings::builtin_default(id) else {
             return error_outcome(
                 "invalid-request",
@@ -355,32 +321,19 @@ impl Service {
         }
     }
 
-    pub(in super::super) fn handle_set_instance_secret(&mut self, value: &Value, log: &mut Log) -> RequestOutcome {
-        if let Some(outcome) = self.refuse_if_settings_error() {
-            return outcome;
-        }
-        let Some(instance_id) = value.get("instance").and_then(Value::as_str).filter(|s| !s.is_empty()) else {
-            return error_outcome("invalid-request", "Expected a non-empty string instance field.");
-        };
-        let Some(name) = value.get("name").and_then(Value::as_str) else {
-            return error_outcome("invalid-request", "Expected a string name field.");
-        };
-        if !settings::is_valid_env_name(name) {
-            return error_outcome(
-                "invalid-request",
-                &format!("Invalid sensitive environment variable name {name:?}."),
-            );
-        }
-        let Some(raw_val) = value.get("value").and_then(Value::as_str) else {
-            return error_outcome("invalid-request", "Expected a string value field.");
-        };
-        if raw_val.is_empty() || raw_val.contains('\0') {
+    pub(in super::super) fn handle_set_instance_secret(
+        &mut self,
+        instance_id: &str,
+        name: &str,
+        secret: SecretValue,
+        log: &mut Log,
+    ) -> RequestOutcome {
+        if secret.as_str().is_empty() || secret.as_str().contains('\0') {
             return error_outcome(
                 "invalid-request",
                 &format!("Enter a non-empty value for sensitive variable '{name}'."),
             );
         }
-        let secret = SecretValue::new(raw_val);
         let prev = self.instances.settings.settings().clone();
         let Some(pos) = prev.instances.iter().position(|i| i.id == instance_id) else {
             return error_outcome("no-instance", &format!("There is no harness instance '{instance_id}'."));
@@ -425,16 +378,12 @@ impl Service {
         }
     }
 
-    pub(in super::super) fn handle_remove_instance_secret(&mut self, value: &Value, log: &mut Log) -> RequestOutcome {
-        if let Some(outcome) = self.refuse_if_settings_error() {
-            return outcome;
-        }
-        let Some(instance_id) = value.get("instance").and_then(Value::as_str).filter(|s| !s.is_empty()) else {
-            return error_outcome("invalid-request", "Expected a non-empty string instance field.");
-        };
-        let Some(name) = value.get("name").and_then(Value::as_str).filter(|s| !s.is_empty()) else {
-            return error_outcome("invalid-request", "Expected a non-empty string name field.");
-        };
+    pub(in super::super) fn handle_remove_instance_secret(
+        &mut self,
+        instance_id: &str,
+        name: &str,
+        log: &mut Log,
+    ) -> RequestOutcome {
         if !settings::is_valid_env_name(name) {
             return error_outcome(
                 "invalid-request",
@@ -478,17 +427,7 @@ impl Service {
         }
     }
 
-    pub(in super::super) fn handle_set_new_thread(&mut self, value: &Value, log: &mut Log) -> RequestOutcome {
-        if let Some(outcome) = self.refuse_if_settings_error() {
-            return outcome;
-        }
-        let Some(raw) = value.get("new_thread") else {
-            return error_outcome("invalid-request", "Expected a new_thread object.");
-        };
-        let mut nt: NewThreadStart = match serde_json::from_value(raw.clone()) {
-            Ok(v) => v,
-            Err(e) => return error_outcome("invalid-request", &format!("Invalid new_thread settings: {e}")),
-        };
+    pub(in super::super) fn handle_set_new_thread(&mut self, mut nt: NewThreadStart, log: &mut Log) -> RequestOutcome {
         nt.instance = nt.instance.map(|s| s.trim().to_string()).filter(|s| !s.is_empty());
         nt.model = nt.model.map(|s| s.trim().to_string()).filter(|s| !s.is_empty());
         nt.effort = nt.effort.map(|s| s.trim().to_string()).filter(|s| !s.is_empty());
@@ -519,14 +458,7 @@ impl Service {
         }
     }
 
-    pub(in super::super) fn handle_set_last_pick(&mut self, value: &Value, log: &mut Log) -> RequestOutcome {
-        let Some(raw) = value.get("last_pick") else {
-            return error_outcome("invalid-request", "Expected a last_pick object.");
-        };
-        let mut pick: LastPick = match serde_json::from_value(raw.clone()) {
-            Ok(v) => v,
-            Err(e) => return error_outcome("invalid-request", &format!("Invalid last_pick: {e}")),
-        };
+    pub(in super::super) fn handle_set_last_pick(&mut self, mut pick: LastPick, log: &mut Log) -> RequestOutcome {
         pick.instance = pick.instance.map(|s| s.trim().to_string()).filter(|s| !s.is_empty());
         pick.model = pick.model.map(|s| s.trim().to_string()).filter(|s| !s.is_empty());
         pick.effort = pick.effort.map(|s| s.trim().to_string()).filter(|s| !s.is_empty());

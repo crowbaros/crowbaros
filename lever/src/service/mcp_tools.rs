@@ -1,6 +1,7 @@
 //! MCP tool socket auth/session tokens and project-folder actions
 //! (`list-dirs`, `make-project`, and `mcp-call`).
 
+use super::decode::McpCall;
 use super::shares::PendingInputOp;
 use super::turns::TurnDispatch;
 use super::wire::{
@@ -143,11 +144,7 @@ impl Service {
     /// Handles `op: "mcp-list-tools"` from `crowbar-lever mcp-bridge` over
     /// Lever's private tool Unix socket, returning all dynamic OS action tools
     /// discovered from `crowbar describe`.
-    pub(super) fn handle_mcp_list_tools(&mut self, value: &Value) -> RequestOutcome {
-        let Some(obj) = value.as_object() else {
-            return error_outcome("invalid-request", "Expected a JSON object.");
-        };
-        let auth = obj.get("auth").and_then(Value::as_str).unwrap_or("");
+    pub(super) fn handle_mcp_list_tools(&mut self, auth: &str) -> RequestOutcome {
         if self.mcp.authenticate(auth).is_none() {
             return error_outcome("unauthorized", "MCP bridge authentication failed.");
         }
@@ -167,14 +164,7 @@ impl Service {
     /// Handles `op: "list-dirs"` for the shell's inline project folder picker
     /// (since `crowbaros-shell` runs under its own account and cannot read a
     /// `0700` home directory on Base).
-    pub(super) fn handle_list_dirs(&self, value: &Value) -> RequestOutcome {
-        let Some(obj) = value.as_object() else {
-            return error_outcome("invalid-request", "Expected a JSON object.");
-        };
-        let path = obj.get("path").and_then(Value::as_str);
-        if obj.contains_key("path") && !obj["path"].is_null() && path.is_none() {
-            return error_outcome("invalid-request", "path must be a string or null.");
-        }
+    pub(super) fn handle_list_dirs(&self, path: Option<&str>) -> RequestOutcome {
         let home_str = default_cwd();
         let home = PathBuf::from(&home_str);
         match project::list_subdirectories(path, &home) {
@@ -216,25 +206,14 @@ impl Service {
     }
 
     /// Handles `op: "make-project"` from the drawer or `crowbar-agent`.
-    pub(super) fn handle_make_project(&mut self, value: &Value, log: &mut Log) -> RequestOutcome {
-        let Some(obj) = value.as_object() else {
-            return error_outcome("invalid-request", "Expected a JSON object.");
-        };
-        let Some(thread_id) = obj.get("thread").and_then(Value::as_str).filter(|s| !s.is_empty()) else {
-            return error_outcome("invalid-request", "make-project requires a thread ID.");
-        };
-        let name = obj.get("name").and_then(Value::as_str);
-        let place = obj.get("place").and_then(Value::as_str);
-        let path = obj.get("path").and_then(Value::as_str);
-        if obj.contains_key("name") && name.is_none() {
-            return error_outcome("invalid-request", "name must be a string.");
-        }
-        if obj.contains_key("place") && !obj["place"].is_null() && place.is_none() {
-            return error_outcome("invalid-request", "place must be a string or null.");
-        }
-        if obj.contains_key("path") && !obj["path"].is_null() && path.is_none() {
-            return error_outcome("invalid-request", "path must be a string or null.");
-        }
+    pub(super) fn handle_make_project(
+        &mut self,
+        thread_id: &str,
+        name: Option<&str>,
+        place: Option<&str>,
+        path: Option<&str>,
+        log: &mut Log,
+    ) -> RequestOutcome {
         if path.is_some() && (place.is_some() || name.is_some()) {
             return error_outcome("invalid-request", "Provide either path or name/place, not both.");
         }
@@ -302,28 +281,25 @@ impl Service {
 
     /// Handles `op: "mcp-call"` from `crowbar-lever mcp-bridge` over Lever's
     /// private tool Unix socket.
-    pub(super) fn handle_mcp_call(&mut self, peer_id: u64, value: &Value, log: &mut Log) -> RequestOutcome {
+    pub(super) fn handle_mcp_call(&mut self, peer_id: u64, call: McpCall<'_>, log: &mut Log) -> RequestOutcome {
         let mcp_error = |text: &str| RequestOutcome {
             reply: Some(mcp_result(false, text.to_string(), None)),
             subscribe: None,
             broadcasts: Vec::new(),
         };
-        let Some(obj) = value.as_object() else {
-            return mcp_error("Invalid MCP tool request.");
-        };
-        let auth = obj.get("auth").and_then(Value::as_str).unwrap_or("");
+        let McpCall {
+            auth,
+            session,
+            meta_session,
+            tool,
+            arguments,
+        } = call;
         let Some(HarnessKey::Thread(owner_tid)) = self.mcp.authenticate(auth) else {
             return mcp_error("MCP bridge authentication failed.");
         };
-        let session = obj.get("session").and_then(Value::as_str).unwrap_or("");
-        let meta_session = obj
-            .get("meta_session")
-            .and_then(Value::as_str)
-            .filter(|s| !s.is_empty());
-        let Some(tool) = obj.get("tool").and_then(Value::as_str).filter(|s| !s.is_empty()) else {
+        if tool.is_empty() {
             return mcp_error("Missing tool name.");
-        };
-        let arguments = obj.get("arguments").unwrap_or(&Value::Null);
+        }
 
         let (thread_id, caller_session_id, is_subagent) = if let Some(sid) = meta_session {
             let Some(harness) = self.thread_harness(&owner_tid) else {
