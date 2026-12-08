@@ -16,7 +16,8 @@ chroot "$B" /usr/bin/env -i HOME=/root PATH=/opt/rust/bin:/usr/bin:/usr/sbin \
   sh -ec '
     rustc --version
     CARGO_TARGET_DIR=/target/compositor \
-      cargo build --release --locked --offline --manifest-path /src/compositor/Cargo.toml
+      cargo build --release --locked --offline --manifest-path /src/compositor/Cargo.toml \
+        --bin crowbar-compositor --bin crowbar-probe
     set --
     for bin in $WORKSPACE_BINS; do
       set -- "$@" --bin "$bin"
