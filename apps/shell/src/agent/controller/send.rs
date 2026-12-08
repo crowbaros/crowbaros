@@ -313,12 +313,12 @@ impl AgentController {
             None => self
                 .new_thread_visual
                 .target()
-                .filter(|t| self.is_visual_target_live(t))
+                .filter(|t| self.desktop.is_visual_target_live(t))
                 .cloned(),
             Some(tid) => self
                 .pending_once_visual
                 .get(tid)
-                .filter(|t| self.is_visual_target_live(t))
+                .filter(|t| self.desktop.is_visual_target_live(t))
                 .cloned()
                 .or_else(|| {
                     self.visual_attach_on_next_send
@@ -326,13 +326,13 @@ impl AgentController {
                         .filter(|t| {
                             let pending_allow = self.pending_visual_allowance.get(tid) == Some(*t);
                             let confirmed_allow = self.state.has_allowance(tid, t.kind(), Some(t.target()));
-                            (confirmed_allow || pending_allow) && self.is_visual_target_live(t)
+                            (confirmed_allow || pending_allow) && self.desktop.is_visual_target_live(t)
                         })
                         .cloned()
                 }),
         };
         if let Some(target) = staged_visual_to_attach.as_ref()
-            && let Err(msg) = self.check_visual_target_capturable(target)
+            && let Err(msg) = self.desktop.check_visual_target_capturable(target)
         {
             self.refuse(msg, effects);
             return;
@@ -341,12 +341,12 @@ impl AgentController {
             None => self
                 .new_thread_use
                 .target()
-                .filter(|t| self.is_visual_target_live(t))
+                .filter(|t| self.desktop.is_visual_target_live(t))
                 .cloned(),
             Some(tid) => self
                 .pending_once_use
                 .get(tid)
-                .filter(|t| self.is_visual_target_live(t))
+                .filter(|t| self.desktop.is_visual_target_live(t))
                 .cloned()
                 .or_else(|| {
                     self.use_attach_on_next_send
@@ -354,13 +354,13 @@ impl AgentController {
                         .filter(|t| {
                             let pending_allow = self.pending_use_allowance.get(tid) == Some(*t);
                             let confirmed_allow = self.state.has_allowance(tid, t.use_kind(), Some(t.target()));
-                            (confirmed_allow || pending_allow) && self.is_visual_target_live(t)
+                            (confirmed_allow || pending_allow) && self.desktop.is_visual_target_live(t)
                         })
                         .cloned()
                 }),
         };
         if let Some(target) = staged_use_to_attach.as_ref()
-            && let Err(msg) = self.check_visual_target_capturable_for(target, true)
+            && let Err(msg) = self.desktop.check_visual_target_capturable_for(target, true)
         {
             self.refuse(msg, effects);
             return;
@@ -409,14 +409,14 @@ impl AgentController {
                 let use_mode = self.new_thread_use.clone();
                 let vis_active = match &vis_mode {
                     VisualShareMode::Off => None,
-                    VisualShareMode::Once(t) if self.is_visual_target_live(t) => Some((t.clone(), false)),
-                    VisualShareMode::Allowance(t) if self.is_visual_target_live(t) => Some((t.clone(), true)),
+                    VisualShareMode::Once(t) if self.desktop.is_visual_target_live(t) => Some((t.clone(), false)),
+                    VisualShareMode::Allowance(t) if self.desktop.is_visual_target_live(t) => Some((t.clone(), true)),
                     _ => None,
                 };
                 let use_active = match &use_mode {
                     VisualShareMode::Off => None,
-                    VisualShareMode::Once(t) if self.is_visual_target_live(t) => Some((t.clone(), false)),
-                    VisualShareMode::Allowance(t) if self.is_visual_target_live(t) => Some((t.clone(), true)),
+                    VisualShareMode::Once(t) if self.desktop.is_visual_target_live(t) => Some((t.clone(), false)),
+                    VisualShareMode::Allowance(t) if self.desktop.is_visual_target_live(t) => Some((t.clone(), true)),
                     _ => None,
                 };
                 self.new_thread_clipboard = ClipboardShareMode::Off;
@@ -554,7 +554,7 @@ impl AgentController {
                 }
 
                 if let Some(target) = self.pending_once_visual.remove(tid) {
-                    if self.is_visual_target_live(&target) {
+                    if self.desktop.is_visual_target_live(&target) {
                         self.pending_share_seq = self.pending_share_seq.wrapping_add(1);
                         let token = Some(format!("tok:{:x}-{:x}:vis", std::process::id(), self.pending_share_seq));
                         self.pending_once_sends
@@ -580,7 +580,7 @@ impl AgentController {
                     let confirmed_allow =
                         self.state
                             .has_allowance(tid, attach_target.kind(), Some(attach_target.target()));
-                    if (confirmed_allow || pending_allow) && self.is_visual_target_live(&attach_target) {
+                    if (confirmed_allow || pending_allow) && self.desktop.is_visual_target_live(&attach_target) {
                         shares.push(SendShare {
                             kind: attach_target.kind().as_str().to_string(),
                             scope: ShareScope::Allowance.as_str().to_string(),
@@ -593,7 +593,7 @@ impl AgentController {
                 }
 
                 if let Some(target) = self.pending_once_use.remove(tid) {
-                    if self.is_visual_target_live(&target) {
+                    if self.desktop.is_visual_target_live(&target) {
                         self.pending_share_seq = self.pending_share_seq.wrapping_add(1);
                         let token = Some(format!("tok:{:x}-{:x}:use", std::process::id(), self.pending_share_seq));
                         self.pending_once_sends
@@ -619,7 +619,7 @@ impl AgentController {
                     let confirmed_allow =
                         self.state
                             .has_allowance(tid, attach_target.use_kind(), Some(attach_target.target()));
-                    if (confirmed_allow || pending_allow) && self.is_visual_target_live(&attach_target) {
+                    if (confirmed_allow || pending_allow) && self.desktop.is_visual_target_live(&attach_target) {
                         shares.push(SendShare {
                             kind: attach_target.use_kind().as_str().to_string(),
                             scope: ShareScope::Allowance.as_str().to_string(),

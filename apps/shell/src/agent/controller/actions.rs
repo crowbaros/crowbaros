@@ -428,7 +428,7 @@ impl AgentController {
                     self.state.error = None;
                 }
             }
-            ThreadAction::SelectVisualTarget(target) => match self.check_visual_target_capturable(&target) {
+            ThreadAction::SelectVisualTarget(target) => match self.desktop.check_visual_target_capturable(&target) {
                 Ok(()) => {
                     self.visual_picker_target = Some(target);
                     self.state.error = None;
@@ -441,7 +441,7 @@ impl AgentController {
                 self.share_menu = None;
                 self.visual_picker_target = None;
                 self.state.error = None;
-                if let Err(msg) = self.check_visual_target_capturable(&target) {
+                if let Err(msg) = self.desktop.check_visual_target_capturable(&target) {
                     self.state.error = Some(msg);
                     effects.push(AgentEffect::Focus(FocusTarget::Composer));
                 } else {
@@ -535,7 +535,7 @@ impl AgentController {
                 self.share_menu = None;
                 self.visual_picker_target = None;
                 self.state.error = None;
-                if let Err(msg) = self.check_visual_target_capturable_for(&target, true) {
+                if let Err(msg) = self.desktop.check_visual_target_capturable_for(&target, true) {
                     self.state.error = Some(msg);
                     effects.push(AgentEffect::Focus(FocusTarget::Composer));
                 } else {

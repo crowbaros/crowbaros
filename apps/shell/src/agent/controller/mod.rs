@@ -10,11 +10,13 @@
 //! unit-testable in-process without GPUI.
 
 mod actions;
+mod desktop;
 mod questions;
 mod send;
 mod shares;
 mod types;
 
+use desktop::Desktop;
 pub(crate) use types::*;
 use types::{
     AllowanceHolder, AllowanceKey, DEFAULT_COMPOSER_PLACEHOLDER, PendingNewThreadShares, PendingQuestionState,
@@ -75,20 +77,7 @@ pub(crate) struct AgentController {
     share_menu: Option<ShareMenuKind>,
     /// Selected target inside the open Visual Share popover.
     visual_picker_target: Option<VisualShareTarget>,
-    /// Whether at least one `DesktopSnapshot` has been observed.
-    desktop_known: bool,
-    /// Active workspace reported by Fulcrum's latest snapshot.
-    active_workspace: i32,
-    /// Last non-Agent active window ID behind the Agent's surface (default when
-    /// opening the Window picker; never moves an already-pinned target).
-    last_active_window: Option<String>,
-    /// Open non-Agent windows from Fulcrum's latest snapshot.
-    shareable_windows: Vec<ShareableWindow>,
-    /// Connected display names from Fulcrum.
-    shareable_displays: Vec<String>,
-    /// True once Fulcrum has supplied an authoritative display list so cached
-    /// window `output` names never reintroduce a disconnected display.
-    displays_authoritative: bool,
+    desktop: Desktop,
     /// Clipboard share mode staged on a new thread before its first message is sent.
     new_thread_clipboard: ClipboardShareMode,
     /// Visual share mode staged on a new thread before its first message is sent.
@@ -190,12 +179,7 @@ impl AgentController {
             picker_open: false,
             share_menu: None,
             visual_picker_target: None,
-            desktop_known: false,
-            active_workspace: 1,
-            last_active_window: None,
-            shareable_windows: Vec::new(),
-            shareable_displays: Vec::new(),
-            displays_authoritative: false,
+            desktop: Desktop::new(),
             new_thread_clipboard: ClipboardShareMode::Off,
             new_thread_visual: VisualShareMode::Off,
             new_thread_use: VisualShareMode::Off,
@@ -408,86 +392,29 @@ impl AgentController {
         }
     }
 
-    /// Default visual Share target: the active window behind the Agent's surface
-    /// on the current workspace, falling back to the topmost shareable window on
-    /// the current workspace. Never silently defaults to a window on another
-    /// workspace or to a whole display — those require explicit selection.
     pub(crate) fn default_visual_target(&self) -> Option<VisualShareTarget> {
-        if let Some(id) = self.last_active_window.as_deref()
-            && self
-                .shareable_windows
-                .iter()
-                .any(|w| w.id == id && w.workspace == self.active_workspace)
-        {
-            return Some(VisualShareTarget::Window(id.to_string()));
-        }
-        self.shareable_windows
-            .iter()
-            .find(|w| w.workspace == self.active_workspace)
-            .map(|w| VisualShareTarget::Window(w.id.clone()))
-    }
-
-    fn is_visual_target_live(&self, target: &VisualShareTarget) -> bool {
-        if !self.desktop_known {
-            return true;
-        }
-        match target {
-            VisualShareTarget::Window(id) => self.shareable_windows.iter().any(|w| w.id == *id),
-            VisualShareTarget::Display(name) => self.shareable_displays.iter().any(|d| d == name),
-        }
-    }
-
-    /// Checks whether `target` can be visibly captured right now: displays must
-    /// be connected, and windows must be open AND on `self.active_workspace`
-    /// (Fulcrum refuses off-workspace captures with `not_visible`).
-    fn check_visual_target_capturable_for(&self, target: &VisualShareTarget, for_use: bool) -> Result<(), String> {
-        if !self.desktop_known {
-            return Ok(());
-        }
-        match target {
-            VisualShareTarget::Window(id) => {
-                let Some(win) = self.shareable_windows.iter().find(|w| w.id == *id) else {
-                    return Err("That window or display is no longer available.".to_string());
-                };
-                if win.workspace != self.active_workspace {
-                    let verb = if for_use { "use" } else { "share" };
-                    return Err(format!("Switch to workspace W{} to {verb} that window.", win.workspace));
-                }
-                Ok(())
-            }
-            VisualShareTarget::Display(name) => {
-                if self.shareable_displays.iter().any(|d| d == name) {
-                    Ok(())
-                } else {
-                    Err("That window or display is no longer available.".to_string())
-                }
-            }
-        }
-    }
-
-    fn check_visual_target_capturable(&self, target: &VisualShareTarget) -> Result<(), String> {
-        self.check_visual_target_capturable_for(target, false)
+        self.desktop.default_visual_target()
     }
 
     fn effective_visual_picker_target(&self) -> Option<VisualShareTarget> {
         if let Some(target) = self.visual_picker_target.as_ref()
-            && self.check_visual_target_capturable(target).is_ok()
+            && self.desktop.check_visual_target_capturable(target).is_ok()
         {
             return Some(target.clone());
         }
         if self.share_menu == Some(ShareMenuKind::Use) {
             if let Some(staged) = self.staged_once_use()
-                && self.check_visual_target_capturable(&staged).is_ok()
+                && self.desktop.check_visual_target_capturable(&staged).is_ok()
             {
                 return Some(staged);
             }
             if let Some(active) = self.current_use_share().target().cloned()
-                && self.check_visual_target_capturable(&active).is_ok()
+                && self.desktop.check_visual_target_capturable(&active).is_ok()
             {
                 return Some(active);
             }
         } else if let Some(active) = self.current_visual_share().target().cloned()
-            && self.check_visual_target_capturable(&active).is_ok()
+            && self.desktop.check_visual_target_capturable(&active).is_ok()
         {
             return Some(active);
         }
@@ -526,10 +453,10 @@ impl AgentController {
             staged_once_use: self.staged_once_use(),
             share_menu: self.share_menu,
             visual_picker_target: self.effective_visual_picker_target(),
-            shareable_windows: self.shareable_windows.clone(),
-            shareable_displays: self.shareable_displays.clone(),
-            active_window_id: self.last_active_window.clone(),
-            active_workspace: self.active_workspace,
+            shareable_windows: self.desktop.shareable_windows().to_vec(),
+            shareable_displays: self.desktop.shareable_displays().to_vec(),
+            active_window_id: self.desktop.last_active_window().cloned(),
+            active_workspace: self.desktop.active_workspace(),
             pending_question,
             pending_ask,
         }
@@ -1730,62 +1657,7 @@ impl AgentController {
     }
 
     fn apply_desktop_snapshot(&mut self, snapshot: Snapshot, displays: Vec<String>) -> bool {
-        let mut changed = !self.desktop_known;
-        self.desktop_known = true;
-        if self.active_workspace != snapshot.workspace {
-            self.active_workspace = snapshot.workspace;
-            changed = true;
-        }
-        let next_windows: Vec<ShareableWindow> = snapshot
-            .clients
-            .iter()
-            .filter(|c| !c.address.is_empty() && c.class != WINDOW_APP_ID)
-            .map(|c| ShareableWindow {
-                id: c.address.clone(),
-                app_id: c.class.clone(),
-                title: c.title.clone(),
-                workspace: c.workspace.id,
-                output: c.output.clone(),
-            })
-            .collect();
-        let mut next_displays = Vec::new();
-        for d in displays {
-            if !d.trim().is_empty() && !next_displays.contains(&d) {
-                next_displays.push(d);
-            }
-        }
-        if !next_displays.is_empty() {
-            self.displays_authoritative = true;
-        } else if !self.displays_authoritative {
-            for w in &next_windows {
-                if !w.output.trim().is_empty() && !next_displays.contains(&w.output) {
-                    next_displays.push(w.output.clone());
-                }
-            }
-        }
-        if self.shareable_windows != next_windows {
-            self.shareable_windows = next_windows;
-            changed = true;
-        }
-        if self.shareable_displays != next_displays {
-            self.shareable_displays = next_displays;
-            changed = true;
-        }
-        if !snapshot.active.address.is_empty() && snapshot.active.class != WINDOW_APP_ID {
-            let next_active = Some(snapshot.active.address);
-            if self.last_active_window != next_active {
-                self.last_active_window = next_active;
-                changed = true;
-            }
-        } else if let Some(id) = self.last_active_window.as_deref()
-            && !self
-                .shareable_windows
-                .iter()
-                .any(|w| w.id == id && w.workspace == self.active_workspace)
-        {
-            self.last_active_window = None;
-            changed = true;
-        }
+        let mut changed = self.desktop.apply_desktop_snapshot(snapshot, displays);
         if self.prune_stale_visual_targets() {
             changed = true;
         }
@@ -1793,19 +1665,7 @@ impl AgentController {
     }
 
     fn apply_authoritative_displays(&mut self, displays: Vec<String>) -> bool {
-        let mut changed = !self.desktop_known;
-        self.desktop_known = true;
-        self.displays_authoritative = true;
-        let mut next_displays = Vec::new();
-        for d in displays {
-            if !d.trim().is_empty() && !next_displays.contains(&d) {
-                next_displays.push(d);
-            }
-        }
-        if self.shareable_displays != next_displays {
-            self.shareable_displays = next_displays;
-            changed = true;
-        }
+        let mut changed = self.desktop.apply_authoritative_displays(displays);
         if self.prune_stale_visual_targets() {
             changed = true;
         }
@@ -1814,8 +1674,8 @@ impl AgentController {
 
     fn prune_stale_visual_targets(&mut self) -> bool {
         let mut changed = false;
-        let live_windows: HashSet<&str> = self.shareable_windows.iter().map(|w| w.id.as_str()).collect();
-        let live_displays: HashSet<&str> = self.shareable_displays.iter().map(String::as_str).collect();
+        let live_windows: HashSet<&str> = self.desktop.shareable_windows().iter().map(|w| w.id.as_str()).collect();
+        let live_displays: HashSet<&str> = self.desktop.shareable_displays().iter().map(String::as_str).collect();
         let is_live = |target: &VisualShareTarget| match target {
             VisualShareTarget::Window(id) => live_windows.contains(id.as_str()),
             VisualShareTarget::Display(name) => live_displays.contains(name.as_str()),
