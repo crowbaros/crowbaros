@@ -56,6 +56,7 @@ use agent_client_protocol_schema::v1::{
     SessionInfo, SessionListCapabilities, SessionNotification, SessionUpdate, SetSessionConfigOptionRequest,
     SetSessionConfigOptionResponse, StopReason, UnstructuredCommandInput,
 };
+use crowbar_ipc::root_helper::ENV_THREAD_ID;
 use script::{
     DEFAULT_EFFORT, Modes, Script, ScriptPicker, Step, StubExternalSession, StubModel, change_store_after_listing,
     parse_stop_reason,
@@ -376,7 +377,7 @@ fn run(options: Options) -> Result<(), String> {
             "OPENCODE_CONFIG_CONTENT": std::env::var("OPENCODE_CONFIG_CONTENT").ok(),
             "OPENCODE_DISABLE_FREE_MODELS": std::env::var("OPENCODE_DISABLE_FREE_MODELS").ok(),
             "OPENCODE_DISABLE_MODELS_FETCH": std::env::var("OPENCODE_DISABLE_MODELS_FETCH").ok(),
-            "CROWBAR_THREAD_ID": std::env::var("CROWBAR_THREAD_ID").ok(),
+            ENV_THREAD_ID: std::env::var(ENV_THREAD_ID).ok(),
         });
         std::fs::write(env_path, snapshot.to_string())
             .map_err(|e| format!("could not write env snapshot {}: {e}", env_path.display()))?;
