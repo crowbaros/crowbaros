@@ -23,12 +23,12 @@ use std::{
     time::Duration,
 };
 
-use super::{apply_effects_from_app, handle_agent_event, summoned};
 use crate::{
     agent::{AgentController, AgentEffect, AgentEvent, AgentIntent, AgentViewSnapshot},
     catalog::AppEntry,
     chrome, composer,
     compositor::{Client, CompositorClient, Snapshot, Summon, Workspace},
+    drawer::{AgentSurface, MarkOverlay, apply_effects_from_app, handle_agent_event, rows::MenuItem, summoned},
     drawer_place::{self, DrawerPlace},
     events,
     launcher_client::LauncherClient,
@@ -310,7 +310,7 @@ pub(crate) fn run(args: Vec<String>) -> anyhow::Result<()> {
                     ),
                     (px(36.), px(12.), px(0.), px(0.)),
                 ),
-                move |_, cx| cx.new(|_| super::MarkOverlay { model: overlay_model }),
+                move |_, cx| cx.new(|_| MarkOverlay { model: overlay_model }),
             );
             cx.refresh_windows();
             return;
@@ -342,13 +342,13 @@ pub(crate) fn run(args: Vec<String>) -> anyhow::Result<()> {
                     });
                 }
                 Then::Picker => {
-                    let _ = window.update(cx, super::AgentSurface::toggle_picker);
+                    let _ = window.update(cx, AgentSurface::toggle_picker);
                 }
                 Then::ThreadMenu { thread, at, copy } => {
                     let _ = window.update(cx, |view, window, cx| {
                         view.open_thread_menu(thread.into(), point(px(at.0), px(at.1)), window, cx);
                         if copy {
-                            view.take_menu_item(super::rows::MenuItem::Copy, window, cx);
+                            view.take_menu_item(MenuItem::Copy, window, cx);
                         }
                     });
                 }

@@ -20,12 +20,12 @@ use crate::{
 pub(crate) const BAR_SCENES: [&str; 5] = ["plain", "agent-workspaces", "visiting", "menu", "themes"];
 
 /// What the bar gallery shows: a scene, in a theme.
-pub(in crate::drawer) struct BarOptions {
-    pub(in crate::drawer) scene: String,
-    pub(in crate::drawer) theme: Theme,
+pub(super) struct BarOptions {
+    pub(super) scene: String,
+    pub(super) theme: Theme,
 }
 
-pub(in crate::drawer) fn bar_options(args: Vec<String>) -> anyhow::Result<BarOptions> {
+pub(super) fn bar_options(args: Vec<String>) -> anyhow::Result<BarOptions> {
     let mut args = args.into_iter();
     let scene = args
         .next()
@@ -60,7 +60,7 @@ pub(in crate::drawer) fn bar_options(args: Vec<String>) -> anyhow::Result<BarOpt
 
 /// The desktop a bar scene shows: the person's terminal on workspace 1 with
 /// the keyboard, and, but for `plain`, two threads' windows.
-pub(in crate::drawer) fn bar_snapshot(scene: &str) -> Snapshot {
+pub(super) fn bar_snapshot(scene: &str) -> Snapshot {
     let window = |id: &str, class: &str, title: &str, workspace: i32, thread: Option<&str>| Client {
         address: id.into(),
         class: class.into(),
@@ -115,7 +115,7 @@ fn bar_threads() -> AgentEvent {
 
 /// The installed themes a bar scene knows of: the built-ins, with the one
 /// matching `theme` active on its first background.
-pub(in crate::drawer) fn bar_theme_catalog(theme: Theme) -> anyhow::Result<crate::theme::ThemeCatalog> {
+pub(super) fn bar_theme_catalog(theme: Theme) -> anyhow::Result<crate::theme::ThemeCatalog> {
     let id = match theme {
         Theme::Dark => "nullkeel-dark",
         Theme::Light => "nullkeel-light",

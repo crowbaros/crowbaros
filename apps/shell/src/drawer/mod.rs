@@ -6,11 +6,9 @@
 
 mod code;
 mod effects;
-#[cfg(feature = "gallery")]
-pub(crate) mod gallery;
 mod mark;
 mod render;
-mod rows;
+pub(crate) mod rows;
 mod style;
 mod thread_list;
 mod window;

@@ -18,6 +18,8 @@ mod dock;
 mod drawer;
 mod drawer_place;
 mod events;
+#[cfg(feature = "gallery")]
+mod gallery;
 mod icons;
 mod launcher;
 mod launcher_client;
@@ -389,9 +391,9 @@ fn run() -> anyhow::Result<()> {
         Some("--quit") => return control_server::send("quit"),
         Some("--start-session") => return control_server::start_session(),
         #[cfg(feature = "gallery")]
-        Some("--drawer-gallery") => return drawer::gallery::run(std::env::args().skip(2).collect()),
+        Some("--drawer-gallery") => return gallery::run(std::env::args().skip(2).collect()),
         #[cfg(feature = "gallery")]
-        Some("--bar-gallery") => return drawer::gallery::run_bar(std::env::args().skip(2).collect()),
+        Some("--bar-gallery") => return gallery::run_bar(std::env::args().skip(2).collect()),
         Some(_) => {
             anyhow::bail!("Use --version, --list-apps, --launcher, --quit or --start-session")
         }
