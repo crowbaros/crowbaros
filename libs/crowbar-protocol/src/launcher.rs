@@ -284,7 +284,7 @@ pub enum Request {
 ///
 /// Each one is written as the [`Request`] of the same name is, so a client
 /// that only launches sends the same line to either socket.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "op", rename_all = "snake_case", deny_unknown_fields)]
 pub enum PersonRequest {
     /// Start the app of a desktop entry, as the person. Replies with
@@ -296,6 +296,15 @@ pub enum PersonRequest {
         /// Left out when there are none.
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
         args: Vec<String>,
+    },
+    /// Save where the person left the Agent's surface, as
+    /// [`Request::SaveDrawerPlace`] does. Replies with [`Done`].
+    SaveDrawerPlace {
+        /// The drawer's width as a part of its display's, or null for the
+        /// width it starts with.
+        fraction: Option<f64>,
+        /// Whether the surface is a window of its own.
+        popped: bool,
     },
 }
 
@@ -982,6 +991,20 @@ mod tests {
                 },
                 json!({"op": "launch", "desktop": FOOT, "args": ["/home/alex/notes.md"]}),
             ),
+            (
+                PersonRequest::SaveDrawerPlace {
+                    fraction: Some(0.5),
+                    popped: true,
+                },
+                json!({"op": "save_drawer_place", "fraction": 0.5, "popped": true}),
+            ),
+            (
+                PersonRequest::SaveDrawerPlace {
+                    fraction: None,
+                    popped: false,
+                },
+                json!({"op": "save_drawer_place", "fraction": null, "popped": false}),
+            ),
         ]
     }
 
@@ -1008,8 +1031,11 @@ mod tests {
         for (request, line) in person_requests_and_their_lines() {
             assert_eq!(serde_json::to_value(&request).unwrap(), line, "{request:?}");
             assert_eq!(serde_json::from_value::<PersonRequest>(line.clone()).unwrap(), request);
-            let PersonRequest::Launch { desktop, args } = request;
-            assert_eq!(serde_json::to_value(Request::Launch { desktop, args }).unwrap(), line);
+            let of_the_same_name = match request {
+                PersonRequest::Launch { desktop, args } => Request::Launch { desktop, args },
+                PersonRequest::SaveDrawerPlace { fraction, popped } => Request::SaveDrawerPlace { fraction, popped },
+            };
+            assert_eq!(serde_json::to_value(of_the_same_name).unwrap(), line);
         }
     }
 
@@ -1075,6 +1101,53 @@ mod tests {
             }
         );
         assert!(serde_json::from_value::<Request>(json!({"op": "save_drawer_place", "fraction": 0.4})).is_err());
+
+        let written = serde_json::to_string(&PersonRequest::SaveDrawerPlace {
+            fraction: None,
+            popped: true,
+        })
+        .unwrap();
+        assert_eq!(written, r#"{"op":"save_drawer_place","fraction":null,"popped":true}"#);
+        assert_eq!(
+            serde_json::from_value::<PersonRequest>(json!({"op": "save_drawer_place", "popped": true})).unwrap(),
+            PersonRequest::SaveDrawerPlace {
+                fraction: None,
+                popped: true,
+            }
+        );
+        assert!(serde_json::from_value::<PersonRequest>(json!({"op": "save_drawer_place", "fraction": 0.4})).is_err());
+    }
+
+    #[test]
+    fn a_saved_drawer_place_reads_the_same_with_its_fraction_null_or_left_out() {
+        use crate::lever::DrawerPlace;
+        for popped in [false, true] {
+            let null = format!(r#"{{"fraction":null,"popped":{popped}}}"#);
+            let left_out = format!(r#"{{"popped":{popped}}}"#);
+            let place = DrawerPlace { fraction: None, popped };
+            for file in [&null, &left_out] {
+                assert_eq!(DrawerPlace::from_slice_lenient(file.as_bytes()), Some(place), "{file}");
+                assert_eq!(
+                    DrawerPlace::from_value(&serde_json::from_str(file).unwrap()),
+                    place,
+                    "{file}"
+                );
+                assert_eq!(serde_json::from_str::<DrawerPlace>(file).unwrap(), place, "{file}");
+                let reply: Reply<SavedDrawerPlace> =
+                    serde_json::from_str(&format!(r#"{{"ok":true,"place":{file}}}"#)).unwrap();
+                let Reply::Accepted(SavedDrawerPlace { place: Some(saved) }) = reply else {
+                    panic!("{file}");
+                };
+                assert_eq!(DrawerPlace::from_value(&saved), place, "{file}");
+            }
+        }
+        let wide = DrawerPlace {
+            fraction: Some(0.38),
+            popped: true,
+        };
+        let file = r#"{"fraction":0.38,"popped":true}"#;
+        assert_eq!(DrawerPlace::from_slice_lenient(file.as_bytes()), Some(wide));
+        assert_eq!(serde_json::from_str::<DrawerPlace>(file).unwrap(), wide);
     }
 
     #[test]
@@ -1110,10 +1183,14 @@ mod tests {
     }
 
     #[test]
-    fn the_persons_socket_reads_a_launch_and_nothing_else_the_shells_socket_reads() {
+    fn the_persons_socket_reads_a_launch_and_a_drawer_place_to_save_and_nothing_else_the_shells_socket_reads() {
         for (request, line) in requests_and_their_lines() {
             let read = serde_json::from_value::<PersonRequest>(line.clone());
-            assert_eq!(read.is_ok(), matches!(request, Request::Launch { .. }), "{line}");
+            assert_eq!(
+                read.is_ok(),
+                matches!(request, Request::Launch { .. } | Request::SaveDrawerPlace { .. }),
+                "{line}"
+            );
         }
     }
 

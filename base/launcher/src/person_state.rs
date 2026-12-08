@@ -50,9 +50,11 @@ pub(super) fn drawer_place(home: &Path, uid: u32) -> Result<Option<Value>, Strin
 }
 
 /// Saves where the person left the Agent's surface, in the person's own
-/// folder under a fixed name. The shell says only a width, as a part of the
-/// display's from 0.05 to 1 or none, and whether the surface is a window:
-/// nothing it says names a file. No symbolic link is followed on the way.
+/// folder under a fixed name, for the shell on its socket and for the
+/// person's apps on theirs: the one writer of that file. A request says only
+/// a width, as a part of the display's from 0.05 to 1 or none, and whether
+/// the surface is a window: nothing it says names a file. No symbolic link
+/// is followed on the way.
 pub(super) fn save_drawer_place(person: &Account, fraction: Option<f64>, popped: bool) -> Result<Value, String> {
     let place = DrawerPlace { fraction, popped };
     if place.validate().is_err() {

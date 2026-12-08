@@ -12,9 +12,11 @@
 //! drawn icons (ADR 0040), and quick controls (audio, Wi-Fi, Bluetooth,
 //! backlight, themes, power). On a second socket inside the person's private
 //! runtime directory (`/run/user/<uid>/crowbar-launcher/socket`), it takes
-//! `launch` requests (with optional file or link arguments) from the person's
-//! user ID alone, so `crowbar apps start` (ADR 0049) starts apps as the
-//! person's apps from a terminal, console, SSH, or Lever thread tool call.
+//! two requests from the person's user ID alone: `launch` (with optional file
+//! or link arguments), so `crowbar apps start` (ADR 0049) starts apps as the
+//! person's apps from a terminal, console, SSH, or Lever thread tool call,
+//! and `save_drawer_place`, so Lever Settings saves where the Agent's surface
+//! shows through the launcher, which alone writes that file.
 //!
 //! Before it serves, it starts the person's session bus (ADR 0041), and it
 //! keeps it running. Beside it, it keeps the person's accessibility bus
@@ -237,8 +239,9 @@ fn answer(
     reply.unwrap_or_else(refusal)
 }
 
-/// The reply to one connection on the person's launch socket. Only the
-/// person's account is served, and only `launch` requests are accepted.
+/// The reply to one connection on the person's socket. Only the person's
+/// account is served, and only a `launch` or a `save_drawer_place` request
+/// is accepted.
 fn answer_person(peer: u32, stream: &mut impl Read, person: &Account, runner: &mut dyn CommandRunner) -> Value {
     let reply = (|| {
         if peer != person.uid {
@@ -252,6 +255,9 @@ fn answer_person(peer: u32, stream: &mut impl Read, person: &Account, runner: &m
         let parsed: PersonRequest = serde_json::from_value(raw).map_err(|e| e.to_string())?;
         match parsed {
             PersonRequest::Launch { desktop, args } => run_launch_request(&desktop, &args, person, runner),
+            PersonRequest::SaveDrawerPlace { fraction, popped } => {
+                person_state::save_drawer_place(person, fraction, popped)
+            }
         }
     })();
     reply.unwrap_or_else(refusal)
@@ -1507,7 +1513,7 @@ mod tests {
     }
 
     #[test]
-    fn person_socket_serves_only_person_launch_and_refuses_shell_ops_and_other_uids() {
+    fn person_socket_serves_a_person_launch_and_refuses_shell_ops_and_other_uids() {
         let home = Home::new();
         let alex = person(home.path());
         let entry = home.path().join("foot.desktop");
@@ -1541,6 +1547,9 @@ mod tests {
 
         for bad in [
             json!({"op": "appearance"}),
+            json!({"op": "drawer_place"}),
+            json!({"op": "dock_pins"}),
+            json!({"op": "save_dock_pins", "pins": []}),
             json!({"op": "launcher_entries"}),
             json!({"op": "power", "action": "reboot"}),
             json!({"op": "apply_theme", "id": "nord"}),
@@ -1576,6 +1585,141 @@ mod tests {
         serve_one_person(&listener, &alex, &mut runner);
         assert_eq!(client.join().unwrap(), json!({"ok": true}));
         assert_eq!(runner.launched.len(), 1);
+        let _ = std::fs::remove_dir_all(&sock_dir);
+    }
+
+    fn ask_as_person(request: &Value, peer: u32, person: &Account) -> Value {
+        let mut runner = FakeRunner::new();
+        let line = format!("{request}\n");
+        let reply = answer_person(peer, &mut line.as_bytes(), person, &mut runner);
+        assert!(runner.launched.is_empty(), "{request}");
+        assert!(runner.outputs_ran.is_empty(), "{request}");
+        reply
+    }
+
+    #[test]
+    fn the_persons_socket_saves_the_drawers_place_as_the_shells_socket_does() {
+        let home = Home::new();
+        let alex = person(home.path());
+        let file = home.folder().join("drawer.json");
+        for (fraction, popped, bytes) in [
+            (json!(null), false, r#"{"fraction":null,"popped":false}"#),
+            (json!(null), true, r#"{"fraction":null,"popped":true}"#),
+            (json!(0.28), false, r#"{"fraction":0.28,"popped":false}"#),
+            (json!(0.38), true, r#"{"fraction":0.38,"popped":true}"#),
+            (json!(0.48), true, r#"{"fraction":0.48,"popped":true}"#),
+            (json!(1.0), false, r#"{"fraction":1.0,"popped":false}"#),
+        ] {
+            let save = json!({"op": "save_drawer_place", "fraction": fraction, "popped": popped});
+            assert_eq!(ask_as_person(&save, alex.uid, &alex), json!({"ok": true}), "{save}");
+            assert_eq!(std::fs::read_to_string(&file).unwrap(), bytes);
+            assert_eq!(std::fs::metadata(&file).unwrap().permissions().mode() & 0o777, 0o600);
+            let by_person = std::fs::read(&file).unwrap();
+
+            std::fs::remove_file(&file).unwrap();
+            let (reply, _) = ask(format!("{save}\n").as_bytes(), SHELL_UID, &alex);
+            assert_eq!(reply, json!({"ok": true}), "{save}");
+            assert_eq!(std::fs::read(&file).unwrap(), by_person, "{save}");
+
+            let (read, _) = ask(b"{\"op\":\"drawer_place\"}\n", SHELL_UID, &alex);
+            assert_eq!(
+                read,
+                json!({"ok": true, "place": {"fraction": fraction, "popped": popped}})
+            );
+        }
+
+        let left_out = json!({"op": "save_drawer_place", "popped": true});
+        assert_eq!(ask_as_person(&left_out, alex.uid, &alex), json!({"ok": true}));
+        assert_eq!(
+            std::fs::read_to_string(&file).unwrap(),
+            r#"{"fraction":null,"popped":true}"#
+        );
+    }
+
+    #[test]
+    fn the_persons_socket_refuses_a_drawer_place_from_anyone_else_or_out_of_range_and_saves_nothing() {
+        let home = Home::new();
+        let alex = person(home.path());
+        let file = home.folder().join("drawer.json");
+        let save = json!({"op": "save_drawer_place", "fraction": 0.4, "popped": true});
+
+        for peer in [0, SHELL_UID, alex.uid + 1] {
+            if peer == alex.uid {
+                continue;
+            }
+            assert_eq!(
+                ask_as_person(&save, peer, &alex),
+                json!({"ok": false, "error": "Only the person's account may make a request"})
+            );
+            assert!(!file.exists());
+        }
+
+        for width in [json!(40), json!(0.0), json!(0.049), json!(1.0001), json!(-0.5)] {
+            let save = json!({"op": "save_drawer_place", "fraction": width, "popped": true});
+            assert_eq!(
+                ask_as_person(&save, alex.uid, &alex),
+                json!({"ok": false, "error": "The width must be a part of the display's from 0.05 to 1"}),
+                "{save}"
+            );
+            assert!(!file.exists());
+        }
+
+        for bad in [
+            json!({"op": "save_drawer_place", "fraction": 0.4}),
+            json!({"op": "save_drawer_place", "fraction": "wide", "popped": true}),
+            json!({"op": "save_drawer_place", "fraction": 0.4, "popped": "yes"}),
+            json!({"op": "save_drawer_place", "fraction": 0.4, "popped": true, "path": "/etc/shadow"}),
+            json!({"op": "save_drawer_place", "fraction": 0.4, "popped": true, "uid": 0}),
+        ] {
+            assert_eq!(ask_as_person(&bad, alex.uid, &alex)["ok"], false, "{bad}");
+            assert!(!file.exists());
+        }
+
+        assert_eq!(ask_as_person(&save, alex.uid, &alex), json!({"ok": true}));
+        let elsewhere = home.path().join("elsewhere.json");
+        std::fs::write(&elsewhere, "untouched").unwrap();
+        std::fs::remove_file(&file).unwrap();
+        std::os::unix::fs::symlink(&elsewhere, &file).unwrap();
+        let _ = ask_as_person(&save, alex.uid, &alex);
+        assert_eq!(std::fs::read_to_string(&elsewhere).unwrap(), "untouched");
+
+        std::fs::remove_file(&file).unwrap();
+        let folder = home.folder();
+        let outside = home.path().join("outside");
+        std::fs::rename(&folder, &outside).unwrap();
+        std::os::unix::fs::symlink(&outside, &folder).unwrap();
+        assert_eq!(ask_as_person(&save, alex.uid, &alex)["ok"], false);
+        assert!(!outside.join("drawer.json").exists());
+    }
+
+    #[test]
+    fn a_drawer_place_sent_to_the_persons_socket_is_saved_and_answered_over_the_socket() {
+        let home = Home::new();
+        let alex = person(home.path());
+        let sock_dir = PathBuf::from("/tmp").join(format!("cb-hlp-person-drawer-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&sock_dir);
+        let sock = sock_dir.join("socket");
+        let listener = listen_person(&sock).unwrap();
+        let sock_for_client = sock.clone();
+        let client = std::thread::spawn(move || {
+            let mut stream = std::os::unix::net::UnixStream::connect(&sock_for_client).unwrap();
+            let req = format!(
+                "{}\n",
+                json!({"op": "save_drawer_place", "fraction": 0.38, "popped": false})
+            );
+            stream.write_all(req.as_bytes()).unwrap();
+            let mut out = String::new();
+            stream.read_to_string(&mut out).unwrap();
+            out
+        });
+        let mut runner = FakeRunner::new();
+        serve_one_person(&listener, &alex, &mut runner);
+        assert_eq!(client.join().unwrap(), "{\"ok\":true}\n");
+        assert!(runner.launched.is_empty());
+        assert_eq!(
+            std::fs::read_to_string(home.folder().join("drawer.json")).unwrap(),
+            r#"{"fraction":0.38,"popped":false}"#
+        );
         let _ = std::fs::remove_dir_all(&sock_dir);
     }
 
