@@ -20,6 +20,10 @@ use std::{
 
 pub(super) const MAX_JSON_BYTES: u64 = 256 * 1024;
 
+/// The name the person's appearance preferences are saved under, in the
+/// config directory a [`ThemeStore`] is given.
+pub const APPEARANCE_FILE_NAME: &str = "appearance.json";
+
 /// Manages built-in, system, and user themes plus live activation on disk.
 #[derive(Clone, Debug)]
 pub struct ThemeStore {
@@ -91,7 +95,7 @@ impl ThemeStore {
 
     /// Path to `<config_dir>/appearance.json`.
     pub fn appearance_path(&self) -> PathBuf {
-        self.config_dir.join("appearance.json")
+        self.config_dir.join(APPEARANCE_FILE_NAME)
     }
 
     /// Path to `<config_dir>/themes`.

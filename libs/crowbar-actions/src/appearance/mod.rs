@@ -1,14 +1,17 @@
 // SPDX-License-Identifier: MIT
 //! Appearance settings action: reading and writing theme, wallpaper, Studio Mode,
-//! and reduced motion atomically across `appearance.json` and `crowbar-theme`.
+//! and reduced motion atomically across `appearance.json` and `crowbar-theme`,
+//! and applying a theme from the person's catalog with its background.
 
 mod store;
+mod themes;
 mod types;
 
 #[cfg(test)]
 mod tests;
 
 pub use store::{get, load_active_theme, load_preferences, save_checked, set, set_with_motion};
+pub use themes::{apply_theme, cycle_background};
 pub use types::{
     APPEARANCE_SCHEMA_VERSION, Appearance, AppearanceGetArgs, AppearancePaths, AppearancePreferences,
     AppearanceSetArgs, Motion, NoAnimations, SaveResult, Theme, Wallpaper,

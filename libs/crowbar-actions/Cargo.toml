@@ -23,7 +23,7 @@ path = "src/bin/crowbar_install.rs"
 backhand = { version = "0.25", default-features = false, features = ["gzip", "zstd", "xz"] }
 crowbar-fs = { path = "../crowbar-fs" }
 crowbar-ipc = { path = "../crowbar-ipc" }
-crowbar-theme = { path = "../crowbar-theme" }
+crowbar-theme = { path = "../crowbar-theme", features = ["images"] }
 flate2 = "1"
 fulcrum-wire = { path = "../../compositor/wire" }
 libc = "0.2"

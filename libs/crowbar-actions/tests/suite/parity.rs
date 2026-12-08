@@ -1,9 +1,9 @@
 // SPDX-License-Identifier: MIT
 //! Repository-wide parity test (Milestone 4 spec #548, Testing Decision 3; ADR 0049).
 //!
-//! Fails when Studio Settings, Software, Monitor, or the shell writes a setting
-//! or runs a system command with code of its own where an OS action exists in
-//! `crowbar-actions`.
+//! Fails when Studio Settings, Software, Monitor, the shell, or Base's launcher
+//! writes a setting or runs a system command with code of its own where an OS
+//! action, or a function of an action's module, exists in `crowbar-actions`.
 //!
 //! ## Extending this test for a new slice (#580-#584, Software, Monitor, shell)
 //!
@@ -330,6 +330,22 @@ const COVERED_SURFACES: &[ParityRule] = &[
         forbidden_files: &[],
     },
     ParityRule {
+        surface: "The shell's theme switcher",
+        actions: &[],
+        required_calls: &[(
+            "base/launcher/src/person_state.rs",
+            &[
+                "crowbar_actions::appearance::apply_theme(",
+                "crowbar_actions::appearance::cycle_background(",
+            ],
+        )],
+        forbidden_writes: &[
+            (ALL_DESKTOP_SURFACES, THEME_APPLY_TOKENS),
+            (&["base/launcher/src"], THEME_APPLY_TOKENS),
+        ],
+        forbidden_files: &[],
+    },
+    ParityRule {
         surface: "Windows and workspaces",
         actions: &[
             ActionId::WindowsList,
@@ -353,6 +369,10 @@ const WINDOWS_PROTOCOL_TOKENS: &[&str] = &[
     "/run/crowbar-apps/actions",
     "CROWBAR_ACTIONS_SOCKET",
 ];
+
+/// What only `crowbar_actions::appearance` may call: `crowbar-theme`'s own
+/// functions that apply a theme and publish its background.
+const THEME_APPLY_TOKENS: &[&str] = &["images::apply", "images::cycle"];
 
 fn repo_root() -> PathBuf {
     PathBuf::from(env!("CARGO_MANIFEST_DIR"))
@@ -659,6 +679,73 @@ fn parity_checker_fails_when_a_surface_speaks_the_windows_protocol_itself() {
             "the windows rule must fail when the shell says {token}: {violations:?}"
         );
     }
+
+    let _ = fs::remove_dir_all(&fake_root);
+}
+
+#[test]
+fn parity_checker_fails_when_the_launcher_applies_a_theme_with_code_of_its_own() {
+    use std::sync::atomic::{AtomicU64, Ordering};
+    use std::time::{SystemTime, UNIX_EPOCH};
+
+    static SEQ: AtomicU64 = AtomicU64::new(0);
+    let stamp = SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_nanos();
+    let id = SEQ.fetch_add(1, Ordering::Relaxed);
+    let fake_root = std::env::temp_dir().join(format!("cb-parity-theme-{}-{stamp}-{id}", std::process::id()));
+    for dir in ALL_DESKTOP_SURFACES {
+        fs::create_dir_all(fake_root.join(dir)).unwrap();
+        fs::write(fake_root.join(dir).join("main.rs"), "fn main() {}\n").unwrap();
+    }
+    let launcher = fake_root.join("base/launcher/src");
+    fs::create_dir_all(&launcher).unwrap();
+    let delegating = "pub fn apply(p: &P) { let _ = crowbar_actions::appearance::apply_theme(p, \"nord\", None); }\n\
+                      pub fn cycle(p: &P) { let _ = crowbar_actions::appearance::cycle_background(p); }\n";
+    fs::write(launcher.join("person_state.rs"), delegating).unwrap();
+    let rule = COVERED_SURFACES
+        .iter()
+        .find(|r| r.surface == "The shell's theme switcher")
+        .unwrap();
+    assert_eq!(check_rule_against(&fake_root, rule), Vec::<String>::new());
+
+    for (rogue, token) in [
+        (
+            "pub fn rogue(s: &S) { let _ = crowbar_theme::images::apply(s, \"nord\", None); }\n",
+            "images::apply",
+        ),
+        (
+            "use crowbar_theme::images;\npub fn rogue(s: &S) { let _ = images::cycle(s); }\n",
+            "images::cycle",
+        ),
+    ] {
+        fs::write(launcher.join("person_state.rs"), format!("{delegating}{rogue}")).unwrap();
+        let violations = check_rule_against(&fake_root, rule);
+        assert!(
+            violations
+                .iter()
+                .any(|v| v.contains("base/launcher/src/person_state.rs") && v.contains(token)),
+            "the theme rule must fail when the launcher says {token}: {violations:?}"
+        );
+
+        fs::write(launcher.join("person_state.rs"), delegating).unwrap();
+        fs::write(fake_root.join("apps/shell/src/main.rs"), rogue).unwrap();
+        let violations = check_rule_against(&fake_root, rule);
+        assert!(
+            violations
+                .iter()
+                .any(|v| v.contains("apps/shell/src/main.rs") && v.contains(token)),
+            "the theme rule must fail when the shell says {token}: {violations:?}"
+        );
+        fs::write(fake_root.join("apps/shell/src/main.rs"), "fn main() {}\n").unwrap();
+    }
+
+    fs::write(launcher.join("person_state.rs"), "pub fn apply() {}\n").unwrap();
+    let violations = check_rule_against(&fake_root, rule);
+    assert!(
+        violations
+            .iter()
+            .any(|v| v.contains("crowbar_actions::appearance::apply_theme(")),
+        "the theme rule must fail when the launcher stops calling crowbar-actions: {violations:?}"
+    );
 
     let _ = fs::remove_dir_all(&fake_root);
 }

@@ -3,6 +3,7 @@
 
 use crate::sys::Account;
 use base64::Engine;
+use crowbar_actions::appearance::AppearancePaths;
 use crowbar_fs::{ReadError, open_dir_beneath_nofollow, open_regular_beneath_nofollow};
 use crowbar_ipc::protocol::DrawerPlace;
 use crowbar_theme::wallpaper;
@@ -19,7 +20,7 @@ const MAX_PREFERENCES: usize = 64 << 10;
 /// None when there is none. No symbolic link is followed on the way, and the
 /// file must be a regular one, the person's alone, of at most 64 KiB.
 pub(super) fn appearance(home: &Path, uid: u32) -> Result<Option<Value>, String> {
-    preferences(home, uid, "appearance.json")
+    preferences(home, uid, crowbar_theme::store::APPEARANCE_FILE_NAME)
 }
 
 /// Reads one fixed preference filename with the same bounds and ownership
@@ -177,8 +178,8 @@ pub(super) fn wallpaper_data(home: &Path, uid: u32, revision: &str) -> Result<Va
     }))
 }
 
-fn theme_store(person: &Account) -> crowbar_theme::ThemeStore {
-    crowbar_theme::ThemeStore::new(
+fn appearance_paths(person: &Account) -> AppearancePaths {
+    AppearancePaths::in_dir(
         person.dir.join(".config/crowbaros"),
         PathBuf::from("/usr/share/crowbaros/themes"),
     )
@@ -187,7 +188,7 @@ fn theme_store(person: &Account) -> crowbar_theme::ThemeStore {
 /// Lists the person's active theme and theme catalog with filesystem paths stripped
 /// (ADR 0038).
 pub(super) fn list_themes(person: &Account) -> Value {
-    let store = theme_store(person);
+    let store = appearance_paths(person).theme_store();
     let mut active = store.load_active();
     active.background_path = None;
     let themes: Vec<_> = store
@@ -203,18 +204,14 @@ pub(super) fn list_themes(person: &Account) -> Value {
 }
 
 /// Applies a theme by validated slug and optional validated background filename
-/// (ADR 0038).
+/// (ADR 0038), through the appearance actions' library (ADR 0049).
 pub(super) fn apply_theme(person: &Account, id: &str, background: Option<&str>) -> Result<Value, String> {
-    crowbar_theme::validate_slug(id)?;
-    if let Some(bg) = background {
-        crowbar_theme::validate_filename(bg)?;
-    }
-    crowbar_theme::images::apply(&theme_store(person), id, background)?;
+    crowbar_actions::appearance::apply_theme(&appearance_paths(person), id, background)?;
     Ok(json!({"ok": true}))
 }
 
 pub(super) fn cycle_background(person: &Account) -> Result<Value, String> {
-    crowbar_theme::images::cycle(&theme_store(person))?;
+    crowbar_actions::appearance::cycle_background(&appearance_paths(person))?;
     Ok(json!({"ok": true}))
 }
 
@@ -442,5 +439,169 @@ mod tests {
         assert!(home.read(crate::sys::uid() + 1).is_err());
         std::fs::hard_link(&file, home.path().join("second-link.json")).unwrap();
         assert!(home.read(crate::sys::uid()).is_err());
+    }
+
+    fn catalog(home: &Home) -> crowbar_theme::ThemeStore {
+        crowbar_theme::ThemeStore::new(home.folder(), PathBuf::from("/usr/share/crowbaros/themes"))
+    }
+
+    fn save_themes(home: &Home, images: &Path) {
+        let backgrounds: Vec<PathBuf> = [("first.png", [10, 100, 200, 255]), ("second.png", [200, 100, 10, 255])]
+            .into_iter()
+            .map(|(name, color)| {
+                let path = images.join(name);
+                image::RgbaImage::from_pixel(4, 3, image::Rgba(color))
+                    .save(&path)
+                    .unwrap();
+                path
+            })
+            .collect();
+        let colors = crowbar_theme::builtin::nord().colors;
+        let dark = crowbar_theme::Appearance::Dark;
+        let store = catalog(home);
+        store
+            .save_custom_theme("Fixture", colors.clone(), dark, &backgrounds)
+            .unwrap();
+        store.save_custom_theme("Plain", colors.clone(), dark, &[]).unwrap();
+        store.save_custom_theme("Gone", colors, dark, &[]).unwrap();
+    }
+
+    fn files(home: &Home) -> std::collections::BTreeMap<String, Vec<u8>> {
+        fn walk(folder: &Path, home: &Path, files: &mut std::collections::BTreeMap<String, Vec<u8>>) {
+            for entry in std::fs::read_dir(folder).unwrap() {
+                let path = entry.unwrap().path();
+                if path.is_dir() {
+                    walk(&path, home, files);
+                    continue;
+                }
+                let name = path.strip_prefix(home).unwrap().to_str().unwrap().to_owned();
+                let bytes = std::fs::read(&path).unwrap();
+                let bytes = if path.file_name().unwrap() == wallpaper::FILE_NAME {
+                    let (info, pixels) = wallpaper::decode(&bytes).unwrap();
+                    format!("{}x{} {pixels:?}", info.width, info.height).into_bytes()
+                } else {
+                    match String::from_utf8(bytes) {
+                        Ok(text) => text.replace(&format!("{}/", home.display()), "HOME/").into_bytes(),
+                        Err(binary) => binary.into_bytes(),
+                    }
+                };
+                files.insert(name, bytes);
+            }
+        }
+        let mut found = std::collections::BTreeMap::new();
+        walk(home.path(), home.path(), &mut found);
+        found
+    }
+
+    #[test]
+    fn a_theme_the_shell_asks_for_is_applied_as_crowbar_theme_applies_it() {
+        let images = TempDir::new();
+        let (asked, reference) = (Home::new(), Home::new());
+        save_themes(&asked, &images.0);
+        save_themes(&reference, &images.0);
+        let person = person(&asked);
+        assert_eq!(files(&asked), files(&reference));
+
+        for (id, background, background_after) in [
+            (Some("fixture"), None, Some("first.png")),
+            (None, None, Some("second.png")),
+            (None, None, Some("first.png")),
+            (Some("fixture"), Some("second.png"), Some("second.png")),
+            (Some("fixture"), None, Some("second.png")),
+            (Some("fixture"), Some("third.png"), Some("second.png")),
+            (Some("missing"), None, Some("second.png")),
+            (Some("plain"), None, None),
+            (None, None, None),
+            (Some("fixture"), Some("first.png"), Some("first.png")),
+        ] {
+            let (reply, expected) = match id {
+                Some(id) => (
+                    apply_theme(&person, id, background),
+                    crowbar_theme::images::apply(&catalog(&reference), id, background),
+                ),
+                None => (
+                    cycle_background(&person),
+                    crowbar_theme::images::cycle(&catalog(&reference)),
+                ),
+            };
+            assert_eq!(reply, expected.map(|_| json!({"ok": true})), "{id:?} {background:?}");
+            assert_eq!(files(&asked), files(&reference), "{id:?} {background:?}");
+            assert_eq!(
+                catalog(&asked).load_active().background.as_deref(),
+                background_after,
+                "{id:?} {background:?}"
+            );
+            assert_eq!(
+                asked.folder().join(wallpaper::FILE_NAME).exists(),
+                background_after.is_some()
+            );
+            assert!(!asked.folder().join("appearance.lock").exists());
+        }
+    }
+
+    #[test]
+    fn a_theme_request_the_launcher_refuses_gets_these_replies_and_changes_nothing() {
+        let images = TempDir::new();
+        let home = Home::new();
+        save_themes(&home, &images.0);
+        let person = person(&home);
+        let before = files(&home);
+        for (id, background, reply) in [
+            (
+                "../escape",
+                None,
+                "Invalid theme id '../escape': only lowercase ASCII letters, digits, and '-' are allowed.",
+            ),
+            ("", None, "Invalid theme id '': must be 1..=64 lowercase characters."),
+            ("-a", None, "Invalid theme id '-a': must not start or end with '-'."),
+            (
+                "../escape",
+                Some("../escape.png"),
+                "Invalid theme id '../escape': only lowercase ASCII letters, digits, and '-' are allowed.",
+            ),
+            (
+                "fixture",
+                Some("../escape.png"),
+                "Invalid filename '../escape.png': path traversal or separator characters are forbidden.",
+            ),
+            ("fixture", Some(""), "Invalid filename '': must be 1..=255 bytes."),
+            ("missing", None, "Theme not found."),
+            (
+                "missing",
+                Some("../escape.png"),
+                "Invalid filename '../escape.png': path traversal or separator characters are forbidden.",
+            ),
+            (
+                "fixture",
+                Some("third.png"),
+                "This background does not belong to the theme.",
+            ),
+            (
+                "plain",
+                Some("first.png"),
+                "This background does not belong to the theme.",
+            ),
+        ] {
+            assert_eq!(
+                apply_theme(&person, id, background),
+                Err(reply.to_string()),
+                "{id:?} {background:?}"
+            );
+            assert_eq!(files(&home), before, "{id:?} {background:?}");
+        }
+
+        assert_eq!(apply_theme(&person, "plain", None), Ok(json!({"ok": true})));
+        let plain = files(&home);
+        assert_eq!(
+            cycle_background(&person),
+            Err("This theme has no backgrounds.".to_string())
+        );
+        assert_eq!(files(&home), plain);
+
+        assert_eq!(apply_theme(&person, "gone", None), Ok(json!({"ok": true})));
+        std::fs::remove_dir_all(home.folder().join("themes/gone")).unwrap();
+        let gone = files(&home);
+        assert_eq!(cycle_background(&person), Err("Active theme is missing.".to_string()));
+        assert_eq!(files(&home), gone);
     }
 }

@@ -476,3 +476,141 @@ fn reduced_motion_only_after_failed_theme_sync_does_not_resurrect_stale_theme() 
     assert!(healed.theme_sync_warning.is_none());
     assert_eq!(healed.active_theme.theme_id, "nullkeel-light");
 }
+
+const ONE_BLUE_PIXEL_PNG: [u8; 70] = [
+    137, 80, 78, 71, 13, 10, 26, 10, 0, 0, 0, 13, 73, 72, 68, 82, 0, 0, 0, 1, 0, 0, 0, 1, 8, 6, 0, 0, 0, 31, 21, 196,
+    137, 0, 0, 0, 13, 73, 68, 65, 84, 120, 156, 99, 224, 74, 57, 241, 31, 0, 3, 232, 2, 54, 156, 126, 74, 199, 0, 0, 0,
+    0, 73, 69, 78, 68, 174, 66, 96, 130,
+];
+
+fn save_own_themes(fx: &Fixture) {
+    let backgrounds: Vec<PathBuf> = ["first.png", "second.png"]
+        .into_iter()
+        .map(|name| {
+            let path = fx.root.join(name);
+            fs::write(&path, ONE_BLUE_PIXEL_PNG).unwrap();
+            path
+        })
+        .collect();
+    let colors = crowbar_theme::builtin::nord().colors;
+    let dark = crowbar_theme::Appearance::Dark;
+    let store = fx.paths.theme_store();
+    store
+        .save_custom_theme("Fixture", colors.clone(), dark, &backgrounds)
+        .unwrap();
+    store.save_custom_theme("Plain", colors, dark, &[]).unwrap();
+}
+
+fn wallpaper_pixels(fx: &Fixture) -> Option<Vec<u8>> {
+    let bytes = fs::read(fx.paths.custom_wallpaper_path()).ok()?;
+    Some(crowbar_theme::wallpaper::decode(&bytes).unwrap().1.to_vec())
+}
+
+#[test]
+fn apply_theme_takes_a_theme_of_the_persons_own_and_a_background_they_chose() {
+    let fx = Fixture::new("apply-own");
+    save_own_themes(&fx);
+
+    let active = apply_theme(&fx.paths, "fixture", None).unwrap();
+    assert_eq!(active.theme_id, "fixture");
+    assert_eq!(active.background.as_deref(), Some("first.png"));
+    assert_eq!(wallpaper_pixels(&fx), Some(vec![10, 100, 200, 255]));
+    assert_eq!(fx.paths.theme_store().load_active(), active);
+
+    let active = apply_theme(&fx.paths, "fixture", Some("second.png")).unwrap();
+    assert_eq!(active.background.as_deref(), Some("second.png"));
+    assert_eq!(
+        apply_theme(&fx.paths, "fixture", None).unwrap().background.as_deref(),
+        Some("second.png")
+    );
+
+    assert_eq!(
+        cycle_background(&fx.paths).unwrap().background.as_deref(),
+        Some("first.png")
+    );
+    assert_eq!(
+        cycle_background(&fx.paths).unwrap().background.as_deref(),
+        Some("second.png")
+    );
+
+    let active = apply_theme(&fx.paths, "plain", None).unwrap();
+    assert_eq!(active.background, None);
+    assert_eq!(wallpaper_pixels(&fx), None);
+    assert_eq!(
+        cycle_background(&fx.paths),
+        Err("This theme has no backgrounds.".to_string())
+    );
+
+    assert!(!fx.paths.config_dir().join("appearance.lock").exists());
+}
+
+#[test]
+fn apply_theme_leaves_studio_mode_and_reduced_motion_as_they_are() {
+    let fx = Fixture::new("apply-keeps");
+    save_own_themes(&fx);
+    set(
+        &fx.paths,
+        &AppearanceSetArgs {
+            studio: Some(true),
+            reduced_motion: Some(false),
+            ..Default::default()
+        },
+    )
+    .unwrap();
+
+    assert!(apply_theme(&fx.paths, "fixture", None).unwrap().studio);
+    assert!(cycle_background(&fx.paths).unwrap().studio);
+    let saved = get(&fx.paths).unwrap();
+    assert!(saved.studio);
+    assert!(!saved.reduced_motion);
+    assert!(saved.custom_wallpaper);
+}
+
+#[test]
+fn apply_theme_refuses_a_path_or_a_stranger_and_writes_nothing() {
+    let fx = Fixture::new("apply-refuses");
+    save_own_themes(&fx);
+    let config_dir = fx.paths.config_dir();
+    for (id, background, refusal) in [
+        (
+            "../escape",
+            None,
+            "Invalid theme id '../escape': only lowercase ASCII letters, digits, and '-' are allowed.",
+        ),
+        (
+            "fixture",
+            Some("../first.png"),
+            "Invalid filename '../first.png': path traversal or separator characters are forbidden.",
+        ),
+        ("missing", None, "Theme not found."),
+        (
+            "fixture",
+            Some("third.png"),
+            "This background does not belong to the theme.",
+        ),
+    ] {
+        assert_eq!(
+            apply_theme(&fx.paths, id, background),
+            Err(refusal.to_string()),
+            "{id} {background:?}"
+        );
+        for written in ["appearance.json", "current-theme.json", "appearance.lock"] {
+            assert!(
+                !config_dir.join(written).exists(),
+                "{id} {background:?} wrote {written}"
+            );
+        }
+        assert_eq!(wallpaper_pixels(&fx), None);
+    }
+}
+
+#[test]
+fn appearance_paths_name_the_files_crowbar_theme_names() {
+    let fx = Fixture::new("one-path");
+    let config_dir = fx.paths.config_dir().to_path_buf();
+    let system_dir = fx.paths.system_themes_dir().to_path_buf();
+    let store = crowbar_theme::ThemeStore::new(config_dir.clone(), system_dir);
+    assert_eq!(format!("{:?}", fx.paths.theme_store()), format!("{store:?}"));
+    assert_eq!(fx.paths.appearance_path(), store.appearance_path());
+    assert_eq!(fx.paths.appearance_path(), config_dir.join("appearance.json"));
+}

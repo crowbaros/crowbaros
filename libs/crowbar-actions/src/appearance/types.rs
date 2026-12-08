@@ -303,7 +303,7 @@ impl AppearancePaths {
     }
 
     pub fn appearance_path(&self) -> PathBuf {
-        self.config_dir.join("appearance.json")
+        self.config_dir.join(crowbar_theme::store::APPEARANCE_FILE_NAME)
     }
 
     pub fn custom_wallpaper_path(&self) -> PathBuf {
