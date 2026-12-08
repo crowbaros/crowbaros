@@ -5,6 +5,7 @@
 use crate::error::ActionError;
 use crate::root_helper;
 use crowbar_ipc::root_helper::is_valid_snapshot_label;
+pub use crowbar_ipc::root_helper::{Snapshot, SnapshotChange, SnapshotInventory};
 use serde::{Deserialize, Serialize};
 use serde_json::json;
 use std::path::Path;
@@ -19,29 +20,6 @@ pub struct SnapshotsListArgs {}
 #[serde(deny_unknown_fields)]
 pub struct SnapshotLabelArgs {
     pub label: String,
-}
-
-/// Answer after a snapshot was made, or staged to restore at the next boot.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct SnapshotChange {
-    pub action: String,
-    pub label: String,
-}
-
-/// One read-only Btrfs system snapshot reported by Base's root helper.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub struct Snapshot {
-    pub label: String,
-    pub created: String,
-    pub exclusive_bytes: Option<u64>,
-}
-
-/// System snapshot inventory and any rollback staged for the next boot.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub struct SnapshotInventory {
-    pub snapshots: Vec<Snapshot>,
-    pub pending: Option<String>,
 }
 
 /// Lists read-only system snapshots through Base's root helper, with no

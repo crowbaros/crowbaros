@@ -1,5 +1,5 @@
 use super::acts::{ResolvedAct, ResolvedPlan, check_service_is_there, refused_before_ask, sanitize_token};
-use super::exec::run_approved_plan;
+use super::exec::{result_value, run_approved_plan};
 use super::fulcrum::{AskOutcome, ask_fulcrum_waiting_for_thread, is_protocol_refusal};
 use super::{
     AtomicSlot, AuditEvent, Backend, MAX_BATCH_ACTS, MAX_FULCRUM_ACT_BYTES, MAX_THREAD_ACTS, REPLY_TIMEOUT,
@@ -121,7 +121,7 @@ fn handle_request(
                         "error:invalid-input".to_string(),
                     );
                 }
-                match backend.list_snapshots() {
+                match backend.list_snapshots().and_then(|inventory| result_value(&inventory)) {
                     Ok(result) => (
                         RootReply::Ok { result },
                         "act:snapshots.list".to_string(),

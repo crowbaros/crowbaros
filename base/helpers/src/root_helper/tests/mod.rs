@@ -3,6 +3,7 @@ mod commands;
 mod fulcrum_batch;
 mod fulcrum_contract;
 mod password;
+mod results;
 
 use super::acts::ResolvedAct;
 use super::fulcrum::{AskOutcome, ask_fulcrum_on_socket};
@@ -12,7 +13,7 @@ use crowbar_ipc::frames::{self, FrameError, FramedStream};
 use crowbar_ipc::peer::PeerCred;
 use crowbar_ipc::root_helper::{
     CallerIdentity, FulcrumAskDecision, FulcrumAskReply, FulcrumAskRequest, MAX_REPLY_FRAME, MAX_REQUEST_FRAME,
-    OutputStream, PROTOCOL_VERSION, RootAct, RootErrorCode, RootReply, RootRequest,
+    OutputStream, PROTOCOL_VERSION, RootAct, RootErrorCode, RootReply, RootRequest, Snapshot, SnapshotInventory,
 };
 use serde_json::{Value, json};
 use std::io;
@@ -31,7 +32,7 @@ pub(super) const TEST_PASSWORD: &[u8] = b"test-only-pw";
 pub(super) struct FakeBackend {
     pub(super) cgroup_proc_text: String,
     pub(super) threads_dir_exists: bool,
-    pub(super) snapshots_reply: Result<Value, (RootErrorCode, String)>,
+    pub(super) snapshots_reply: Result<SnapshotInventory, (RootErrorCode, String)>,
     pub(super) events: Mutex<Vec<AuditEvent>>,
     pub(super) snapshots_calls: AtomicUsize,
     pub(super) fulcrum_socket: Option<PathBuf>,
@@ -61,16 +62,14 @@ impl FakeBackend {
         Self {
             cgroup_proc_text: cgroup_proc_text.to_string(),
             threads_dir_exists: true,
-            snapshots_reply: Ok(json!({
-                "snapshots": [
-                    {
-                        "label": "before-upgrade",
-                        "created": "2026-12-04 10:00:00 +0000",
-                        "exclusive_bytes": 4096
-                    }
-                ],
-                "pending": null
-            })),
+            snapshots_reply: Ok(SnapshotInventory {
+                snapshots: vec![Snapshot {
+                    label: "before-upgrade".into(),
+                    created: "2026-12-04 10:00:00 +0000".into(),
+                    exclusive_bytes: Some(4096),
+                }],
+                pending: None,
+            }),
             events: Mutex::new(Vec::new()),
             snapshots_calls: AtomicUsize::new(0),
             fulcrum_socket: None,
@@ -132,7 +131,7 @@ impl Backend for FakeBackend {
         self.threads_dir_exists
     }
 
-    fn list_snapshots(&self) -> Result<Value, (RootErrorCode, String)> {
+    fn list_snapshots(&self) -> Result<SnapshotInventory, (RootErrorCode, String)> {
         self.snapshots_calls.fetch_add(1, Ordering::Relaxed);
         self.snapshots_reply.clone()
     }

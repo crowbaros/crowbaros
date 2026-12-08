@@ -1,6 +1,7 @@
 use super::Backend;
+use crate::snapshots::Change;
 use crowbar_ipc::root_helper::{
-    MAX_COMMAND_ARG_BYTES, MAX_COMMAND_ARGS, MAX_PACKAGES_PER_ACT, RootAct, RootErrorCode, SERVICE_DIR,
+    MAX_COMMAND_ARG_BYTES, MAX_COMMAND_ARGS, MAX_PACKAGES_PER_ACT, RootAct, RootErrorCode, SERVICE_DIR, SnapshotChange,
     is_valid_service_name, is_valid_snapshot_label, is_valid_xbps_package_name, service_act_refusal,
 };
 use serde_json::Value;
@@ -61,6 +62,33 @@ pub(super) enum PowerAct {
 pub(super) enum SnapshotAct {
     Create { label: String },
     Restore { label: String },
+}
+
+impl SnapshotAct {
+    /// The change to Base's snapshot store this act makes.
+    pub(super) fn change(&self) -> Change {
+        match self {
+            Self::Create { .. } => Change::Create,
+            Self::Restore { .. } => Change::Restore,
+        }
+    }
+
+    pub(super) fn label(&self) -> &str {
+        match self {
+            Self::Create { label } | Self::Restore { label } => label,
+        }
+    }
+
+    /// What the root helper answers once the change is made.
+    pub(super) fn result(&self) -> SnapshotChange {
+        SnapshotChange {
+            action: match self {
+                Self::Create { .. } => "create".into(),
+                Self::Restore { .. } => "restore".into(),
+            },
+            label: self.label().to_string(),
+        }
+    }
 }
 
 /// What a service act does: `sv`'s own word for it.

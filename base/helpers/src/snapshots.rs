@@ -1,5 +1,5 @@
 //! The only writable targets are named children of Base's private Btrfs store.
-use serde::Serialize;
+use crowbar_ipc::root_helper::{Snapshot, SnapshotInventory};
 use std::collections::HashMap;
 use std::error::Error;
 use std::fs::{self, File, OpenOptions};
@@ -85,13 +85,6 @@ fn layout() -> Result<(PathBuf, String)> {
     Ok((store, root))
 }
 
-#[derive(Serialize)]
-struct Snapshot {
-    label: String,
-    created: String,
-    exclusive_bytes: Option<u64>,
-}
-
 fn metadata(text: &str) -> Result<(u64, String)> {
     let field = |key: &str| {
         text.lines()
@@ -151,7 +144,7 @@ fn selected(store: &Path) -> Result<Option<String>> {
     Ok(Some(selection.into()))
 }
 
-fn collect_inventory(store: &Path, pending: Option<&str>) -> Result<serde_json::Value> {
+fn collect_inventory(store: &Path, pending: Option<&str>) -> Result<SnapshotInventory> {
     let sizes = exclusive_sizes(store)?;
     let mut snapshots = Vec::new();
     for entry in fs::read_dir(store.join("snapshots"))? {
@@ -170,10 +163,10 @@ fn collect_inventory(store: &Path, pending: Option<&str>) -> Result<serde_json::
         });
     }
     snapshots.sort_by(|a, b| b.created.cmp(&a.created).then(a.label.cmp(&b.label)));
-    Ok(serde_json::json!({
-        "snapshots": snapshots,
-        "pending": pending.map(root_label).transpose()?,
-    }))
+    Ok(SnapshotInventory {
+        snapshots,
+        pending: pending.map(root_label).transpose()?.map(str::to_owned),
+    })
 }
 
 /// Read-only system snapshot inventory for the root helper (`snapshots list`),
@@ -184,7 +177,7 @@ fn collect_inventory(store: &Path, pending: Option<&str>) -> Result<serde_json::
 /// thread calling `crowbar snapshots list`) do not conflict with one another,
 /// while still conflicting with exclusive `create`/`rollback` operations.
 pub(crate) fn list_inventory()
--> std::result::Result<serde_json::Value, (crowbar_ipc::root_helper::RootErrorCode, String)> {
+-> std::result::Result<SnapshotInventory, (crowbar_ipc::root_helper::RootErrorCode, String)> {
     use crowbar_ipc::root_helper::RootErrorCode;
 
     let (store, running) = layout().map_err(|e| (RootErrorCode::Unavailable, e.to_string()))?;
@@ -335,8 +328,8 @@ pub(crate) fn change(op: Change, name: &str) -> std::result::Result<(), ChangeEr
 fn run(args: &[String]) -> Result<()> {
     let (op, name) = match args {
         [op] if op == "list" => {
-            let out = list_inventory().map_err(|(_, message)| message)?;
-            println!("{out}");
+            let inventory = list_inventory().map_err(|(_, message)| message)?;
+            println!("{}", serde_json::to_string(&inventory)?);
             return Ok(());
         }
         [op, name] if op == "create" && label(name) => (Change::Create, name.as_str()),

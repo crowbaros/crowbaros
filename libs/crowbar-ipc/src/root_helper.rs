@@ -17,6 +17,13 @@
 //! answers with one password frame ([`password_frame`]), which carries the
 //! password as hex so that no JSON escaping, and no parser's scratch copy,
 //! ever holds it.
+//!
+//! The answer to each typed OS action is one type here, which the root helper
+//! writes and its callers read.
+
+mod actions;
+
+pub use actions::{Snapshot, SnapshotChange, SnapshotInventory};
 
 use crate::frames;
 use crate::secret::Secret;

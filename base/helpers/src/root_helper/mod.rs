@@ -40,9 +40,9 @@ mod session;
 mod tests;
 
 use crate::root_password;
-use crate::snapshots::{self, Change};
+use crate::snapshots;
 use crate::sys;
-use acts::{ResolvedAct, SnapshotAct};
+use acts::ResolvedAct;
 use crowbar_ipc::cgroup::{
     CgroupCaller, DEFAULT_LEVER_CGROUP_DIR, DEFAULT_LEVER_CGROUP_PATH, THREADS_DIR_NAME, caller_for_peer_under,
     cgroup_path_from_dir,
@@ -50,10 +50,10 @@ use crowbar_ipc::cgroup::{
 use crowbar_ipc::peer::peer_cred;
 use crowbar_ipc::root_helper::{
     CallerIdentity, DEFAULT_FULCRUM_ASK_SOCKET, DEFAULT_SOCKET_PATH, MAX_BATCH_ACTS, OutputStream, RootErrorCode,
-    SERVICE_DIR, is_valid_service_name,
+    SERVICE_DIR, SnapshotInventory, is_valid_service_name,
 };
 use fulcrum::{AskOutcome, ask_fulcrum_on_socket};
-use serde_json::{Value, json};
+use serde_json::Value;
 use std::io;
 use std::ops::Deref;
 use std::os::unix::net::UnixStream;
@@ -172,8 +172,8 @@ trait Backend: Send + Sync {
     fn wrong_password_pause(&self);
     /// Whether `<cgroup-dir>/threads` exists on disk (thread cgroups active).
     fn threads_dir_exists(&self) -> bool;
-    /// Lists read-only system snapshots as JSON.
-    fn list_snapshots(&self) -> Result<Value, (RootErrorCode, String)>;
+    /// Lists read-only system snapshots.
+    fn list_snapshots(&self) -> Result<SnapshotInventory, (RootErrorCode, String)>;
     /// Whether XBPS needs a repository index sync before installing.
     fn needs_xbps_index(&self) -> bool;
     /// Whether a service named `name` is enabled in [`SERVICE_DIR`].
@@ -233,7 +233,7 @@ impl Backend for SystemBackend {
         self.cgroup_dir.join(THREADS_DIR_NAME).is_dir()
     }
 
-    fn list_snapshots(&self) -> Result<Value, (RootErrorCode, String)> {
+    fn list_snapshots(&self) -> Result<SnapshotInventory, (RootErrorCode, String)> {
         snapshots::list_inventory()
     }
 
@@ -274,13 +274,9 @@ impl Backend for SystemBackend {
         on_output: &mut dyn FnMut(OutputStream, &str),
     ) -> Result<Value, (RootErrorCode, String)> {
         match act {
-            ResolvedAct::Snapshots(SnapshotAct::Create { label }) => {
-                snapshots::change(Change::Create, label)?;
-                Ok(json!({ "action": "create", "label": label }))
-            }
-            ResolvedAct::Snapshots(SnapshotAct::Restore { label }) => {
-                snapshots::change(Change::Restore, label)?;
-                Ok(json!({ "action": "restore", "label": label }))
+            ResolvedAct::Snapshots(change) => {
+                snapshots::change(change.change(), change.label())?;
+                exec::result_value(&change.result())
             }
             _ => exec::run_root_act(act, caller_gone, on_output),
         }

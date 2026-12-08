@@ -2,6 +2,7 @@ use super::Backend;
 use super::acts::{PowerAct, ResolvedAct, ResolvedPlan, SoftwareAct};
 use crate::sys;
 use crowbar_ipc::root_helper::{OutputStream, RootErrorCode, RootReply};
+use serde::Serialize;
 use serde_json::{Value, json};
 use std::io::{self, Read};
 use std::process::{Command, Stdio};
@@ -111,6 +112,16 @@ impl StderrScanner {
         self.line_buf.clear();
         (self.failed, self.tail.trim())
     }
+}
+
+/// A typed answer as the `result` of [`RootReply::Ok`].
+pub(super) fn result_value(result: &impl Serialize) -> Result<Value, (RootErrorCode, String)> {
+    serde_json::to_value(result).map_err(|e| {
+        (
+            RootErrorCode::Internal,
+            format!("The act's result could not be written: {e}"),
+        )
+    })
 }
 
 /// Runs a software, power, service, or explicit command act as root,
