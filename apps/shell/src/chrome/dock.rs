@@ -3,9 +3,11 @@ use gpui::layer_shell::{Anchor, KeyboardInteractivity, Layer};
 use gpui::{prelude::*, *};
 
 use crate::{
-    compositor, launcher, theme,
+    compositor,
+    icons::app_icon,
+    launcher, theme,
     ui::{
-        ActivePopover, Close, DOCK_HEIGHT, DOCK_LAYER_HEIGHT, DOCK_WIDTH, Model, app_icon, clear_active_popover_if,
+        ActivePopover, Close, DOCK_HEIGHT, DOCK_LAYER_HEIGHT, DOCK_WIDTH, Model, clear_active_popover_if,
         close_active_popover, icon, layer,
     },
 };
@@ -197,7 +199,7 @@ pub(crate) fn quit_app(model: &Entity<Model>, id: &str, cx: &mut App) {
 pub(crate) struct DockDrag {
     id: String,
     icon: crate::catalog::AppEntry,
-    icons: crate::ui::Icons,
+    icons: crate::icons::Icons,
     palette: theme::Palette,
 }
 

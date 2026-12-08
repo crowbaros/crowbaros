@@ -18,6 +18,7 @@ mod dock;
 mod drawer;
 mod drawer_place;
 mod events;
+mod icons;
 mod launcher;
 mod launcher_client;
 mod lock;
@@ -275,7 +276,7 @@ fn handle_events(model: &Entity<Model>, incoming: Vec<Event>, cx: &mut App) -> b
                 let gone = model.update(cx, |m, _| {
                     m.apps = catalog.apps;
                     chrome::reconcile_dock(m);
-                    ui::next_icons(&mut m.icons, catalog.icons)
+                    icons::next_icons(&mut m.icons, catalog.icons)
                 });
                 for image in gone {
                     cx.drop_image(image, None);

@@ -6,9 +6,10 @@ use gpui::{layer_shell::Anchor, layer_shell::*, prelude::*, *};
 
 use crate::{
     catalog::{self, AppEntry},
+    icons::app_icon,
     ui::{
-        ActivePopover, Close, Model, Next, Open, Previous, app_icon, clear_active_popover_if, close_active_popover,
-        icon, layer, palette_keycap,
+        ActivePopover, Close, Model, Next, Open, Previous, clear_active_popover_if, close_active_popover, icon, layer,
+        palette_keycap,
     },
 };
 

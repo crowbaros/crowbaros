@@ -89,50 +89,6 @@ pub(crate) fn icon(name: &'static str, color: u32, size: f32) -> Svg {
     svg().path(name).size(px(size)).text_color(rgb(color))
 }
 
-/// An app's icon: the shell's own for one of Base's apps, in `color`; the
-/// one its entry names, in its own colours; or the generic one.
-pub(crate) fn app_icon(app: &catalog::AppEntry, icons: &Icons, color: u32, size: f32) -> AnyElement {
-    if let Some(name) = app.builtin_icon() {
-        return icon(name, color, size).into_any_element();
-    }
-    match icons.get(&app.icon_name) {
-        Some((_, image)) => img(image.clone()).size(px(size)).into_any_element(),
-        None => icon("application", color, size).into_any_element(),
-    }
-}
-
-/// The icons launcher entries name, each with the pixels it was made from,
-/// by the `Icon=` value that names it.
-pub(crate) type Icons = HashMap<String, (Arc<Vec<u8>>, Arc<RenderImage>)>;
-
-/// The image for straight RGBA pixels `ICON_EDGE` on a side.
-fn icon_image(rgba: &[u8]) -> Option<Arc<RenderImage>> {
-    let edge = launcher_client::ICON_EDGE as u32;
-    crowbar_ui::render_image_from_rgba(edge, edge, rgba.to_vec())
-}
-
-/// Takes the icons of a new catalog, keeping each image whose pixels have
-/// not changed. Returns the images no longer used, to be dropped.
-pub(crate) fn next_icons(current: &mut Icons, new: HashMap<String, Arc<Vec<u8>>>) -> Vec<Arc<RenderImage>> {
-    let mut old = std::mem::take(current);
-    let mut gone = Vec::new();
-    for (name, rgba) in new {
-        let image = match old.remove(&name) {
-            Some((was, image)) if was == rgba => Some(image),
-            Some((_, image)) => {
-                gone.push(image);
-                icon_image(&rgba)
-            }
-            None => icon_image(&rgba),
-        };
-        if let Some(image) = image {
-            current.insert(name, (rgba, image));
-        }
-    }
-    gone.extend(old.into_values().map(|(_, image)| image));
-    gone
-}
-
 pub(crate) fn asset(name: &str) -> PathBuf {
     let installed = PathBuf::from("/usr/share/crowbaros-shell").join(name);
     if installed.exists() {
@@ -441,7 +397,7 @@ pub(crate) struct Model {
     /// The app whose menu in the dock is open.
     pub(crate) dock_menu_for: Option<String>,
     /// The icons the apps' entries name, drawn by Base's launcher service.
-    pub(crate) icons: Icons,
+    pub(crate) icons: crate::icons::Icons,
     pub(crate) tx: events::Sender,
     pub(crate) compositor: compositor::CompositorClient,
     pub(crate) launcher_client: launcher_client::LauncherClient,
@@ -542,27 +498,7 @@ impl Model {
 
 #[cfg(test)]
 mod tests {
-    use super::{Icons, close_popover_slot, next_icons};
-    use crate::launcher_client::ICON_EDGE;
-    use std::{collections::HashMap, sync::Arc};
-
-    #[test]
-    fn an_icon_is_made_once_and_dropped_when_it_changes_or_goes() {
-        let pixels = |v: u8| Arc::new(vec![v; ICON_EDGE * ICON_EDGE * 4]);
-        let mut icons = Icons::new();
-        let catalog = |list: &[(&str, u8)]| -> HashMap<String, Arc<Vec<u8>>> {
-            list.iter().map(|(name, v)| (name.to_string(), pixels(*v))).collect()
-        };
-        assert!(next_icons(&mut icons, catalog(&[("a", 1), ("b", 2)])).is_empty());
-        let (a, b) = (icons["a"].1.clone(), icons["b"].1.clone());
-        assert!(next_icons(&mut icons, catalog(&[("a", 1), ("b", 2)])).is_empty());
-        assert!(Arc::ptr_eq(&icons["a"].1, &a));
-        let gone = next_icons(&mut icons, catalog(&[("a", 3)]));
-        assert_eq!(gone.len(), 2);
-        assert!(gone.iter().any(|g| Arc::ptr_eq(g, &a)) && gone.iter().any(|g| Arc::ptr_eq(g, &b)));
-        assert!(!Arc::ptr_eq(&icons["a"].1, &a));
-        assert_eq!(icons.len(), 1);
-    }
+    use super::close_popover_slot;
 
     #[test]
     fn close_popover_slot_keeps_slot_visible_during_view_close_and_clears_stale_handles() {
