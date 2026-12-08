@@ -16,7 +16,7 @@
 mod link;
 mod view;
 
-pub(crate) use link::{Link, start_from_env};
+pub(crate) use link::{Event, Link, start_from_env};
 pub(crate) use view::{CardsView, Place, close_all, connection_ended, dismiss, follow_agent, receive};
 
 use crowbar_protocol::notifications::{

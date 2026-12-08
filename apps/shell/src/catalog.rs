@@ -15,7 +15,7 @@ use std::{
     sync::{Arc, Mutex},
 };
 
-use crate::events::{Event, Sender};
+use crate::channel::Sender;
 use crate::launcher_client::{LauncherClient, PersonEntry};
 
 #[derive(Clone, Debug, Serialize, PartialEq)]
@@ -172,12 +172,11 @@ fn reads() -> std::sync::MutexGuard<'static, Reads> {
 }
 
 /// Reads the system's entries and asks the launcher service for the
-/// person's, on a thread of its own, and sends what it found as
-/// `Event::Apps`. A call while a read runs has that thread read once more
+/// person's, on a thread of its own, and sends what it found. A call while a read runs has that thread read once more
 /// when it is done, so what is sent last is never older than the last call.
 /// When the launcher service cannot answer, nothing is sent, and the shell
 /// keeps the list it has.
-pub(crate) fn refresh(client: LauncherClient, tx: Sender) {
+pub(crate) fn refresh(client: LauncherClient, tx: Sender<Catalog>) {
     if !reads().ask() {
         return;
     }
@@ -212,7 +211,7 @@ pub(crate) fn refresh(client: LauncherClient, tx: Sender) {
                 apps,
                 icons: person.icons,
             };
-            if tx.send(Event::Apps(catalog)).is_err() {
+            if tx.send(catalog).is_err() {
                 return;
             }
         }

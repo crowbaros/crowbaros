@@ -10,7 +10,7 @@
 //! notifications waiting for the interface, and the answers waiting for the
 //! service. What is over is dropped, and answered as never drawn.
 
-use crate::events::{Event, Sender};
+use crate::channel::Sender;
 use crowbar_ipc::frames::{FrameError, VERSION_1, read_frame, read_frame_bytes, states_version, write_frame};
 use crowbar_protocol::notifications::{CloseReason, MAX_FRAME, SOCKET_ENV, ToService, ToShell};
 use serde_json::json;
@@ -22,6 +22,16 @@ use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::mpsc::{Receiver, SyncSender, sync_channel};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
+
+/// What the link to the notification service tells the shell.
+#[derive(Clone, Debug)]
+pub(crate) enum Event {
+    /// A message from the person's notification service, and which
+    /// connection of it sent it.
+    Notification(u64, ToShell),
+    /// The notification service went, or another took its place.
+    NotificationsEnded,
+}
 
 /// The most notifications waiting for the interface. A flood past this is
 /// dropped before it reaches it.
@@ -114,7 +124,7 @@ impl Link {
     }
 
     /// Tells the interface a connection ended, unless an end already waits.
-    fn end(&self, tx: &Sender) {
+    fn end(&self, tx: &Sender<Event>) {
         if !self.ending.swap(true, Ordering::SeqCst) {
             let _ = tx.send(Event::NotificationsEnded);
         }
@@ -132,7 +142,7 @@ fn allowed(peer: u32, own: u32, person: Option<u32>) -> bool {
 }
 
 /// Starts the link at `CROWBAR_NOTIFY_SOCKET`, if the shell was given one.
-pub(crate) fn start_from_env(tx: Sender) -> Option<Link> {
+pub(crate) fn start_from_env(tx: Sender<Event>) -> Option<Link> {
     let path = PathBuf::from(std::env::var_os(SOCKET_ENV)?);
     let person = std::env::var("CROWBAR_NOTIFY_UID")
         .ok()
@@ -150,7 +160,7 @@ pub(crate) fn start_from_env(tx: Sender) -> Option<Link> {
 }
 
 /// Listens at `path` for the notification service.
-pub(crate) fn start(path: &Path, person: Option<u32>, tx: Sender) -> std::io::Result<Link> {
+pub(crate) fn start(path: &Path, person: Option<u32>, tx: Sender<Event>) -> std::io::Result<Link> {
     let _ = fs::remove_file(path);
     let listener = UnixListener::bind(path)?;
     fs::set_permissions(path, fs::Permissions::from_mode(0o660))?;
@@ -190,7 +200,7 @@ fn write_answers(waiting: &Receiver<(u64, ToService)>, current: &Current) {
     }
 }
 
-fn accept(listener: &UnixListener, own: u32, person: Option<u32>, current: &Current, link: &Link, tx: &Sender) {
+fn accept(listener: &UnixListener, own: u32, person: Option<u32>, current: &Current, link: &Link, tx: &Sender<Event>) {
     let handshakes = Arc::new(AtomicUsize::new(0));
     for stream in listener.incoming().flatten() {
         let Ok(peer) = crowbar_ipc::peer_uid(&stream) else {
@@ -222,7 +232,7 @@ fn connect(
     peer: u32,
     current: &Current,
     link: &Link,
-    tx: &Sender,
+    tx: &Sender<Event>,
 ) -> Option<(UnixStream, u64)> {
     static CONNECTIONS: AtomicU64 = AtomicU64::new(0);
     if handshake(&mut stream).is_err() {
@@ -259,7 +269,7 @@ fn handshake(stream: &mut UnixStream) -> Result<(), FrameError> {
 
 /// Reads the service's frames until it goes, or sends one the shell does
 /// not take, and passes each to the interface while few enough wait.
-fn read_service(mut stream: UnixStream, number: u64, current: &Current, link: &Link, tx: &Sender) {
+fn read_service(mut stream: UnixStream, number: u64, current: &Current, link: &Link, tx: &Sender<Event>) {
     while let Ok(message) = read_frame::<ToShell>(&mut stream, MAX_FRAME) {
         // A flood is bounded here too, whatever is on the other end.
         if let ToShell::Show { id, .. } = message
@@ -294,7 +304,7 @@ fn read_service(mut stream: UnixStream, number: u64, current: &Current, link: &L
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::events;
+    use crate::channel::{Receiver, channel};
     use crowbar_ipc::frames::FramedStream;
     use crowbar_protocol::notifications::Urgency;
     use std::time::Instant;
@@ -326,7 +336,7 @@ mod tests {
         }
     }
 
-    fn next(rx: &mut events::Receiver) -> Event {
+    fn next(rx: &mut Receiver<Event>) -> Event {
         let deadline = Instant::now() + Duration::from_secs(5);
         loop {
             match rx.try_recv() {
@@ -349,7 +359,7 @@ mod tests {
     #[test]
     fn the_service_states_its_version_sends_cards_and_hears_answers() {
         let path = temp_sock("link");
-        let (tx, mut rx) = events::channel();
+        let (tx, mut rx) = channel();
         let link = start(&path, None, tx).unwrap();
         let mode = fs::metadata(&path).unwrap().permissions().mode() & 0o777;
         assert_eq!(mode, 0o660);
@@ -381,7 +391,7 @@ mod tests {
     #[test]
     fn a_peer_with_another_version_is_refused() {
         let path = temp_sock("version");
-        let (tx, _rx) = events::channel();
+        let (tx, _rx) = channel();
         let _link = start(&path, None, tx).unwrap();
         let deadline = Instant::now() + Duration::from_secs(2);
         let mut peer = FramedStream::connect_before(&path, MAX_FRAME, deadline).unwrap();
@@ -392,7 +402,7 @@ mod tests {
     #[test]
     fn a_flood_is_held_to_what_the_interface_can_take_and_the_rest_answered() {
         let path = temp_sock("flood");
-        let (tx, mut rx) = events::channel();
+        let (tx, mut rx) = channel();
         let _link = start(&path, None, tx).unwrap();
         let mut service = connect(&path);
         for id in 0..(MAX_PENDING as u32 + 4) {
@@ -432,7 +442,7 @@ mod tests {
     #[test]
     fn a_peer_that_floods_the_shell_is_answered_past_its_burst() {
         let path = temp_sock("burst");
-        let (tx, mut rx) = events::channel();
+        let (tx, mut rx) = channel();
         let link = start(&path, None, tx).unwrap();
         // Pin refill an hour ahead so only the 1 remaining burst slot is usable.
         {
@@ -454,7 +464,7 @@ mod tests {
     #[test]
     fn an_answer_for_a_replaced_service_does_not_reach_the_one_that_took_its_place() {
         let path = temp_sock("stale-answer");
-        let (tx, mut rx) = events::channel();
+        let (tx, mut rx) = channel();
         let link = start(&path, None, tx).unwrap();
         let mut first = connect(&path);
         first.write_frame(&show(1)).unwrap();
@@ -485,7 +495,7 @@ mod tests {
     #[test]
     fn connecting_again_earns_no_new_burst() {
         let path = temp_sock("burst-again");
-        let (tx, mut rx) = events::channel();
+        let (tx, mut rx) = channel();
         let link = start(&path, None, tx).unwrap();
         let first = connect(&path);
         // Exhaust burst and pin refill an hour ahead so the test is clock-independent.
@@ -506,7 +516,7 @@ mod tests {
     #[test]
     fn a_peer_that_connects_again_and_again_queues_one_end_at_most() {
         let path = temp_sock("ends");
-        let (tx, mut rx) = events::channel();
+        let (tx, mut rx) = channel();
         let link = start(&path, None, tx).unwrap();
         let wait_until = |what: &dyn Fn() -> bool| {
             let deadline = Instant::now() + Duration::from_secs(5);
@@ -529,12 +539,8 @@ mod tests {
         let mut last = connect(&path);
         last.write_frame(&show(1)).unwrap();
         let mut ends = 0;
-        loop {
-            match next(&mut rx) {
-                Event::NotificationsEnded => ends += 1,
-                Event::Notification(..) => break,
-                other => panic!("unexpected {other:?}"),
-            }
+        while let Event::NotificationsEnded = next(&mut rx) {
+            ends += 1;
         }
         assert_eq!(ends, 1);
         link.taken();
@@ -547,7 +553,7 @@ mod tests {
     #[test]
     fn a_new_service_takes_the_place_of_the_last_and_the_last_is_no_longer_live() {
         let path = temp_sock("replace");
-        let (tx, mut rx) = events::channel();
+        let (tx, mut rx) = channel();
         let link = start(&path, None, tx).unwrap();
         let mut first = connect(&path);
         first.write_frame(&show(1)).unwrap();
@@ -568,7 +574,7 @@ mod tests {
     #[test]
     fn a_silent_peer_holds_up_no_other() {
         let path = temp_sock("silent");
-        let (tx, mut rx) = events::channel();
+        let (tx, mut rx) = channel();
         let _link = start(&path, None, tx).unwrap();
         let _silent = UnixStream::connect(&path).unwrap();
         let started = Instant::now();
@@ -585,7 +591,7 @@ mod tests {
     #[test]
     fn a_frame_too_long_ends_the_connection() {
         let path = temp_sock("long");
-        let (tx, mut rx) = events::channel();
+        let (tx, mut rx) = channel();
         let _link = start(&path, None, tx).unwrap();
         let service = connect(&path);
         let mut raw = service.into_inner();

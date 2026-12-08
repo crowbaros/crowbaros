@@ -506,7 +506,7 @@ pub(super) fn execute_shell_effect(model: &Entity<Model>, effect: ShellEffect, c
         ShellEffect::LaunchSignIn => {
             let (launcher, compositor, tx) = {
                 let m = model.read(cx);
-                (m.launcher_client.clone(), m.compositor.clone(), m.tx.clone())
+                (m.launcher_client.clone(), m.compositor.clone(), m.tx.carrying())
             };
             launcher.launch_agent_sign_in(compositor, tx);
             false
@@ -514,7 +514,7 @@ pub(super) fn execute_shell_effect(model: &Entity<Model>, effect: ShellEffect, c
         ShellEffect::LaunchSettings { page } => {
             let (launcher, compositor, tx) = {
                 let m = model.read(cx);
-                (m.launcher_client.clone(), m.compositor.clone(), m.tx.clone())
+                (m.launcher_client.clone(), m.compositor.clone(), m.tx.carrying())
             };
             launcher.launch_lever_settings(page.as_deref(), compositor, tx);
             false

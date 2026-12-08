@@ -164,7 +164,7 @@ pub(crate) fn launch_app(model: &Entity<Model>, id: &str, cx: &mut App) {
         let count = crate::dock::windows_of(&m.dock.pins, &m.apps, id, &m.snapshot).len();
         log::info!("SHELL dock launch app={id}");
         m.launcher_client
-            .launch(app.path.clone(), m.compositor.clone(), m.tx.clone());
+            .launch(app.path.clone(), m.compositor.clone(), m.tx.carrying());
         m.dock_launching
             .insert(id.to_string(), (std::time::Instant::now(), count));
     });

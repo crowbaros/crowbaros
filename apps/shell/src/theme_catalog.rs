@@ -1,11 +1,12 @@
 // SPDX-License-Identifier: MIT
 //! Theme metadata crosses the launcher seam; no personal image path is opened.
 
+use crate::channel::Sender;
 use crate::compositor::CompositorClient;
-use crate::events::{Event, Sender};
 use crate::launcher_client::LauncherClient;
+use crate::theme::ThemeCatalog;
 
-pub(crate) fn watch(sender: Sender, compositor: CompositorClient, launcher: LauncherClient) {
+pub(crate) fn watch(sender: Sender<ThemeCatalog>, compositor: CompositorClient, launcher: LauncherClient) {
     std::thread::spawn(move || {
         let mut previous = None;
         loop {
@@ -17,7 +18,7 @@ pub(crate) fn watch(sender: Sender, compositor: CompositorClient, launcher: Laun
                 } else {
                     previous = Some(catalog.clone());
                 }
-                if sender.send(Event::Themes(catalog)).is_err() {
+                if sender.send(catalog).is_err() {
                     break;
                 }
             }

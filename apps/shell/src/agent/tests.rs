@@ -845,7 +845,7 @@ fn surface_client_holds_connected_until_initial_status_and_reconnects_on_timeout
     let (tx, mut rx) = events::channel();
     let late = tx.clone();
     let test_deadline = Duration::from_secs(10);
-    let _sender = start_with_options(sock.clone(), tx, Duration::from_millis(180), None);
+    let _sender = start_with_options(sock.clone(), tx.carrying(), Duration::from_millis(180), None);
     std::thread::spawn(move || {
         std::thread::sleep(test_deadline);
         let _ = late.send(events::Event::Agent(Box::new(AgentEvent::Error {
@@ -1017,7 +1017,7 @@ fn surface_client_resumes_newest_thread_after_restart_and_streams_acts_and_stop(
     let (tx, mut rx) = events::channel();
     let late = tx.clone();
     let test_deadline = Duration::from_secs(10);
-    let sender = start(sock.clone(), tx);
+    let sender = start(sock.clone(), tx.carrying());
     std::thread::spawn(move || {
         std::thread::sleep(test_deadline);
         let _ = late.send(events::Event::Agent(Box::new(AgentEvent::Error {
@@ -1101,7 +1101,7 @@ fn surface_client_connects_to_lever_and_reports_no_harness() {
 
     let (tx, mut rx) = events::channel();
     let late = tx.clone();
-    let _sender = start(sock.clone(), tx);
+    let _sender = start(sock.clone(), tx.carrying());
     std::thread::spawn(move || {
         std::thread::sleep(deadline);
         let _ = late.send(events::Event::Agent(Box::new(AgentEvent::Error {
@@ -1215,7 +1215,7 @@ fn surface_client_stays_connected_when_resume_returns_storage_error() {
     });
 
     let (tx, mut rx) = events::channel();
-    let _sender = start(sock.clone(), tx.clone());
+    let _sender = start(sock.clone(), tx.carrying());
     let mut state = AgentState::new(true);
     run_with_deadline(&mut rx, &tx, Duration::from_secs(5), |ev| {
         state.apply(ev, true);
@@ -1283,7 +1283,7 @@ fn surface_client_recovers_when_resume_frame_exceeds_max_frame() {
     });
 
     let (tx, mut rx) = events::channel();
-    let _sender = start(sock.clone(), tx.clone());
+    let _sender = start(sock.clone(), tx.carrying());
     let mut state = AgentState::new(true);
     run_with_deadline(&mut rx, &tx, Duration::from_secs(5), |ev| {
         state.apply(ev, true);
@@ -1348,7 +1348,7 @@ fn surface_client_restores_persisted_thread_over_newer_working_thread() {
     });
 
     let (tx, mut rx) = events::channel();
-    let _sender = start_with_options(sock.clone(), tx.clone(), INIT_DEADLINE, Some(state_path));
+    let _sender = start_with_options(sock.clone(), tx.carrying(), INIT_DEADLINE, Some(state_path));
     let mut state = AgentState::new(true);
     run_with_deadline(&mut rx, &tx, Duration::from_secs(5), |ev| {
         state.apply(ev, true);
@@ -1367,7 +1367,7 @@ fn surface_client_reports_error_when_stop_sent_while_disconnected() {
     let dir = short_temp_dir("cs-lever-stop-offline");
     let missing = dir.join("missing");
     let (tx, mut rx) = events::channel();
-    let sender = start(missing, tx.clone());
+    let sender = start(missing, tx.carrying());
     sender.stop_turn("t-1".into(), Some(1));
 
     let mut got = None;
@@ -1462,7 +1462,7 @@ fn surface_client_preserves_saved_thread_across_storage_error_and_retries_it() {
     });
 
     let (tx, mut rx) = events::channel();
-    let _sender = start_with_options(sock.clone(), tx.clone(), INIT_DEADLINE, Some(state_path.clone()));
+    let _sender = start_with_options(sock.clone(), tx.carrying(), INIT_DEADLINE, Some(state_path.clone()));
     let mut state = AgentState::new(true);
     let mut first_connect_checked = false;
     run_with_deadline(&mut rx, &tx, Duration::from_secs(5), |ev| {
@@ -1534,7 +1534,7 @@ fn surface_client_recovers_when_resume_times_out_preserving_saved_thread() {
     let (tx, mut rx) = events::channel();
     let _sender = start_with_options(
         sock.clone(),
-        tx.clone(),
+        tx.carrying(),
         Duration::from_millis(140),
         Some(state_path.clone()),
     );
@@ -1869,7 +1869,7 @@ fn missing_saved_thread_starts_fresh_without_adopting_other_thread() {
     });
 
     let (tx, mut rx) = events::channel();
-    let _sender = start_with_options(sock.clone(), tx.clone(), INIT_DEADLINE, Some(state_path.clone()));
+    let _sender = start_with_options(sock.clone(), tx.carrying(), INIT_DEADLINE, Some(state_path.clone()));
     let mut state = AgentState::new(true);
     let mut connect_count = 0usize;
     run_with_deadline(&mut rx, &tx, Duration::from_secs(5), |ev| {
@@ -2734,7 +2734,7 @@ fn surface_client_watches_answers_and_sets_modes() {
     });
 
     let (tx, mut rx) = events::channel();
-    let sender = start(sock.clone(), tx.clone());
+    let sender = start(sock.clone(), tx.carrying());
     let mut state = AgentState::new(true);
     let mut step = 0;
     let mut saw_waiting = false;
@@ -2827,7 +2827,7 @@ fn a_fresh_shell_restores_the_thread_that_waits_for_the_person() {
         assert_eq!(read_frame(&mut peer).unwrap(), serde_json::json!({ "op": "watch" }));
     });
     let (tx, mut rx) = events::channel();
-    let _sender = start(sock.clone(), tx.clone());
+    let _sender = start(sock.clone(), tx.carrying());
     let mut state = AgentState::new(true);
     run_with_deadline(&mut rx, &tx, Duration::from_secs(5), |ev| {
         state.apply(ev, false);
@@ -3787,7 +3787,7 @@ fn the_surface_client_asks_lever_for_models_efforts_and_commands_and_sets_them()
         }
     });
     let (tx, mut rx) = events::channel();
-    let sender = start_with_options(socket, tx.clone(), Duration::from_secs(5), None);
+    let sender = start_with_options(socket, tx.carrying(), Duration::from_secs(5), None);
     run_with_deadline(&mut rx, &tx, Duration::from_secs(10), |event| {
         matches!(event, AgentEvent::Connected { .. })
     });
@@ -4194,7 +4194,7 @@ fn transient_resume_recovery(leave_thread: bool) {
         }
     });
     let (tx, mut rx) = events::channel();
-    let sender = start_with_options(sock, tx.clone(), INIT_DEADLINE, Some(state_path));
+    let sender = start_with_options(sock, tx.carrying(), INIT_DEADLINE, Some(state_path));
     let mut state = AgentState::new(true);
     run_with_deadline(&mut rx, &tx, Duration::from_secs(5), |event| {
         let connected = matches!(event, AgentEvent::Connected { .. });
@@ -4268,7 +4268,7 @@ fn a_failed_writer_clone_keeps_first_connection_thread_discovery() {
     });
     let (tx, mut rx) = events::channel();
     let mut fail_once = true;
-    let _sender = start_with_stream_clone(sock, tx.clone(), INIT_DEADLINE, None, move |stream| {
+    let _sender = start_with_stream_clone(sock, tx.carrying(), INIT_DEADLINE, None, move |stream| {
         if std::mem::take(&mut fail_once) {
             Err(io::Error::from_raw_os_error(24))
         } else {

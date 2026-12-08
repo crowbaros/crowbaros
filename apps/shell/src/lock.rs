@@ -144,7 +144,7 @@ impl LockScreen {
         if self.password.is_empty() {
             return;
         }
-        let tx = m.tx.clone();
+        let tx = m.tx.carrying();
         let unlock = m.unlock_client.clone();
         self.busy = true;
         self.error = None;

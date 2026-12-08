@@ -24,13 +24,23 @@ use std::{
     time::{Duration, Instant},
 };
 
+use crate::channel::Sender;
 use crate::compositor::CompositorClient;
-use crate::events::{Event, Sender};
 use crate::quick_status::{
     AudioQuickState, BluetoothQuickState, BrightnessState, QuickStatus, WifiQuickState, clamp_brightness_percent,
     clamp_volume_percent, parse_audio, parse_bluetooth, parse_brightness, parse_quick_status, parse_wifi,
 };
 use crate::theme::{Preferences, ThemeCatalog};
+
+/// What became of a launch the shell asked for.
+#[derive(Clone, Debug)]
+pub(crate) enum Event {
+    Launch(Result<(), String>),
+    /// Launching the Agent's sign-in desktop entry.
+    AgentLaunch(Result<(), String>),
+    /// Launching Lever Settings.
+    SettingsLaunch(Result<(), String>),
+}
 
 pub(crate) const LEVER_SETTINGS_DESKTOP: &str = "/usr/share/applications/com.crowbaros.LeverSettings.desktop";
 /// Base's desktop entry for Theme Studio.
@@ -348,7 +358,7 @@ impl LauncherClient {
         path: PathBuf,
         args: Vec<String>,
         compositor: CompositorClient,
-        tx: Sender,
+        tx: Sender<Event>,
         wrap: fn(Result<(), String>) -> Event,
     ) {
         let client = self.clone();
@@ -389,12 +399,12 @@ impl LauncherClient {
         });
     }
 
-    pub(crate) fn launch(&self, path: PathBuf, compositor: CompositorClient, tx: Sender) {
+    pub(crate) fn launch(&self, path: PathBuf, compositor: CompositorClient, tx: Sender<Event>) {
         self.launch_desktop_async(path, Vec::new(), compositor, tx, Event::Launch);
     }
 
     /// Opens Base's sign-in desktop entry through the launcher service, as any app.
-    pub(crate) fn launch_agent_sign_in(&self, compositor: CompositorClient, tx: Sender) {
+    pub(crate) fn launch_agent_sign_in(&self, compositor: CompositorClient, tx: Sender<Event>) {
         self.launch_desktop_async(
             PathBuf::from(AGENT_SIGN_IN_DESKTOP),
             Vec::new(),
@@ -405,7 +415,7 @@ impl LauncherClient {
     }
 
     /// Opens Lever Settings through the launcher service, optionally targeting a page.
-    pub(crate) fn launch_lever_settings(&self, page: Option<&str>, compositor: CompositorClient, tx: Sender) {
+    pub(crate) fn launch_lever_settings(&self, page: Option<&str>, compositor: CompositorClient, tx: Sender<Event>) {
         let args = page
             .map(|p| vec![format!("crowbar-lever-settings://{p}")])
             .unwrap_or_default();

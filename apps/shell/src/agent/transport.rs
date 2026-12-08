@@ -15,7 +15,7 @@ use std::{
 
 use super::types::{AgentCommand, AgentEvent, LeverMessage, ResumedThread, StatusInfo, calm_turn_error};
 use super::wire::{MAX_FRAME, SURFACE_VERSION, decode_lever_message, frame_error_to_anyhow, read_lever_message};
-use crate::events::{Event, Sender};
+use crate::channel::Sender;
 
 const INITIAL_BACKOFF: Duration = Duration::from_millis(200);
 const MAX_BACKOFF: Duration = Duration::from_secs(5);
@@ -98,7 +98,7 @@ fn is_routine_connect_error(err: &anyhow::Error) -> bool {
 }
 
 /// Starts the background client for `CROWBAR_LEVER_SOCKET`, if configured.
-pub(crate) fn start_from_env(events: Sender) -> Option<CommandSender> {
+pub(crate) fn start_from_env(events: Sender<AgentEvent>) -> Option<CommandSender> {
     let path = std::env::var_os(LEVER_SOCKET_ENV).map(PathBuf::from)?;
     Some(start_with_options(
         path,
@@ -110,13 +110,13 @@ pub(crate) fn start_from_env(events: Sender) -> Option<CommandSender> {
 
 /// Starts the background client for a specific surface socket path.
 #[cfg(test)]
-pub(super) fn start(path: PathBuf, events: Sender) -> CommandSender {
+pub(super) fn start(path: PathBuf, events: Sender<AgentEvent>) -> CommandSender {
     start_with_options(path, events, INIT_DEADLINE, None)
 }
 
 pub(super) fn start_with_options(
     path: PathBuf,
-    events: Sender,
+    events: Sender<AgentEvent>,
     init_deadline: Duration,
     state_path: Option<PathBuf>,
 ) -> CommandSender {
@@ -125,7 +125,7 @@ pub(super) fn start_with_options(
 
 pub(super) fn start_with_stream_clone(
     path: PathBuf,
-    events: Sender,
+    events: Sender<AgentEvent>,
     init_deadline: Duration,
     state_path: Option<PathBuf>,
     mut clone_stream: impl FnMut(&UnixStream) -> io::Result<UnixStream> + Send + 'static,
@@ -308,26 +308,26 @@ pub(super) fn start_with_stream_clone(
                 match op {
                     "send" | "resume" | "lifecycle" | "make-project" | "list-dirs" | "rename" | "regenerate-title"
                     | "transcript" => {
-                        let _ = events_for_cmds.send(Event::Agent(Box::new(AgentEvent::Error {
+                        let _ = events_for_cmds.send(AgentEvent::Error {
                             code: "disconnected".into(),
                             message: "The Agent is not reachable right now.".into(),
                             request: None,
-                        })));
+                        });
                     }
                     "stop" => {
-                        let _ = events_for_cmds.send(Event::Agent(Box::new(AgentEvent::Error {
+                        let _ = events_for_cmds.send(AgentEvent::Error {
                             code: "disconnected".into(),
                             message: "Could not send Stop — the Agent is not reachable right now.".into(),
                             request: None,
-                        })));
+                        });
                     }
                     "answer" | "answer-share" | "set-mode" | "set-default-mode" | "set-free-models" | "models"
                     | "set-model" | "set-effort" | "efforts" | "end-wait" => {
-                        let _ = events_for_cmds.send(Event::Agent(Box::new(AgentEvent::Error {
+                        let _ = events_for_cmds.send(AgentEvent::Error {
                             code: "disconnected".into(),
                             message: "The Agent is not reachable right now.".into(),
                             request: share_request,
-                        })));
+                        });
                     }
                     _ => {}
                 }
@@ -390,12 +390,12 @@ pub(super) fn start_with_stream_clone(
                     }
                     log::info!("SHELL agent-socket connected=true");
                     if events
-                        .send(Event::Agent(Box::new(AgentEvent::Connected {
+                        .send(AgentEvent::Connected {
                             status,
                             resumed,
                             preserved_thread,
                             resume_error,
-                        })))
+                        })
                         .is_err()
                     {
                         break;
@@ -477,7 +477,7 @@ pub(super) fn start_with_stream_clone(
                                         }
                                         _ => {}
                                     }
-                                    if events.send(Event::Agent(Box::new(event))).is_err() {
+                                    if events.send(event).is_err() {
                                         return;
                                     }
                                 }
@@ -492,7 +492,7 @@ pub(super) fn start_with_stream_clone(
                     if let Ok(mut guard) = writer.lock() {
                         *guard = None;
                     }
-                    if events.send(Event::Agent(Box::new(AgentEvent::Disconnected))).is_err() {
+                    if events.send(AgentEvent::Disconnected).is_err() {
                         break;
                     }
                 }

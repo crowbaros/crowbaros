@@ -7,7 +7,7 @@ use base64::{Engine, engine::general_purpose::STANDARD};
 use crowbar_theme::wallpaper::{self, Info};
 use std::{io::Read, os::unix::fs::MetadataExt, time::Duration};
 
-use crate::events::{Event, Sender};
+use crate::channel::Sender;
 use crate::launcher_client::LauncherClient;
 
 #[derive(Clone, Debug)]
@@ -110,7 +110,7 @@ fn fetch_data(launcher: &LauncherClient, revision: &str) -> Result<String> {
     }
 }
 
-pub(crate) fn watch(sender: Sender, launcher: LauncherClient) {
+pub(crate) fn watch(sender: Sender<Option<CustomWallpaper>>, launcher: LauncherClient) {
     std::thread::spawn(move || {
         let mut revision = None;
         let mut failed = false;
@@ -122,7 +122,7 @@ pub(crate) fn watch(sender: Sender, launcher: LauncherClient) {
             ) {
                 Ok(Update::Changed(wallpaper)) => {
                     revision = wallpaper.as_ref().map(|w| w.info.revision.clone());
-                    if sender.send(Event::Wallpaper(wallpaper)).is_err() {
+                    if sender.send(wallpaper).is_err() {
                         break;
                     }
                     failed = false;

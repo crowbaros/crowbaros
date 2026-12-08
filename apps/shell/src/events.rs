@@ -3,7 +3,7 @@
 
 #[derive(Clone, Debug)]
 pub(crate) enum Event {
-    Wallpaper(Option<crate::appearance::CustomWallpaper>),
+    Wallpaper(Option<crate::wallpaper::CustomWallpaper>),
     Themes(crate::theme::ThemeCatalog),
     Toggle,
     Screenshot,
@@ -108,5 +108,56 @@ impl From<crate::compositor::Event> for Event {
             Told::RootState(root) => Event::RootState(root),
             Told::ShareTake(take) => Event::ShareTake(take),
         }
+    }
+}
+
+impl From<crate::launcher_client::Event> for Event {
+    fn from(event: crate::launcher_client::Event) -> Self {
+        use crate::launcher_client::Event as Launched;
+        match event {
+            Launched::Launch(result) => Event::Launch(result),
+            Launched::AgentLaunch(result) => Event::AgentLaunch(result),
+            Launched::SettingsLaunch(result) => Event::SettingsLaunch(result),
+        }
+    }
+}
+
+impl From<crate::notifications::Event> for Event {
+    fn from(event: crate::notifications::Event) -> Self {
+        use crate::notifications::Event as Told;
+        match event {
+            Told::Notification(number, message) => Event::Notification(number, message),
+            Told::NotificationsEnded => Event::NotificationsEnded,
+        }
+    }
+}
+
+impl From<crate::unlock::Answer> for Event {
+    fn from(answer: crate::unlock::Answer) -> Self {
+        Event::Unlock(answer.0)
+    }
+}
+
+impl From<crate::catalog::Catalog> for Event {
+    fn from(catalog: crate::catalog::Catalog) -> Self {
+        Event::Apps(catalog)
+    }
+}
+
+impl From<Option<crate::wallpaper::CustomWallpaper>> for Event {
+    fn from(wallpaper: Option<crate::wallpaper::CustomWallpaper>) -> Self {
+        Event::Wallpaper(wallpaper)
+    }
+}
+
+impl From<crate::theme::ThemeCatalog> for Event {
+    fn from(catalog: crate::theme::ThemeCatalog) -> Self {
+        Event::Themes(catalog)
+    }
+}
+
+impl From<crate::agent::AgentEvent> for Event {
+    fn from(event: crate::agent::AgentEvent) -> Self {
+        Event::Agent(Box::new(event))
     }
 }

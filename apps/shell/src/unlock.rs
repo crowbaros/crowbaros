@@ -7,7 +7,12 @@ use crowbar_ipc::secret::wipe;
 use crowbar_ipc::unlock::{UnlockReply, UnlockRequest};
 use std::{os::unix::net::UnixStream, path::PathBuf, time::Duration};
 
-use crate::events::{Event, Sender};
+use crate::channel::Sender;
+
+/// The unlock helper's answer to the person's password: `Ok` once the
+/// compositor unlocked, or why not.
+#[derive(Clone, Debug)]
+pub(crate) struct Answer(pub(crate) Result<(), String>);
 
 #[derive(Clone, Debug, Default)]
 pub(crate) struct UnlockClient {
@@ -28,9 +33,9 @@ impl UnlockClient {
     }
 
     /// Sends the person's password to the unlock helper, which checks it and
-    /// tells the compositor to unlock; the answer comes back as
-    /// [`Event::Unlock`]. The password is not kept.
-    pub(crate) fn unlock_with_password(&self, password: String, tx: Sender) {
+    /// tells the compositor to unlock; the answer comes back as an
+    /// [`Answer`]. The password is not kept.
+    pub(crate) fn unlock_with_password(&self, password: String, tx: Sender<Answer>) {
         let socket = self.socket.clone();
         std::thread::spawn(move || {
             let result = socket
@@ -38,7 +43,7 @@ impl UnlockClient {
                 .and_then(|path| UnixStream::connect(path).context("The unlock helper is not running"))
                 .and_then(|stream| ask_unlock_helper(stream, password));
             log::info!("SHELL unlock ok={}", result.is_ok());
-            let _ = tx.send(Event::Unlock(result.map_err(|e| e.to_string())));
+            let _ = tx.send(Answer(result.map_err(|e| e.to_string())));
         });
     }
 }

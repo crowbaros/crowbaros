@@ -30,8 +30,10 @@ mod screenshot;
 mod slash;
 mod symbols;
 mod theme;
+mod theme_catalog;
 mod ui;
 mod unlock;
+mod wallpaper;
 
 use futures::StreamExt;
 use gpui::{layer_shell::Anchor, layer_shell::*, *};
@@ -69,7 +71,7 @@ fn handle_events(model: &Entity<Model>, incoming: Vec<Event>, cx: &mut App) -> b
                 refresh = true;
             }
             Event::Wallpaper(wallpaper) => {
-                let image = wallpaper.and_then(appearance::CustomWallpaper::into_render_image);
+                let image = wallpaper.and_then(wallpaper::CustomWallpaper::into_render_image);
                 log::info!("SHELL wallpaper={}", if image.is_some() { "custom" } else { "builtin" });
                 let old = model.update(cx, |m, _| std::mem::replace(&mut m.wallpaper, image));
                 if let Some(old) = old {
@@ -400,10 +402,10 @@ fn run() -> anyhow::Result<()> {
     let launcher_client = LauncherClient::from_env();
     let unlock_client = UnlockClient::from_env();
 
-    appearance::watch_wallpaper(tx.clone(), launcher_client.clone());
-    appearance::watch_themes(tx.clone(), compositor.clone(), launcher_client.clone());
+    wallpaper::watch(tx.carrying(), launcher_client.clone());
+    theme_catalog::watch(tx.carrying(), compositor.clone(), launcher_client.clone());
 
-    let agent_tx = agent::start_from_env(tx.clone());
+    let agent_tx = agent::start_from_env(tx.carrying());
     let agent_configured = agent_tx.is_some();
     let agent_controller = AgentController::new(agent_configured);
     let agent_view = Arc::new(Mutex::new(AgentViewSnapshot {
@@ -413,7 +415,7 @@ fn run() -> anyhow::Result<()> {
 
     let _lock = control_server::server(tx.clone(), compositor.clone(), agent_view.clone())?;
     control_server::start_display_bridge(compositor.clone(), launcher_client.clone());
-    let notify_link = notifications::start_from_env(tx.clone());
+    let notify_link = notifications::start_from_env(tx.carrying());
 
     let watcher = tx.clone();
     let watcher_compositor = compositor.clone();
@@ -564,7 +566,7 @@ fn run() -> anyhow::Result<()> {
         .expect("Dock layer");
 
         // The person's entries, which only Base's launcher service can read.
-        catalog::refresh(model.read(cx).launcher_client.clone(), model.read(cx).tx.clone());
+        catalog::refresh(model.read(cx).launcher_client.clone(), model.read(cx).tx.carrying());
 
         let events_model = model.clone();
         cx.spawn(async move |cx| {

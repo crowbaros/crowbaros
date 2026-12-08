@@ -108,7 +108,7 @@ impl Launcher {
             } else {
                 let compositor = m.compositor.clone();
                 let launcher_client = m.launcher_client.clone();
-                let tx = m.tx.clone();
+                let tx = m.tx.carrying();
                 self.busy = true;
                 self.error = None;
                 launcher_client.launch(app.path.clone(), compositor, tx);
@@ -548,7 +548,7 @@ pub(crate) fn toggle(model: Entity<Model>, cx: &mut App) {
     // Open immediately with cached entries while refreshing asynchronously.
     let (apps, client, tx) = {
         let m = model.read(cx);
-        (m.apps.clone(), m.launcher_client.clone(), m.tx.clone())
+        (m.apps.clone(), m.launcher_client.clone(), m.tx.carrying())
     };
     catalog::refresh(client, tx);
     let model2 = model.clone();
