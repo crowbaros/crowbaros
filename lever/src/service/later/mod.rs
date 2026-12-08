@@ -42,7 +42,7 @@ use crate::store::WaitRecord;
 use crate::sys::{self, PidFd, ProcessExitStatus};
 use crowbar_protocol::lever::{ErrorCode, Event as WireEvent, Reply as WireReply, TurnOrigin, WaitMessage, WaitWire};
 use serde_json::{Value, json};
-use std::collections::{HashMap, HashSet};
+use std::collections::HashSet;
 use std::time::{Duration, Instant};
 
 impl Service {
@@ -125,11 +125,7 @@ impl Service {
         // Drain unboundedly so a turn's whole burst of writes is marked as its own.
         self.drain_machine_sources_fully();
         let seq = self.waits.current_seq();
-        let working: HashMap<String, u64> = self
-            .turns
-            .working_turns()
-            .map(|(thread, t)| (thread.clone(), t.turn))
-            .collect();
+        let working = self.recorded().working_turn_numbers();
         for live in self.later.live.values_mut() {
             if matches!(live.on, On::Event(EventMatcher::FileChanged { .. }))
                 && live.started_turn.is_some()
@@ -311,7 +307,7 @@ impl Service {
             On::Event(matcher) if matcher.is_machine() => {
                 let own_turn_works = matches!(matcher, EventMatcher::FileChanged { .. })
                     && live.started_turn.is_some()
-                    && self.turns.working_turn_number(&live.thread_id) == live.started_turn;
+                    && self.recorded().working_turn_number(&live.thread_id) == live.started_turn;
                 let events: Vec<(u64, Value)> = self
                     .waits
                     .machine
@@ -447,10 +443,7 @@ impl Service {
 
     fn thread_free_for_wait(&self, thread_id: &str) -> bool {
         !self.thread_busy(thread_id)
-            && !self.recorded().has_queued(thread_id)
-            && !self.turns.has_pending_steer(thread_id)
-            && !self.turns.has_waiting_request(thread_id)
-            && !self.turns.has_working_subagent(thread_id)
+            && !self.recorded().holds_work(thread_id)
             && !self.discovery.is_loading_history(thread_id)
             // Yield to any user message awaiting an async capture.
             && !self.captures.has_work_for_thread(thread_id)
@@ -626,13 +619,7 @@ impl Service {
             subscribe: None,
             broadcasts: Vec::new(),
         };
-        if self.later.stopped.contains(thread_id)
-            || self.turns.stop_held(thread_id)
-            || self
-                .turns
-                .working_turn(thread_id)
-                .is_some_and(|active| active.stop_asked.is_some())
-        {
+        if self.later.stopped.contains(thread_id) || self.recorded().stop_stands(thread_id) {
             return fail("The person stopped this thread. No wait is set until their next message.".to_string());
         }
         let now = unix_now();

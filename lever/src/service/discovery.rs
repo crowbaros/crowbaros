@@ -889,7 +889,7 @@ impl Service {
                 .to_string();
             return Err((code, msg));
         }
-        if self.turns.deleting(thread_id) {
+        if self.recorded().being_deleted(thread_id) {
             return Err((ErrorCode::Working, "This thread is being deleted.".to_string()));
         }
         if self.any_free_models_stale_for(&instance_id) {

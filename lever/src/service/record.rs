@@ -4,19 +4,21 @@
 
 use super::journal::WriteBehindJournal;
 use super::own_act::OwnAct;
-use super::turns::TurnTracker;
+use super::turns::{TurnDispatch, TurnTracker, Waiting};
 use super::wire::{
     Broadcast, act_event, request_event, store_failed, subagent_act_event, subagent_text_event, text_event, unix_now,
 };
 use crate::log::Log;
 use crate::store::{
-    ActPatch, Store, SubagentActPatch, SubagentPatch, SubagentRecord, ThreadMeta, ThreadRecord, ThreadSummary,
+    ActPatch, NewRequest, Store, SubagentActPatch, SubagentPatch, SubagentRecord, ThreadMeta, ThreadRecord,
+    ThreadSummary,
 };
 use crowbar_protocol::lever::{Event as WireEvent, NoteWire, RequestState, SubagentState, TurnState};
+use std::collections::HashMap;
 use std::time::Duration;
 
 /// A thread's record as it is to be read: what the store holds, with the
-/// ends the store has yet to take.
+/// ends the store has yet to take and what works and waits now.
 pub(super) struct Recorded<'a> {
     store: &'a Store,
     journal: &'a WriteBehindJournal,
@@ -55,6 +57,101 @@ impl<'a> Recorded<'a> {
     /// Whether any thread works on a turn.
     pub(super) fn any_turn_works(&self) -> bool {
         self.turns.any_turn_works()
+    }
+
+    /// The number of the turn a thread works on.
+    pub(super) fn working_turn_number(&self, thread_id: &str) -> Option<u64> {
+        self.turns.working_turn_number(thread_id)
+    }
+
+    /// Every thread that works on a turn, with the turn's number.
+    pub(super) fn working_turn_numbers(&self) -> HashMap<String, u64> {
+        self.turns
+            .working_turns()
+            .map(|(thread, active)| (thread.clone(), active.turn))
+            .collect()
+    }
+
+    /// Whether a thread is being deleted: what its harness says of it now
+    /// goes nowhere.
+    pub(super) fn being_deleted(&self, thread_id: &str) -> bool {
+        self.turns.deleting(thread_id)
+    }
+
+    /// Whether something of a thread waits or is on its way besides a turn:
+    /// a queued message, a steered message the harness has yet to answer, a
+    /// request, or a subagent that works.
+    pub(super) fn holds_work(&self, thread_id: &str) -> bool {
+        self.has_queued(thread_id)
+            || self.turns.has_pending_steer(thread_id)
+            || self.turns.has_waiting_request(thread_id)
+            || self.turns.has_working_subagent(thread_id)
+    }
+
+    /// Whether the person's Stop of a thread stands: it holds until their
+    /// next message, or the thread's turn was asked to stop.
+    pub(super) fn stop_stands(&self, thread_id: &str) -> bool {
+        self.turns.stop_held(thread_id)
+            || self
+                .turns
+                .working_turn(thread_id)
+                .is_some_and(|active| active.stop_asked.is_some())
+    }
+
+    /// Whether a Stop of a thread caught `turn`: it holds until the
+    /// person's next message, or that turn works and was asked to stop.
+    pub(super) fn stop_caught(&self, thread_id: &str, turn: u64) -> bool {
+        self.turns.stop_held(thread_id)
+            || self
+                .turns
+                .working_turn(thread_id)
+                .is_some_and(|active| active.turn == turn && active.stop_asked.is_some())
+    }
+
+    /// Whether the person asked to stop a subagent that works.
+    pub(super) fn subagent_stop_asked(&self, subagent_id: &str) -> bool {
+        self.turns
+            .working_subagent(subagent_id)
+            .is_some_and(|sub| sub.stop_asked.is_some())
+    }
+
+    /// Whether a request the harness asks for a thread, or for the subagent
+    /// in `subagent_session`, comes too late to wait: the thread is being
+    /// deleted, or the turn or the subagent it is for was asked to stop.
+    pub(super) fn request_comes_too_late(&self, thread_id: &str, subagent_session: Option<&str>) -> bool {
+        let stopped_turn = self
+            .turns
+            .working_turn(thread_id)
+            .filter(|active| active.stop_asked.is_some())
+            .map(|active| active.turn);
+        self.turns.deleting(thread_id)
+            || match subagent_session {
+                None => stopped_turn.is_some(),
+                Some(session) => self
+                    .turns
+                    .working_subagent_of_session(thread_id, session)
+                    .is_some_and(|sub| sub.stop_asked.is_some() || stopped_turn == Some(sub.turn)),
+            }
+    }
+
+    /// A request that waits for the person, by Lever's ID for it.
+    pub(super) fn waiting_request(&self, request_id: &str) -> Option<&'a Waiting> {
+        self.turns.waiting_request(request_id)
+    }
+
+    /// The effort a thread's turn asks of its session, until its prompt is
+    /// out.
+    pub(super) fn effort_asked(&self, thread_id: &str) -> Option<String> {
+        self.turns
+            .working_turn(thread_id)
+            .filter(|active| !matches!(active.dispatch, TurnDispatch::PromptInFlight { .. }))
+            .and_then(|active| active.desired_effort.clone())
+    }
+
+    /// Whether a thread that moved to another folder still holds the
+    /// session it had before.
+    pub(super) fn holds_old_session(&self, thread_id: &str) -> bool {
+        self.turns.session_reset_pending(thread_id)
     }
 
     /// What the store holds about a thread apart from its turns.
@@ -313,6 +410,78 @@ impl<'a> Recorder<'a> {
         let (turn, mut record) = self.store.upsert_subagent(patch, now)?;
         let ended_unsaved = self.journal.overlay_subagent(&mut record);
         Ok((turn, record, ended_unsaved))
+    }
+
+    /// Writes an act the harness reports of a turn, and gives its ID with
+    /// the event for who watches the thread. A turn the harness began is
+    /// not quiet while the act works. None when the store does not take it.
+    pub(super) fn harness_act(&mut self, patch: &ActPatch<'_>, log: &mut Log) -> Option<(String, Broadcast)> {
+        match self.store.upsert_act(patch, unix_now()) {
+            Ok((turn, act)) => {
+                self.turns.note_harness_act(patch.thread_id, turn, &act.id, &act.state);
+                let event = Broadcast {
+                    thread_id: patch.thread_id.to_string(),
+                    message: act_event(patch.thread_id, turn, &act),
+                };
+                Some((act.id, event))
+            }
+            Err(err) => {
+                self.could_not_save(patch.thread_id, &err, log);
+                None
+            }
+        }
+    }
+
+    /// Writes an act the harness reports of a subagent in `turn`, and gives
+    /// its ID with the event for who watches the thread. None when the
+    /// store does not take it.
+    pub(super) fn subagent_harness_act(
+        &mut self,
+        patch: &SubagentActPatch<'_>,
+        turn: u64,
+        log: &mut Log,
+    ) -> Option<(String, Broadcast)> {
+        match self.store.upsert_subagent_act(patch, unix_now()) {
+            Ok(act) => {
+                let event = Broadcast {
+                    thread_id: patch.thread_id.to_string(),
+                    message: subagent_act_event(patch.thread_id, turn, patch.subagent_id, &act),
+                };
+                Some((act.id, event))
+            }
+            Err(err) => {
+                self.could_not_save(patch.thread_id, &err, log);
+                None
+            }
+        }
+    }
+
+    /// Keeps a request the harness asks, to wait for the person, and gives
+    /// the event for who watches its thread. `handle` is the harness's for
+    /// answering it. None when the store does not take it.
+    pub(super) fn request_waits(&mut self, request: &NewRequest<'_>, handle: u64, log: &mut Log) -> Option<Broadcast> {
+        match self.store.insert_request(request, unix_now()) {
+            Ok(record) => {
+                let event = Broadcast {
+                    thread_id: request.thread_id.to_string(),
+                    message: request_event(request.thread_id, request.turn_number, &record),
+                };
+                self.turns.hold_request(
+                    record.id.clone(),
+                    Waiting {
+                        handle,
+                        thread_id: request.thread_id.to_string(),
+                        turn: request.turn_number,
+                        record,
+                    },
+                );
+                Some(event)
+            }
+            Err(err) => {
+                self.could_not_save(request.thread_id, &err, log);
+                None
+            }
+        }
     }
 
     /// Ends a request Lever holds, in the record, and tells who watches its

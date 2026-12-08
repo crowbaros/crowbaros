@@ -4,9 +4,8 @@
 use super::turns::TurnDispatch;
 use super::wire::{
     ACTIVITY, Broadcast, Effects, NEW_SESSION_NOTE, NEW_SESSION_SOURCE, NO_MODEL_MESSAGE, PeerReply, ThreadChange,
-    TurnEnd, UNSAVED_MESSAGE, UNSAVED_SESSION_MESSAGE, act_event, commands_wire, default_cwd, efforts_reply,
-    error_reply, models_reply, store_failed, subagent_act_event, subagent_text_event, text_event, thread_updated,
-    turn_ended, turn_failed, unix_now,
+    TurnEnd, UNSAVED_MESSAGE, UNSAVED_SESSION_MESSAGE, commands_wire, default_cwd, efforts_reply, error_reply,
+    models_reply, store_failed, subagent_text_event, text_event, thread_updated, turn_ended, turn_failed, unix_now,
 };
 use super::{HarnessKey, Service};
 use crate::harness::{EffortOption, HarnessCommand, HarnessEvent, ModelCatalog, TurnOutcome};
@@ -1000,14 +999,8 @@ impl Service {
             detail: safe_detail.as_deref(),
             replace_detail: is_share,
         };
-        match self.store.upsert_subagent_act(&patch, unix_now()) {
-            Ok(act) => {
-                broadcasts.push(Broadcast {
-                    thread_id: thread_id.to_string(),
-                    message: subagent_act_event(thread_id, turn, &sub.id, &act),
-                });
-            }
-            Err(err) => self.record().could_not_save(thread_id, &err, log),
+        if let Some((_, event)) = self.record().subagent_harness_act(&patch, turn, log) {
+            broadcasts.push(event);
         }
         Effects {
             broadcasts,
@@ -1104,22 +1097,9 @@ impl Service {
             detail: safe_detail.as_deref(),
             replace_detail: is_share,
         };
-        let (recorded_turn, act) = match self.store.upsert_act(&patch, unix_now()) {
-            Ok(saved) => saved,
-            Err(err) => {
-                self.record().could_not_save(thread_id, &err, log);
-                return Effects {
-                    broadcasts,
-                    replies: Vec::new(),
-                };
-            }
-        };
-        self.turns
-            .note_harness_act(thread_id, recorded_turn, &act.id, &act.state);
-        broadcasts.push(Broadcast {
-            thread_id: thread_id.to_string(),
-            message: act_event(thread_id, recorded_turn, &act),
-        });
+        if let Some((_, event)) = self.record().harness_act(&patch, log) {
+            broadcasts.push(event);
+        }
         Effects {
             broadcasts,
             replies: Vec::new(),

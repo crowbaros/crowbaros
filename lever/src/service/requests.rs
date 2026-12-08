@@ -1,11 +1,7 @@
 //! Permission Request lifecycle (recording, answering, and withdrawal).
 
 use super::Service;
-use super::turns::Waiting;
-use super::wire::{
-    Broadcast, Effects, RequestOutcome, act_event, error_outcome, error_reply, ok_reply, request_event,
-    subagent_act_event, unix_now,
-};
+use super::wire::{Effects, RequestOutcome, error_outcome, error_reply, ok_reply};
 use crate::log::Log;
 use crate::store::{ActPatch, NewRequest, SubagentActPatch};
 use crowbar_protocol::lever::{ErrorCode, RequestQuestion, RequestState, SubagentState};
@@ -37,7 +33,7 @@ impl Service {
         // Query SQLite only on miss to explain why no request is held.
         let no_request = || error_outcome(ErrorCode::NoRequest, "That request no longer waits.");
         let Some(waiting) = self
-            .turns
+            .recorded()
             .waiting_request(request_id)
             .filter(|w| w.thread_id == thread_id)
         else {
@@ -124,20 +120,8 @@ impl Service {
         } = req;
         let mut effects = Effects::default();
         // Reject requests on deleting/stopped turns or subagents; older-turn subagents stay allowed unless their turn stopped.
-        let stopped_turn = self
-            .turns
-            .working_turn(thread_id)
-            .filter(|active| active.stop_asked.is_some())
-            .map(|active| active.turn);
-        let stopping = self.turns.deleting(thread_id)
-            || harness_subagent_id.is_some_and(|cid| self.subagent_owned_by_other_in_instance(thread_id, cid))
-            || match harness_subagent_id {
-                None => stopped_turn.is_some(),
-                Some(cid) => self
-                    .turns
-                    .working_subagent_of_session(thread_id, cid)
-                    .is_some_and(|s| s.stop_asked.is_some() || stopped_turn == Some(s.turn)),
-            };
+        let stopping = self.recorded().request_comes_too_late(thread_id, harness_subagent_id)
+            || harness_subagent_id.is_some_and(|cid| self.subagent_owned_by_other_in_instance(thread_id, cid));
         // Main-session requests can start a wake turn after subagents ran; subagent requests stay on the current turn.
         let turn = if stopping {
             None
@@ -153,13 +137,7 @@ impl Service {
             return effects;
         };
         // Cancel main-session requests if a held Stop caught or started this turn.
-        if harness_subagent_id.is_none()
-            && (self.turns.stop_held(thread_id)
-                || self
-                    .turns
-                    .working_turn(thread_id)
-                    .is_some_and(|active| active.turn == turn && active.stop_asked.is_some()))
-        {
+        if harness_subagent_id.is_none() && self.recorded().stop_caught(thread_id, turn) {
             if let Some(harness) = self.thread_harness_mut(thread_id) {
                 harness.answer_permission(handle, None);
             }
@@ -175,12 +153,7 @@ impl Service {
                 return effects;
             };
             // Cancel if ensure_subagent created/found it already stopped or ended.
-            if sub.state != SubagentState::Working
-                || self
-                    .turns
-                    .working_subagent(&sub.id)
-                    .is_some_and(|s| s.stop_asked.is_some())
-            {
+            if sub.state != SubagentState::Working || self.recorded().subagent_stop_asked(&sub.id) {
                 if let Some(harness) = self.thread_harness_mut(thread_id) {
                     harness.answer_permission(handle, None);
                 }
@@ -199,19 +172,12 @@ impl Service {
                     detail: None,
                     replace_detail: false,
                 };
-                match self.store.upsert_subagent_act(&patch, unix_now()) {
-                    Ok(act) => {
-                        effects.broadcasts.push(Broadcast {
-                            thread_id: thread_id.to_string(),
-                            message: subagent_act_event(thread_id, sub_turn, &sub.id, &act),
-                        });
-                        Some(act.id)
-                    }
-                    Err(err) => {
-                        self.record().could_not_save(thread_id, &err, log);
-                        None
-                    }
-                }
+                self.record()
+                    .subagent_harness_act(&patch, sub_turn, log)
+                    .map(|(act_id, event)| {
+                        effects.broadcasts.push(event);
+                        act_id
+                    })
             };
             (sub_turn, Some(sub.id), act)
         } else {
@@ -230,21 +196,10 @@ impl Service {
                     detail: None,
                     replace_detail: false,
                 };
-                match self.store.upsert_act(&patch, unix_now()) {
-                    Ok((act_turn, act)) => {
-                        // Track the act in working_turns even when the permission request arrives before the tool-call event.
-                        self.turns.note_harness_act(thread_id, act_turn, &act.id, &act.state);
-                        effects.broadcasts.push(Broadcast {
-                            thread_id: thread_id.to_string(),
-                            message: act_event(thread_id, act_turn, &act),
-                        });
-                        Some(act.id)
-                    }
-                    Err(err) => {
-                        self.record().could_not_save(thread_id, &err, log);
-                        None
-                    }
-                }
+                self.record().harness_act(&patch, log).map(|(act_id, event)| {
+                    effects.broadcasts.push(event);
+                    act_id
+                })
             };
             (turn, None, act)
         };
@@ -260,24 +215,9 @@ impl Service {
             answers,
             questions,
         };
-        match self.store.insert_request(&request, unix_now()) {
-            Ok(record) => {
-                self.turns.hold_request(
-                    record.id.clone(),
-                    Waiting {
-                        handle,
-                        thread_id: thread_id.to_string(),
-                        turn: recorded_turn,
-                        record: record.clone(),
-                    },
-                );
-                effects.broadcasts.push(Broadcast {
-                    thread_id: thread_id.to_string(),
-                    message: request_event(thread_id, recorded_turn, &record),
-                });
-            }
-            Err(err) => {
-                self.record().could_not_save(thread_id, &err, log);
+        match self.record().request_waits(&request, handle, log) {
+            Some(event) => effects.broadcasts.push(event),
+            None => {
                 if let Some(harness) = self.thread_harness_mut(thread_id) {
                     harness.answer_permission(handle, None);
                 }

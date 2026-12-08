@@ -547,7 +547,7 @@ impl Service {
     /// not asked for again.
     fn ask_for_title(&mut self, thread: &str, asked: bool, log: &mut Log) -> Result<Vec<Broadcast>, RequestOutcome> {
         let meta = self.thread_meta_or_refuse(thread)?;
-        if self.turns.deleting(thread) {
+        if self.recorded().being_deleted(thread) {
             return Err(error_outcome(ErrorCode::Working, "This thread is being deleted."));
         }
         if self.titles.is_writing(thread) {

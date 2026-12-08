@@ -1,7 +1,7 @@
 //! Per-instance cached harness catalog state (Models, Modes, Efforts, Commands,
 //! steering capability) and the peer requests that query or mutate them.
 
-use super::turns::{PendingSetModel, TurnDispatch};
+use super::turns::PendingSetModel;
 use super::wire::{
     ACTIVITY, Broadcast, Effects, NO_MODEL_MESSAGE, PeerReply, RequestOutcome, ThreadChange, commands_wire,
     default_cwd, efforts_reply, error_outcome, error_reply, models_event, models_reply, store_failed, thread_updated,
@@ -683,11 +683,7 @@ impl Service {
         let Some(selector) = self.note_session_efforts(thread_id) else {
             return Vec::new();
         };
-        let wanted = self
-            .turns
-            .working_turn(thread_id)
-            .filter(|active| !matches!(active.dispatch, TurnDispatch::PromptInFlight { .. }))
-            .and_then(|active| active.desired_effort.clone());
+        let wanted = self.recorded().effort_asked(thread_id);
         let effort = match (&selector, wanted) {
             (Some(selector), Some(wanted)) if selector.offers(&wanted) => Some(wanted),
             (Some(selector), _) if !selector.current.is_empty() => Some(selector.current.clone()),
@@ -830,7 +826,7 @@ impl Service {
             );
         }
 
-        if !self.turns.session_reset_pending(thread_id)
+        if !self.recorded().holds_old_session(thread_id)
             && self
                 .thread_harness(thread_id)
                 .is_some_and(crate::harness::Harness::is_initialized)
