@@ -428,14 +428,9 @@ const COVERED_SURFACES: &[ParityRule] = &[
         )],
         forbidden_writes: &[(
             Scan::EveryDesktopSurface,
-            &[
-                "/usr/local/bin/crowbar-install",
-                "\"crowbar-install\"",
-                ".crowbar-install.json",
-                "/usr/share/crowbaros/recipes",
-            ],
+            &[".crowbar-install.json", "/usr/share/crowbaros/recipes"],
         )],
-        forbidden_files: &[],
+        forbidden_files: &["libs/crowbar-vendor-apps/src/bin/crowbar_install.rs"],
         only_options: &[],
     },
     ParityRule {

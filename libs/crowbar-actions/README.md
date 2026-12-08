@@ -7,7 +7,7 @@ at a terminal, at a console, over SSH, and to Lever's tool server
 ## Decisions settled by the first slice (#552)
 
 Future slices (the remaining Studio Settings pages, apps/windows/workspaces,
-`crowbar-install`, `crowbar-snapshots`, services, and system acts) follow these
+vendor apps, `crowbar-snapshots`, services, and system acts) follow these
 conventions:
 
 1. **Crate location and packaging.** The library is `libs/crowbar-actions/`,
@@ -484,7 +484,8 @@ actions socket with code of its own.
 Vendor app recipes ([ADR 0040](../../docs/adr/0040-a-recipe-installs-a-vendor-app-from-its-vendors-own-release.md),
 [ADR 0042](../../docs/adr/0042-crowbar-install-takes-a-deb-from-its-vendors-apt-repository.md),
 [ADR 0065](../../docs/adr/0065-vendor-app-recipes-become-actions-and-may-declare-root-acts-behind-the-ask.md),
-[ADR 0068](../../docs/adr/0068-a-recipe-may-take-a-release-from-its-vendors-release-manifests-checked-by-their-sha-512.md))
+[ADR 0068](../../docs/adr/0068-a-recipe-may-take-a-release-from-its-vendors-release-manifests-checked-by-their-sha-512.md),
+[ADR 0070](../../docs/adr/0070-the-crowbar-command-is-the-one-way-to-install-a-vendor-app-from-a-terminal.md))
 are in two crates. This one holds what makes a vendor app an action, in
 `src/vendor_apps/`: the six actions' arguments and answers, the recipe model
 and its checks (`recipe/`), and `VendorAppsPort`, the port the actions are
@@ -504,11 +505,13 @@ format/origin/checksum rules, `[root]` schema, and crash-recovery guarantees.
   `vendor_apps: &dyn VendorAppsPort` beside its `fulcrum` and `windows`
   ports, and the six `vendor-apps` arms call it. The `crowbar` command hands
   it `crowbar_vendor_apps::Engine`.
-- **The `crowbar-install` command stays as a thin CLI face** on
-  `crowbar_vendor_apps` (`src/bin/crowbar_install.rs` in that crate, installed
-  by Base at `/usr/local/bin/crowbar-install`), keeping existing terminal/SSH
-  workflows and lab checks (`crowbar-install <name>`, `--list`, `--update`,
-  `--remove`) working without duplicating any logic.
+- **`crowbar vendor-apps` is the one command at a terminal.** The person
+  installs, lists, updates, and removes a vendor app at a terminal or over
+  SSH with `crowbar vendor-apps install <name>`, `list`, `update [<name>...]`,
+  and `remove <name>`, the same actions the Agent calls, and Base's boot check
+  and the lab's checks install with them too. Run as the system's root, each
+  refuses: nothing a vendor ships is installed as root. Off the desktop, a
+  recipe's root acts take the person's password at the terminal.
 - **Creating recipes from Lever or the CLI.** `vendor-apps save` publishes the
   complete recipe schema through `crowbar describe` so Lever and any Model can
   author and validate a new recipe (`recipe` object or raw `toml`, with
@@ -619,5 +622,6 @@ cargo clippy --locked --all-targets -- -D warnings
 cargo test --locked
 ```
 
-The tests that run the `crowbar` command are in [`cli/`](cli/README.md), and
-the installer's are in [`crowbar-vendor-apps`](../crowbar-vendor-apps/README.md).
+The tests that run the `crowbar` command are in [`cli/`](cli/README.md), the
+tests that install a vendor app with it among them. The installer's unit
+tests are in [`crowbar-vendor-apps`](../crowbar-vendor-apps/README.md).

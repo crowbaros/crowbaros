@@ -22,7 +22,7 @@ const TIMEOUT: Duration = Duration::from_secs(10 * 60);
 
 /// The XDG variables that move where a program keeps its files. The step
 /// runs without them, so that what it makes is under the home, where the
-/// recipe lists it, as every path crowbar-install writes is (ADR 0040).
+/// recipe lists it, as every path the installer writes is (ADR 0040).
 const XDG: &[&str] = &["XDG_DATA_HOME", "XDG_CONFIG_HOME", "XDG_CACHE_HOME", "XDG_STATE_HOME"];
 
 /// Refuses a step that would take over what is in the home already. What
@@ -31,7 +31,7 @@ pub(crate) fn check_free(home: &Home, name: &str, step: &InstallStep, made_befor
     for path in &step.creates {
         if !made_before.contains(path) && home.exists(path)? {
             return Err(format!(
-                "~/{path} is there already, and crowbar-install did not make it, so it is left as it is and \
+                "~/{path} is there already, and crowbar vendor-apps did not make it, so it is left as it is and \
                  {name} is not installed. If an install of {name} by other means made it, remove that first"
             ));
         }
@@ -201,7 +201,7 @@ pub(crate) fn run(
         command.env_remove(variable);
     }
     command.env(MARKER, id);
-    // Tie step lifetime to crowbar-install via PDEATHSIG; grandchildren are cleaned up from the journal.
+    // Tie step lifetime to the installing program via PDEATHSIG; grandchildren are cleaned up from the journal.
     crate::sys::end_with_this_process(&mut command);
     let failed = match wait_in_own_group(command, TIMEOUT, STOP_WAIT, out, started) {
         Ok(status) if status.success() => None,
@@ -229,7 +229,7 @@ fn reap_within(child: &mut std::process::Child, wait: Duration) -> bool {
 }
 
 /// Runs the command in a process group of its own, so that at the end of
-/// `timeout`, or when crowbar-install is stopped by Ctrl-C, a hang-up, or
+/// `timeout`, or when the installing program is stopped by Ctrl-C, a hang-up, or
 /// SIGTERM, the step and every process it started are stopped together.
 fn wait_in_own_group(
     mut command: Command,

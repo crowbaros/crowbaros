@@ -265,7 +265,7 @@ fn check_archive_path(path: &Path, label: &str) -> Result<PathBuf, String> {
     }
     if path.components().find(|c| matches!(c, Component::Normal(_))) == Some(Component::Normal(RECORD.as_ref())) {
         return Err(format!(
-            "the tarball holds {RECORD}, the name crowbar-install keeps for itself"
+            "the tarball holds {RECORD}, the name crowbar vendor-apps keeps for itself"
         ));
     }
     Ok(path

@@ -42,7 +42,7 @@ pub(crate) fn update_apps(
         match update_one(cx, root_helper_socket, name, record, out) {
             Ok(item) => results.push(item),
             Err(err) => {
-                out.err_line(&format!("crowbar-install: {name}: {}", err.message));
+                out.err_line(&format!("crowbar vendor-apps: {name}: {}", err.message));
                 results.push(VendorAppUpdateItem {
                     name: name.clone(),
                     status: "failed".to_string(),
@@ -340,7 +340,7 @@ pub(crate) fn remove_app(
         // A record that names more than a step may make is not followed.
         if let Err(e) = crowbar_actions::vendor_apps::recipe::check_creates(path) {
             out.err_line(&format!(
-                "crowbar-install: {name}'s record is not followed here, and the path is left: {e}"
+                "crowbar vendor-apps: {name}'s record is not followed here, and the path is left: {e}"
             ));
             continue;
         }

@@ -90,7 +90,7 @@ pub(crate) fn dir(home: &Path, relative: &Path, create: bool) -> Result<Option<D
             Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(None),
             Err(_) if current.kind(part) == Some(Kind::Link) => {
                 return Err(format!(
-                    "{} is a symbolic link: crowbar-install follows no link on its way through your home, \
+                    "{} is a symbolic link: crowbar vendor-apps follows no link on its way through your home, \
                      so nothing beneath it is written or removed",
                     path.display()
                 ));

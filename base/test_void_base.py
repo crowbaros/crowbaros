@@ -2690,7 +2690,7 @@ class VendorAppsChecks(unittest.TestCase):
             f"install-out   SHA-256: {'3' * 64} (GitHub's digest of the file)\n"
             'install-out Downloading http://127.0.0.1:40123/download/tool.tar.gz\n'
             'install-out The download matches its SHA-256.\n'
-            'install-out No signature was checked: crowbar-install checks none yet.\n'
+            'install-out No signature was checked: crowbar vendor-apps checks none yet.\n'
             'install-out Installed crowbar-check-tool in ~/.local/share/crowbaros/apps/crowbar-check-tool.\n'
             'install-out Linked ~/.local/bin/crowbar-check-tool.\n'
             'install-out Installed crowbar-check-tool (crowbar-check-tool 1.0.0).\n'
@@ -2788,7 +2788,7 @@ class VendorAppsChecks(unittest.TestCase):
 
     def test_root_is_refused(self):
         _, ok, _ = self.checks[self.ROOT]
-        said = ('crowbar: permission-denied: crowbar-install runs as the person, never as root: '
+        said = ('crowbar: permission-denied: crowbar vendor-apps runs as the person, never as root: '
                 'nothing a vendor ships is installed as root\n')
         refused = f'{said}install-rc 5\n{said}list-rc 5\n'
         self.assertTrue(ok(refused))

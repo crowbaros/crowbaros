@@ -888,7 +888,7 @@ fn claude_code_compressed_with_zstd_is_checked_against_its_manifest_and_placed_b
     assert!(out.find("Then:").unwrap() < out.find("Downloading").unwrap());
     assert!(out.contains("The download matches its SHA-256."), "{out}");
     assert!(
-        out.contains("No signature was checked: the recipe names one, and crowbar-install checks none yet."),
+        out.contains("No signature was checked: the recipe names one, and crowbar vendor-apps checks none yet."),
         "{out}"
     );
     assert!(
@@ -1100,7 +1100,7 @@ fn a_claude_of_the_person_s_own_is_left_and_nothing_downloaded() {
     std::fs::write(person.claude(), "#!/bin/sh\necho mine\n").unwrap();
     let out = person.fails(&["vendor-apps", "install", "claude-code"]);
     assert!(
-        out.contains("~/.local/bin/claude is there already, and crowbar-install did not make it"),
+        out.contains("~/.local/bin/claude is there already, and crowbar vendor-apps did not make it"),
         "{out}"
     );
     assert!(!out.contains("Downloading"), "{out}");

@@ -242,7 +242,7 @@ impl<'a, 'o> Journal<'a, 'o> {
         };
         if !fits {
             self.output.err_line(&format!(
-                "crowbar-install: ~/{path} is not the {} the app put there, so it is left as it is",
+                "crowbar vendor-apps: ~/{path} is not the {} the app put there, so it is left as it is",
                 if kind == Taken::Link { "link" } else { "file" }
             ));
             return Ok(());
@@ -291,7 +291,7 @@ impl<'a, 'o> Journal<'a, 'o> {
         self.state.done = true;
         for problem in self.state.clean_up() {
             self.output.err_line(&format!(
-                "crowbar-install: {} is installed, but {problem}; the next run tries again",
+                "crowbar vendor-apps: {} is installed, but {problem}; the next run tries again",
                 self.state.app
             ));
         }
@@ -363,7 +363,7 @@ fn stop_step(
     }
     if crate::step::stop_left(step, id, wait)? {
         out.err_line(&format!(
-            "crowbar-install: {app}'s install step had left processes running, and they are stopped"
+            "crowbar vendor-apps: {app}'s install step had left processes running, and they are stopped"
         ));
     }
     Ok(())
@@ -373,7 +373,7 @@ fn stop_step(
 /// for the next run.
 fn report_kept(app: &str, why: &str, out: &mut Output<'_>) {
     out.err_line(&format!(
-        "crowbar-install: {app}'s last install is not put back yet: {why}. Its journal is kept, and the next \
+        "crowbar vendor-apps: {app}'s last install is not put back yet: {why}. Its journal is kept, and the next \
          run tries again"
     ));
 }
@@ -389,7 +389,7 @@ fn report_undone(app: &str, problems: Vec<String>, stopped: bool, out: &mut Outp
         return;
     }
     out.err_line(&format!(
-        "crowbar-install: {app}'s last install could not all be put back, and its journal is kept, so the \
+        "crowbar vendor-apps: {app}'s last install could not all be put back, and its journal is kept, so the \
          next run tries again:"
     ));
     for problem in problems {
@@ -541,7 +541,7 @@ pub(crate) fn recover(home: &Home, app: &str, out: &mut Output<'_>) -> Result<()
     if committed {
         for problem in clean_up(home, app, &written.entries) {
             out.err_line(&format!(
-                "crowbar-install: {app} is installed, but {problem}; the next run tries again"
+                "crowbar vendor-apps: {app} is installed, but {problem}; the next run tries again"
             ));
         }
     } else {
@@ -578,7 +578,7 @@ pub(crate) fn lock(home: &Home, out: &mut Output<'_>) -> Result<Lock, String> {
         };
         if check_name(app).is_err() {
             out.err_line(&format!(
-                "crowbar-install: {name} is not an app's set-aside folder, so it is left as it is"
+                "crowbar vendor-apps: {name} is not an app's set-aside folder, so it is left as it is"
             ));
         } else if kept(home, app) {
             // The journal kept is what decides for this app, next time.
@@ -592,12 +592,12 @@ pub(crate) fn lock(home: &Home, out: &mut Output<'_>) -> Result<Lock, String> {
         }
         if check_name(name).is_err() {
             out.err_line(&format!(
-                "crowbar-install: {name} is not an app's folder, so it is left as it is"
+                "crowbar vendor-apps: {name} is not an app's folder, so it is left as it is"
             ));
         } else if kept(home, name) {
             // The journal kept is what decides for this app, next time.
         } else if let Err(e) = home.remove_app(name) {
-            out.err_line(&format!("crowbar-install: {e}"));
+            out.err_line(&format!("crowbar vendor-apps: {e}"));
         }
     }
     Ok(lock)
@@ -613,7 +613,7 @@ pub(crate) fn journals(names: &[String], out: &mut Output<'_>) -> Vec<String> {
             Ok(()) => Some(app.to_string()),
             Err(_) => {
                 out.err_line(&format!(
-                    "crowbar-install: {file} is not an app's journal, so it is left as it is"
+                    "crowbar vendor-apps: {file} is not an app's journal, so it is left as it is"
                 ));
                 None
             }

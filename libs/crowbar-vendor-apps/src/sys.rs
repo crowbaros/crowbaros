@@ -1,6 +1,7 @@
 //! What the installer asks of the kernel that safe Rust has no call for: a
 //! hook that runs in a step's process between fork and exec, and the
-//! handlers of the signals that stop crowbar-install while a step runs.
+//! handlers of the signals that stop the installing program while a step
+//! runs.
 
 use std::os::unix::process::CommandExt;
 use std::process::Command;
@@ -25,10 +26,10 @@ pub(crate) fn end_with_this_process(command: &mut Command) {
 }
 
 /// The process group the step runs in, while it runs, for the handler of
-/// a signal that stops crowbar-install. 0 when no step runs.
+/// a signal that stops the installing program. 0 when no step runs.
 static STEP_GROUP: AtomicI32 = AtomicI32::new(0);
 
-/// Stops the step, and all it started, with crowbar-install. The next run
+/// Stops the step, and all it started, with the installing program. The next run
 /// undoes what it made, from the install's journal.
 extern "C" fn stop_step(signal: libc::c_int) {
     let group = STEP_GROUP.load(Ordering::SeqCst);
@@ -55,7 +56,7 @@ fn ignored(signal: libc::c_int) -> bool {
     }
 }
 
-/// The handlers that the signals which stop crowbar-install had before a
+/// The handlers that the signals which stop the installing program had before a
 /// step ran.
 pub(crate) struct StopSignals {
     replaced: Vec<(libc::c_int, libc::sigaction)>,
@@ -63,7 +64,7 @@ pub(crate) struct StopSignals {
 
 impl StopSignals {
     /// Has Ctrl-C, a hang-up, and SIGTERM stop the step's group with
-    /// crowbar-install, but one of them that this process ignores.
+    /// the installing program, but one of them that this process ignores.
     pub(crate) fn take() -> Self {
         // Preserve ignored signals (e.g. nohup SIGHUP); use sigaction so in-process callers keep flags/masks.
         // SAFETY: an all-zero sigaction is a valid value.

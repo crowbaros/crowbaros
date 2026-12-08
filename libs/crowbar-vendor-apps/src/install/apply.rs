@@ -222,11 +222,11 @@ pub(super) fn put_in_place(
     if recipe.signature.is_some() {
         journal
             .output
-            .out_line("No signature was checked: the recipe names one, and crowbar-install checks none yet.");
+            .out_line("No signature was checked: the recipe names one, and crowbar vendor-apps checks none yet.");
     } else {
         journal
             .output
-            .out_line("No signature was checked: crowbar-install checks none yet.");
+            .out_line("No signature was checked: crowbar vendor-apps checks none yet.");
     }
 
     let staged = staging.path.join(STAGED);

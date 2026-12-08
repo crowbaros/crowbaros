@@ -264,7 +264,7 @@ says. Nothing in the desktop runs as root to start an app.
   thread's own app does not come here: `crowbar` starts it on the thread's
   socket, in its Agent's workspace. Apps get what a login gives the
   person: their home, the system's locale, and a `PATH` with their
-  `~/.local/bin` first, where `crowbar-install` links a vendor app's command.
+  `~/.local/bin` first, where `crowbar vendor-apps` links a vendor app's command.
   A login shell at a console gets that `PATH` from
   `/etc/profile.d/crowbar-session.sh`, and a command over SSH from sshd, so
   such a command is found the same way everywhere. Apps

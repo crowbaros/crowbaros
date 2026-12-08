@@ -74,7 +74,7 @@ pub(super) fn missing_recipe_error(cx: &Context, name: &str) -> ActionError {
 pub(super) fn refuse_systems_root() -> Result<(), ActionError> {
     if is_systems_root() {
         return Err(ActionError::permission_denied(
-            "crowbar-install runs as the person, never as root: nothing a vendor ships is installed as root",
+            "crowbar vendor-apps runs as the person, never as root: nothing a vendor ships is installed as root",
         ));
     }
     Ok(())

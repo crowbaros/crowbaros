@@ -168,7 +168,7 @@ impl Home {
             // Backup cleanup after a committed record is best-effort; retry on the next run.
             if let Err(e) = self.drop_backup(name) {
                 out.err_line(&format!(
-                    "crowbar-install: {name} is installed, but {e}; the next run tries again"
+                    "crowbar vendor-apps: {name} is installed, but {e}; the next run tries again"
                 ));
             }
             return Ok(());
