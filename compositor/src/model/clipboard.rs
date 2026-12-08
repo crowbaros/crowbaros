@@ -1,6 +1,15 @@
-use std::{collections::VecDeque, os::fd::OwnedFd};
+use std::{
+    collections::VecDeque,
+    os::fd::{AsFd, OwnedFd},
+    time::{Duration, Instant},
+};
 
-use crate::{event_loop::TimerId, json::quote};
+use rustix::io::Errno;
+
+use crate::{
+    event_loop::{EventLoop, TimerId, TimerKey, Token},
+    json::quote,
+};
 
 pub(crate) const ITEM_BYTES: usize = 8 * 1024;
 
@@ -10,8 +19,8 @@ pub(crate) const ITEMS: usize = 50;
 
 #[derive(Default)]
 pub(crate) struct History {
-    pub(crate) items: VecDeque<String>,
-    pub(crate) bytes: usize,
+    items: VecDeque<String>,
+    bytes: usize,
 }
 
 impl History {
@@ -38,19 +47,114 @@ impl History {
     }
 }
 
-pub(crate) struct Capture {
-    pub(crate) generation: u64,
-    pub(crate) fd: OwnedFd,
-    pub(crate) timer: TimerId,
-    pub(crate) bytes: Vec<u8>,
+struct Capture {
+    generation: u64,
+    fd: OwnedFd,
+    timer: TimerId,
+    bytes: Vec<u8>,
 }
 
 #[derive(Default)]
 pub(crate) struct Clipboard {
-    pub owner: Option<u64>,
-    pub(crate) generation: u64,
-    pub(crate) history: History,
-    pub(crate) capture: Option<Capture>,
+    owner: Option<u64>,
+    generation: u64,
+    history: History,
+    capture: Option<Capture>,
+}
+
+impl Clipboard {
+    /// The control connection `owner` keeps the history from now. What
+    /// another kept is forgotten.
+    pub(crate) fn start(&mut self, event_loop: &mut EventLoop, owner: u64) {
+        if self.owner != Some(owner) {
+            self.clear_history(event_loop);
+            self.owner = Some(owner);
+        }
+    }
+
+    /// Whether a control connection keeps the history.
+    pub(crate) fn has_owner(&self) -> bool {
+        self.owner.is_some()
+    }
+
+    /// The control connection `id` is gone: if it kept the history, the
+    /// history is forgotten and nobody keeps it.
+    pub(crate) fn owner_gone(&mut self, event_loop: &mut EventLoop, id: u64) {
+        if self.owner == Some(id) {
+            self.clear_history(event_loop);
+            self.owner = None;
+        }
+    }
+
+    pub(crate) fn history_reply(&self) -> String {
+        self.history.reply()
+    }
+
+    pub(crate) fn remember(&mut self, text: String) {
+        self.history.push(text);
+    }
+
+    pub(crate) fn clear_history(&mut self, event_loop: &mut EventLoop) {
+        self.cancel_capture(event_loop);
+        self.history.clear();
+    }
+
+    pub(crate) fn cancel_capture(&mut self, event_loop: &mut EventLoop) {
+        if let Some(capture) = self.capture.take() {
+            event_loop.remove(capture.fd.as_fd());
+            event_loop.cancel_timer(capture.timer);
+        }
+    }
+
+    /// The capture numbered `generation` took too long: it is given up,
+    /// unless a later one has replaced it.
+    pub(crate) fn timeout(&mut self, event_loop: &mut EventLoop, generation: u64) {
+        if self.capture.as_ref().is_some_and(|c| c.generation == generation) {
+            self.cancel_capture(event_loop);
+        }
+    }
+
+    /// Starts reading the selection from `read`, for two seconds at most.
+    /// False if the descriptor could not be watched.
+    pub(crate) fn begin_capture(&mut self, event_loop: &mut EventLoop, read: OwnedFd) -> bool {
+        if event_loop.add(read.as_fd(), Token::Clipboard, false).is_err() {
+            return false;
+        }
+        self.generation += 1;
+        let generation = self.generation;
+        let timer = event_loop.set_timer(Instant::now() + Duration::from_secs(2), TimerKey::Clipboard(generation));
+        self.capture = Some(Capture {
+            generation,
+            fd: read,
+            timer,
+            bytes: Vec::new(),
+        });
+        true
+    }
+
+    /// Reads what the selection's owner has written. Returns the whole of
+    /// it once the owner has closed its end; the capture is over then. One
+    /// that is too long, or cannot be read, is given up.
+    pub(crate) fn read_capture(&mut self, event_loop: &mut EventLoop) -> Option<Vec<u8>> {
+        let capture = self.capture.as_mut()?;
+        let mut buffer = [0u8; 4096];
+        loop {
+            match rustix::io::read(&capture.fd, &mut buffer) {
+                Ok(0) => {
+                    let bytes = std::mem::take(&mut capture.bytes);
+                    self.cancel_capture(event_loop);
+                    return Some(bytes);
+                }
+                Ok(n) if capture.bytes.len() + n <= ITEM_BYTES => capture.bytes.extend_from_slice(&buffer[..n]),
+                Err(Errno::AGAIN) => return None,
+                Err(Errno::INTR) => {}
+                _ => {
+                    self.cancel_capture(event_loop);
+                    return None;
+                }
+            }
+        }
+    }
 }
 
 #[cfg(test)]

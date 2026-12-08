@@ -19,6 +19,7 @@ use fulcrum_wire::protocol::{
 use crate::{
     State,
     client::{Client, ObjectKind, ProtocolError},
+    json::quote,
     model::{
         globals::GlobalKind,
         ids::ClientId,
@@ -416,6 +417,14 @@ impl State {
         if version >= 2 {
             client.send(object, wl_output::Event::Done);
         }
+    }
+
+    /// Broadcasts the current connected output names to every shell control
+    /// connection when a display is plugged in or removed.
+    pub(crate) fn emit_outputs_changed(&mut self) {
+        let names: Vec<String> = self.outputs.iter().map(|o| quote(&o.name)).collect();
+        let fields = format!(r#""outputs":[{}]"#, names.join(","));
+        self.control_event_with("outputs", &fields);
     }
 }
 

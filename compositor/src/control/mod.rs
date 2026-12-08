@@ -23,7 +23,7 @@
 
 use std::{
     fs, io,
-    io::{Read, Write},
+    io::Read,
     os::{
         fd::AsFd,
         unix::{fs::PermissionsExt, net::UnixListener},
@@ -43,7 +43,7 @@ use crate::{
     model::control::{ChannelKind, ControlConnection, ControlListener},
 };
 
-pub use crate::model::ids::window_id;
+pub use crate::model::{control::MAX_PENDING, ids::window_id};
 
 mod requests;
 
@@ -53,8 +53,6 @@ mod requests;
 pub const VERSION: u32 = 1;
 /// The longest request, in bytes, not counting its length.
 pub const MAX_FRAME: usize = 4096;
-/// The most reply bytes that may wait for a connection that does not read.
-pub const MAX_PENDING: usize = 1024 * 1024;
 /// How many control connections the shell may hold at once.
 pub const MAX_CONNECTIONS: usize = 4;
 
@@ -64,7 +62,8 @@ impl State {
     pub fn listen_for_control(&mut self, socket: &Path, uid: u32) -> io::Result<()> {
         let listener = control_listener(socket)?;
         self.event_loop.add(listener.as_fd(), Token::ControlListener, false)?;
-        self.controls.listener = Some(ControlListener { listener, uid });
+        self.controls
+            .listen(ChannelKind::Shell, ControlListener { listener, uid });
         Ok(())
     }
 
@@ -74,18 +73,15 @@ impl State {
     pub fn listen_for_unlock_authority(&mut self, socket: &Path, uid: u32) -> io::Result<()> {
         let listener = control_listener(socket)?;
         self.event_loop.add(listener.as_fd(), Token::AuthorityListener, false)?;
-        self.controls.authority = Some(ControlListener { listener, uid });
+        self.controls
+            .listen(ChannelKind::Authority, ControlListener { listener, uid });
         Ok(())
     }
 
     pub(crate) fn accept_control(&mut self, kind: ChannelKind) {
         let part = kind.label();
         loop {
-            let listening = match kind {
-                ChannelKind::Shell => &self.controls.listener,
-                ChannelKind::Authority => &self.controls.authority,
-            };
-            let Some(control) = listening else {
+            let Some(control) = self.controls.listener(kind) else {
                 return;
             };
             let (stream, _) = match control.listener.accept() {
@@ -107,12 +103,7 @@ impl State {
                     continue;
                 }
             }
-            let held = self
-                .controls
-                .connections
-                .values()
-                .filter(|connection| connection.kind == kind)
-                .count();
+            let held = self.controls.held_by(kind);
             if held >= MAX_CONNECTIONS {
                 log::warning!("refused a {part} connection: it holds {MAX_CONNECTIONS}");
                 continue;
@@ -120,13 +111,12 @@ impl State {
             if stream.set_nonblocking(true).is_err() {
                 continue;
             }
-            self.controls.next += 1;
-            let id = self.controls.next;
+            let id = self.controls.next_id();
             if self.event_loop.add(stream.as_fd(), Token::Control(id), false).is_err() {
                 continue;
             }
             log::info!("{part} connected id={id}");
-            self.controls.connections.insert(
+            self.controls.insert(
                 id,
                 ControlConnection {
                     kind,
@@ -153,7 +143,7 @@ impl State {
 
     pub(crate) fn control_ready(&mut self, id: u64, readiness: Readiness) {
         let mut close = readiness.hung_up && !readiness.readable;
-        if let Some(connection) = self.controls.connections.get_mut(&id) {
+        if let Some(connection) = self.controls.connection_mut(id) {
             let mut buffer = [0u8; 4096];
             loop {
                 if connection.input.len() >= MAX_FRAME * 4 {
@@ -190,7 +180,7 @@ impl State {
     fn drain_control_input(&mut self, id: u64) -> bool {
         loop {
             let message = {
-                let Some(connection) = self.controls.connections.get_mut(&id) else {
+                let Some(connection) = self.controls.connection_mut(id) else {
                     return false;
                 };
                 match connection.input.take(MAX_FRAME) {
@@ -204,7 +194,7 @@ impl State {
                     }
                 }
             };
-            let Some(connection) = self.controls.connections.get_mut(&id) else {
+            let Some(connection) = self.controls.connection_mut(id) else {
                 return false;
             };
             if !connection.versioned {
@@ -228,59 +218,19 @@ impl State {
         }
     }
 
-    /// Sends an event to every shell control connection that has stated the
-    /// version: a message with no reply. The unlock authority hears none.
-    pub(crate) fn control_event(&mut self, name: &str) {
-        self.send_control_event(format!("{{\"event\":{}}}", quote(name)));
-    }
-
-    /// The same, for an event that carries fields: `fields` is the rest of
-    /// its object, as JSON.
-    pub(crate) fn control_event_with(&mut self, name: &str, fields: &str) {
-        self.send_control_event(format!("{{\"event\":{},{fields}}}", quote(name)));
-    }
-
-    /// Broadcasts the current connected output names to every shell control
-    /// connection when a display is plugged in or removed.
-    pub(crate) fn emit_outputs_changed(&mut self) {
-        let names: Vec<String> = self.outputs.iter().map(|o| quote(&o.name)).collect();
-        let fields = format!(r#""outputs":[{}]"#, names.join(","));
-        self.control_event_with("outputs", &fields);
-    }
-
-    fn send_control_event(&mut self, event: String) {
-        let ids: Vec<u64> = self
-            .controls
-            .connections
-            .iter()
-            .filter(|(_, connection)| connection.hears_events())
-            .map(|(id, _)| *id)
-            .collect();
-        for id in ids {
-            self.send_control(id, &event);
-            if !self.flush_control(id) {
-                self.close_control(id);
-            }
-        }
-    }
-
     /// Sends each shell connection the snapshot, where it changed from what
     /// the connection was last told. The event loop calls it once a turn.
     pub(crate) fn tell_shell_of_changes(&mut self) {
-        if !self.controls.connections.values().any(ControlConnection::hears_events) {
+        if !self.controls.anyone_hears_events() {
             return;
         }
         let snapshot = self.snapshot_fields();
-        let ids: Vec<u64> = self
+        let ids = self
             .controls
-            .connections
-            .iter()
-            .filter(|(_, connection)| connection.hears_events() && connection.told.as_ref() != Some(&snapshot))
-            .map(|(id, _)| *id)
-            .collect();
+            .ids_where(|connection| connection.hears_events() && connection.told.as_ref() != Some(&snapshot));
         for id in ids {
             self.send_control(id, &format!("{{\"event\":\"snapshot\",{snapshot}}}"));
-            if let Some(connection) = self.controls.connections.get_mut(&id) {
+            if let Some(connection) = self.controls.connection_mut(id) {
                 connection.told = Some(snapshot.clone());
             }
             if !self.flush_control(id) {
@@ -294,27 +244,19 @@ impl State {
             self.active_streams_json(),
             self.agent_input.global_stop,
         );
-        let share_ids: Vec<u64> = self
+        let share_ids = self
             .controls
-            .connections
-            .iter()
-            .filter(|(_, connection)| connection.hears_events() && connection.told_shares != shares_key)
-            .map(|(id, _)| *id)
-            .collect();
+            .ids_where(|connection| connection.hears_events() && connection.told_shares != shares_key);
         let asks = self.ask_waiting_threads();
-        let ask_ids: Vec<u64> = self
+        let ask_ids = self
             .controls
-            .connections
-            .iter()
-            .filter(|(_, connection)| connection.hears_events() && connection.told_asks.as_ref() != Some(&asks))
-            .map(|(id, _)| *id)
-            .collect();
+            .ids_where(|connection| connection.hears_events() && connection.told_asks.as_ref() != Some(&asks));
         if !ask_ids.is_empty() {
             let threads: Vec<String> = asks.iter().map(|thread| quote(thread)).collect();
             let event = format!(r#"{{"event":"asks","threads":[{}]}}"#, threads.join(","));
             for id in ask_ids {
                 self.send_control(id, &event);
-                if let Some(connection) = self.controls.connections.get_mut(&id) {
+                if let Some(connection) = self.controls.connection_mut(id) {
                     connection.told_asks = Some(asks.clone());
                 }
                 if !self.flush_control(id) {
@@ -323,13 +265,9 @@ impl State {
             }
         }
         let root = self.root_state();
-        let root_ids: Vec<u64> = self
+        let root_ids = self
             .controls
-            .connections
-            .iter()
-            .filter(|(_, connection)| connection.hears_events() && connection.told_root != root)
-            .map(|(id, _)| *id)
-            .collect();
+            .ids_where(|connection| connection.hears_events() && connection.told_root != root);
         if !root_ids.is_empty() {
             let threads: Vec<String> = root.allowances.iter().map(|thread| quote(thread)).collect();
             let event = format!(
@@ -339,7 +277,7 @@ impl State {
             );
             for id in root_ids {
                 self.send_control(id, &event);
-                if let Some(connection) = self.controls.connections.get_mut(&id) {
+                if let Some(connection) = self.controls.connection_mut(id) {
                     connection.told_root = root.clone();
                 }
                 if !self.flush_control(id) {
@@ -354,7 +292,7 @@ impl State {
             );
             for id in share_ids {
                 self.send_control(id, &event);
-                if let Some(connection) = self.controls.connections.get_mut(&id) {
+                if let Some(connection) = self.controls.connection_mut(id) {
                     connection.told_shares = shares_key.clone();
                 }
                 if !self.flush_control(id) {
@@ -367,13 +305,7 @@ impl State {
     /// Queues a message for a connection, as one frame: behind its held
     /// `lock` reply, if one waits, so that what it hears keeps its order.
     fn send_control(&mut self, id: u64, message: &str) {
-        if let Some(connection) = self.controls.connections.get_mut(&id) {
-            let frame = frames::frame(message);
-            match &mut connection.held {
-                Some((held, _)) => held.extend_from_slice(&frame),
-                None => connection.output.extend_from_slice(&frame),
-            }
-        }
+        self.controls.queue(id, message);
     }
 
     /// A connection asked to lock: until every display shows the session
@@ -383,7 +315,7 @@ impl State {
         if self.lock_shown() {
             return;
         }
-        let Some(connection) = self.controls.connections.get(&id) else {
+        let Some(connection) = self.controls.connection(id) else {
             return;
         };
         if connection.held.is_some() {
@@ -392,7 +324,7 @@ impl State {
         let timer = self
             .event_loop
             .set_timer(Instant::now() + LOCK_SHOWN_WITHIN, TimerKey::LockShown(id));
-        if let Some(connection) = self.controls.connections.get_mut(&id) {
+        if let Some(connection) = self.controls.connection_mut(id) {
             connection.held = Some((Vec::new(), timer));
         }
     }
@@ -401,13 +333,7 @@ impl State {
     /// once every display shows the session locked. The event loop calls it
     /// once a turn, after its draws.
     pub(crate) fn answer_locks_shown(&mut self) {
-        let ids: Vec<u64> = self
-            .controls
-            .connections
-            .iter()
-            .filter(|(_, connection)| connection.held.is_some())
-            .map(|(id, _)| *id)
-            .collect();
+        let ids = self.controls.ids_where(|connection| connection.held.is_some());
         if ids.is_empty() || !self.lock_shown() {
             return;
         }
@@ -422,8 +348,7 @@ impl State {
     pub(crate) fn answer_lock_anyway(&mut self, id: u64) {
         if self
             .controls
-            .connections
-            .get(&id)
+            .connection(id)
             .is_none_or(|connection| connection.held.is_none())
         {
             return;
@@ -436,14 +361,9 @@ impl State {
     }
 
     fn release_control(&mut self, id: u64) {
-        let Some(connection) = self.controls.connections.get_mut(&id) else {
+        if !self.controls.release(&mut self.event_loop, id) {
             return;
-        };
-        let Some((held, timer)) = connection.held.take() else {
-            return;
-        };
-        connection.output.extend_from_slice(&held);
-        self.event_loop.cancel_timer(timer);
+        }
         if !self.flush_control(id) {
             self.close_control(id);
         }
@@ -451,47 +371,7 @@ impl State {
 
     /// Writes what waits for a connection. False if it must be closed.
     fn flush_control(&mut self, id: u64) -> bool {
-        let Some(connection) = self.controls.connections.get_mut(&id) else {
-            return true;
-        };
-        while !connection.output.is_empty() {
-            match connection.stream.write(&connection.output) {
-                Ok(0) => return false,
-                Ok(written) => {
-                    connection.output.drain(..written);
-                }
-                Err(error) if error.kind() == io::ErrorKind::WouldBlock => break,
-                Err(error) if error.kind() == io::ErrorKind::Interrupted => {}
-                Err(_) => return false,
-            }
-        }
-        let held = connection.held.as_ref().map_or(0, |(held, _)| held.len());
-        if connection.output.len() + held > MAX_PENDING {
-            log::warning!("closed a control connection that reads no replies");
-            return false;
-        }
-        let waiting = !connection.output.is_empty();
-        if waiting != connection.writing {
-            connection.writing = waiting;
-            let _ = self
-                .event_loop
-                .set_writable(connection.stream.as_fd(), Token::Control(id), waiting);
-        }
-        true
-    }
-
-    fn close_control(&mut self, id: u64) {
-        if self.clipboard.owner == Some(id) {
-            self.clear_clipboard_history();
-            self.clipboard.owner = None;
-        }
-        if let Some(connection) = self.controls.connections.remove(&id) {
-            self.event_loop.remove(connection.stream.as_fd());
-            if let Some((_, timer)) = connection.held {
-                self.event_loop.cancel_timer(timer);
-            }
-            log::info!("{} disconnected id={id}", connection.kind.label());
-        }
+        self.controls.flush(&mut self.event_loop, id)
     }
 }
 

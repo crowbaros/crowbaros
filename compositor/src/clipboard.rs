@@ -1,52 +1,27 @@
 //! Bounded, volatile history for the shell alone (ADR 0039).
-use crate::{
-    State,
-    event_loop::{TimerKey, Token},
-    model::clipboard::{Capture, ITEM_BYTES},
-};
+use crate::State;
 use fulcrum_wire::protocol::wayland::wl_data_source;
-use rustix::{
-    io::Errno,
-    pipe::{PipeFlags, pipe_with},
-};
-use std::{
-    os::fd::AsFd,
-    time::{Duration, Instant},
-};
+use rustix::pipe::{PipeFlags, pipe_with};
 
 impl State {
     pub(crate) fn clipboard_start(&mut self, owner: u64) {
-        if self.clipboard.owner != Some(owner) {
-            self.clear_clipboard_history();
-            self.clipboard.owner = Some(owner);
-        }
+        self.clipboard.start(&mut self.event_loop, owner);
     }
     pub(crate) fn clipboard_history(&self) -> String {
-        self.clipboard.history.reply()
+        self.clipboard.history_reply()
     }
     pub(crate) fn clear_clipboard_history(&mut self) {
-        self.cancel_clipboard_capture();
-        self.clipboard.history.clear();
+        self.clipboard.clear_history(&mut self.event_loop);
     }
     pub(crate) fn cancel_clipboard_capture(&mut self) {
-        if let Some(capture) = self.clipboard.capture.take() {
-            self.event_loop.remove(capture.fd.as_fd());
-            self.event_loop.cancel_timer(capture.timer);
-        }
+        self.clipboard.cancel_capture(&mut self.event_loop);
     }
     pub(crate) fn clipboard_timeout(&mut self, generation: u64) {
-        if self
-            .clipboard
-            .capture
-            .as_ref()
-            .is_some_and(|c| c.generation == generation)
-        {
-            self.cancel_clipboard_capture();
-        }
+        self.clipboard.timeout(&mut self.event_loop, generation);
     }
     pub(crate) fn capture_clipboard(&mut self) {
         self.cancel_clipboard_capture();
-        if self.locked() || self.clipboard.owner.is_none() {
+        if self.locked() || !self.clipboard.has_owner() {
             return;
         }
         let Some(source) = self.data.selection.and_then(|id| self.data.sources.get(&id)) else {
@@ -69,20 +44,9 @@ impl State {
         if rustix::fs::fcntl_setfl(&read, rustix::fs::OFlags::NONBLOCK).is_err() {
             return;
         }
-        if self.event_loop.add(read.as_fd(), Token::Clipboard, false).is_err() {
+        if !self.clipboard.begin_capture(&mut self.event_loop, read) {
             return;
         }
-        self.clipboard.generation += 1;
-        let generation = self.clipboard.generation;
-        let timer = self
-            .event_loop
-            .set_timer(Instant::now() + Duration::from_secs(2), TimerKey::Clipboard(generation));
-        self.clipboard.capture = Some(Capture {
-            generation,
-            fd: read,
-            timer,
-            bytes: Vec::new(),
-        });
         if let Some(client) = self.clients.get_mut(&client_id) {
             client.send(
                 object,
@@ -94,31 +58,14 @@ impl State {
         }
     }
     pub(crate) fn clipboard_ready(&mut self) {
-        let Some(capture) = self.clipboard.capture.as_mut() else {
+        let Some(bytes) = self.clipboard.read_capture(&mut self.event_loop) else {
             return;
         };
-        let mut buffer = [0u8; 4096];
-        loop {
-            match rustix::io::read(&capture.fd, &mut buffer) {
-                Ok(0) => {
-                    let bytes = std::mem::take(&mut capture.bytes);
-                    self.cancel_clipboard_capture();
-                    if !self.locked()
-                        && let Ok(text) = String::from_utf8(bytes)
-                    {
-                        self.clipboard.history.push(text);
-                        self.control_event("clipboard_changed");
-                    }
-                    return;
-                }
-                Ok(n) if capture.bytes.len() + n <= ITEM_BYTES => capture.bytes.extend_from_slice(&buffer[..n]),
-                Err(Errno::AGAIN) => return,
-                Err(Errno::INTR) => {}
-                _ => {
-                    self.cancel_clipboard_capture();
-                    return;
-                }
-            }
+        if !self.locked()
+            && let Ok(text) = String::from_utf8(bytes)
+        {
+            self.clipboard.remember(text);
+            self.control_event("clipboard_changed");
         }
     }
 }

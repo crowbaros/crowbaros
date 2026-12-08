@@ -192,7 +192,7 @@ impl State {
                 ok_reply()
             }),
             "unlock" => only(&[], &request).and_then(|()| {
-                if self.controls.authority.is_some() {
+                if self.controls.has_authority() {
                     return Err("the shell's word is not enough: the unlock authority unlocks".into());
                 }
                 self.unlock();
@@ -222,23 +222,6 @@ impl State {
             _ => Err(format!("no op {op:?}")),
         };
         result.unwrap_or_else(|message| error_reply(&message))
-    }
-
-    /// Shows a window's workspace, raises the window, and gives it the
-    /// keyboard.
-    pub(crate) fn focus_window(&mut self, surface: SurfaceId) {
-        // Leave an already-visible window on its current display rather than moving an agent visit.
-        if let Some(workspace) = self.workspace_of(surface).filter(|_| !self.window_is_shown(surface)) {
-            match self.agent_workspace_thread(workspace).map(str::to_string) {
-                Some(thread) => {
-                    // Ignore refusal while locked because focus changes are no-ops when locked anyway.
-                    let _ = self.show_agent_workspace(&thread);
-                }
-                _ => self.show_workspace(workspace),
-            }
-        }
-        self.raise(surface);
-        self.set_keyboard_focus(Some(surface));
     }
 
     /// The app's window a request's `id` names, or why not.

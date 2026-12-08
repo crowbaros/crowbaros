@@ -1,9 +1,20 @@
 use std::{
     collections::HashMap,
-    os::unix::net::{UnixListener, UnixStream},
+    io::{self, Write},
+    os::{
+        fd::AsFd,
+        unix::net::{UnixListener, UnixStream},
+    },
 };
 
-use crate::{event_loop::TimerId, frames::Unread};
+use crate::{
+    event_loop::{EventLoop, TimerId, Token},
+    frames::{self, Unread},
+    log,
+};
+
+/// The most reply bytes that may wait for a connection that does not read.
+pub const MAX_PENDING: usize = 1024 * 1024;
 
 pub(crate) struct ControlListener {
     pub(crate) listener: UnixListener,
@@ -62,9 +73,137 @@ impl ControlConnection {
 
 #[derive(Default)]
 pub(crate) struct Controls {
-    pub(crate) listener: Option<ControlListener>,
+    listener: Option<ControlListener>,
     /// The unlock authority's listener, where one is named.
-    pub(crate) authority: Option<ControlListener>,
-    pub(crate) connections: HashMap<u64, ControlConnection>,
-    pub(crate) next: u64,
+    authority: Option<ControlListener>,
+    connections: HashMap<u64, ControlConnection>,
+    next: u64,
+}
+
+impl Controls {
+    /// Takes the listener of one channel.
+    pub(crate) fn listen(&mut self, kind: ChannelKind, listener: ControlListener) {
+        match kind {
+            ChannelKind::Shell => self.listener = Some(listener),
+            ChannelKind::Authority => self.authority = Some(listener),
+        }
+    }
+
+    pub(crate) fn listener(&self, kind: ChannelKind) -> Option<&ControlListener> {
+        match kind {
+            ChannelKind::Shell => self.listener.as_ref(),
+            ChannelKind::Authority => self.authority.as_ref(),
+        }
+    }
+
+    /// Whether an unlock authority's socket is listened on.
+    pub(crate) fn has_authority(&self) -> bool {
+        self.authority.is_some()
+    }
+
+    /// How many connections one channel holds.
+    pub(crate) fn held_by(&self, kind: ChannelKind) -> usize {
+        self.connections
+            .values()
+            .filter(|connection| connection.kind == kind)
+            .count()
+    }
+
+    /// The number of the next connection.
+    pub(crate) fn next_id(&mut self) -> u64 {
+        self.next += 1;
+        self.next
+    }
+
+    pub(crate) fn insert(&mut self, id: u64, connection: ControlConnection) {
+        self.connections.insert(id, connection);
+    }
+
+    pub(crate) fn connection(&self, id: u64) -> Option<&ControlConnection> {
+        self.connections.get(&id)
+    }
+
+    pub(crate) fn connection_mut(&mut self, id: u64) -> Option<&mut ControlConnection> {
+        self.connections.get_mut(&id)
+    }
+
+    /// Whether any connection is sent events.
+    pub(crate) fn anyone_hears_events(&self) -> bool {
+        self.connections.values().any(ControlConnection::hears_events)
+    }
+
+    /// The connections `wanted` picks.
+    pub(crate) fn ids_where(&self, wanted: impl Fn(&ControlConnection) -> bool) -> Vec<u64> {
+        self.connections
+            .iter()
+            .filter(|(_, connection)| wanted(connection))
+            .map(|(id, _)| *id)
+            .collect()
+    }
+
+    /// Queues a message for a connection, as one frame: behind its held
+    /// `lock` reply, if one waits, so that what it hears keeps its order.
+    pub(crate) fn queue(&mut self, id: u64, message: &str) {
+        if let Some(connection) = self.connections.get_mut(&id) {
+            let frame = frames::frame(message);
+            match &mut connection.held {
+                Some((held, _)) => held.extend_from_slice(&frame),
+                None => connection.output.extend_from_slice(&frame),
+            }
+        }
+    }
+
+    /// Writes what waits for a connection. False if it must be closed.
+    pub(crate) fn flush(&mut self, event_loop: &mut EventLoop, id: u64) -> bool {
+        let Some(connection) = self.connections.get_mut(&id) else {
+            return true;
+        };
+        while !connection.output.is_empty() {
+            match connection.stream.write(&connection.output) {
+                Ok(0) => return false,
+                Ok(written) => {
+                    connection.output.drain(..written);
+                }
+                Err(error) if error.kind() == io::ErrorKind::WouldBlock => break,
+                Err(error) if error.kind() == io::ErrorKind::Interrupted => {}
+                Err(_) => return false,
+            }
+        }
+        let held = connection.held.as_ref().map_or(0, |(held, _)| held.len());
+        if connection.output.len() + held > MAX_PENDING {
+            log::warning!("closed a control connection that reads no replies");
+            return false;
+        }
+        let waiting = !connection.output.is_empty();
+        if waiting != connection.writing {
+            connection.writing = waiting;
+            let _ = event_loop.set_writable(connection.stream.as_fd(), Token::Control(id), waiting);
+        }
+        true
+    }
+
+    /// Queues what a connection was held while its `lock` waited, and ends
+    /// the wait. False if it was held nothing.
+    pub(crate) fn release(&mut self, event_loop: &mut EventLoop, id: u64) -> bool {
+        let Some(connection) = self.connections.get_mut(&id) else {
+            return false;
+        };
+        let Some((held, timer)) = connection.held.take() else {
+            return false;
+        };
+        connection.output.extend_from_slice(&held);
+        event_loop.cancel_timer(timer);
+        true
+    }
+
+    /// Lets go of a connection.
+    pub(crate) fn close(&mut self, event_loop: &mut EventLoop, id: u64) {
+        if let Some(connection) = self.connections.remove(&id) {
+            event_loop.remove(connection.stream.as_fd());
+            if let Some((_, timer)) = connection.held {
+                event_loop.cancel_timer(timer);
+            }
+            log::info!("{} disconnected id={id}", connection.kind.label());
+        }
+    }
 }

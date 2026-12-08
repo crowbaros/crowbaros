@@ -332,4 +332,21 @@ impl State {
             self.queue_offscreen_redraw(workspace);
         }
     }
+
+    /// Shows a window's workspace, raises the window, and gives it the
+    /// keyboard.
+    pub(crate) fn focus_window(&mut self, surface: SurfaceId) {
+        // Leave an already-visible window on its current display rather than moving an agent visit.
+        if let Some(workspace) = self.workspace_of(surface).filter(|_| !self.window_is_shown(surface)) {
+            match self.agent_workspace_thread(workspace).map(str::to_string) {
+                Some(thread) => {
+                    // Ignore refusal while locked because focus changes are no-ops when locked anyway.
+                    let _ = self.show_agent_workspace(&thread);
+                }
+                _ => self.show_workspace(workspace),
+            }
+        }
+        self.raise(surface);
+        self.set_keyboard_focus(Some(surface));
+    }
 }
