@@ -11,9 +11,9 @@ use fulcrum_wire::protocol::crowbar_agent_v1::{
 use super::{MAX_MESSAGE_BYTES, Node, STAGED_OPS, Staged, TreeState, cap, clone_node_event, valid_role};
 use crate::{
     State,
-    client::{ClientId, ObjectKind, ProtocolError},
-    control::parse_window_id,
+    client::{ObjectKind, ProtocolError},
     limits::{CLIENT_TREE_UPDATES, TREE_BYTES, TREE_NAME_BYTES, TREE_NODES, TREE_VALUE_BYTES},
+    model::ids::{ClientId, parse_window_id},
 };
 
 impl State {

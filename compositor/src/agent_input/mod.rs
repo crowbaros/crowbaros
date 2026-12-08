@@ -18,8 +18,11 @@ use fulcrum_sys::xkb::{KeyStroke, Keyboard, Modifiers};
 use fulcrum_wire::{Fixed, ObjectId, protocol::wayland::wl_pointer};
 
 use crate::{
-    agent_ops::AgentOpReplyTarget, client::ClientId, data_device::SourceId, event_loop::TimerId, geometry::Rect,
-    primary_selection::PrimarySourceId, shares::UseAuthorization, surface::SurfaceId,
+    agent_ops::AgentOpReplyTarget,
+    event_loop::TimerId,
+    geometry::Rect,
+    model::ids::{ClientId, PrimarySourceId, SourceId, SurfaceId},
+    shares::UseAuthorization,
 };
 
 mod focus_selection;
@@ -348,7 +351,7 @@ impl AgentInput {
         let mut entries: Vec<(&str, String)> = self
             .window_owner
             .iter()
-            .map(|(surface, thread)| (thread.as_str(), crate::control::window_id(*surface)))
+            .map(|(surface, thread)| (thread.as_str(), crate::model::ids::window_id(*surface)))
             .collect();
         entries.sort();
         let items: Vec<String> = entries

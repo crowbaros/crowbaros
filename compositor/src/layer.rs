@@ -19,9 +19,10 @@ use fulcrum_wire::protocol::wlr_layer_shell_unstable_v1::{zwlr_layer_shell_v1, z
 
 use crate::{
     State,
-    client::{ClientId, ObjectKind, ProtocolError},
+    client::{ObjectKind, ProtocolError},
     geometry::Rect,
-    surface::{Role, SurfaceId},
+    model::ids::{ClientId, SurfaceId},
+    surface::Role,
 };
 
 /// The `zwlr_layer_shell_v1` version Fulcrum offers.

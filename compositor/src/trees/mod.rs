@@ -34,10 +34,9 @@ use std::{
 use fulcrum_wire::protocol::crowbar_agent_v1::{crowbar_agent_tree_update_v1, crowbar_agent_tree_v1};
 
 use crate::{
-    client::ClientId,
     event_loop::TimerId,
     limits::{TREE_NAME_BYTES, TREE_NODES, TREE_ROLE_BYTES},
-    surface::SurfaceId,
+    model::ids::{ClientId, SurfaceId},
 };
 
 pub(crate) const TREE_BRIDGE_VERSION: u32 = 1;

@@ -6,8 +6,12 @@ use fulcrum_wire::{
 
 use super::{BTN_LEFT, BTN_RIGHT, InputConfig, SUPER, pointer_speed_multiplier};
 use crate::{
-    State, agent_input::HumanInput, client::ClientId, layer::LayerSurface, output::Output, shares::InputSource,
-    surface::SurfaceId,
+    State,
+    agent_input::HumanInput,
+    layer::LayerSurface,
+    model::ids::{ClientId, SurfaceId},
+    output::Output,
+    shares::InputSource,
 };
 
 impl State {

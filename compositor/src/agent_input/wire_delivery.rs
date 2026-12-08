@@ -5,7 +5,11 @@ use fulcrum_wire::{
 };
 
 use super::*;
-use crate::{State, client::ClientId, control::parse_window_id, shares::UseAuthorization, surface::SurfaceId};
+use crate::{
+    State,
+    model::ids::{ClientId, SurfaceId, parse_window_id},
+    shares::UseAuthorization,
+};
 
 impl State {
     /// Validates authorization, lock state, visibility, display-use rules,

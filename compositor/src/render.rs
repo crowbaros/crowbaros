@@ -18,8 +18,9 @@ use crate::{
     damage::DamageTracker,
     geometry::Rect,
     image::Image,
+    model::ids::SurfaceId,
     scene::{Element, Scene},
-    surface::{Content, SurfaceId},
+    surface::Content,
     xcursor::CursorImage,
 };
 

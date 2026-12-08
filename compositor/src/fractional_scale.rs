@@ -11,8 +11,8 @@ use fulcrum_wire::protocol::fractional_scale_v1::{wp_fractional_scale_manager_v1
 
 use crate::{
     State,
-    client::{ClientId, ObjectKind, ProtocolError},
-    surface::SurfaceId,
+    client::{ObjectKind, ProtocolError},
+    model::ids::{ClientId, SurfaceId},
 };
 
 /// The `wp_fractional_scale_manager_v1` version Fulcrum offers.

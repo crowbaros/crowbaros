@@ -9,9 +9,10 @@ use fulcrum_wire::{
 
 use crate::{
     State,
-    client::{ClientId, ObjectKind, ProtocolError},
-    data_device::{EVERY_ACTION, Offer, OfferId, SourceId},
-    surface::{Role, SurfaceId},
+    client::{ObjectKind, ProtocolError},
+    data_device::{EVERY_ACTION, Offer},
+    model::ids::{ClientId, OfferId, SourceId, SurfaceId},
+    surface::Role,
 };
 
 pub(crate) struct DragStart {

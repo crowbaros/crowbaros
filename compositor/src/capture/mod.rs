@@ -21,8 +21,14 @@ use std::{
     time::{Duration, Instant},
 };
 
+use crate::model::ids::{
+    CaptureFrameId, CaptureSessionId, CaptureSourceId, CursorSessionId, ToplevelHandleId, ToplevelListId,
+};
 use crate::{
-    client::ClientId, damage::DamageTracker, event_loop::TimerId, geometry::Rect, shm::BufferId, surface::SurfaceId,
+    damage::DamageTracker,
+    event_loop::TimerId,
+    geometry::Rect,
+    model::ids::{BufferId, ClientId, SurfaceId},
 };
 
 pub(crate) const FOREIGN_TOPLEVEL_LIST_VERSION: u32 = 1;
@@ -39,13 +45,6 @@ pub(crate) const STREAM_PARK_GRACE: Duration = Duration::from_millis(100);
 pub(crate) const STREAM_IDLE_TIMEOUT: Duration = Duration::from_secs(2);
 /// Maximum per-frame `damage_buffer` rectangles kept before collapsing to one.
 const MAX_CLIENT_BUFFER_DAMAGE_RECTS: usize = 64;
-
-pub(crate) type ToplevelListId = u64;
-pub(crate) type ToplevelHandleId = u64;
-pub(crate) type CaptureSourceId = u64;
-pub(crate) type CaptureSessionId = u64;
-pub(crate) type CaptureFrameId = u64;
-pub(crate) type CursorSessionId = u64;
 
 pub(crate) struct ForeignToplevelList {
     pub client: ClientId,

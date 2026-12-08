@@ -3,8 +3,9 @@ use fulcrum_wire::{ObjectId, protocol::wayland::wl_keyboard};
 
 use super::*;
 use crate::{
-    State, client::ClientId, data_device::SourceId, geometry::Rect, primary_selection::PrimarySourceId,
-    surface::SurfaceId,
+    State,
+    geometry::Rect,
+    model::ids::{ClientId, PrimarySourceId, SourceId, SurfaceId},
 };
 
 impl State {

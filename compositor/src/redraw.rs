@@ -19,7 +19,7 @@ use crate::{
     State,
     backend::Drawn,
     event_loop::{TimerId, TimerKey},
-    surface::SurfaceId,
+    model::ids::SurfaceId,
 };
 
 /// Frame-callback pacing rate for active off-screen workspaces, in millihertz.

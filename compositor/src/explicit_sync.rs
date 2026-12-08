@@ -28,20 +28,20 @@ use fulcrum_wire::protocol::linux_drm_syncobj_v1::{
     wp_linux_drm_syncobj_manager_v1, wp_linux_drm_syncobj_surface_v1, wp_linux_drm_syncobj_timeline_v1,
 };
 
+use crate::model::ids::TimelineId;
 use crate::{
     State,
-    client::{ClientId, ObjectKind, ProtocolError},
+    client::{ObjectKind, ProtocolError},
     event_loop::Token,
     globals::GlobalKind,
     log,
+    model::ids::{ClientId, SurfaceId},
     shm::Source,
-    surface::{Pending, SurfaceId},
+    surface::Pending,
 };
 
 /// The `wp_linux_drm_syncobj_manager_v1` version Fulcrum offers.
 pub(crate) const EXPLICIT_SYNC_VERSION: u32 = 1;
-
-pub(crate) type TimelineId = u64;
 
 /// A point of a timeline.
 #[derive(Clone, Debug)]

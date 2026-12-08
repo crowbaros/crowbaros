@@ -16,10 +16,12 @@ use fulcrum_wire::{
 
 use fulcrum_wire::protocol::wayland::wl_data_offer;
 
+use crate::model::ids::{OfferId, SourceId};
 use crate::{
     State,
-    client::{ClientId, ObjectKind, ProtocolError},
+    client::{ObjectKind, ProtocolError},
     drag::{Drag, DragOffer, DragStart},
+    model::ids::ClientId,
 };
 
 /// Offers one client may hold at once. Past them it is offered nothing more
@@ -37,9 +39,6 @@ pub(crate) const EVERY_ACTION: u32 = wl_data_device_manager::dnd_action::COPY
     | wl_data_device_manager::dnd_action::MOVE
     | wl_data_device_manager::dnd_action::ASK;
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
-pub(crate) struct SourceId(pub u64);
-
 #[derive(Debug)]
 pub(crate) struct DataSource {
     pub client: ClientId,
@@ -50,9 +49,6 @@ pub(crate) struct DataSource {
     /// It was given to a selection or a drag, and may not be given again.
     pub used: bool,
 }
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
-pub(crate) struct OfferId(pub u64);
 
 /// An offer belongs to a single destination.
 #[derive(Debug)]

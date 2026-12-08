@@ -27,18 +27,19 @@ use fulcrum_wire::protocol::{
 
 use crate::{
     backend::Backend,
-    client::{Client, ClientId, ObjectKind, ProtocolError},
+    client::{Client, ObjectKind, ProtocolError},
     connections::PathListener,
     event_loop::{EventLoop, Readiness, Remote, TimerKey, Token},
     geometry::Region,
     globals::{GlobalKind, Globals},
     layer::LayerSurface,
     log,
+    model::ids::{BufferId, ClientId, PoolId, PositionerId, RegionId, SurfaceId},
     output::Output,
-    shm::{Buffer, BufferId, Pool, PoolId},
-    surface::{RegionId, Surface, SurfaceId},
+    shm::{Buffer, Pool},
+    surface::Surface,
     windows::Window,
-    xdg::{Positioner, PositionerId, XdgSurface},
+    xdg::{Positioner, XdgSurface},
 };
 
 /// How many times one client's socket is read in one turn of the loop,

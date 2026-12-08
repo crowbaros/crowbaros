@@ -5,8 +5,9 @@ use fulcrum_wire::protocol::wayland::{wl_subcompositor, wl_subsurface};
 use super::{MAX_SUBSURFACE_DEPTH, pixel_bytes};
 use crate::{
     State,
-    client::{ClientId, ObjectKind, ProtocolError},
-    surface::{Role, SurfaceId},
+    client::{ObjectKind, ProtocolError},
+    model::ids::{ClientId, SurfaceId},
+    surface::Role,
 };
 
 impl State {

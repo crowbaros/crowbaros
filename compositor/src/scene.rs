@@ -9,11 +9,7 @@
 use fulcrum_wire::protocol::wlr_layer_shell_unstable_v1::zwlr_layer_shell_v1;
 
 use crate::{
-    State,
-    geometry::Rect,
-    image::Image,
-    modes::Mode,
-    surface::{MAX_SUBSURFACE_DEPTH, SurfaceId},
+    State, geometry::Rect, image::Image, model::ids::SurfaceId, modes::Mode, surface::MAX_SUBSURFACE_DEPTH,
     windows::Window,
 };
 

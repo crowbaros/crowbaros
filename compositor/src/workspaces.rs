@@ -11,7 +11,7 @@
 //! idle hidden workspaces quiet. A window that held the person's keyboard lets
 //! go of it when its workspace is hidden.
 
-use crate::{State, log, surface::SurfaceId, xdg::XdgRole};
+use crate::{State, log, model::ids::SurfaceId, xdg::XdgRole};
 
 /// How many workspaces there are.
 pub(crate) const WORKSPACES: u32 = 9;

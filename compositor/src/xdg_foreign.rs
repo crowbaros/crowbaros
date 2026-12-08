@@ -23,10 +23,11 @@ use fulcrum_wire::protocol::{
     xdg_foreign_unstable_v2::{zxdg_exported_v2, zxdg_exporter_v2, zxdg_imported_v2, zxdg_importer_v2},
 };
 
+use crate::model::ids::{ExportId, ImportId};
 use crate::{
     State,
-    client::{ClientId, ObjectKind, ProtocolError},
-    surface::SurfaceId,
+    client::{ObjectKind, ProtocolError},
+    model::ids::{ClientId, SurfaceId},
 };
 
 /// The `zxdg_exporter_v2` and `zxdg_importer_v2` version Fulcrum offers.
@@ -34,9 +35,6 @@ pub(crate) const XDG_FOREIGN_VERSION: u32 = 1;
 
 /// Random bytes in a handle: 128 bits, written as hex.
 const HANDLE_BYTES: usize = 16;
-
-pub(crate) type ExportId = u64;
-pub(crate) type ImportId = u64;
 
 /// One exported toplevel.
 struct Export {

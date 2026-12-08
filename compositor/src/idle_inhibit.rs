@@ -12,17 +12,16 @@ use std::{borrow::Cow, collections::HashMap};
 
 use fulcrum_wire::protocol::idle_inhibit_unstable_v1::{zwp_idle_inhibit_manager_v1, zwp_idle_inhibitor_v1};
 
+use crate::model::ids::InhibitorId;
 use crate::{
     State,
-    client::{ClientId, ObjectKind, ProtocolError},
+    client::{ObjectKind, ProtocolError},
+    model::ids::{ClientId, SurfaceId},
     scene::Element,
-    surface::SurfaceId,
 };
 
 /// The `zwp_idle_inhibit_manager_v1` version Fulcrum offers.
 pub(crate) const IDLE_INHIBIT_VERSION: u32 = 1;
-
-pub(crate) type InhibitorId = u64;
 
 /// Each inhibitor, and the surface it is for.
 #[derive(Default)]

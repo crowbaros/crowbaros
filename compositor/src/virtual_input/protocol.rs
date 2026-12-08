@@ -14,9 +14,9 @@ use super::{
 use crate::{
     State,
     agent_input::{SealedKeymap, VirtualKey},
-    client::{ClientId, ObjectKind, ProtocolError},
+    client::{ObjectKind, ProtocolError},
+    model::ids::{ClientId, SurfaceId},
     output::Output,
-    surface::SurfaceId,
 };
 
 impl State {

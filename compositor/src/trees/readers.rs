@@ -14,13 +14,12 @@ use super::{
 };
 use crate::{
     State,
-    client::{ClientId, ObjectKind, ProtocolError},
-    control::{parse_window_id, window_id},
+    client::{ObjectKind, ProtocolError},
     event_loop::TimerKey,
     limits::CLIENT_TREE_READS,
     log,
+    model::ids::{ClientId, SurfaceId, parse_window_id, window_id},
     shares::{CaptureOutlineTarget, ShareTarget},
-    surface::SurfaceId,
 };
 
 impl State {

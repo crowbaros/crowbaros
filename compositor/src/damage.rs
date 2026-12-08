@@ -111,10 +111,10 @@ fn rect_of(element: &Element) -> Rect {
 type Damaged = Option<(Vec<Rect>, (i32, i32))>;
 
 /// A surface's damage since a count of its commits.
-type Since<'a> = &'a dyn Fn(crate::surface::SurfaceId, u64) -> Damaged;
+type Since<'a> = &'a dyn Fn(crate::model::ids::SurfaceId, u64) -> Damaged;
 
 /// A surface's damage since a count of its commits, from the state.
-fn since(state: &State) -> impl Fn(crate::surface::SurfaceId, u64) -> Damaged + '_ {
+fn since(state: &State) -> impl Fn(crate::model::ids::SurfaceId, u64) -> Damaged + '_ {
     |surface, commits| {
         let surface = state.surfaces.get(&surface)?;
         Some((surface.damage_since(commits)?, surface.current.size()))

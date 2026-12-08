@@ -16,9 +16,8 @@ use fulcrum_wire::{
     protocol::wayland::{wl_display, wl_registry},
 };
 
+use crate::model::ids::ClientId;
 use crate::{identity::Identity, log};
-
-pub(crate) type ClientId = u64;
 
 /// The most objects one client may hold at once.
 pub(crate) const MAX_OBJECTS: usize = 16 * 1024;
@@ -33,61 +32,61 @@ pub(crate) enum ObjectKind {
     /// they enter outputs.
     Output(u64),
     Compositor,
-    Surface(crate::surface::SurfaceId),
-    Region(crate::surface::RegionId),
+    Surface(crate::model::ids::SurfaceId),
+    Region(crate::model::ids::RegionId),
     Subcompositor,
     /// A `wl_subsurface`, for the surface it gives the role to.
-    Subsurface(crate::surface::SurfaceId),
+    Subsurface(crate::model::ids::SurfaceId),
     Shm,
-    Pool(crate::shm::PoolId),
-    Buffer(crate::shm::BufferId),
+    Pool(crate::model::ids::PoolId),
+    Buffer(crate::model::ids::BufferId),
     XdgWmBase,
-    Positioner(crate::xdg::PositionerId),
+    Positioner(crate::model::ids::PositionerId),
     /// An `xdg_surface`, for the surface it is made for.
-    XdgSurface(crate::surface::SurfaceId),
-    Toplevel(crate::surface::SurfaceId),
-    Popup(crate::surface::SurfaceId),
+    XdgSurface(crate::model::ids::SurfaceId),
+    Toplevel(crate::model::ids::SurfaceId),
+    Popup(crate::model::ids::SurfaceId),
     LayerShell,
     Seat,
     Keyboard,
     Pointer,
     /// A `zwlr_layer_surface_v1`, for the surface it gives the role to.
-    Layer(crate::surface::SurfaceId),
+    Layer(crate::model::ids::SurfaceId),
     DataDeviceManager,
-    DataSource(crate::data_device::SourceId),
+    DataSource(crate::model::ids::SourceId),
     /// A `wl_data_offer` the compositor made, of a selection.
-    DataOffer(crate::data_device::OfferId),
+    DataOffer(crate::model::ids::OfferId),
     PrimaryManager,
     PrimaryDevice,
-    PrimarySource(crate::primary_selection::PrimarySourceId),
+    PrimarySource(crate::model::ids::PrimarySourceId),
     /// A `zwp_primary_selection_offer_v1` the compositor made.
-    PrimaryOffer(crate::primary_selection::PrimaryOfferId),
+    PrimaryOffer(crate::model::ids::PrimaryOfferId),
     DataDevice,
     Viewporter,
     /// A `wp_viewport`, for the surface it crops and scales.
-    Viewport(crate::surface::SurfaceId),
+    Viewport(crate::model::ids::SurfaceId),
     Dmabuf,
-    BufferParams(crate::dmabuf::ParamsId),
+    BufferParams(crate::model::ids::ParamsId),
     DmabufFeedback,
     FractionalScaleManager,
     /// A `wp_fractional_scale_v1`, for its surface.
-    FractionalScale(crate::surface::SurfaceId),
+    FractionalScale(crate::model::ids::SurfaceId),
     IdleInhibitManager,
-    IdleInhibitor(crate::idle_inhibit::InhibitorId),
+    IdleInhibitor(crate::model::ids::InhibitorId),
     CursorShapeManager,
     CursorShapeDevice,
     Exporter,
     Importer,
     /// A `zxdg_exported_v2`, for its export.
-    Exported(crate::xdg_foreign::ExportId),
+    Exported(crate::model::ids::ExportId),
     /// A `zxdg_imported_v2`, for its import.
-    Imported(crate::xdg_foreign::ImportId),
+    Imported(crate::model::ids::ImportId),
     Presentation,
     PresentationFeedback,
     ExplicitSync,
     /// A `wp_linux_drm_syncobj_surface_v1`, for its surface.
-    SyncobjSurface(crate::surface::SurfaceId),
-    SyncobjTimeline(crate::explicit_sync::TimelineId),
+    SyncobjSurface(crate::model::ids::SurfaceId),
+    SyncobjTimeline(crate::model::ids::TimelineId),
     /// Lever's manager global for creating per-thread Wayland sockets (ADR 0047).
     AgentManager,
     /// A per-thread Wayland socket handle on Lever's manager connection.
@@ -115,25 +114,25 @@ pub(crate) enum ObjectKind {
     /// `zwp_virtual_keyboard_manager_v1`, on a thread's socket.
     VirtualKeyboardManager,
     /// A `zwp_virtual_keyboard_v1`, for its device.
-    VirtualKeyboard(crate::virtual_input::VirtualDeviceId),
+    VirtualKeyboard(crate::model::ids::VirtualDeviceId),
     /// `zwlr_virtual_pointer_manager_v1`, on a thread's socket.
     VirtualPointerManager,
     /// A `zwlr_virtual_pointer_v1`, for its device.
-    VirtualPointer(crate::virtual_input::VirtualDeviceId),
+    VirtualPointer(crate::model::ids::VirtualDeviceId),
     /// `zwlr_foreign_toplevel_manager_v1`, on a thread's socket.
-    WlrToplevelManager(crate::wlr_toplevels::WlrManagerId),
+    WlrToplevelManager(crate::model::ids::WlrManagerId),
     /// A `zwlr_foreign_toplevel_handle_v1` the compositor made.
-    WlrToplevelHandle(crate::wlr_toplevels::WlrHandleId),
+    WlrToplevelHandle(crate::model::ids::WlrHandleId),
     /// `ext_foreign_toplevel_list_v1` bound on a thread's socket.
-    ForeignToplevelList(crate::capture::ToplevelListId),
+    ForeignToplevelList(crate::model::ids::ToplevelListId),
     /// `ext_foreign_toplevel_handle_v1` emitted on a thread's socket.
-    ForeignToplevelHandle(crate::capture::ToplevelHandleId),
+    ForeignToplevelHandle(crate::model::ids::ToplevelHandleId),
     /// `ext_output_image_capture_source_manager_v1`.
     OutputCaptureSourceManager,
     /// `ext_foreign_toplevel_image_capture_source_manager_v1`.
     ToplevelCaptureSourceManager,
     /// `ext_image_capture_source_v1`.
-    CaptureSource(crate::capture::CaptureSourceId),
+    CaptureSource(crate::model::ids::CaptureSourceId),
     XdgOutputManager,
     XdgOutput(u64),
     ScreencopyManager,
@@ -141,11 +140,11 @@ pub(crate) enum ObjectKind {
     /// `ext_image_copy_capture_manager_v1`.
     CopyCaptureManager,
     /// `ext_image_copy_capture_session_v1`.
-    CaptureSession(crate::capture::CaptureSessionId),
+    CaptureSession(crate::model::ids::CaptureSessionId),
     /// `ext_image_copy_capture_frame_v1`.
-    CaptureFrame(crate::capture::CaptureFrameId),
+    CaptureFrame(crate::model::ids::CaptureFrameId),
     /// `ext_image_copy_capture_cursor_session_v1`.
-    CaptureCursorSession(crate::capture::CursorSessionId),
+    CaptureCursorSession(crate::model::ids::CursorSessionId),
     /// The object of a global a test planted. Any request on it is a
     /// protocol error.
     Unimplemented,

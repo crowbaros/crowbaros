@@ -1,4 +1,4 @@
-use crate::{State, surface::SurfaceId};
+use crate::{State, model::ids::SurfaceId};
 
 impl State {
     /// The surface under a point of the desktop, and where its corner is:

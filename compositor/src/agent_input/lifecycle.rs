@@ -1,7 +1,11 @@
 use std::time::Instant;
 
 use super::*;
-use crate::{State, client::ClientId, shares::UseAuthorization, surface::SurfaceId};
+use crate::{
+    State,
+    model::ids::{ClientId, SurfaceId},
+    shares::UseAuthorization,
+};
 
 impl State {
     pub(crate) fn process_key_for_client(&self, client_id: ClientId) -> ProcessKey {

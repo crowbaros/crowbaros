@@ -142,7 +142,7 @@ impl State {
                             }
                             if identity == Identity::Lever {
                                 // Lever holds a single manager connection; a reconnect replaces the previous one and closes its thread sockets.
-                                let previous: Vec<crate::client::ClientId> = self
+                                let previous: Vec<crate::model::ids::ClientId> = self
                                     .clients
                                     .iter()
                                     .filter(|(_, client)| client.identity == Identity::Lever)

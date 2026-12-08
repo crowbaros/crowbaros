@@ -17,7 +17,11 @@ use std::{
     time::{Duration, Instant},
 };
 
-use crate::{control::window_id, event_loop::TimerId, json::quote, surface::SurfaceId};
+use crate::{
+    event_loop::TimerId,
+    json::quote,
+    model::ids::{SurfaceId, window_id},
+};
 
 /// How long after a real human press on the Agent's surface Fulcrum accepts
 /// one Share grant from the shell. Each grant consumes the input token.

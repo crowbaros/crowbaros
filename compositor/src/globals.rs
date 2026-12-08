@@ -15,8 +15,9 @@ use fulcrum_wire::{
 
 use crate::{
     State,
-    client::{ClientId, ObjectKind, ProtocolError},
+    client::{ObjectKind, ProtocolError},
     identity::Identity,
+    model::ids::ClientId,
     policy,
 };
 

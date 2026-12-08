@@ -9,10 +9,11 @@ use fulcrum_wire::protocol::{
 
 use crate::{
     State,
-    client::{ClientId, ObjectKind, ProtocolError},
+    client::{ObjectKind, ProtocolError},
     geometry::Rect,
     image::format,
     limits::{CLIENT_PIXEL_BYTES, CLIENT_SCREENCOPY_FRAMES},
+    model::ids::ClientId,
     output::Output,
     scene::{Element, scale_rect},
 };

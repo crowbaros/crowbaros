@@ -30,7 +30,7 @@
 
 use std::time::{Duration, Instant};
 
-use crate::{State, event_loop::TimerKey, identity::Identity, log, surface::SurfaceId};
+use crate::{State, event_loop::TimerKey, identity::Identity, log, model::ids::SurfaceId};
 
 /// The namespace of the shell's layer surface that is its lock screen.
 pub const LOCK_NAMESPACE: &str = "crowbaros-lock";

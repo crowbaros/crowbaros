@@ -16,19 +16,16 @@ use std::{borrow::Cow, collections::VecDeque, rc::Rc};
 
 use fulcrum_sys::gles::Texture;
 
+use crate::model::ids::{RegionId, SurfaceId};
 use crate::{
     State,
-    client::ClientId,
     geometry::{Rect, Region},
     image::Image,
-    shm::BufferId,
+    model::ids::{BufferId, ClientId},
 };
 
 mod commit;
 mod subsurface;
-
-pub(crate) type SurfaceId = u64;
-pub(crate) type RegionId = u64;
 
 /// How deep subsurfaces may nest.
 pub const MAX_SUBSURFACE_DEPTH: usize = 32;

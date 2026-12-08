@@ -23,12 +23,12 @@ use super::{
 };
 use crate::{
     State,
-    client::{ClientId, ObjectKind, ProtocolError},
+    client::{ObjectKind, ProtocolError},
     damage::DamageTracker,
     geometry::Rect,
     limits::{CLIENT_CAPTURE_SESSIONS, CLIENT_CAPTURE_SOURCES, CLIENT_TOPLEVEL_LISTS},
+    model::ids::{ClientId, SurfaceId},
     shares::ShareTarget,
-    surface::SurfaceId,
 };
 
 impl State {

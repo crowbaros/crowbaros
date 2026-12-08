@@ -15,8 +15,8 @@ use fulcrum_wire::protocol::presentation_time::{wp_presentation, wp_presentation
 
 use crate::{
     State,
-    client::{ClientId, ObjectKind, ProtocolError},
-    surface::SurfaceId,
+    client::{ObjectKind, ProtocolError},
+    model::ids::{ClientId, SurfaceId},
 };
 
 /// The `wp_presentation` version Fulcrum offers.

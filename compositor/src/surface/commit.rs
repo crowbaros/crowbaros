@@ -11,9 +11,9 @@ use fulcrum_wire::{
 use super::{Content, DAMAGE_LOG, Pending, RegionId, Role, Surface, SurfaceId, pixel_bytes};
 use crate::{
     State,
-    client::{ClientId, ObjectKind, ProtocolError},
+    client::{ObjectKind, ProtocolError},
     geometry::{Rect, Region},
-    shm::BufferId,
+    model::ids::{BufferId, ClientId},
 };
 
 impl State {

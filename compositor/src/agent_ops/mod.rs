@@ -17,7 +17,10 @@ use std::collections::{BTreeMap, HashMap, HashSet};
 
 use fulcrum_wire::protocol::crowbar_agent_v1::{crowbar_agent_op_v1, crowbar_agent_ops_v1};
 
-use crate::{client::ClientId, event_loop::TimerId, surface::SurfaceId};
+use crate::{
+    event_loop::TimerId,
+    model::ids::{ClientId, SurfaceId},
+};
 
 pub(crate) const AGENT_CONTEXT_VERSION: u32 = 1;
 pub(crate) const AGENT_OPS_VERSION: u32 = 2;

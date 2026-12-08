@@ -17,10 +17,12 @@ use fulcrum_sys::{
 };
 use fulcrum_wire::protocol::wayland::{wl_buffer, wl_shm, wl_shm_pool};
 
+use crate::model::ids::{BufferId, PoolId};
 use crate::{
     State,
-    client::{ClientId, ObjectKind, ProtocolError},
+    client::{ObjectKind, ProtocolError},
     image::{Image, format},
+    model::ids::ClientId,
     surface::{Content, GpuContent},
 };
 
@@ -28,9 +30,6 @@ use crate::{
 /// use: `foot` reserves a sparse 512 MiB so it can scroll by moving a buffer's
 /// offset.
 pub const MAX_POOL_SIZE: usize = 1024 * 1024 * 1024;
-
-pub(crate) type PoolId = u64;
-pub(crate) type BufferId = u64;
 
 pub(crate) struct Pool {
     /// Its client, whose budget of shared memory it counts against.

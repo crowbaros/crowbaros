@@ -27,12 +27,13 @@ use fulcrum_wire::protocol::crowbar_agent_v1::{crowbar_agent_manager_v1, crowbar
 
 use crate::{
     State,
-    client::{ClientId, ObjectKind, ProtocolError},
+    client::{ObjectKind, ProtocolError},
     connections::{ACCEPT_RETRY, peer_cred},
     event_loop::{TimerKey, Token},
     identity::Identity,
     limits::MAX_THREAD_SOCKETS,
     log,
+    model::ids::ClientId,
 };
 
 pub(crate) const AGENT_MANAGER_VERSION: u32 = 1;

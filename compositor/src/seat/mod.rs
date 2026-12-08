@@ -23,9 +23,10 @@ use fulcrum_wire::{
 
 use crate::{
     State,
-    client::{ClientId, ObjectKind, ProtocolError},
+    client::{ObjectKind, ProtocolError},
     log,
-    surface::{Role, SurfaceId},
+    model::ids::{ClientId, SurfaceId},
+    surface::Role,
 };
 
 /// The `wl_seat` version Fulcrum offers.

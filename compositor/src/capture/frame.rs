@@ -11,16 +11,15 @@ use super::{
 };
 use crate::{
     State,
-    client::ClientId,
-    control::window_id,
     damage::simplify,
     event_loop::{TimerId, TimerKey},
     geometry::Rect,
     image::format,
     json::quote,
     log,
+    model::ids::{BufferId, ClientId, window_id},
     shares::{CaptureOutlineTarget, ShareTarget},
-    shm::{BufferId, CaptureBufferKind},
+    shm::CaptureBufferKind,
 };
 
 impl State {

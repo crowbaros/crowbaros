@@ -8,7 +8,7 @@ use fulcrum_wire::protocol::{
 use rustix::pipe::{PipeFlags, pipe_with};
 
 use super::{MAX_SHARE_TOKEN_BYTES, PNG_MIME, TEXT_MIMES};
-use crate::{State, client::ClientId};
+use crate::{State, model::ids::ClientId};
 
 impl State {
     pub(super) fn send_clipboard_refused(&mut self, client_id: ClientId, object_id: u32, reason: u32, message: &str) {
@@ -27,7 +27,7 @@ impl State {
 
     fn resolve_clipboard_target(
         &self,
-        source_id: Option<crate::data_device::SourceId>,
+        source_id: Option<crate::model::ids::SourceId>,
     ) -> Option<(ClientId, u32, String)> {
         let source = source_id.and_then(|id| self.data.sources.get(&id))?;
         let client = self.clients.get(&source.client)?;
@@ -49,7 +49,7 @@ impl State {
 
     fn resolve_primary_selection_target(
         &self,
-        primary_id: Option<crate::primary_selection::PrimarySourceId>,
+        primary_id: Option<crate::model::ids::PrimarySourceId>,
     ) -> Option<(ClientId, u32, String)> {
         let source = primary_id.and_then(|id| self.primary.sources.get(&id))?;
         let client = self.clients.get(&source.client)?;

@@ -69,7 +69,7 @@
 //! The compositor raises its own descriptor limit to the hard limit when it
 //! starts, so the budgets are a small part of what it has.
 
-use crate::{State, client::ClientId, identity::Identity, shm::Source};
+use crate::{State, identity::Identity, model::ids::ClientId, shm::Source};
 
 /// Descriptors kept free for the shell and the compositor's own work.
 pub const RESERVE: usize = 64;

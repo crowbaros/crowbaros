@@ -35,11 +35,13 @@ use fulcrum_wire::{
     },
 };
 
+use crate::model::ids::ParamsId;
 use crate::{
     State,
-    client::{ClientId, ObjectKind, ProtocolError},
+    client::{ObjectKind, ProtocolError},
     globals::GlobalKind,
     image::format,
+    model::ids::ClientId,
     shm::{Buffer, Source},
 };
 
@@ -63,7 +65,6 @@ pub(crate) const FORMATS: [(u32, u64); 2] = [(FOURCC_XRGB8888, MODIFIER_LINEAR),
 /// index.
 const MAX_FORMATS: usize = 1 << 16;
 
-pub(crate) type ParamsId = u64;
 /// One renderable DRM fourcc and its supported format modifiers.
 pub(crate) type DmabufCaptureFormat = (u32, Vec<u64>);
 
@@ -119,7 +120,7 @@ impl Dmabufs {
 /// A buffer made from params: where its pixels are, and the first plane's
 /// layout, which the CPU's copy reads.
 struct Made {
-    buffer: crate::shm::BufferId,
+    buffer: crate::model::ids::BufferId,
     source: Source,
     offset: u32,
     stride: u32,

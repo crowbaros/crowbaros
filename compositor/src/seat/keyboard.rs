@@ -4,7 +4,7 @@ use super::{
     ALT, CTRL, ENTER, KEY_0, KEY_1, KEY_9, KEY_DOWN, KEY_ESC, KEY_F, KEY_L, KEY_LEFT, KEY_PRINT, KEY_RIGHT, KEY_S,
     KEY_SPACE, KEY_UP, KEY_W, MODIFIERS, SHIFT, SUPER, media_key_event,
 };
-use crate::{State, agent_input::HumanInput, shares::InputSource, surface::SurfaceId};
+use crate::{State, agent_input::HumanInput, model::ids::SurfaceId, shares::InputSource};
 
 impl State {
     /// The surface that has the keyboard.

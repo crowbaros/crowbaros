@@ -32,6 +32,7 @@ use std::{
 
 use fulcrum_sys::xkb::Modifiers;
 
+use crate::model::ids::VirtualDeviceId;
 use crate::{
     agent_input::{SealedKeymap, VIRTUAL_KEY_PACE, VirtualKey},
     agent_ops::AgentOpReplyTarget,
@@ -51,8 +52,6 @@ const AXIS_STEP: f64 = 15.0;
 const KEY_MAX: u32 = 0x2ff;
 /// The pointer buttons a virtual pointer may press: `BTN_LEFT` to `BTN_TASK`.
 const BUTTONS: std::ops::RangeInclusive<u32> = 0x110..=0x117;
-
-pub(crate) type VirtualDeviceId = u64;
 
 /// Where a virtual pointer is, by how it maps its motion.
 #[derive(Clone, Copy, Debug, PartialEq)]

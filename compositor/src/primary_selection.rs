@@ -17,17 +17,16 @@ use fulcrum_wire::{
     },
 };
 
+use crate::model::ids::{PrimaryOfferId, PrimarySourceId};
 use crate::{
     State,
-    client::{ClientId, ObjectKind, ProtocolError},
+    client::{ObjectKind, ProtocolError},
     data_device::{CLIENT_MIME_BYTES, CLIENT_OFFERS, SOURCE_MIME_TYPES},
+    model::ids::ClientId,
 };
 
 /// The `zwp_primary_selection_device_manager_v1` version Fulcrum offers.
 pub(crate) const PRIMARY_SELECTION_VERSION: u32 = 1;
-
-pub(crate) type PrimarySourceId = u64;
-pub(crate) type PrimaryOfferId = u64;
 
 #[derive(Debug)]
 pub(crate) struct PrimarySource {

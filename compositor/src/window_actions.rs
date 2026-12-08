@@ -42,11 +42,10 @@ use fulcrum_wire::{
 
 use crate::{
     State,
-    client::{ClientId, ObjectKind, ProtocolError},
-    control::{parse_window_id, window_id},
+    client::{ObjectKind, ProtocolError},
     identity::Identity,
     log,
-    surface::SurfaceId,
+    model::ids::{ClientId, SurfaceId, parse_window_id, window_id},
     workspaces::WORKSPACES,
 };
 

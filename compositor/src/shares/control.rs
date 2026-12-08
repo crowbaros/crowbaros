@@ -3,9 +3,9 @@ use std::{collections::BTreeMap, time::Instant};
 use super::{MAX_SHARE_TOKEN_BYTES, MAX_THREAD_ID_BYTES, ShareGrant, ShareScope, ShareTarget};
 use crate::{
     State,
-    control::parse_window_id,
     json::{Value, quote},
     log,
+    model::ids::parse_window_id,
 };
 
 impl State {

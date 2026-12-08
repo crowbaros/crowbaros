@@ -20,7 +20,10 @@
 
 use std::time::{Duration, Instant};
 
-use crate::{State, control::window_id, log, surface::SurfaceId};
+use crate::{
+    State, log,
+    model::ids::{SurfaceId, window_id},
+};
 
 /// The least time between two reports.
 pub(crate) const EVERY: Duration = Duration::from_secs(5);

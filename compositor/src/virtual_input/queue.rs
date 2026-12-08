@@ -4,8 +4,12 @@ use super::{
     BUTTONS, MAX_QUEUED_VIRTUAL_EVENTS, PointerAt, Queue, Ran, VIRTUAL_KEY_PACE, VirtualDeviceId, VirtualEvent,
 };
 use crate::{
-    State, agent_input::AgentWindowOp, agent_ops::AgentOpReplyTarget, control::window_id, event_loop::TimerKey, log,
-    surface::SurfaceId,
+    State,
+    agent_input::AgentWindowOp,
+    agent_ops::AgentOpReplyTarget,
+    event_loop::TimerKey,
+    log,
+    model::ids::{SurfaceId, window_id},
 };
 
 impl State {

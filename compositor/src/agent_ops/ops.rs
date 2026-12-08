@@ -8,7 +8,8 @@ use super::{AgentOpReplyTarget, MAX_PENDING_WAYLAND_OPS_PER_CLIENT, op_reason_co
 use crate::{
     State,
     agent_input::AgentWindowOp,
-    client::{ClientId, ObjectKind, ProtocolError},
+    client::{ObjectKind, ProtocolError},
+    model::ids::ClientId,
 };
 
 impl State {

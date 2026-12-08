@@ -3,9 +3,8 @@ use std::collections::BTreeMap;
 use super::{error_reply, ok_reply};
 use crate::{
     State,
-    control::{parse_window_id, window_id},
     json::{Value, parse_object, quote},
-    surface::SurfaceId,
+    model::ids::{SurfaceId, parse_window_id, window_id},
     workspaces::WORKSPACES,
 };
 

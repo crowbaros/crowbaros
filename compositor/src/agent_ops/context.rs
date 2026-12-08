@@ -10,8 +10,12 @@ use super::{
     MAX_CONTEXT_LABEL_BYTES, cap_utf8,
 };
 use crate::{
-    State, client::ClientId, control::window_id, event_loop::TimerKey, identity::Identity, modes::Mode,
-    shares::UseAuthorization, surface::SurfaceId,
+    State,
+    event_loop::TimerKey,
+    identity::Identity,
+    model::ids::{ClientId, SurfaceId, window_id},
+    modes::Mode,
+    shares::UseAuthorization,
 };
 
 impl State {

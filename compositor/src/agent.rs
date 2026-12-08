@@ -9,7 +9,7 @@
 //! tells the shell of each one. The shell then shows the surface, puts it
 //! away, or moves the keyboard, by asking (see `control.rs`).
 
-use crate::{State, identity::Identity, json::quote, log, surface::SurfaceId};
+use crate::{State, identity::Identity, json::quote, log, model::ids::SurfaceId};
 
 /// The namespace of the shell's layer surface that is the Agent's surface.
 pub const AGENT_NAMESPACE: &str = "crowbaros-agent";

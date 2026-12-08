@@ -44,8 +44,9 @@ use crate::{
     json::quote,
     lock::LOCK_SHOWN_WITHIN,
     log,
-    surface::SurfaceId,
 };
+
+pub use crate::model::ids::window_id;
 
 mod requests;
 
@@ -122,18 +123,6 @@ pub(crate) struct Controls {
     authority: Option<ControlListener>,
     connections: HashMap<u64, ControlConnection>,
     next: u64,
-}
-
-/// A window's name on the control channel.
-pub fn window_id(surface: SurfaceId) -> String {
-    format!("0x{surface:x}")
-}
-
-pub(crate) fn parse_window_id(text: &str) -> Option<SurfaceId> {
-    let digits = text.strip_prefix("0x")?;
-    (!digits.is_empty() && digits.len() <= 16)
-        .then(|| u64::from_str_radix(digits, 16).ok())
-        .flatten()
 }
 
 impl State {

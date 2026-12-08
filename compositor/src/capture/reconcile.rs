@@ -18,12 +18,10 @@ use super::{
 };
 use crate::{
     State,
-    client::{ClientId, ObjectKind},
-    control::window_id,
+    client::ObjectKind,
     event_loop::TimerKey,
+    model::ids::{BufferId, ClientId, SurfaceId, window_id},
     shares::ShareTarget,
-    shm::BufferId,
-    surface::SurfaceId,
 };
 
 impl State {

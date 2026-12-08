@@ -22,7 +22,7 @@
 //! [`WORKSPACES`], so the machinery of hidden workspaces serves it too.
 //! Outside, a window in one is on workspace 0, with its thread named.
 
-use crate::{State, geometry::Rect, identity::Identity, log, surface::SurfaceId, workspaces::WORKSPACES};
+use crate::{State, geometry::Rect, identity::Identity, log, model::ids::SurfaceId, workspaces::WORKSPACES};
 
 /// The size of an Agent's workspace, in logical units. It is its own and not
 /// a display's (ADR 0053).

@@ -21,12 +21,7 @@
 use fulcrum_wire::protocol::wayland::wl_surface;
 
 use crate::{
-    State,
-    geometry::Rect,
-    identity::Identity,
-    image::Image,
-    surface::{Role, SurfaceId},
-    xdg::XdgRole,
+    State, geometry::Rect, identity::Identity, image::Image, model::ids::SurfaceId, surface::Role, xdg::XdgRole,
 };
 
 /// How far inside the usable area of an output a new window is put.

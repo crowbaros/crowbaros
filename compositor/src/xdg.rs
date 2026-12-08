@@ -19,17 +19,17 @@ use fulcrum_wire::{
     protocol::xdg_shell::{xdg_popup, xdg_positioner, xdg_surface, xdg_toplevel, xdg_wm_base},
 };
 
+use crate::model::ids::PositionerId;
 use crate::{
     State,
-    client::{ClientId, ObjectKind, ProtocolError},
+    client::{ObjectKind, ProtocolError},
     geometry::Rect,
-    surface::{Role, SurfaceId},
+    model::ids::{ClientId, SurfaceId},
+    surface::Role,
 };
 
 /// The `xdg_wm_base` version Fulcrum offers.
 pub(crate) const XDG_WM_BASE_VERSION: u32 = 6;
-
-pub(crate) type PositionerId = u64;
 
 #[derive(Clone, Copy, Debug, Default)]
 pub(crate) struct Positioner {

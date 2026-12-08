@@ -18,8 +18,9 @@ use fulcrum_wire::protocol::{
 
 use crate::{
     State,
-    client::{Client, ClientId, ObjectKind, ProtocolError},
+    client::{Client, ObjectKind, ProtocolError},
     globals::GlobalKind,
+    model::ids::ClientId,
 };
 
 /// The `wl_output` version Fulcrum offers: name and description included.
