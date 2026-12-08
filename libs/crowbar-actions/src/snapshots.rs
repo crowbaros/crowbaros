@@ -5,7 +5,7 @@
 use crate::error::ActionError;
 use crate::root_helper;
 use crowbar_ipc::root_helper::{RootAct, RootAction, is_valid_snapshot_label};
-pub use crowbar_ipc::root_helper::{Snapshot, SnapshotChange, SnapshotInventory};
+pub use crowbar_ipc::root_helper::{STORAGE_TOP, Snapshot, SnapshotChange, SnapshotInventory};
 use serde::{Deserialize, Serialize};
 use std::path::Path;
 

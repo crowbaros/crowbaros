@@ -3552,8 +3552,7 @@ class StatedInSeveralPlaces(unittest.TestCase):
             ],
             'the settings bridge socket': [
                 said(shell_run, r'CROWBAR_DISPLAY_SOCKET=(\S+)'),
-                const('libs/crowbar-actions/src/fulcrum.rs', 'DEFAULT_SOCKET_PATH'),
-                said(apps_rs, r'\("CROWBAR_DISPLAY_SOCKET", "([^"]+)"\.into\(\)\)'),
+                const('libs/crowbar-ipc/src/settings_bridge.rs', 'DEFAULT_SOCKET_PATH'),
             ],
             'the notification socket': [
                 said(shell_run, r'CROWBAR_NOTIFY_SOCKET=(\S+)'),
@@ -3586,8 +3585,7 @@ class StatedInSeveralPlaces(unittest.TestCase):
             ],
             "where the snapshot helper mounts the whole of the person's storage": [
                 said('base/system/snapshot-mounts', r'^top=(\S+)$'),
-                const('base/helpers/src/snapshots.rs', 'TOP'),
-                said('apps/studio-settings/src/storage.rs', r'v\.target != "([^"]+)"'),
+                const(root_helper_rs, 'STORAGE_TOP'),
             ],
         }
         agreed = {}

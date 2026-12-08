@@ -19,12 +19,7 @@ use std::io::ErrorKind;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
-/// Environment variable pointing to Fulcrum's settings bridge socket.
-pub const SOCKET_ENV: &str = "CROWBAR_DISPLAY_SOCKET";
-
-/// Default settings bridge socket path on Base when `CROWBAR_DISPLAY_SOCKET` is
-/// unset (for example, at a console or over SSH while the desktop is running).
-pub const DEFAULT_SOCKET_PATH: &str = "/run/crowbar-displays/socket";
+pub use crowbar_ipc::settings_bridge::{DEFAULT_SOCKET_PATH, SOCKET_ENV};
 
 const READ_TIMEOUT: Duration = Duration::from_secs(4);
 const WRITE_TIMEOUT: Duration = Duration::from_secs(2);

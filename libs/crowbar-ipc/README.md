@@ -70,7 +70,9 @@ both, [the layers](../../docs/architecture.md)).
   pairs), the argument keys, the `RootAct` constructors that build each
   request, and the result each act answers with (`Snapshot`,
   `SnapshotInventory`, `SnapshotChange`, `ServiceActResult`,
-  `PowerActResult`, `SoftwareResult`, `SoftwareUpdateResult`). A caller's
+  `PowerActResult`, `SoftwareResult`, `SoftwareUpdateResult`), and
+  `STORAGE_TOP`, where the snapshot helper mounts the whole of the person's
+  storage, which Studio Settings leaves out of the volumes it lists. A caller's
   end of the socket is here once as well: `Exchange` makes the handshake at
   the contract's version, sends one request, and reads the replies one at a
   time (`begin`, `next_reply`, `next_reply_before`, `wait_without_limit`,
@@ -82,6 +84,12 @@ both, [the layers](../../docs/architecture.md)).
   room it will ever have from the start, never moves, and is zeroed when
   dropped, and `wipe`, which zeroes bytes with writes the compiler may not
   leave out.
+- **`settings_bridge`**: `SOCKET_ENV`, the name of the environment variable
+  (`CROWBAR_DISPLAY_SOCKET`) that names the socket of Fulcrum's settings
+  bridge, and `DEFAULT_SOCKET_PATH`, where the socket is on Base. They are
+  here, and not in `crowbar-protocol` with the bridge's requests and replies,
+  because `crowbar-person` sets the variable for every app and is linked into
+  the root helper.
 - **`shell_control`**: `FD_ENV`, the name of the environment variable
   (`CROWBAR_SHELL_CONTROL_FD`) in which `crowbar-shell-connect` hands the
   shell its control channel to Fulcrum, and `adopt`, which takes the

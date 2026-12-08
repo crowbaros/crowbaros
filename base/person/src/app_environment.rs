@@ -4,6 +4,7 @@
 //! same bus, compositor socket, and locale as one the other starts.
 
 use crate::account::Account;
+use crowbar_ipc::settings_bridge;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
@@ -95,7 +96,7 @@ pub fn app_environment(person: &Account, locale: &str) -> Vec<(String, String)> 
         ("WAYLAND_DISPLAY", WAYLAND_DISPLAY.into()),
         ("XCURSOR_THEME", "Vanilla-DMZ".into()),
         ("XCURSOR_SIZE", "24".into()),
-        ("CROWBAR_DISPLAY_SOCKET", "/run/crowbar-displays/socket".into()),
+        (settings_bridge::SOCKET_ENV, settings_bridge::DEFAULT_SOCKET_PATH.into()),
         ("CROWBAR_SESSION", "crowbaros".into()),
         ("RUST_LOG", "info".into()),
     ]

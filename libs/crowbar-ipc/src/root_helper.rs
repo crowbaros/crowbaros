@@ -57,6 +57,11 @@ pub const ENV_SOCKET_PATH: &str = "CROWBAR_ROOT_HELPER_SOCKET";
 /// [`RootRequest`], so the root helper attributes the act to that thread.
 pub const ENV_THREAD_ID: &str = "CROWBAR_THREAD_ID";
 
+/// Where Base's snapshot helper mounts the whole of the person's storage, a
+/// second view of the device the system is on, to reach the snapshot store.
+/// A reader of the mounted volumes leaves it out.
+pub const STORAGE_TOP: &str = "/run/crowbar-storage/top";
+
 /// Default Unix socket path where Fulcrum listens for root helper asks (ADR 0054).
 pub const DEFAULT_FULCRUM_ASK_SOCKET: &str = "/run/crowbar-trusted/root-helper/compositor";
 

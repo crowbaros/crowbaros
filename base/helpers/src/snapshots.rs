@@ -1,5 +1,5 @@
 //! The only writable targets are named children of Base's private Btrfs store.
-use crowbar_ipc::root_helper::{Snapshot, SnapshotInventory};
+use crowbar_ipc::root_helper::{STORAGE_TOP, Snapshot, SnapshotInventory};
 use std::collections::HashMap;
 use std::error::Error;
 use std::fs::{self, File, OpenOptions};
@@ -8,7 +8,6 @@ use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
-const TOP: &str = "/run/crowbar-storage/top";
 const STORE: &str = ".crowbar-store";
 const LIMIT: usize = 128;
 type Result<T> = std::result::Result<T, Box<dyn Error>>;
@@ -55,7 +54,7 @@ fn same(a: &Path, b: &Path) -> Result<bool> {
 }
 
 fn layout() -> Result<(PathBuf, String)> {
-    let top = Path::new(TOP);
+    let top = Path::new(STORAGE_TOP);
     let store = top.join(STORE);
     let root = command("/usr/bin/findmnt", &["-n", "-o", "FSROOT", "--mountpoint", "/"])?;
     if root != "/" {
@@ -64,9 +63,12 @@ fn layout() -> Result<(PathBuf, String)> {
     let backing = top.join(root.trim_start_matches('/'));
     let home = store.join("home");
     let store_meta = fs::symlink_metadata(&store)?;
-    if command("/usr/bin/findmnt", &["-n", "-o", "FSTYPE,FSROOT", "--mountpoint", TOP])?
-        .split_whitespace()
-        .collect::<Vec<_>>()
+    if command(
+        "/usr/bin/findmnt",
+        &["-n", "-o", "FSTYPE,FSROOT", "--mountpoint", STORAGE_TOP],
+    )?
+    .split_whitespace()
+    .collect::<Vec<_>>()
         != ["btrfs", "/"]
         || !store_meta.is_dir()
         || store_meta.ino() != 256
@@ -258,7 +260,7 @@ fn stage(store: &Path, p: &Path, name: &str) -> Result<()> {
         return Err("Restore root limit reached".into());
     }
     let relative = format!("/{STORE}/roots/{number}-{name}");
-    let dest = Path::new(TOP).join(relative.trim_start_matches('/'));
+    let dest = Path::new(STORAGE_TOP).join(relative.trim_start_matches('/'));
     if dest.try_exists()? {
         return Err("Restore root already exists".into());
     }

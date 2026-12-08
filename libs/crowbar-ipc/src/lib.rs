@@ -13,6 +13,8 @@
 //! - [`root_helper`]: typed framed wire protocol for Base's root helper (ADR 0054).
 //! - [`secret`]: a buffer for the person's password that never moves and is
 //!   zeroed when dropped.
+//! - [`settings_bridge`]: where Fulcrum's settings bridge is reached, and the
+//!   environment variable that names its socket.
 //! - [`shell_control`]: the environment variable that hands the shell its
 //!   control channel to Fulcrum.
 //! - [`unlock`]: the request the shell writes on the unlock helper's socket
@@ -39,6 +41,7 @@ pub mod peer;
 pub mod root_helper;
 #[expect(unsafe_code, reason = "volatile secret zeroing uses ptr::write_volatile")]
 pub mod secret;
+pub mod settings_bridge;
 #[expect(
     unsafe_code,
     reason = "adopting a descriptor by its number and marking it close-on-exec use libc"
