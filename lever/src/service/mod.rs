@@ -9,6 +9,7 @@ mod coords;
 mod decode;
 mod discovery;
 mod events;
+mod harness_gone;
 mod instances;
 mod journal;
 mod later;
@@ -68,7 +69,7 @@ use crate::settings::{self, LeverSettings, SettingsManager};
 use crate::store::Store;
 use crate::wayland::FulcrumWaylandManager;
 use crowbar_protocol::lever::{
-    ClientRequest, ErrorCode, HarnessInstanceConfig, HarnessKind, InstanceModelsConfig, Reply as WireReply, TurnState,
+    ClientRequest, ErrorCode, HarnessInstanceConfig, HarnessKind, InstanceModelsConfig, Reply as WireReply,
 };
 use serde_json::Value;
 use std::collections::{BTreeMap, HashMap, HashSet};
@@ -1116,14 +1117,9 @@ impl Service {
             .collect();
         stopped_quiet.sort();
         for (thread_id, turn) in stopped_quiet {
-            self.turns.take_working_turn(&thread_id);
             effects
                 .broadcasts
-                .extend(self.end_turn(&thread_id, turn, TurnState::Stopped, None, log));
-            effects.broadcasts.push(wire::Broadcast {
-                thread_id: thread_id.clone(),
-                message: wire::turn_ended(wire::TurnEnd::Stopped, &thread_id, turn),
-            });
+                .extend(self.end_turn_as_stopped(&thread_id, turn, log));
         }
         let mut overdue: Vec<(String, u64)> = self
             .turns

@@ -1,12 +1,9 @@
 //! Harness slot management, spawn/fallback, idle timeout calculation, and exit cleanup.
 
-use super::turns::WorkingSubagent;
-use super::wire::{Broadcast, Effects, PeerReply, TurnEnd, subagent_event, turn_ended, unix_now};
+use super::wire::PeerReply;
 use super::{HarnessKey, ManagedHarness, Service, session_owned_by_other_in};
 use crate::harness::{Harness, HarnessConfig, HarnessLaunchOptions, HarnessSpawnError};
 use crate::log::{Event, Log};
-use crate::store::SubagentRecord;
-use crowbar_protocol::lever::{SubagentState, TurnState};
 use std::time::Duration;
 
 /// Maximum idle time for the short-lived probe harness used for non-thread
@@ -309,7 +306,9 @@ impl Service {
         self.cleanup_slot_ephemeral(key, stopped_instance.as_deref());
     }
 
-    pub(super) fn kill_harness_slot(&mut self, key: &HarnessKey, why: &str, log: &mut Log) -> Effects {
+    /// Takes a harness out of its slot and ends every process under it. The
+    /// harness instance it ran is returned, when the slot held one.
+    pub(super) fn kill_slot(&mut self, key: &HarnessKey, why: &str, log: &mut Log) -> Option<String> {
         let keep = self.active_harness_pids(Some(key));
         let mut stopped_instance = None;
         if let Some(slot) = self.harnesses.remove(key) {
@@ -328,14 +327,16 @@ impl Service {
         } else if let Some(tid) = key.thread_id() {
             self.cgroups.kill_thread_group(tid, &keep);
         }
-        self.after_harness_gone_for(key, stopped_instance.as_deref(), "The harness was stopped.", log)
+        stopped_instance
     }
 
-    pub(super) fn end_thread_processes(&mut self, thread_id: &str, reason: &str, log: &mut Log) -> Effects {
+    /// Ends a thread's harness, when it has one, and every process in the
+    /// thread's group. The harness instance it ran is returned, when it had
+    /// one.
+    pub(super) fn end_thread_slot(&mut self, thread_id: &str, reason: &str, log: &mut Log) -> Option<String> {
         let key = HarnessKey::Thread(thread_id.to_string());
         let keep = self.active_harness_pids(Some(&key));
         let mut stopped_instance = None;
-        let had_harness = self.harnesses.contains_key(&key);
         if let Some(slot) = self.harnesses.remove(&key) {
             let pid = slot.harness.pid();
             let inst_id = slot.instance_id;
@@ -345,15 +346,16 @@ impl Service {
             stopped_instance = Some(inst_id);
         }
         self.cgroups.kill_thread_group(thread_id, &keep);
-        if had_harness {
-            self.after_harness_gone_for(&key, stopped_instance.as_deref(), reason, log)
-        } else {
+        if stopped_instance.is_none() {
             self.mcp.remove_harness(&key);
-            Effects::default()
         }
+        stopped_instance
     }
 
-    pub(super) fn on_harness_exited_for(&mut self, key: &HarnessKey, log: &mut Log) -> Effects {
+    /// Takes a harness that exited out of its slot and ends what is left
+    /// under it. The harness instance it ran is returned, when the slot held
+    /// one.
+    pub(super) fn reap_exited_slot(&mut self, key: &HarnessKey, log: &mut Log) -> Option<String> {
         let keep = self.active_harness_pids(Some(key));
         let mut stopped_instance = None;
         if let Some(slot) = self.harnesses.remove(key) {
@@ -374,12 +376,7 @@ impl Service {
         } else if let Some(tid) = key.thread_id() {
             self.cgroups.kill_thread_group(tid, &keep);
         }
-        self.after_harness_gone_for(
-            key,
-            stopped_instance.as_deref(),
-            "The harness exited unexpectedly.",
-            log,
-        )
+        stopped_instance
     }
 
     fn cleanup_slot_ephemeral(&mut self, key: &HarnessKey, instance_id: Option<&str>) {
@@ -409,99 +406,20 @@ impl Service {
         }
     }
 
-    fn after_harness_gone_for(
+    /// Forgets what Lever kept of a harness that is gone, and fails each
+    /// request that waited on its answer.
+    pub(super) fn forget_gone_slot(
         &mut self,
         key: &HarnessKey,
         instance_id: Option<&str>,
         why: &str,
-        log: &mut Log,
-    ) -> Effects {
+    ) -> Vec<PeerReply> {
         self.cleanup_slot_ephemeral(key, instance_id);
-
-        let mut replies = self.fail_pending_peer_requests_for(key, why);
-        let Some(tid) = key.thread_id() else {
-            return Effects {
-                broadcasts: Vec::new(),
-                replies,
-            };
-        };
-
-        self.catalog.modes_in_flight.retain(|(t, _)| t != tid);
-        let mut broadcasts = self.withdraw_requests(|w| w.thread_id == tid, log);
-        broadcasts.extend(self.withdraw_waiting_shares(|w| w.thread_id == tid, why));
-        self.cancel_terminal_reads(|r| r.thread_id == tid, why, true);
-        broadcasts.extend(self.cancel_waits(|t, _, _| t == tid, why, true));
-        self.captures.cancel_for_thread(tid, why);
-        replies.extend(self.drain_peer_replies());
-
-        let mut remaining_steers = Vec::new();
-        for pending in self.turns.take_pending_steers() {
-            if pending.thread_id == tid {
-                let effects = self.queue_untaken(pending, log);
-                replies.extend(effects.replies);
-                broadcasts.extend(effects.broadcasts);
-            } else {
-                remaining_steers.push(pending);
-            }
+        let replies = self.fail_pending_peer_requests_for(key, why);
+        if let Some(tid) = key.thread_id() {
+            self.catalog.modes_in_flight.retain(|(t, _)| t != tid);
         }
-        self.turns.keep_pending_steers(remaining_steers);
-
-        let now = unix_now();
-        let sub_ids: Vec<String> = self
-            .turns
-            .working_subagents_by_id()
-            .filter(|(_, s)| s.thread_id == tid)
-            .map(|(id, _)| id.clone())
-            .collect();
-        let mut ended_subs: Vec<WorkingSubagent> = sub_ids
-            .into_iter()
-            .filter_map(|id| self.turns.take_working_subagent(&id))
-            .collect();
-        ended_subs.sort_by(|a, b| a.thread_id.cmp(&b.thread_id).then(a.subagent_id.cmp(&b.subagent_id)));
-        for sub in ended_subs {
-            let state = if sub.stop_asked.is_some() {
-                SubagentState::Stopped
-            } else {
-                SubagentState::Interrupted
-            };
-            broadcasts.extend(self.record().subagent_ended(
-                &sub.thread_id,
-                sub.turn,
-                &sub.subagent_id,
-                state.clone(),
-                None,
-                log,
-            ));
-            let record = SubagentRecord {
-                id: sub.subagent_id,
-                title: sub.title,
-                state,
-                error: None,
-                started: sub.started,
-                ended: Some(now),
-                messages: Vec::new(),
-                acts: Vec::new(),
-            };
-            broadcasts.push(Broadcast {
-                thread_id: sub.thread_id.clone(),
-                message: subagent_event(&sub.thread_id, sub.turn, &record),
-            });
-        }
-
-        if let Some(active) = self.turns.take_working_turn(tid) {
-            let (state, end) = if active.stop_asked.is_some() {
-                (TurnState::Stopped, TurnEnd::Stopped)
-            } else {
-                (TurnState::Interrupted, TurnEnd::Interrupted)
-            };
-            broadcasts.extend(self.end_turn(tid, active.turn, state, None, log));
-            broadcasts.push(Broadcast {
-                thread_id: tid.to_string(),
-                message: turn_ended(end, tid, active.turn),
-            });
-        }
-
-        Effects { broadcasts, replies }
+        replies
     }
 
     pub(super) fn fail_pending_peer_requests_for(&mut self, key: &HarnessKey, message: &str) -> Vec<PeerReply> {

@@ -3,17 +3,17 @@
 use super::share_ledger::ShareLedger;
 use super::shares::{AttachedShareImage, WaitingShare};
 use super::wire::{
-    ACTIVITY, Broadcast, Effects, NOT_SENT_MESSAGE, PeerReply, RequestOutcome, TurnEnd, UNSAVED_MESSAGE, error_outcome,
-    error_reply, ok_reply, refusal_about, share_request_event, store_failed, to_wire, turn_ended, turn_failed,
-    turn_shares_event, unix_now,
+    ACTIVITY, Broadcast, NOT_SENT_MESSAGE, PeerReply, RequestOutcome, TurnEnd, UNSAVED_MESSAGE, error_outcome,
+    error_reply, ok_reply, refusal_about, share_request_event, store_failed, subagent_event, to_wire, turn_ended,
+    turn_failed, turn_shares_event, unix_now,
 };
 use super::{HarnessKey, Service};
 use crate::fulcrum::{self, DesktopContext};
 use crate::log::Log;
-use crate::store::{QueuedRecord, RequestRecord, StreamingPngRedactor, ThreadMeta};
+use crate::store::{QueuedRecord, RequestRecord, StreamingPngRedactor, SubagentRecord, ThreadMeta};
 use crowbar_protocol::lever::{
-    ActState, ErrorCode, Event as WireEvent, RequestState, ShareAudit, ShareRequestState, StoppedAll, TurnOrigin,
-    TurnState,
+    ActState, ErrorCode, Event as WireEvent, RequestState, ShareAudit, ShareRequestState, StoppedAll, SubagentState,
+    TurnOrigin, TurnState,
 };
 use std::collections::{HashMap, HashSet, VecDeque, hash_map, hash_set};
 use std::time::{Duration, Instant};
@@ -1008,25 +1008,78 @@ impl Service {
         broadcasts
     }
 
-    /// A thread's harness did not end a turn it was asked to stop. The turn
-    /// ends as stopped, and that thread's harness ends with every process in
-    /// its group, leaving other threads running.
-    pub(super) fn force_stop(&mut self, thread_id: &str, turn: u64, log: &mut Log) -> Effects {
+    /// Ends a thread's working turn as stopped, and tells who watches the
+    /// thread.
+    pub(super) fn end_turn_as_stopped(&mut self, thread_id: &str, turn: u64, log: &mut Log) -> Vec<Broadcast> {
         self.turns.take_working_turn(thread_id);
-        let mut effects = Effects::default();
-        effects
-            .broadcasts
-            .extend(self.end_turn(thread_id, turn, TurnState::Stopped, None, log));
-        effects.broadcasts.push(Broadcast {
+        let mut broadcasts = self.end_turn(thread_id, turn, TurnState::Stopped, None, log);
+        broadcasts.push(Broadcast {
             thread_id: thread_id.to_string(),
             message: turn_ended(TurnEnd::Stopped, thread_id, turn),
         });
-        effects.extend(self.kill_harness_slot(
-            &HarnessKey::Thread(thread_id.to_string()),
-            "it did not stop a turn when asked",
-            log,
-        ));
-        effects
+        broadcasts
+    }
+
+    /// Ends the subagents and the turn that worked for a thread whose
+    /// harness is gone: as stopped where the person had asked for a Stop,
+    /// and as interrupted otherwise.
+    pub(super) fn interrupt_thread(&mut self, tid: &str, log: &mut Log) -> Vec<Broadcast> {
+        let mut broadcasts = Vec::new();
+        let now = unix_now();
+        let sub_ids: Vec<String> = self
+            .turns
+            .working_subagents_by_id()
+            .filter(|(_, s)| s.thread_id == tid)
+            .map(|(id, _)| id.clone())
+            .collect();
+        let mut ended_subs: Vec<WorkingSubagent> = sub_ids
+            .into_iter()
+            .filter_map(|id| self.turns.take_working_subagent(&id))
+            .collect();
+        ended_subs.sort_by(|a, b| a.thread_id.cmp(&b.thread_id).then(a.subagent_id.cmp(&b.subagent_id)));
+        for sub in ended_subs {
+            let state = if sub.stop_asked.is_some() {
+                SubagentState::Stopped
+            } else {
+                SubagentState::Interrupted
+            };
+            broadcasts.extend(self.record().subagent_ended(
+                &sub.thread_id,
+                sub.turn,
+                &sub.subagent_id,
+                state.clone(),
+                None,
+                log,
+            ));
+            let record = SubagentRecord {
+                id: sub.subagent_id,
+                title: sub.title,
+                state,
+                error: None,
+                started: sub.started,
+                ended: Some(now),
+                messages: Vec::new(),
+                acts: Vec::new(),
+            };
+            broadcasts.push(Broadcast {
+                thread_id: sub.thread_id.clone(),
+                message: subagent_event(&sub.thread_id, sub.turn, &record),
+            });
+        }
+
+        if let Some(active) = self.turns.take_working_turn(tid) {
+            let (state, end) = if active.stop_asked.is_some() {
+                (TurnState::Stopped, TurnEnd::Stopped)
+            } else {
+                (TurnState::Interrupted, TurnEnd::Interrupted)
+            };
+            broadcasts.extend(self.end_turn(tid, active.turn, state, None, log));
+            broadcasts.push(Broadcast {
+                thread_id: tid.to_string(),
+                message: turn_ended(end, tid, active.turn),
+            });
+        }
+        broadcasts
     }
 
     pub(super) fn handle_stop_all(&mut self, log: &mut Log) -> RequestOutcome {

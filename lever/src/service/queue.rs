@@ -337,6 +337,24 @@ impl Service {
         self.announce_queued(peer_id, &thread_id, turn, &queued)
     }
 
+    /// Each message steered into a thread's turn that its harness, now gone,
+    /// had yet to answer waits behind that turn, or is dropped with it.
+    pub(super) fn queue_untaken_of(&mut self, tid: &str, log: &mut Log) -> Effects {
+        let mut untaken = Effects::default();
+        let mut remaining_steers = Vec::new();
+        for pending in self.turns.take_pending_steers() {
+            if pending.thread_id == tid {
+                let effects = self.queue_untaken(pending, log);
+                untaken.replies.extend(effects.replies);
+                untaken.broadcasts.extend(effects.broadcasts);
+            } else {
+                remaining_steers.push(pending);
+            }
+        }
+        self.turns.keep_pending_steers(remaining_steers);
+        untaken
+    }
+
     /// Keeps a message behind `turn`, tells who watches the thread, and
     /// answers `peer_id` with `queued`.
     pub(super) fn queue(&mut self, msg: QueuedMessage<'_>, log: &mut Log) -> Effects {
