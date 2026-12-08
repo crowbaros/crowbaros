@@ -1,12 +1,9 @@
 // SPDX-License-Identifier: MIT
 //! What the dock holds and in what order: the person's pins, then the apps
 //! that run and are not pinned, each in a slot it keeps while it stays.
-//! Which window a click brings forward. Where the pins are kept: with the
-//! launcher service on Base, since the shell's account does not write the
-//! person's home (ADR 0032), and in the shell's runtime directory in a
-//! same-user session with no launcher service.
-
-use std::path::PathBuf;
+//! Which window a click brings forward. Where the pins are kept: with
+//! Base's launcher service, since the shell's account does not write the
+//! person's home (ADR 0032).
 
 use crowbar_protocol::launcher::{MAX_DOCK_PINS, MAX_SHELL_REQUEST_BYTES, Request, is_dock_pin_id};
 
@@ -226,8 +223,6 @@ pub(crate) enum Keeper {
     /// Nowhere: each start has Base's pins.
     #[default]
     Nowhere,
-    /// A file of the shell's own.
-    File(PathBuf),
     /// The launcher service, with the person's other preferences. Saves go
     /// out one at a time, off the thread that draws, the newest of those
     /// waiting each time.
@@ -236,35 +231,25 @@ pub(crate) enum Keeper {
 
 impl Keeper {
     pub(crate) fn for_shell(launcher: &LauncherClient) -> Self {
-        if launcher.is_configured() {
-            let (pins, waiting) = std::sync::mpsc::channel::<Vec<String>>();
-            let saving = launcher.clone();
-            std::thread::spawn(move || {
-                while let Ok(mut next) = waiting.recv() {
-                    while let Ok(newer) = waiting.try_recv() {
-                        next = newer;
-                    }
-                    if let Err(error) = saving.save_dock_pins(&next) {
-                        log::warn!("SHELL dock pins not kept: {error}");
-                    }
+        let (pins, waiting) = std::sync::mpsc::channel::<Vec<String>>();
+        let saving = launcher.clone();
+        std::thread::spawn(move || {
+            while let Ok(mut next) = waiting.recv() {
+                while let Ok(newer) = waiting.try_recv() {
+                    next = newer;
                 }
-            });
-            Keeper::Launcher(launcher.clone(), pins)
-        } else {
-            std::env::var_os("XDG_RUNTIME_DIR")
-                .filter(|v| !v.is_empty())
-                .map(|dir| PathBuf::from(dir).join("crowbaros-shell").join("dock-pins"))
-                .map_or(Keeper::Nowhere, Keeper::File)
-        }
+                if let Err(error) = saving.save_dock_pins(&next) {
+                    log::warn!("SHELL dock pins not kept: {error}");
+                }
+            }
+        });
+        Keeper::Launcher(launcher.clone(), pins)
     }
 
     /// The pins as they were last kept, or Base's.
     pub(crate) fn read(&self) -> Vec<String> {
         let saved = match self {
             Keeper::Nowhere => None,
-            Keeper::File(path) => crowbar_fs::read_regular_bounded(path, 64 << 10)
-                .ok()
-                .and_then(|raw| serde_json::from_slice::<serde_json::Value>(&raw).ok()),
             Keeper::Launcher(launcher, _) => launcher.dock_pins().ok().flatten(),
         };
         saved
@@ -276,13 +261,6 @@ impl Keeper {
     pub(crate) fn keep(&self, pins: &[String]) {
         match self {
             Keeper::Nowhere => {}
-            Keeper::File(path) => {
-                let body = serde_json::json!({ "pins": pins }).to_string();
-                if let Some(parent) = path.parent() {
-                    let _ = std::fs::create_dir_all(parent);
-                }
-                let _ = crowbar_fs::write_private_atomic(path, body.as_bytes());
-            }
             Keeper::Launcher(_, saver) => {
                 let _ = saver.send(pins.to_vec());
             }
@@ -517,5 +495,14 @@ mod tests {
         assert_eq!(pins_from(&serde_json::json!({"pins": "a.desktop"})), None);
         assert_eq!(pins_from(&serde_json::json!(null)), None);
         assert_eq!(Dock::default().pins, ids(&BASE_PINS));
+    }
+
+    #[test]
+    fn with_no_launcher_service_the_dock_has_bases_pins_and_keeps_no_others() {
+        let keeper = Keeper::for_shell(&LauncherClient::default());
+        assert!(matches!(keeper, Keeper::Launcher(..)));
+        assert_eq!(keeper.read(), ids(&BASE_PINS));
+        keeper.keep(&ids(&["foot.desktop"]));
+        assert_eq!(keeper.read(), ids(&BASE_PINS));
     }
 }
