@@ -70,9 +70,9 @@ deny = [
         "gpui-pre-wgpu",
     ], reason = "UI crates are allowed only in crowbar-ui and apps/*" },
     { crate = "ureq", wrappers = ["crowbar-vendor-apps"], reason = "only the vendor-app installer, crowbar-vendor-apps, fetches over HTTP" },
-    { crate = "backhand", wrappers = ["crowbar-vendor-apps"], reason = "only the vendor-app installer, crowbar-vendor-apps, reads SquashFS" },
-    { crate = "liblzma", wrappers = ["backhand", "crowbar-vendor-apps"], reason = "only the vendor-app installer, crowbar-vendor-apps, unpacks xz" },
-    { crate = "ruzstd", wrappers = ["crowbar-vendor-apps"], reason = "only the vendor-app installer, crowbar-vendor-apps, unpacks zstd" },
+    { crate = "backhand", wrappers = ["crowbar-cli", "crowbar-vendor-apps"], reason = "only the vendor-app installer, crowbar-vendor-apps, reads SquashFS; the crowbar command's tests write one to install from" },
+    { crate = "liblzma", wrappers = ["backhand", "crowbar-cli", "crowbar-vendor-apps"], reason = "only the vendor-app installer, crowbar-vendor-apps, unpacks xz; the crowbar command's tests pack a Debian package to install from" },
+    { crate = "ruzstd", wrappers = ["crowbar-cli", "crowbar-vendor-apps"], reason = "only the vendor-app installer, crowbar-vendor-apps, unpacks zstd; the crowbar command's tests pack a release to install from" },
 ]
 skip = [
     { crate = "bit-set@0.8.0", reason = "pulled by fancy-regex/syntect while wgpu/proptest use newer semver majors" },
