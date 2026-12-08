@@ -25,8 +25,10 @@ use crate::{
     State,
     client::{ObjectKind, ProtocolError},
     log,
-    model::ids::{ClientId, SurfaceId},
-    surface::Role,
+    model::{
+        ids::{ClientId, SurfaceId},
+        surface::Role,
+    },
 };
 
 /// The `wl_seat` version Fulcrum offers.

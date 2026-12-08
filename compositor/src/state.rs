@@ -36,11 +36,11 @@ use crate::{
     log,
     model::{
         ids::{BufferId, ClientId, PoolId, PositionerId, RegionId, SurfaceId},
+        shm::{Buffer, Pool},
+        surface::Surface,
         xdg::{Positioner, XdgSurface},
     },
     output::Output,
-    shm::{Buffer, Pool},
-    surface::Surface,
     windows::Window,
 };
 

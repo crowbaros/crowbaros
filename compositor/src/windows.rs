@@ -25,8 +25,7 @@ use crate::{
     geometry::Rect,
     identity::Identity,
     image::Image,
-    model::{ids::SurfaceId, xdg::XdgRole},
-    surface::Role,
+    model::{ids::SurfaceId, surface::Role, xdg::XdgRole},
 };
 
 /// How far inside the usable area of an output a new window is put.

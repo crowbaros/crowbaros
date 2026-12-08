@@ -16,8 +16,10 @@ use fulcrum_wire::{
 use crate::{
     State,
     client::{ObjectKind, ProtocolError},
-    model::ids::{ClientId, SurfaceId},
-    surface::Crop,
+    model::{
+        ids::{ClientId, SurfaceId},
+        surface::Crop,
+    },
 };
 
 /// The `wp_viewporter` version Fulcrum offers.

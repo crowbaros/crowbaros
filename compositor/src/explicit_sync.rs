@@ -34,20 +34,16 @@ use crate::{
     event_loop::Token,
     globals::GlobalKind,
     log,
-    model::ids::{ClientId, SurfaceId, TimelineId},
-    shm::Source,
-    surface::Pending,
+    model::{
+        ids::{ClientId, SurfaceId, TimelineId},
+        shm::Source,
+        surface::Pending,
+        timeline::Point,
+    },
 };
 
 /// The `wp_linux_drm_syncobj_manager_v1` version Fulcrum offers.
 pub(crate) const EXPLICIT_SYNC_VERSION: u32 = 1;
-
-/// A point of a timeline.
-#[derive(Clone, Debug)]
-pub(crate) struct Point {
-    pub timeline: Rc<Timeline>,
-    pub point: u64,
-}
 
 /// A commit held until its acquire point is signalled.
 pub(crate) struct Held {

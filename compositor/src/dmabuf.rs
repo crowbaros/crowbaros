@@ -40,8 +40,10 @@ use crate::{
     client::{ObjectKind, ProtocolError},
     globals::GlobalKind,
     image::format,
-    model::ids::{ClientId, ParamsId},
-    shm::{Buffer, Source},
+    model::{
+        ids::{ClientId, ParamsId},
+        shm::{Buffer, Source},
+    },
 };
 
 /// The `zwp_linux_dmabuf_v1` version Fulcrum offers.

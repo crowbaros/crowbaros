@@ -21,8 +21,10 @@ use crate::{
     State,
     client::{ObjectKind, ProtocolError},
     geometry::Rect,
-    model::ids::{ClientId, SurfaceId},
-    surface::Role,
+    model::{
+        ids::{ClientId, SurfaceId},
+        surface::Role,
+    },
 };
 
 /// The `zwlr_layer_shell_v1` version Fulcrum offers.

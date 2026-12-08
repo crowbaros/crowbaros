@@ -9,108 +9,26 @@
 //! A dma-buf the GPU imported is not copied: the surface shows it where it
 //! is, and the compositor releases it once other content replaces it.
 
-use std::{borrow::Cow, rc::Rc};
+use std::borrow::Cow;
 
-use fulcrum_sys::{
-    gles::{Target, Texture},
-    shm::BufferFile,
-};
+use fulcrum_sys::{gles::Target, shm::BufferFile};
 use fulcrum_wire::protocol::wayland::{wl_buffer, wl_shm, wl_shm_pool};
 
 use crate::{
     State,
     client::{ObjectKind, ProtocolError},
     image::{Image, format},
-    model::ids::{BufferId, ClientId, PoolId},
-    surface::{Content, GpuContent},
+    model::{
+        ids::{BufferId, ClientId, PoolId},
+        shm::{Buffer, CaptureBufferKind, Pool, Source},
+        surface::{Content, GpuContent},
+    },
 };
 
 /// The largest pool, in bytes. The declared size can exceed the pixels in
 /// use: `foot` reserves a sparse 512 MiB so it can scroll by moving a buffer's
 /// offset.
 pub const MAX_POOL_SIZE: usize = 1024 * 1024 * 1024;
-
-pub(crate) struct Pool {
-    /// Its client, whose budget of shared memory it counts against.
-    pub client: ClientId,
-    file: BufferFile,
-    /// Buffers made from it that still exist. A pool the client destroyed
-    /// lives until its last buffer goes.
-    buffers: usize,
-    object_alive: bool,
-}
-
-/// Where a buffer's pixels are.
-pub(crate) enum Source {
-    /// A region of a shared-memory pool.
-    Pool(PoolId),
-    /// A dma-buf of its own that the CPU copies (see `dmabuf.rs`).
-    Dmabuf { file: BufferFile },
-    /// A dma-buf the GPU imported, which it draws from where it is, and (when
-    /// used as an `ext-image-copy-capture-v1` target) draws straight into with
-    /// no CPU readback.
-    Gpu {
-        texture: Rc<Texture>,
-        fourcc: u32,
-        modifier: u64,
-        capture_target: Option<Target>,
-    },
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum CaptureBufferKind {
-    Shm,
-    Dmabuf,
-}
-
-pub(crate) struct Buffer {
-    pub client: ClientId,
-    pub object: u32,
-    pub source: Source,
-    offset: usize,
-    width: i32,
-    height: i32,
-    stride: i32,
-    format: u32,
-    /// How many surfaces' contents show it, uncopied. It is released when
-    /// none does.
-    held: usize,
-}
-
-impl Pool {
-    /// Its declared size in bytes.
-    pub(crate) fn size(&self) -> usize {
-        self.file.len()
-    }
-}
-
-impl Buffer {
-    pub(crate) fn new(
-        client: ClientId,
-        object: u32,
-        source: Source,
-        offset: usize,
-        size: (i32, i32),
-        stride: i32,
-        format: u32,
-    ) -> Buffer {
-        Buffer {
-            client,
-            object,
-            source,
-            offset,
-            width: size.0,
-            height: size.1,
-            stride,
-            format,
-            held: 0,
-        }
-    }
-
-    pub(crate) fn size(&self) -> (i32, i32) {
-        (self.width, self.height)
-    }
-}
 
 impl State {
     pub(crate) fn next_resource(&mut self) -> u64 {

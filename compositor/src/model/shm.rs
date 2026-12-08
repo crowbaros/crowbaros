@@ -1,0 +1,88 @@
+use crate::model::ids::{ClientId, PoolId};
+use fulcrum_sys::{
+    gles::{Target, Texture},
+    shm::BufferFile,
+};
+use std::rc::Rc;
+
+pub(crate) struct Pool {
+    /// Its client, whose budget of shared memory it counts against.
+    pub client: ClientId,
+    pub(crate) file: BufferFile,
+    /// Buffers made from it that still exist. A pool the client destroyed
+    /// lives until its last buffer goes.
+    pub(crate) buffers: usize,
+    pub(crate) object_alive: bool,
+}
+
+/// Where a buffer's pixels are.
+pub(crate) enum Source {
+    /// A region of a shared-memory pool.
+    Pool(PoolId),
+    /// A dma-buf of its own that the CPU copies (see `dmabuf.rs`).
+    Dmabuf { file: BufferFile },
+    /// A dma-buf the GPU imported, which it draws from where it is, and (when
+    /// used as an `ext-image-copy-capture-v1` target) draws straight into with
+    /// no CPU readback.
+    Gpu {
+        texture: Rc<Texture>,
+        fourcc: u32,
+        modifier: u64,
+        capture_target: Option<Target>,
+    },
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum CaptureBufferKind {
+    Shm,
+    Dmabuf,
+}
+
+pub(crate) struct Buffer {
+    pub client: ClientId,
+    pub object: u32,
+    pub source: Source,
+    pub(crate) offset: usize,
+    pub(crate) width: i32,
+    pub(crate) height: i32,
+    pub(crate) stride: i32,
+    pub(crate) format: u32,
+    /// How many surfaces' contents show it, uncopied. It is released when
+    /// none does.
+    pub(crate) held: usize,
+}
+
+impl Pool {
+    /// Its declared size in bytes.
+    pub(crate) fn size(&self) -> usize {
+        self.file.len()
+    }
+}
+
+impl Buffer {
+    pub(crate) fn new(
+        client: ClientId,
+        object: u32,
+        source: Source,
+        offset: usize,
+        size: (i32, i32),
+        stride: i32,
+        format: u32,
+    ) -> Buffer {
+        Buffer {
+            client,
+            object,
+            source,
+            offset,
+            width: size.0,
+            height: size.1,
+            stride,
+            format,
+            held: 0,
+        }
+    }
+
+    pub(crate) fn size(&self) -> (i32, i32) {
+        (self.width, self.height)
+    }
+}

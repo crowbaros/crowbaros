@@ -25,9 +25,9 @@ use crate::{
     geometry::Rect,
     model::{
         ids::{ClientId, PositionerId, SurfaceId},
+        surface::Role,
         xdg::{Positioner, ToplevelRequests, XdgRole, XdgSurface},
     },
-    surface::Role,
 };
 
 /// The `xdg_wm_base` version Fulcrum offers.

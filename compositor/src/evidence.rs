@@ -52,7 +52,7 @@ impl State {
             && self
                 .surfaces
                 .get(&root)
-                .is_some_and(super::surface::Surface::damaged_by_last_commit)
+                .is_some_and(crate::model::surface::Surface::damaged_by_last_commit)
         {
             let after = changed.at.elapsed();
             log::info!(

@@ -317,7 +317,7 @@ impl State {
             Element::Surface { surface, .. } => self
                 .surfaces
                 .get(surface)
-                .is_some_and(|s| matches!(s.current.content, Some(crate::surface::Content::Gpu(_)))),
+                .is_some_and(|s| matches!(s.current.content, Some(crate::model::surface::Content::Gpu(_)))),
             Element::Solid { .. }
             | Element::Cursor { .. }
             | Element::AgentPointer { .. }

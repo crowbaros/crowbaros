@@ -6,8 +6,10 @@ use super::{MAX_SUBSURFACE_DEPTH, pixel_bytes};
 use crate::{
     State,
     client::{ObjectKind, ProtocolError},
-    model::ids::{ClientId, SurfaceId},
-    surface::Role,
+    model::{
+        ids::{ClientId, SurfaceId},
+        surface::Role,
+    },
 };
 
 impl State {

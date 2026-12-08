@@ -11,8 +11,10 @@ use crate::{
     State,
     client::{ObjectKind, ProtocolError},
     data_device::{EVERY_ACTION, Offer},
-    model::ids::{ClientId, OfferId, SourceId, SurfaceId},
-    surface::Role,
+    model::{
+        ids::{ClientId, OfferId, SourceId, SurfaceId},
+        surface::Role,
+    },
 };
 
 pub(crate) struct DragStart {

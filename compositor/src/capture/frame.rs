@@ -17,9 +17,11 @@ use crate::{
     image::format,
     json::quote,
     log,
-    model::ids::{BufferId, ClientId, window_id},
+    model::{
+        ids::{BufferId, ClientId, window_id},
+        shm::CaptureBufferKind,
+    },
     shares::{CaptureOutlineTarget, ShareTarget},
-    shm::CaptureBufferKind,
 };
 
 impl State {
