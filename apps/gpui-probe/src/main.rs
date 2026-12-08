@@ -76,8 +76,10 @@ impl Probe {
             .border_2()
             .border_color(rgb(if self.controls[index].is_focused(window) {
                 accent
+            } else if self.studio {
+                0x858585
             } else {
-                if self.studio { 0x858585 } else { 0x6d8191 }
+                0x6d8191
             }))
             .bg(rgb(if index == 0 {
                 accent
@@ -281,7 +283,7 @@ impl Render for Probe {
                                     .child(
                                         div()
                                             .text_size(px(13.))
-                                            .child(format!("{:02}  Quiet surface. Sharp mind.", index)),
+                                            .child(format!("{index:02}  Quiet surface. Sharp mind.")),
                                     )
                                     .child(
                                         div()
@@ -312,14 +314,16 @@ fn main() {
     }
     env_logger::Builder::from_env(env_logger::Env::default().default_filter_or("info")).init();
     gpui_platform::application().run(|cx: &mut App| {
-        cx.text_system()
-            .add_fonts(vec![
-                Cow::Borrowed(include_bytes!("../fonts/Manrope-Regular.ttf")),
-                Cow::Borrowed(include_bytes!("../fonts/Manrope-SemiBold.ttf")),
-                Cow::Borrowed(include_bytes!("../fonts/Manrope-Bold.ttf")),
-                Cow::Borrowed(include_bytes!("../fonts/IBMPlexMono-Regular.ttf")),
-            ])
-            .expect("bundled fonts must load");
+        if let Err(err) = cx.text_system().add_fonts(vec![
+            Cow::Borrowed(include_bytes!("../fonts/Manrope-Regular.ttf")),
+            Cow::Borrowed(include_bytes!("../fonts/Manrope-SemiBold.ttf")),
+            Cow::Borrowed(include_bytes!("../fonts/Manrope-Bold.ttf")),
+            Cow::Borrowed(include_bytes!("../fonts/IBMPlexMono-Regular.ttf")),
+        ]) {
+            log::error!("GPUI_PROBE failed to load bundled fonts: {err}");
+            cx.quit();
+            return;
+        }
         cx.bind_keys([
             KeyBinding::new("ctrl-i", Increment, Some("GpuiProbe")),
             KeyBinding::new("ctrl-t", TogglePalette, Some("GpuiProbe")),
@@ -335,7 +339,7 @@ fn main() {
         })
         .detach();
         let bounds = Bounds::centered(None, size(px(820.), px(700.)), cx);
-        cx.open_window(
+        if let Err(err) = cx.open_window(
             WindowOptions {
                 window_bounds: Some(WindowBounds::Windowed(bounds)),
                 window_min_size: Some(size(px(640.), px(600.))),
@@ -347,8 +351,11 @@ fn main() {
                 ..Default::default()
             },
             |window, cx| cx.new(|cx| Probe::new(window, cx)),
-        )
-        .expect("Wayland window must open");
+        ) {
+            log::error!("GPUI_PROBE failed to open Wayland window: {err}");
+            cx.quit();
+            return;
+        }
         cx.activate(true);
     });
 }

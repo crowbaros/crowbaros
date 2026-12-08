@@ -428,6 +428,10 @@ fn run() -> anyhow::Result<()> {
                 Ok(snapshot) => snapshot,
                 Err(e) if watcher_compositor.closed() => {
                     log::error!("SHELL exits: the compositor's control channel is closed: {e}");
+                    #[expect(
+                        clippy::disallowed_methods,
+                        reason = "compositor watcher thread exits the shell when Fulcrum closes"
+                    )]
                     std::process::exit(1);
                 }
                 Err(_) => compositor::Snapshot::default(),

@@ -15,7 +15,7 @@ pub(crate) mod windows;
 use std::{
     path::{Path, PathBuf},
     sync::{
-        Mutex, Once,
+        Mutex, OnceLock,
         atomic::{AtomicU32, Ordering},
         mpsc,
     },
@@ -60,14 +60,15 @@ pub(crate) fn another_uid() -> u32 {
 /// The directory `XDG_RUNTIME_DIR` names for this process: where a compositor
 /// with a public socket would put it. The tests leave it empty.
 pub(crate) fn runtime_dir() -> PathBuf {
-    static SET: Once = Once::new();
-    let dir = base_dir().join("runtime");
-    SET.call_once(|| {
+    static SET: OnceLock<PathBuf> = OnceLock::new();
+    let dir = SET.get_or_init(|| {
+        let dir = base_dir().join("runtime");
         // Safety: set once, before any compositor thread starts.
         unsafe { std::env::set_var("XDG_RUNTIME_DIR", &dir) };
+        dir
     });
-    std::fs::create_dir_all(&dir).unwrap();
-    dir
+    std::fs::create_dir_all(dir).unwrap();
+    dir.clone()
 }
 
 fn base_dir() -> PathBuf {

@@ -7,6 +7,8 @@
 //!
 //! The cases come from a fixed seed, so a failure repeats.
 
+#![expect(clippy::expect_used, reason = "integration test helpers")]
+
 use std::{collections::VecDeque, os::fd::OwnedFd, os::unix::net::UnixStream};
 
 use fulcrum_wire::{

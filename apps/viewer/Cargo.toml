@@ -21,5 +21,8 @@ crowbar-fs = { path = "../../libs/crowbar-fs" }
 crowbar-ui = { path = "../../libs/crowbar-ui", features = ["gpui-component"] }
 crowbar-theme = { path = "../../libs/crowbar-theme" }
 
+[package.metadata.cargo-machete]
+ignored = ["kamadak-exif"]
+
 [lints]
 workspace = true

@@ -259,6 +259,10 @@ mod tests {
         let _listener = UnixListener::bind(&socket).unwrap();
         std::thread::sleep(Duration::from_secs_f64(seconds));
         // Exit while still listening like a real bus, before the test harness drops the socket.
+        #[expect(
+            clippy::disallowed_methods,
+            reason = "stand-in bus process exits before test harness teardown"
+        )]
         std::process::exit(0);
     }
 

@@ -1,0 +1,150 @@
+[graph]
+targets = ["x86_64-unknown-linux-gnu"]
+all-features = true
+
+[advisories]
+yanked = "deny"
+ignore = [
+    { id = "RUSTSEC-2026-0344", reason = "ruzstd 0.8.3 OOM fixed in 0.9.1; major bump tracked separately to keep this cleanup behavior-neutral" },
+    { id = "RUSTSEC-2026-0367", reason = "zip 3.0.0 ZipArchive::extract SUID preservation; apps/files uses manual by_index extraction and masks mode to 0o600 | (mode & 0o100)" },
+    { id = "RUSTSEC-2026-0368", reason = "zip 3.0.0 ZipArchive::extract symlink traversal; apps/files uses manual by_index extraction and rejects non-regular/non-dir entries" },
+    { id = "RUSTSEC-2026-0369", reason = "zip 3.0.0 ZipStreamReader symlink traversal; apps/files never uses ZipStreamReader and rejects links" },
+    { id = "RUSTSEC-2026-0429", reason = "zip 3.0.0 ZipArchive::extract symlink abort; apps/files uses manual by_index extraction and rejects symlinks" },
+    { id = "RUSTSEC-2026-0545", reason = "zip 3.0.0 AES HMAC truncation; apps/files disables aes-crypto via default-features = false" },
+    { id = "RUSTSEC-2026-0548", reason = "zip 3.0.0 ZipStreamReader header mismatch; apps/files never uses ZipStreamReader" },
+    { id = "RUSTSEC-2026-0459", reason = "libsqlite3-sys 0.38.2 WAL page-size mismatch CVE-2026-119375; lever opens only its private user-owned SQLite store and rusqlite 0.41 bump is tracked separately" },
+    { id = "RUSTSEC-2026-0370", reason = "zvariant 5.15.1 unmaintained notice; pulled transitively by gpui-pre-linux (ashpd, accesskit_unix, oo7) and zbus 5" },
+    { id = "RUSTSEC-2026-0543", reason = "chrono 0.4.45 unmaintained notice; pulled transitively by gpui-pre and gpui-component" },
+]
+
+[licenses]
+confidence-threshold = 0.8
+allow = [
+    "0BSD",
+    "Apache-2.0",
+    "Apache-2.0 WITH LLVM-exception",
+    "BSD-2-Clause",
+    "BSD-3-Clause",
+    "BSL-1.0",
+    "CC0-1.0",
+    "CDLA-Permissive-2.0",
+    "IJG",
+    "ISC",
+    "MIT",
+    "MIT-0",
+    "Unicode-3.0",
+    "Unlicense",
+    "Zlib",
+]
+exceptions = [
+    { allow = ["MPL-2.0"], crate = "option-ext" },
+]
+
+[bans]
+multiple-versions = "deny"
+wildcards = "deny"
+allow-wildcard-paths = true
+highlight = "all"
+workspace-default-features = "allow"
+external-default-features = "allow"
+deny = [
+    { crate = "openssl", reason = "use rustls instead of OpenSSL" },
+    { crate = "openssl-sys", reason = "use rustls instead of OpenSSL" },
+    { crate = "gpui-pre", wrappers = [
+        "crowbar-ui",
+        "crowbaros-calc",
+        "crowbaros-editor",
+        "crowbaros-files",
+        "crowbaros-lever-settings",
+        "crowbaros-monitor",
+        "crowbaros-shell",
+        "crowbaros-software",
+        "crowbaros-studio-settings",
+        "crowbaros-theme-studio",
+        "crowbaros-viewer",
+        "gpui-base",
+        "gpui-component",
+        "gpui-kit-assets",
+        "gpui-pre-linux",
+        "gpui-pre-platform",
+        "gpui-pre-wgpu",
+    ], reason = "UI crates are allowed only in crowbar-ui and apps/*" },
+    { crate = "crowbar-ui", wrappers = [
+        "crowbaros-calc",
+        "crowbaros-editor",
+        "crowbaros-files",
+        "crowbaros-lever-settings",
+        "crowbaros-monitor",
+        "crowbaros-shell",
+        "crowbaros-software",
+        "crowbaros-studio-settings",
+        "crowbaros-theme-studio",
+        "crowbaros-viewer",
+    ], reason = "crowbar-ui is allowed only in apps/*" },
+    { crate = "crowbar-actions", wrappers = [
+        "crowbar-helpers",
+        "crowbaros-lever-settings",
+        "crowbaros-monitor",
+        "crowbaros-shell",
+        "crowbaros-software",
+        "crowbaros-studio-settings",
+    ], reason = "crowbar-actions is allowed only in crowbar-helpers and desktop apps" },
+    { crate = "fulcrum-wire", wrappers = [
+        "crowbar-actions",
+        "crowbar-lever",
+    ], reason = "fulcrum-wire crosses into root only via crowbar-actions and crowbar-lever" },
+]
+skip = [
+    { crate = "bit-set@0.8.0", reason = "pulled by fancy-regex/syntect while wgpu/proptest use newer semver majors" },
+    { crate = "bit-set@0.10.0", reason = "pulled by naga/wgpu-core while proptest uses 0.11" },
+    { crate = "bit-vec@0.8.0", reason = "pulled by bit-set 0.8" },
+    { crate = "bit-vec@0.9.1", reason = "pulled by wgpu-core/bit-set 0.10 while proptest uses 0.10" },
+    { crate = "bitflags@1.3.2", reason = "pulled by fluent-uri/globwalk/lsp-types" },
+    { crate = "block-buffer@0.10.4", reason = "pulled by digest 0.10 alongside digest 0.11" },
+    { crate = "convert_case@0.10.0", reason = "pulled by derive_more-impl alongside proptest-macro 0.11" },
+    { crate = "cpufeatures@0.2.17", reason = "pulled by aes/sha2 0.10 alongside sha2 0.11" },
+    { crate = "crypto-common@0.1.7", reason = "pulled by cipher/digest 0.10 alongside digest 0.11" },
+    { crate = "darling@0.21.3", reason = "pulled by deku_derive alongside serde_with_macros 0.24" },
+    { crate = "darling_core@0.21.3", reason = "pulled by darling 0.21" },
+    { crate = "darling_macro@0.21.3", reason = "pulled by darling 0.21" },
+    { crate = "digest@0.10.7", reason = "pulled by sha2 0.10 alongside sha2 0.11" },
+    { crate = "dirs@5.0.1", reason = "pulled by zed-font-kit alongside shellexpand 6" },
+    { crate = "dirs-sys@0.4.1", reason = "pulled by dirs 5 alongside dirs 6" },
+    { crate = "font-types@0.11.3", reason = "pulled by read-fonts 0.37 alongside cosmic-text/usvg" },
+    { crate = "fontdb@0.23.0", reason = "pulled by cosmic-text 0.19 alongside usvg 0.49" },
+    { crate = "getrandom@0.3.4", reason = "pulled by rand_core 0.9 alongside getrandom 0.4" },
+    { crate = "harfrust@0.5.2", reason = "pulled by cosmic-text 0.19 alongside harfrust 0.12" },
+    { crate = "hashbrown@0.16.1", reason = "pulled by gpu-allocator alongside indexmap/wgpu 0.17" },
+    { crate = "itertools@0.11.0", reason = "pulled by rust-i18n-support alongside gpui 0.14" },
+    { crate = "miniz_oxide@0.8.9", reason = "pulled by flate2/zip alongside png/tiff 0.9" },
+    { crate = "phf@0.11.3", reason = "pulled alongside phf 0.14" },
+    { crate = "phf_generator@0.11.3", reason = "pulled by phf 0.11" },
+    { crate = "phf_shared@0.11.3", reason = "pulled by phf 0.11" },
+    { crate = "pollster@0.2.5", reason = "pulled by gpui-pre-linux alongside wgpu 0.4" },
+    { crate = "quick-error@1.2.3", reason = "pulled alongside quick-error 2" },
+    { crate = "rand@0.8.8", reason = "pulled alongside rand 0.9/0.10" },
+    { crate = "rand@0.9.5", reason = "pulled alongside rand 0.10" },
+    { crate = "rand_core@0.6.4", reason = "pulled by rand 0.8" },
+    { crate = "rand_core@0.9.5", reason = "pulled by rand 0.9" },
+    { crate = "read-fonts@0.37.0", reason = "pulled alongside read-fonts 0.41" },
+    { crate = "rustc-hash@1.1.0", reason = "pulled alongside rustc-hash 2" },
+    { crate = "serde_spanned@0.6.9", reason = "pulled by toml 0.8 alongside toml 1" },
+    { crate = "sha2@0.10.9", reason = "pulled by crowbar-actions/oo7 while rust-embed uses sha2 0.11" },
+    { crate = "skrifa@0.40.0", reason = "pulled by cosmic-text 0.19 alongside swash/usvg 0.44" },
+    { crate = "spin@0.9.9", reason = "pulled by flume alongside gpui-pre 0.10" },
+    { crate = "syn@2.0.119", reason = "proc-macro dependencies split across syn 2 and syn 3" },
+    { crate = "thiserror@1.0.69", reason = "pulled by filedescriptor/postage alongside thiserror 2" },
+    { crate = "thiserror-impl@1.0.69", reason = "pulled by thiserror 1" },
+    { crate = "toml@0.8.23", reason = "pulled by rust-i18n-support alongside crowbar-actions/embed-resource toml 1" },
+    { crate = "toml_datetime@0.6.11", reason = "pulled by toml 0.8 alongside toml 1" },
+    { crate = "toml_edit@0.22.27", reason = "pulled by rust-i18n alongside proc-macro-crate 0.25" },
+    { crate = "winnow@0.7.15", reason = "pulled by toml_edit 0.22 alongside toml 1/zbus" },
+    { crate = "zbus@5.19.0", reason = "pulled by workspace/oo7/ashpd while notify-rust uses zbus 6" },
+    { crate = "zbus_macros@5.19.0", reason = "pulled by zbus 5 alongside zbus 6" },
+]
+
+[sources]
+unknown-registry = "deny"
+unknown-git = "deny"
+allow-registry = ["https://github.com/rust-lang/crates.io-index"]
+allow-git = []

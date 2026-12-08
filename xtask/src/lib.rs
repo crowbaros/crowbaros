@@ -1,0 +1,710 @@
+// SPDX-License-Identifier: MIT
+//! Workspace layering and hygiene verification across both CrowbarOS Cargo workspaces.
+
+use std::{
+    collections::{BTreeMap, BTreeSet, HashMap},
+    ffi::OsString,
+    fs,
+    path::{Path, PathBuf},
+    process::Command,
+};
+
+use serde::Deserialize;
+
+/// Logical architectural layer of a crate in CrowbarOS.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub enum Layer {
+    Foundation,
+    Domain,
+    Ui,
+    App,
+    Base,
+    Lever,
+    Tooling,
+    CompositorCodegen,
+    CompositorLowLevel,
+    CompositorProbe,
+    CompositorRoot,
+}
+
+/// Cargo dependency kind.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum DepKind {
+    Normal,
+    Dev,
+    Build,
+}
+
+/// Directed edge from one workspace crate to a declared dependency.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct DepEdge {
+    pub name: String,
+    pub kind: DepKind,
+}
+
+/// A workspace crate and its declared dependencies.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CrateNode {
+    pub name: String,
+    pub deps: Vec<DepEdge>,
+}
+
+/// Combined workspace crate graph.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CrateGraph {
+    pub crates: BTreeMap<String, CrateNode>,
+}
+
+const UI_EXTERNAL_CRATES: &[&str] = &[
+    "gpui-pre",
+    "gpui-pre-platform",
+    "gpui-pre-linux",
+    "gpui-pre-wgpu",
+    "gpui-component",
+    "gpui-base",
+    "gpui-kit-assets",
+];
+
+const EXCLUDED_DIRS: &[&str] = &[".git", "target", ".lab", "gpui-source"];
+
+/// Resolves the repository root from the `xtask` manifest directory.
+pub fn repo_root() -> Option<PathBuf> {
+    Path::new(env!("CARGO_MANIFEST_DIR")).parent().map(Path::to_path_buf)
+}
+
+/// Classifies a CrowbarOS workspace crate name into its architectural [`Layer`].
+pub fn classify_crate(name: &str) -> Option<Layer> {
+    match name {
+        "crowbar-calc" | "crowbar-fs" | "crowbar-ipc" => Some(Layer::Foundation),
+        "crowbar-theme" | "crowbar-actions" => Some(Layer::Domain),
+        "crowbar-ui" => Some(Layer::Ui),
+        "crowbaros-calc"
+        | "crowbaros-editor"
+        | "crowbaros-files"
+        | "crowbaros-lever-settings"
+        | "crowbaros-monitor"
+        | "crowbaros-shell"
+        | "crowbaros-software"
+        | "crowbaros-studio-settings"
+        | "crowbaros-theme-studio"
+        | "crowbaros-viewer" => Some(Layer::App),
+        "crowbar-helpers" | "crowbar-notify" | "crowbar-portal" => Some(Layer::Base),
+        "crowbar-lever" | "crowbar-agent" => Some(Layer::Lever),
+        "xtask" => Some(Layer::Tooling),
+        "fulcrum-codegen" => Some(Layer::CompositorCodegen),
+        "fulcrum-sys" | "fulcrum-wire" => Some(Layer::CompositorLowLevel),
+        "crowbar-probe" => Some(Layer::CompositorProbe),
+        "crowbar-compositor" => Some(Layer::CompositorRoot),
+        _ => None,
+    }
+}
+
+fn edge_allowed(src_name: &str, src_layer: Layer, dep_name: &str, dep_kind: DepKind, dst_layer: Option<Layer>) -> bool {
+    if src_name == "crowbar-calc" || src_name == "fulcrum-codegen" {
+        return false;
+    }
+
+    let Some(dst_layer) = dst_layer else {
+        return match src_name {
+            "fulcrum-sys" => matches!(dep_name, "rustix" | "libc"),
+            "fulcrum-wire" => dep_name == "rustix",
+            _ => !UI_EXTERNAL_CRATES.contains(&dep_name) || matches!(src_layer, Layer::Ui | Layer::App),
+        };
+    };
+
+    if src_name == dep_name {
+        return false;
+    }
+
+    match src_layer {
+        Layer::Foundation | Layer::Tooling | Layer::CompositorCodegen | Layer::CompositorLowLevel => false,
+        Layer::Domain => match src_name {
+            "crowbar-theme" => matches!(dst_layer, Layer::Foundation),
+            "crowbar-actions" => {
+                matches!(dst_layer, Layer::Foundation) || matches!(dep_name, "crowbar-theme" | "fulcrum-wire")
+            }
+            _ => false,
+        },
+        Layer::Ui => matches!(dst_layer, Layer::Foundation) || dep_name == "crowbar-theme",
+        Layer::App => matches!(dst_layer, Layer::Foundation | Layer::Domain | Layer::Ui),
+        Layer::Base => match src_name {
+            "crowbar-helpers" => {
+                matches!(dst_layer, Layer::Foundation) || matches!(dep_name, "crowbar-theme" | "crowbar-actions")
+            }
+            "crowbar-notify" | "crowbar-portal" => {
+                matches!(dst_layer, Layer::Foundation) || dep_name == "crowbar-theme"
+            }
+            _ => false,
+        },
+        Layer::Lever => match src_name {
+            "crowbar-lever" => matches!(dst_layer, Layer::Foundation) || dep_name == "fulcrum-wire",
+            "crowbar-agent" => matches!(dst_layer, Layer::Foundation),
+            _ => false,
+        },
+        Layer::CompositorProbe => matches!(dst_layer, Layer::CompositorLowLevel),
+        Layer::CompositorRoot => {
+            if dep_name == "crowbar-probe" {
+                dep_kind == DepKind::Dev
+            } else {
+                matches!(dst_layer, Layer::CompositorLowLevel)
+            }
+        }
+    }
+}
+
+/// Validates layer classifications, dependency direction rules, and acyclicity.
+pub fn validate_graph(graph: &CrateGraph) -> Result<(), Vec<String>> {
+    let mut errors = Vec::new();
+    let mut layers = BTreeMap::new();
+
+    for name in graph.crates.keys() {
+        match classify_crate(name) {
+            Some(layer) => {
+                layers.insert(name.as_str(), layer);
+            }
+            None => errors.push(format!("unclassified workspace crate `{name}`")),
+        }
+    }
+
+    for node in graph.crates.values() {
+        let Some(&src_layer) = layers.get(node.name.as_str()) else {
+            continue;
+        };
+        for dep in &node.deps {
+            let dst_layer = layers
+                .get(dep.name.as_str())
+                .copied()
+                .or_else(|| classify_crate(&dep.name));
+            if !edge_allowed(&node.name, src_layer, &dep.name, dep.kind, dst_layer) {
+                let kind = match dep.kind {
+                    DepKind::Normal => "normal",
+                    DepKind::Dev => "dev",
+                    DepKind::Build => "build",
+                };
+                errors.push(format!(
+                    "forbidden {kind} dependency `{}` ({src_layer:?}) -> `{}`",
+                    node.name, dep.name
+                ));
+            }
+        }
+    }
+
+    check_cycles(graph, &mut errors);
+
+    if errors.is_empty() { Ok(()) } else { Err(errors) }
+}
+
+fn check_cycles(graph: &CrateGraph, errors: &mut Vec<String>) {
+    #[derive(Clone, Copy, PartialEq, Eq)]
+    enum Mark {
+        Visiting,
+        Visited,
+    }
+
+    fn dfs<'a>(
+        name: &'a str,
+        graph: &'a CrateGraph,
+        marks: &mut HashMap<&'a str, Mark>,
+        stack: &mut Vec<&'a str>,
+        errors: &mut Vec<String>,
+    ) {
+        marks.insert(name, Mark::Visiting);
+        stack.push(name);
+        if let Some(node) = graph.crates.get(name) {
+            for dep in &node.deps {
+                let target = dep.name.as_str();
+                if !graph.crates.contains_key(target) {
+                    continue;
+                }
+                match marks.get(target) {
+                    Some(Mark::Visiting) => {
+                        let start = stack.iter().position(|&item| item == target).unwrap_or(0);
+                        let mut cycle = stack[start..].to_vec();
+                        cycle.push(target);
+                        errors.push(format!("dependency cycle detected: {}", cycle.join(" -> ")));
+                    }
+                    Some(Mark::Visited) => {}
+                    None => dfs(target, graph, marks, stack, errors),
+                }
+            }
+        }
+        stack.pop();
+        marks.insert(name, Mark::Visited);
+    }
+
+    let mut marks = HashMap::new();
+    let mut stack = Vec::new();
+    for name in graph.crates.keys() {
+        if !marks.contains_key(name.as_str()) {
+            dfs(name, graph, &mut marks, &mut stack, errors);
+        }
+    }
+}
+
+/// Runs all workspace layering and repository hygiene checks against `repo_root`.
+pub fn check_repo(repo_root: &Path) -> Result<(), Vec<String>> {
+    let mut errors = Vec::new();
+    let mut member_manifests = Vec::new();
+
+    match load_combined_graph(repo_root, &mut member_manifests) {
+        Ok(graph) => {
+            if let Err(mut graph_errors) = validate_graph(&graph) {
+                errors.append(&mut graph_errors);
+            }
+        }
+        Err(err) => errors.push(err),
+    }
+
+    check_member_manifests(repo_root, &member_manifests, &mut errors);
+    check_single_rustfmt(repo_root, &mut errors);
+    check_identical_clippy_configs(repo_root, &mut errors);
+    check_root_excludes(repo_root, &mut errors);
+    check_gpui_probe_lints(repo_root, &mut errors);
+
+    if errors.is_empty() { Ok(()) } else { Err(errors) }
+}
+
+#[derive(Deserialize)]
+struct RawMetadata {
+    packages: Vec<RawPackage>,
+    workspace_members: Vec<String>,
+}
+
+#[derive(Deserialize)]
+struct RawPackage {
+    id: String,
+    name: String,
+    manifest_path: PathBuf,
+    dependencies: Vec<RawDependency>,
+}
+
+#[derive(Deserialize)]
+struct RawDependency {
+    name: String,
+    kind: Option<String>,
+}
+
+fn load_workspace_metadata(manifest_path: &Path) -> Result<RawMetadata, String> {
+    let cargo = std::env::var_os("CARGO").unwrap_or_else(|| OsString::from("cargo"));
+    let output = Command::new(cargo)
+        .arg("metadata")
+        .arg("--format-version")
+        .arg("1")
+        .arg("--no-deps")
+        .arg("--manifest-path")
+        .arg(manifest_path)
+        .output()
+        .map_err(|err| format!("failed to run cargo metadata on {}: {err}", manifest_path.display()))?;
+    if !output.status.success() {
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        return Err(format!(
+            "cargo metadata failed for {}: {}",
+            manifest_path.display(),
+            stderr.trim()
+        ));
+    }
+    serde_json::from_slice(&output.stdout)
+        .map_err(|err| format!("invalid cargo metadata JSON for {}: {err}", manifest_path.display()))
+}
+
+fn load_combined_graph(repo_root: &Path, member_manifests: &mut Vec<PathBuf>) -> Result<CrateGraph, String> {
+    let mut crates = BTreeMap::new();
+    for rel in ["Cargo.toml", "compositor/Cargo.toml"] {
+        let metadata = load_workspace_metadata(&repo_root.join(rel))?;
+        let members: BTreeSet<&str> = metadata.workspace_members.iter().map(String::as_str).collect();
+        for pkg in metadata.packages {
+            if !members.contains(pkg.id.as_str()) {
+                continue;
+            }
+            member_manifests.push(pkg.manifest_path);
+            let deps = pkg
+                .dependencies
+                .into_iter()
+                .map(|dep| DepEdge {
+                    name: dep.name,
+                    kind: match dep.kind.as_deref() {
+                        Some("dev") => DepKind::Dev,
+                        Some("build") => DepKind::Build,
+                        _ => DepKind::Normal,
+                    },
+                })
+                .collect();
+            if crates
+                .insert(pkg.name.clone(), CrateNode { name: pkg.name, deps })
+                .is_some()
+            {
+                return Err(format!("duplicate workspace package across root and compositor: {rel}"));
+            }
+        }
+    }
+    Ok(CrateGraph { crates })
+}
+
+fn read_toml(path: &Path) -> Result<toml::Table, String> {
+    let text = fs::read_to_string(path).map_err(|err| format!("failed to read {}: {err}", path.display()))?;
+    toml::from_str::<toml::Table>(&text).map_err(|err| format!("invalid TOML in {}: {err}", path.display()))
+}
+
+fn check_member_manifests(repo_root: &Path, manifests: &[PathBuf], errors: &mut Vec<String>) {
+    for manifest_path in manifests {
+        let table = match read_toml(manifest_path) {
+            Ok(table) => table,
+            Err(err) => {
+                errors.push(err);
+                continue;
+            }
+        };
+        let opted_in = table
+            .get("lints")
+            .and_then(toml::Value::as_table)
+            .and_then(|lints| lints.get("workspace"))
+            .and_then(toml::Value::as_bool)
+            == Some(true);
+        if !opted_in {
+            let rel = manifest_path.strip_prefix(repo_root).unwrap_or(manifest_path);
+            errors.push(format!("{} must set `[lints] workspace = true`", rel.display()));
+        }
+
+        check_gpui_dev_deps(repo_root, manifest_path, &table, errors);
+    }
+}
+
+fn check_gpui_dev_deps(repo_root: &Path, manifest_path: &Path, table: &toml::Table, errors: &mut Vec<String>) {
+    if let Some(dev_deps) = table.get("dev-dependencies").and_then(toml::Value::as_table) {
+        check_gpui_table(repo_root, manifest_path, dev_deps, errors);
+    }
+    if let Some(targets) = table.get("target").and_then(toml::Value::as_table) {
+        for target_val in targets.values() {
+            if let Some(dev_deps) = target_val
+                .as_table()
+                .and_then(|t| t.get("dev-dependencies"))
+                .and_then(toml::Value::as_table)
+            {
+                check_gpui_table(repo_root, manifest_path, dev_deps, errors);
+            }
+        }
+    }
+}
+
+fn check_gpui_table(repo_root: &Path, manifest_path: &Path, dev_deps: &toml::Table, errors: &mut Vec<String>) {
+    for (dep_key, spec) in dev_deps {
+        let Some(spec_table) = spec.as_table() else {
+            if dep_key == "gpui-pre" {
+                let rel = manifest_path.strip_prefix(repo_root).unwrap_or(manifest_path);
+                errors.push(format!(
+                    "{}: dev-dependency on `gpui-pre` must set `default-features = false`",
+                    rel.display()
+                ));
+            }
+            continue;
+        };
+        let pkg_name = spec_table
+            .get("package")
+            .and_then(toml::Value::as_str)
+            .unwrap_or(dep_key.as_str());
+        if pkg_name == "gpui-pre" && spec_table.get("default-features").and_then(toml::Value::as_bool) != Some(false) {
+            let rel = manifest_path.strip_prefix(repo_root).unwrap_or(manifest_path);
+            errors.push(format!(
+                "{}: dev-dependency `{dep_key}` on `gpui-pre` must set `default-features = false`",
+                rel.display()
+            ));
+        }
+    }
+}
+
+fn check_single_rustfmt(repo_root: &Path, errors: &mut Vec<String>) {
+    let root_rustfmt = repo_root.join("rustfmt.toml");
+    if !root_rustfmt.is_file() {
+        errors.push("missing root `rustfmt.toml`".to_owned());
+    }
+
+    let mut found = Vec::new();
+    collect_named_files(repo_root, "rustfmt.toml", &mut found, errors);
+    for path in found {
+        if path != root_rustfmt {
+            let rel = path.strip_prefix(repo_root).unwrap_or(&path);
+            errors.push(format!(
+                "per-crate `{}` is forbidden; use root rustfmt.toml",
+                rel.display()
+            ));
+        }
+    }
+}
+
+fn collect_named_files(dir: &Path, target_name: &str, found: &mut Vec<PathBuf>, errors: &mut Vec<String>) {
+    let entries = match fs::read_dir(dir) {
+        Ok(entries) => entries,
+        Err(err) => {
+            errors.push(format!("failed to read directory {}: {err}", dir.display()));
+            return;
+        }
+    };
+    for entry in entries {
+        let entry = match entry {
+            Ok(entry) => entry,
+            Err(err) => {
+                errors.push(format!("failed to inspect entry in {}: {err}", dir.display()));
+                continue;
+            }
+        };
+        let file_type = match entry.file_type() {
+            Ok(ft) => ft,
+            Err(err) => {
+                errors.push(format!("failed to inspect file type {}: {err}", entry.path().display()));
+                continue;
+            }
+        };
+        if file_type.is_symlink() {
+            continue;
+        }
+        let name = entry.file_name();
+        if file_type.is_dir() {
+            if EXCLUDED_DIRS.iter().any(|&skip| name == skip) {
+                continue;
+            }
+            collect_named_files(&entry.path(), target_name, found, errors);
+        } else if file_type.is_file() && name == target_name {
+            found.push(entry.path());
+        }
+    }
+}
+
+fn check_identical_clippy_configs(repo_root: &Path, errors: &mut Vec<String>) {
+    let root_clippy = repo_root.join("clippy.toml");
+    let compositor_clippy = repo_root.join("compositor/clippy.toml");
+    match (fs::read(&root_clippy), fs::read(&compositor_clippy)) {
+        (Ok(root_bytes), Ok(comp_bytes)) => {
+            if root_bytes != comp_bytes {
+                errors.push("`compositor/clippy.toml` must stay byte-identical to `clippy.toml`".to_owned());
+            }
+        }
+        (Err(err), _) => errors.push(format!("failed to read `clippy.toml`: {err}")),
+        (_, Err(err)) => errors.push(format!("failed to read `compositor/clippy.toml`: {err}")),
+    }
+}
+
+fn check_root_excludes(repo_root: &Path, errors: &mut Vec<String>) {
+    let table = match read_toml(&repo_root.join("Cargo.toml")) {
+        Ok(table) => table,
+        Err(err) => {
+            errors.push(err);
+            return;
+        }
+    };
+    let excludes: Vec<&str> = table
+        .get("workspace")
+        .and_then(toml::Value::as_table)
+        .and_then(|ws| ws.get("exclude"))
+        .and_then(toml::Value::as_array)
+        .map(|arr| arr.iter().filter_map(toml::Value::as_str).collect())
+        .unwrap_or_default();
+    for required in ["compositor", "apps/gpui-probe"] {
+        if !excludes.contains(&required) {
+            errors.push(format!("root Cargo.toml `workspace.exclude` must contain `{required}`"));
+        }
+    }
+}
+
+fn check_gpui_probe_lints(repo_root: &Path, errors: &mut Vec<String>) {
+    let root_table = match read_toml(&repo_root.join("Cargo.toml")) {
+        Ok(table) => table,
+        Err(err) => {
+            errors.push(err);
+            return;
+        }
+    };
+    let probe_table = match read_toml(&repo_root.join("apps/gpui-probe/Cargo.toml")) {
+        Ok(table) => table,
+        Err(err) => {
+            errors.push(err);
+            return;
+        }
+    };
+
+    let ws_lints = root_table
+        .get("workspace")
+        .and_then(toml::Value::as_table)
+        .and_then(|ws| ws.get("lints"))
+        .and_then(toml::Value::as_table);
+    let probe_lints = probe_table.get("lints").and_then(toml::Value::as_table);
+
+    for section in ["rust", "clippy"] {
+        let expected = ws_lints.and_then(|l| l.get(section));
+        let actual = probe_lints.and_then(|l| l.get(section));
+        match (expected, actual) {
+            (Some(exp), Some(act)) if exp == act => {}
+            _ => errors.push(format!(
+                "apps/gpui-probe/Cargo.toml `[lints.{section}]` must match root Cargo.toml `[workspace.lints.{section}]`"
+            )),
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn valid_baseline_graph() -> CrateGraph {
+        let crates = [
+            ("crowbar-calc", vec![]),
+            ("crowbar-fs", vec![("libc", DepKind::Normal)]),
+            ("crowbar-ipc", vec![("serde", DepKind::Normal)]),
+            ("crowbar-theme", vec![("crowbar-fs", DepKind::Normal)]),
+            (
+                "crowbar-actions",
+                vec![
+                    ("crowbar-fs", DepKind::Normal),
+                    ("crowbar-ipc", DepKind::Normal),
+                    ("crowbar-theme", DepKind::Normal),
+                    ("fulcrum-wire", DepKind::Normal),
+                ],
+            ),
+            (
+                "crowbar-ui",
+                vec![
+                    ("crowbar-theme", DepKind::Normal),
+                    ("gpui-pre", DepKind::Normal),
+                    ("gpui-pre", DepKind::Dev),
+                ],
+            ),
+            (
+                "crowbaros-calc",
+                vec![
+                    ("crowbar-calc", DepKind::Normal),
+                    ("crowbar-ui", DepKind::Normal),
+                    ("gpui-pre", DepKind::Normal),
+                ],
+            ),
+            (
+                "crowbaros-editor",
+                vec![
+                    ("crowbar-fs", DepKind::Normal),
+                    ("crowbar-ui", DepKind::Normal),
+                    ("gpui-pre", DepKind::Normal),
+                ],
+            ),
+            (
+                "crowbar-helpers",
+                vec![
+                    ("crowbar-fs", DepKind::Normal),
+                    ("crowbar-ipc", DepKind::Normal),
+                    ("crowbar-theme", DepKind::Normal),
+                    ("crowbar-actions", DepKind::Normal),
+                ],
+            ),
+            ("crowbar-notify", vec![("crowbar-ipc", DepKind::Normal)]),
+            ("crowbar-portal", vec![("crowbar-theme", DepKind::Normal)]),
+            (
+                "crowbar-lever",
+                vec![
+                    ("crowbar-fs", DepKind::Normal),
+                    ("crowbar-ipc", DepKind::Normal),
+                    ("fulcrum-wire", DepKind::Normal),
+                ],
+            ),
+            ("crowbar-agent", vec![("crowbar-ipc", DepKind::Normal)]),
+            ("xtask", vec![("serde_json", DepKind::Normal)]),
+            ("fulcrum-codegen", vec![]),
+            (
+                "fulcrum-sys",
+                vec![("rustix", DepKind::Normal), ("libc", DepKind::Normal)],
+            ),
+            ("fulcrum-wire", vec![("rustix", DepKind::Normal)]),
+            (
+                "crowbar-probe",
+                vec![("fulcrum-sys", DepKind::Normal), ("fulcrum-wire", DepKind::Normal)],
+            ),
+            (
+                "crowbar-compositor",
+                vec![
+                    ("fulcrum-sys", DepKind::Normal),
+                    ("fulcrum-wire", DepKind::Normal),
+                    ("crowbar-probe", DepKind::Dev),
+                ],
+            ),
+        ]
+        .into_iter()
+        .map(|(name, deps)| {
+            (
+                name.to_owned(),
+                CrateNode {
+                    name: name.to_owned(),
+                    deps: deps
+                        .into_iter()
+                        .map(|(dep_name, kind)| DepEdge {
+                            name: dep_name.to_owned(),
+                            kind,
+                        })
+                        .collect(),
+                },
+            )
+        })
+        .collect();
+        CrateGraph { crates }
+    }
+
+    fn assert_edge_rejected(src: &str, dst: &str, kind: DepKind) {
+        let mut graph = valid_baseline_graph();
+        graph.crates.get_mut(src).unwrap().deps.push(DepEdge {
+            name: dst.to_owned(),
+            kind,
+        });
+        let err = validate_graph(&graph)
+            .err()
+            .unwrap_or_else(|| panic!("expected forbidden edge error for {src} -> {dst}"));
+        assert!(
+            err.iter().any(|msg| msg.contains(src) && msg.contains(dst)),
+            "expected error mentioning {src} -> {dst}, got: {err:?}"
+        );
+    }
+
+    #[test]
+    fn valid_graph_passes() {
+        validate_graph(&valid_baseline_graph()).unwrap();
+    }
+
+    #[test]
+    fn rejects_forbidden_layer_edges() {
+        assert_edge_rejected("crowbar-fs", "crowbaros-calc", DepKind::Normal);
+        assert_edge_rejected("crowbar-helpers", "crowbar-ui", DepKind::Normal);
+        assert_edge_rejected("crowbar-lever", "crowbar-actions", DepKind::Normal);
+        assert_edge_rejected("crowbar-agent", "crowbar-lever", DepKind::Normal);
+        assert_edge_rejected("crowbaros-calc", "crowbaros-editor", DepKind::Normal);
+        assert_edge_rejected("crowbar-theme", "gpui-pre", DepKind::Normal);
+        assert_edge_rejected("crowbar-theme", "gpui-pre", DepKind::Dev);
+        assert_edge_rejected("fulcrum-wire", "gpui-pre", DepKind::Normal);
+        assert_edge_rejected("fulcrum-sys", "fulcrum-wire", DepKind::Normal);
+        assert_edge_rejected("fulcrum-codegen", "rustix", DepKind::Normal);
+        assert_edge_rejected("crowbar-compositor", "crowbar-probe", DepKind::Normal);
+        assert_edge_rejected("crowbar-calc", "libc", DepKind::Normal);
+        assert_edge_rejected("crowbar-notify", "xtask", DepKind::Normal);
+    }
+
+    #[test]
+    fn rejects_dependency_cycles() {
+        let mut graph = valid_baseline_graph();
+        graph.crates.get_mut("crowbar-fs").unwrap().deps.push(DepEdge {
+            name: "crowbar-theme".to_owned(),
+            kind: DepKind::Normal,
+        });
+        let err = validate_graph(&graph).unwrap_err();
+        assert!(err.iter().any(|msg| msg.contains("dependency cycle detected")));
+    }
+
+    #[test]
+    fn rejects_unclassified_crate() {
+        let mut graph = valid_baseline_graph();
+        graph.crates.insert(
+            "rogue-crate".to_owned(),
+            CrateNode {
+                name: "rogue-crate".to_owned(),
+                deps: vec![],
+            },
+        );
+        let err = validate_graph(&graph).unwrap_err();
+        assert!(
+            err.iter()
+                .any(|msg| msg.contains("unclassified workspace crate `rogue-crate`"))
+        );
+    }
+}

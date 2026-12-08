@@ -876,6 +876,7 @@ fn execute_steps(ctx: &StubCtx<'_>, steps: &[Step], parent_tool_use_id: Option<&
                 }
             }
             Step::ExitMidTurn { code } => {
+                #[expect(clippy::disallowed_methods, reason = "test stub simulates immediate harness exit")]
                 std::process::exit(*code);
             }
             Step::ReportState { prefix } => {
@@ -1106,6 +1107,10 @@ fn main() -> ExitCode {
                             emit(&out, &resp);
                             if guard.script.init_exit_after_error {
                                 drop(guard);
+                                #[expect(
+                                    clippy::disallowed_methods,
+                                    reason = "test stub simulates immediate harness exit"
+                                )]
                                 std::process::exit(1);
                             }
                             continue;

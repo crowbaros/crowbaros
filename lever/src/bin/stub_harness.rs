@@ -1039,6 +1039,7 @@ fn run(options: Options) -> Result<(), String> {
                 })
                 .unwrap_or_default();
             if script.steer_exits {
+                #[expect(clippy::disallowed_methods, reason = "test stub simulates immediate harness exit")]
                 std::process::exit(1);
             }
             let running = active_cancels.lock().unwrap().contains_key(&session);
@@ -1252,6 +1253,7 @@ fn run(options: Options) -> Result<(), String> {
                     }
                 }
                 if turn_script.crash {
+                    #[expect(clippy::disallowed_methods, reason = "test stub simulates immediate harness exit")]
                     std::process::exit(1);
                 }
                 if !was_cancelled && turn_script.stall {
@@ -1259,6 +1261,7 @@ fn run(options: Options) -> Result<(), String> {
                     was_cancelled = true;
                 }
                 if was_cancelled && turn_script.exit_on_cancel {
+                    #[expect(clippy::disallowed_methods, reason = "test stub simulates immediate harness exit")]
                     std::process::exit(0);
                 }
                 active_cancels.lock().unwrap().remove(&sid_key);

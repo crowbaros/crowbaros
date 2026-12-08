@@ -321,6 +321,10 @@ mod tests {
         let _listener = UnixListener::bind(&socket).unwrap();
         std::thread::sleep(Duration::from_secs_f64(seconds));
         let _ = std::fs::remove_file(&socket);
+        #[expect(
+            clippy::disallowed_methods,
+            reason = "stand-in bus process exits before test harness teardown"
+        )]
         std::process::exit(0);
     }
 
