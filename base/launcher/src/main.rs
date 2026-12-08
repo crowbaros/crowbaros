@@ -33,7 +33,7 @@ mod sys;
 
 use crowbar_actions::input::INPUT_FILE_NAME;
 use crowbar_actions::power::POWER_FILE_NAME;
-use crowbar_ipc::request;
+use crowbar_ipc::line;
 use crowbar_person::account::PERSON_UID;
 use crowbar_protocol::launcher::{
     BrightnessReply, Done, MAX_PERSON_REQUEST_BYTES, MAX_SHELL_REQUEST_BYTES, PersonRequest, PowerAction, Reply,
@@ -226,7 +226,7 @@ fn answer(
             return Err("Only the shell may make a request".to_string());
         }
         let mut reader = std::io::BufReader::new(stream);
-        let line = request::read_buffered_line(&mut reader, MAX_SHELL_REQUEST_BYTES)?;
+        let line = line::read_buffered_request_line(&mut reader, MAX_SHELL_REQUEST_BYTES)?;
         let raw: Value = serde_json::from_slice(&line).map_err(|e| e.to_string())?;
         if !raw.is_object() {
             return Err("A request must be a JSON object".to_string());
@@ -244,7 +244,7 @@ fn answer_person(peer: u32, stream: &mut impl Read, person: &Account, runner: &m
         if peer != person.uid {
             return Err("Only the person's account may make a request".to_string());
         }
-        let line = request::read_line(stream, MAX_PERSON_REQUEST_BYTES)?;
+        let line = line::read_request_line(stream, MAX_PERSON_REQUEST_BYTES)?;
         let raw: Value = serde_json::from_slice(&line).map_err(|e| e.to_string())?;
         if !raw.is_object() {
             return Err("A request must be a JSON object".to_string());
@@ -996,7 +996,7 @@ mod tests {
         }
         let oversized = format!(
             "{}\n",
-            json!({"op": "wallpaper_data", "revision": "a".repeat(request::MAX_REQUEST)})
+            json!({"op": "wallpaper_data", "revision": "a".repeat(line::MAX_REQUEST)})
         );
         assert_eq!(ask(oversized.as_bytes(), SHELL_UID, &person).0["ok"], false);
     }

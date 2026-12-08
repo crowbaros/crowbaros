@@ -22,7 +22,7 @@
 //! image build sets the lab's password.
 
 use crate::{crypt, keyring, sys};
-use crowbar_ipc::{frames, line::zeroize_bytes, request};
+use crowbar_ipc::{frames, line, secret::wipe};
 use crowbar_person::app_environment;
 use serde_json::{Value, json};
 use std::io::{Read, Write};
@@ -71,15 +71,15 @@ impl Password {
 impl Drop for Password {
     fn drop(&mut self) {
         let mut bytes = std::mem::take(&mut self.0).into_bytes();
-        zeroize_bytes(&mut bytes);
+        wipe(&mut bytes);
     }
 }
 
 /// The password in one request line, which is cleared once read.
 fn read_password(stream: &mut impl Read) -> Result<Password, String> {
-    let mut line = request::read_line(stream, request::MAX_REQUEST)?;
-    let parsed = request::parse_object(&line);
-    zeroize_bytes(&mut line);
+    let mut request = line::read_request_line(stream, line::MAX_REQUEST)?;
+    let parsed = line::parse_request_object(&request);
+    wipe(&mut request);
     let mut request = parsed?;
     let password = match request.remove("password") {
         Some(Value::String(password)) => Password(password),
@@ -101,22 +101,22 @@ fn answer(
     authority: &mut impl Authority,
 ) -> (Value, Option<Password>) {
     if peer != shell_uid {
-        return (request::refusal("Only the shell may ask to unlock"), None);
+        return (line::refusal("Only the shell may ask to unlock"), None);
     }
     let password = match read_password(stream) {
         Ok(password) => password,
-        Err(error) => return (request::refusal(error), None),
+        Err(error) => return (line::refusal(error), None),
     };
     if password.as_str().chars().count() > MAX_PASSWORD
         || !crypt::password_matches(password.as_str().as_bytes(), authority.stored_hash().as_deref())
     {
         authority.pause();
-        return (request::refusal("Wrong password"), None);
+        return (line::refusal("Wrong password"), None);
     }
     // Unlock the keyring only after the compositor unlocks; nothing reads secrets while locked.
     match authority.tell_compositor("unlock") {
         Ok(()) => (json!({"ok": true}), Some(password)),
-        Err(error) => (request::refusal(error), None),
+        Err(error) => (line::refusal(error), None),
     }
 }
 
@@ -189,7 +189,7 @@ fn serve_one(
     let _ = connection.set_write_timeout(Some(Duration::from_secs(2)));
     let (reply, password) = match sys::peer_uid(&connection) {
         Ok(peer) => answer(peer, shell_uid, &mut connection, authority),
-        Err(error) => (request::refusal(error), None),
+        Err(error) => (line::refusal(error), None),
     };
     println!("UNLOCK ok={}", reply["ok"]);
     let _ = connection.write_all(format!("{reply}\n").as_bytes());
@@ -537,7 +537,7 @@ mod tests {
         }
         let long = "x".repeat(MAX_PASSWORD + 1);
         assert_eq!(ask(&mut fake, &long), json!({"ok": false, "error": "Wrong password"}));
-        let huge = format!("{}\n", json!({ "password": "x".repeat(request::MAX_REQUEST) }));
+        let huge = format!("{}\n", json!({ "password": "x".repeat(line::MAX_REQUEST) }));
         assert_eq!(
             answer(SHELL_UID, SHELL_UID, &mut huge.as_bytes(), &mut fake).0["ok"],
             false

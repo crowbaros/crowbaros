@@ -5,11 +5,11 @@
 //!   `/proc/<pid>/cgroup` parser (ADR 0050, ADR 0054).
 //! - [`frames`]: 4-byte big-endian length-prefixed JSON framing, incremental
 //!   decoding, version-1 handshakes, and monotonic deadline I/O.
-//! - [`line`]: bounded newline-delimited JSON RPC over Unix stream sockets.
+//! - [`line`]: bounded newline-delimited JSON RPC over Unix stream sockets,
+//!   and the one JSON line in and one out that the sockets of Base's unlock
+//!   helper and launcher share.
 //! - [`login`]: whether a peer came from a login, a text console or SSH.
 //! - [`peer`]: safe `SO_PEERCRED` and `SO_PEERPIDFD` peer lookups.
-//! - [`request`]: the one JSON line in and one out that the sockets of Base's
-//!   unlock helper and launcher share.
 //! - [`root_helper`]: typed framed wire protocol for Base's root helper (ADR 0054).
 //! - [`secret`]: a buffer for the person's password that never moves and is
 //!   zeroed when dropped.
@@ -31,7 +31,6 @@ pub mod line;
 pub mod login;
 #[expect(unsafe_code, reason = "peer identity ioctls/sockopts and geteuid use libc")]
 pub mod peer;
-pub mod request;
 pub mod root_helper;
 #[expect(unsafe_code, reason = "volatile secret zeroing uses ptr::write_volatile")]
 pub mod secret;

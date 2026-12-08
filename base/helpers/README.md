@@ -28,7 +28,7 @@ The socket helpers check their peers with `SO_PEERCRED`. Their runit services ar
 [`../desktop/`](../desktop/).
 
 On its own socket, `crowbar-unlock` takes one line of JSON and answers with
-one, as the launcher does (`crowbar_ipc::request`). To the compositor,
+one, as the launcher does (`crowbar_ipc::line`). To the compositor,
 `crowbar-unlock` speaks the compositor's framing ([`crowbar-ipc`](../../libs/crowbar-ipc/src/frames.rs)):
 a length and then JSON, with the version stated first, as
 [the control channel](../../compositor/README.md#the-control-channel) has it.

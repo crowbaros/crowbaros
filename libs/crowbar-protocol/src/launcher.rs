@@ -4,7 +4,7 @@
 //! each, and the limits both ends hold to.
 //!
 //! A client writes one request as a line of JSON and reads one line back
-//! ([`crowbar_ipc::line`], [`crowbar_ipc::request`]). The shell's socket reads a
+//! ([`crowbar_ipc::line`]). The shell's socket reads a
 //! [`Request`] from the shell's user ID alone. The person's socket reads a
 //! [`PersonRequest`] from the person's user ID alone. The launcher service
 //! deserializes these types and its clients serialize them, so an op or a
@@ -64,7 +64,7 @@ pub fn socket_for_caller(explicit: Option<OsString>, runtime_dir: Option<OsStrin
 }
 
 /// The longest request line the shell's socket reads, newline included.
-pub const MAX_SHELL_REQUEST_BYTES: usize = crowbar_ipc::request::MAX_REQUEST;
+pub const MAX_SHELL_REQUEST_BYTES: usize = crowbar_ipc::line::MAX_REQUEST;
 
 /// The longest request line the person's socket reads, newline included.
 pub const MAX_PERSON_REQUEST_BYTES: usize = crowbar_ipc::line::MAX_LAUNCH_REQUEST_BYTES;

@@ -116,19 +116,42 @@ pub fn write_json_line<Req: Serialize + ?Sized>(writer: &mut impl Write, req: &R
     let mut body = Vec::with_capacity(256);
     let encoded = serde_json::to_writer(&mut body, req);
     if let Err(err) = encoded {
-        zeroize_bytes(&mut body);
+        crate::secret::wipe(&mut body);
         return Err(LineError::Json(err));
     }
     body.push(b'\n');
     let sent = writer.write_all(&body);
-    zeroize_bytes(&mut body);
+    crate::secret::wipe(&mut body);
     sent.map_err(LineError::Io)
 }
 
-/// Zeroes a byte buffer before it is dropped, with writes the compiler may
-/// not leave out ([`crate::secret::wipe`]).
-pub fn zeroize_bytes(bytes: &mut [u8]) {
-    crate::secret::wipe(bytes);
+/// The longest request line Base's unlock helper and launcher read, newline
+/// included.
+pub const MAX_REQUEST: usize = 4096;
+
+/// One request line of at most `max` bytes, ended by a newline, as the
+/// sockets of Base's unlock helper and launcher read one.
+pub fn read_request_line(stream: &mut impl Read, max: usize) -> Result<Vec<u8>, String> {
+    read_buffered_request_line(&mut BufReader::new(stream), max)
+}
+
+/// One request line of at most `max` bytes, ended by a newline, from a
+/// reader that keeps what follows the line.
+pub fn read_buffered_request_line(stream: &mut impl BufRead, max: usize) -> Result<Vec<u8>, String> {
+    read_buffered_bounded_bytes(stream, max, true).map_err(|e| e.to_string())
+}
+
+/// A request line as a JSON object.
+pub fn parse_request_object(line: &[u8]) -> Result<serde_json::Map<String, serde_json::Value>, String> {
+    match serde_json::from_slice(line).map_err(|e| e.to_string())? {
+        serde_json::Value::Object(object) => Ok(object),
+        _ => Err("Request must be an object".into()),
+    }
+}
+
+/// The one-line reply for a refused or failed request.
+pub fn refusal(error: impl std::fmt::Display) -> serde_json::Value {
+    serde_json::json!({"ok": false, "error": error.to_string()})
 }
 
 /// Sends one newline-delimited JSON request over an already-connected

@@ -2,7 +2,8 @@
 //! Client for Base's unlock helper (`CROWBAR_UNLOCK_SOCKET`, ADR 0032).
 
 use anyhow::{Context, Result, bail};
-use crowbar_ipc::line::{LineError, read_bounded_line, write_json_line, zeroize_bytes};
+use crowbar_ipc::line::{LineError, read_bounded_line, write_json_line};
+use crowbar_ipc::secret::wipe;
 use serde::Serialize;
 use std::{os::unix::net::UnixStream, path::PathBuf, time::Duration};
 
@@ -65,7 +66,7 @@ fn ask_unlock_helper(mut stream: UnixStream, password: String) -> Result<()> {
     let sent = write_json_line(&mut stream, &UnlockRequest { password: &password });
     // Zeroize plaintext password before propagating write errors or waiting on the reply.
     let mut secret = password.into_bytes();
-    zeroize_bytes(&mut secret);
+    wipe(&mut secret);
     drop(secret);
     sent.map_err(map_unlock_error)?;
 
