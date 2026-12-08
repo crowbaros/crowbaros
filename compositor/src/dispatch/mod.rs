@@ -60,6 +60,7 @@ use crate::{
 mod agent_ops;
 mod registry;
 mod turn;
+mod wlr_toplevels;
 
 impl State {
     pub(crate) fn dispatch(&mut self, client_id: ClientId, incoming: Incoming) -> Result<(), ProtocolError> {

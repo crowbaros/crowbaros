@@ -23,6 +23,7 @@ use fulcrum_wire::protocol::{
     xdg_shell::{xdg_popup, xdg_surface, xdg_toplevel},
 };
 
+pub(crate) use crate::geometry::intersects;
 pub use crate::model::windows::BACKGROUND;
 use crate::{
     State,
@@ -770,13 +771,4 @@ fn fit_axis(dim: i32, limit: i32, min: i32, max: i32) -> i32 {
     }
     let fitted = if max > 0 { limit.min(max) } else { limit };
     fitted.max(min).max(1).min(dim)
-}
-
-pub(crate) fn intersects(a: &Rect, b: &Rect) -> bool {
-    !a.is_empty()
-        && !b.is_empty()
-        && i64::from(a.x) < i64::from(b.x) + i64::from(b.width)
-        && i64::from(b.x) < i64::from(a.x) + i64::from(a.width)
-        && i64::from(a.y) < i64::from(b.y) + i64::from(b.height)
-        && i64::from(b.y) < i64::from(a.y) + i64::from(a.height)
 }

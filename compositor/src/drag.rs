@@ -127,10 +127,6 @@ impl State {
         Ok(())
     }
 
-    pub(crate) fn drag_icon(&self) -> Option<SurfaceId> {
-        self.data.drag.as_ref()?.icon
-    }
-
     pub(crate) fn drag_client(&self) -> Option<ClientId> {
         self.data.drag.as_ref().map(|drag| drag.client)
     }

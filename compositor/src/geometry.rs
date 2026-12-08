@@ -114,6 +114,15 @@ impl Region {
     }
 }
 
+pub(crate) fn intersects(a: &Rect, b: &Rect) -> bool {
+    !a.is_empty()
+        && !b.is_empty()
+        && i64::from(a.x) < i64::from(b.x) + i64::from(b.width)
+        && i64::from(b.x) < i64::from(a.x) + i64::from(a.width)
+        && i64::from(a.y) < i64::from(b.y) + i64::from(b.height)
+        && i64::from(b.y) < i64::from(a.y) + i64::from(a.height)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

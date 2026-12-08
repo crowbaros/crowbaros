@@ -28,28 +28,6 @@ use crate::{
 pub(crate) const OFFSCREEN_REFRESH_MHZ: i32 = 60_000;
 
 impl State {
-    /// Something that this output shows has changed.
-    pub(crate) fn queue_redraw(&mut self, number: u64) {
-        let Some(output) = self.outputs.iter_mut().find(|output| output.number == number) else {
-            return;
-        };
-        match output.redraw {
-            Redraw::Idle => {
-                output.redraw = Redraw::Queued;
-                self.draws_due.push(number);
-            }
-            Redraw::Queued => {}
-            Redraw::Waiting { .. } => output.redraw = Redraw::Waiting { again: true },
-        }
-    }
-
-    pub(crate) fn queue_redraw_all(&mut self) {
-        let numbers: Vec<u64> = self.outputs.iter().map(|output| output.number).collect();
-        for number in numbers {
-            self.queue_redraw(number);
-        }
-    }
-
     /// A surface changed: queues the outputs that showed its window or layer
     /// before, and the ones that show it now. Hidden workspaces never wake
     /// physical displays; if the Agent is actively using or waiting on the

@@ -87,30 +87,6 @@ impl State {
         self.ask_track_agent_surface();
     }
 
-    /// The display name and workspace of `surface` for `use_display` checks.
-    /// Unlike `output_of_window`, this never falls back to the first output when
-    /// a window sits completely off every display.
-    pub(crate) fn window_display_and_workspace_for_use(&self, surface: SurfaceId) -> Option<(String, u32)> {
-        let window = self.windows.iter().find(|w| w.surface == surface)?;
-        // Agent-workspace windows count as on a display only while shown there.
-        if crate::agent_workspaces::is_agent_workspace(window.workspace) {
-            let number = self.display_of_window(surface)?;
-            let output = self.outputs.iter().find(|o| o.number == number)?;
-            return Some((output.name.clone(), window.workspace));
-        }
-        let rect = self.window_rect(window);
-        let output = self
-            .outputs
-            .iter()
-            .find(|o| o.rect().contains(window.location.0, window.location.1))
-            .or_else(|| {
-                self.outputs
-                    .iter()
-                    .find(|o| crate::windows::intersects(&o.rect(), &rect))
-            })?;
-        Some((output.name.clone(), window.workspace))
-    }
-
     /// Authorizes Agent use of `surface` for `thread`.
     pub(crate) fn authorize_window_use(&self, thread: &str, surface: SurfaceId) -> UseAuthorization {
         if self.thread_owns_window(thread, surface) {

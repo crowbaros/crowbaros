@@ -47,21 +47,6 @@ pub(crate) fn wire_workspace(workspace: u32) -> u32 {
 }
 
 impl State {
-    /// The display a window is said to be on: its output, or for a window
-    /// in an Agent's workspace, the display the person looks at it on, and
-    /// none while nobody does.
-    pub(crate) fn display_of_window(&self, surface: SurfaceId) -> Option<u64> {
-        let workspace = self.workspace_of(surface)?;
-        if is_agent_workspace(workspace) {
-            return self
-                .agent_workspaces
-                .visit
-                .filter(|visit| visit.workspace == workspace)
-                .map(|visit| visit.output);
-        }
-        self.output_of_window(surface)
-    }
-
     /// The thread whose Agent's workspace the person is looking at.
     pub(crate) fn visiting_thread(&self) -> Option<&str> {
         let visit = self.agent_workspaces.visit?;

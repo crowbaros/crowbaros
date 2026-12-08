@@ -4,10 +4,11 @@
 
 use crate::{
     State,
-    geometry::Rect,
+    geometry::{Rect, intersects},
     identity::Identity,
     model::{
         agent_workspaces::{AGENT_WORKSPACE_SIZE, AgentWorkspace, is_agent_workspace},
+        capture::WindowVisMeta,
         ids::SurfaceId,
         modes::{Mode, mode_rect_in},
     },
@@ -151,5 +152,64 @@ impl State {
             let origin = self.agent_workspace_anchor(None, size);
             Rect::new(origin.0, origin.1, size.0, size.1)
         })
+    }
+
+    /// The display a window is said to be on: its output, or for a window
+    /// in an Agent's workspace, the display the person looks at it on, and
+    /// none while nobody does.
+    pub(crate) fn display_of_window(&self, surface: SurfaceId) -> Option<u64> {
+        let workspace = self.workspace_of(surface)?;
+        if is_agent_workspace(workspace) {
+            return self
+                .agent_workspaces
+                .visit
+                .filter(|visit| visit.workspace == workspace)
+                .map(|visit| visit.output);
+        }
+        self.output_of_window(surface)
+    }
+
+    /// The display name and workspace of `surface` for `use_display` checks.
+    /// Unlike `output_of_window`, this never falls back to the first output when
+    /// a window sits completely off every display.
+    pub(crate) fn window_display_and_workspace_for_use(&self, surface: SurfaceId) -> Option<(String, u32)> {
+        let window = self.windows.iter().find(|w| w.surface == surface)?;
+        // Agent-workspace windows count as on a display only while shown there.
+        if is_agent_workspace(window.workspace) {
+            let number = self.display_of_window(surface)?;
+            let output = self.outputs.iter().find(|o| o.number == number)?;
+            return Some((output.name.clone(), window.workspace));
+        }
+        let rect = self.window_rect(window);
+        let output = self
+            .outputs
+            .iter()
+            .find(|o| o.rect().contains(window.location.0, window.location.1))
+            .or_else(|| self.outputs.iter().find(|o| intersects(&o.rect(), &rect)))?;
+        Some((output.name.clone(), window.workspace))
+    }
+
+    pub(crate) fn collect_visible_window_meta(&self) -> Vec<WindowVisMeta> {
+        // While locked, threads still list their own windows but none of the person's.
+        let locked = self.locked();
+        self.windows
+            .iter()
+            .filter(|w| !self.is_agent_window(w.surface))
+            .filter(|w| !locked || w.thread.is_some())
+            .map(|w| {
+                let disp_ws = self.window_display_and_workspace_for_use(w.surface);
+                let (app_id, title) = self
+                    .xdg
+                    .get(&w.surface)
+                    .map(|xdg| (xdg.toplevel.app_id.clone(), xdg.toplevel.title.clone()))
+                    .unwrap_or_default();
+                WindowVisMeta {
+                    surface: w.surface,
+                    disp_ws,
+                    app_id,
+                    title,
+                }
+            })
+            .collect()
     }
 }

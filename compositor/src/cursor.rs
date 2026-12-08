@@ -12,17 +12,7 @@
 //! the hotspot plus the icon's committed offset. Frames are drawn above any
 //! client pixels that overlap them (ADR 0020).
 
-use crate::{
-    State,
-    geometry::Rect,
-    model::{
-        cursor::Cursor,
-        ids::SurfaceId,
-        scene::{Element, Scene},
-    },
-    windows::intersects,
-    xcursor::{POINTER_COLOUR, POINTER_SIZE},
-};
+use crate::{State, geometry::Rect, model::cursor::Cursor, windows::intersects};
 
 /// The pointer on one output, for a backend that shows it on a plane of its
 /// own.
@@ -41,132 +31,6 @@ pub(crate) enum PointerImage {
 }
 
 impl State {
-    /// The pointer's image on an output, to draw after `scene`.
-    pub(crate) fn cursor_elements(&self, output: u64, scene: &Scene) -> Vec<Element> {
-        let Some(position) = self.outputs.iter().find(|o| o.number == output).map(|o| o.position) else {
-            return Vec::new();
-        };
-        let (x, y) = self.pointer;
-        let at = (
-            (x as i32).saturating_sub(position.0),
-            (y as i32).saturating_sub(position.1),
-        );
-        let mut elements = Vec::new();
-        if let Some(surface) = self.drag_icon()
-            && let Some(icon) = self.surfaces.get(&surface)
-        {
-            let (dx, dy) = icon.current.drag_offset;
-            self.push_tree_public(
-                surface,
-                (at.0.saturating_add(dx), at.1.saturating_add(dy)),
-                &mut elements,
-            );
-        }
-        let own_shape = match self.seat.cursor {
-            None => Some(crate::xcursor::DEFAULT_SHAPE),
-            Some(Cursor::Shape(shape)) => Some(shape),
-            Some(Cursor::Hidden) => None,
-            Some(Cursor::Surface { surface, hotspot }) => {
-                self.push_tree_public(
-                    surface,
-                    (at.0.saturating_sub(hotspot.0), at.1.saturating_sub(hotspot.1)),
-                    &mut elements,
-                );
-                None
-            }
-        };
-        if !elements.is_empty() {
-            let bounds = Rect::new(0, 0, scene.size.0, scene.size.1);
-            elements.retain(|element| match element {
-                Element::Surface { rect, .. } => intersects(rect, &bounds),
-                Element::Solid { .. }
-                | Element::Cursor { .. }
-                | Element::AgentPointer { .. }
-                | Element::Scrim { .. }
-                | Element::Ask { .. } => true,
-            });
-            // Only the compositor's own cursor may cover a frame or ask card.
-            let covered: Vec<Rect> = elements
-                .iter()
-                .filter_map(|element| match element {
-                    Element::Surface { rect, .. } => Some(*rect),
-                    Element::Solid { .. }
-                    | Element::Cursor { .. }
-                    | Element::AgentPointer { .. }
-                    | Element::Scrim { .. }
-                    | Element::Ask { .. } => None,
-                })
-                .collect();
-            elements.extend(
-                scene
-                    .elements
-                    .iter()
-                    .filter(|element| match element {
-                        Element::Solid { rect, .. } | Element::Ask { rect, .. } => {
-                            covered.iter().any(|cursor| intersects(cursor, rect))
-                        }
-                        Element::Surface { .. }
-                        | Element::Cursor { .. }
-                        | Element::AgentPointer { .. }
-                        | Element::Scrim { .. } => false,
-                    })
-                    .copied(),
-            );
-        }
-        if let Some(shape) = own_shape {
-            elements.push(self.own_pointer(at, shape));
-        }
-        elements
-    }
-
-    /// The person's pointer image in a window's logical coordinates, for
-    /// `ext-image-copy-capture-v1` window captures with `PAINT_CURSORS`.
-    /// Never includes the Agent's pointer.
-    pub(crate) fn window_cursor_elements(&self, window_rect: Rect) -> Vec<Element> {
-        let (x, y) = self.pointer;
-        let at = (
-            (x as i32).saturating_sub(window_rect.x),
-            (y as i32).saturating_sub(window_rect.y),
-        );
-        let bounds = Rect::new(0, 0, window_rect.width, window_rect.height);
-        let mut elements = Vec::new();
-        if let Some(surface) = self.drag_icon()
-            && let Some(icon) = self.surfaces.get(&surface)
-        {
-            let (dx, dy) = icon.current.drag_offset;
-            self.push_tree_public(
-                surface,
-                (at.0.saturating_add(dx), at.1.saturating_add(dy)),
-                &mut elements,
-            );
-        }
-        let own_shape = match self.seat.cursor {
-            None => Some(crate::xcursor::DEFAULT_SHAPE),
-            Some(Cursor::Shape(shape)) => Some(shape),
-            Some(Cursor::Hidden) => None,
-            Some(Cursor::Surface { surface, hotspot }) => {
-                self.push_tree_public(
-                    surface,
-                    (at.0.saturating_sub(hotspot.0), at.1.saturating_sub(hotspot.1)),
-                    &mut elements,
-                );
-                None
-            }
-        };
-        if let Some(shape) = own_shape {
-            elements.push(self.own_pointer(at, shape));
-        }
-        elements.retain(|element| match element {
-            Element::Surface { rect, .. }
-            | Element::Solid { rect, .. }
-            | Element::Cursor { rect, .. }
-            | Element::AgentPointer { rect, .. }
-            | Element::Scrim { rect, .. }
-            | Element::Ask { rect, .. } => intersects(rect, &bounds),
-        });
-        elements
-    }
-
     /// The pointer on one output, as a cursor plane would show it.
     pub(crate) fn pointer_image(&self, output: u64) -> PointerImage {
         let Some(output) = self.outputs.iter().find(|o| o.number == output) else {
@@ -198,39 +62,11 @@ impl State {
         PointerImage::Own { cursor, at }
     }
 
-    /// The theme's image of a shape at the pointer, or the square where
-    /// there is no theme.
-    fn own_pointer(&self, at: (i32, i32), shape: u32) -> Element {
-        match self.cursor_theme.image(shape) {
-            Some(cursor) => Element::Cursor {
-                shape,
-                rect: Rect::new(
-                    at.0.saturating_sub(cursor.hotspot.0),
-                    at.1.saturating_sub(cursor.hotspot.1),
-                    cursor.image.width,
-                    cursor.image.height,
-                ),
-            },
-            None => Element::Solid {
-                rect: Rect::new(at.0, at.1, POINTER_SIZE, POINTER_SIZE),
-                colour: POINTER_COLOUR,
-            },
-        }
-    }
-
     /// The client's cursor surface lost the pointer, or is gone: the
     /// compositor's own image is shown.
     pub(crate) fn reset_cursor(&mut self) {
         if self.seat.cursor.take().is_some() {
             self.queue_redraw_all();
-        }
-    }
-
-    /// The cursor surface, for its frame callbacks.
-    pub(crate) fn cursor_surface(&self) -> Option<SurfaceId> {
-        match self.seat.cursor {
-            Some(Cursor::Surface { surface, .. }) => Some(surface),
-            _ => None,
         }
     }
 }

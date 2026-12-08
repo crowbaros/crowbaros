@@ -140,30 +140,6 @@ impl State {
         h.finish()
     }
 
-    pub(crate) fn collect_visible_window_meta(&self) -> Vec<WindowVisMeta> {
-        // While locked, threads still list their own windows but none of the person's.
-        let locked = self.locked();
-        self.windows
-            .iter()
-            .filter(|w| !self.is_agent_window(w.surface))
-            .filter(|w| !locked || w.thread.is_some())
-            .map(|w| {
-                let disp_ws = self.window_display_and_workspace_for_use(w.surface);
-                let (app_id, title) = self
-                    .xdg
-                    .get(&w.surface)
-                    .map(|xdg| (xdg.toplevel.app_id.clone(), xdg.toplevel.title.clone()))
-                    .unwrap_or_default();
-                WindowVisMeta {
-                    surface: w.surface,
-                    disp_ws,
-                    app_id,
-                    title,
-                }
-            })
-            .collect()
-    }
-
     /// Reconciles every active `ext_foreign_toplevel_list_v1`, orphaned
     /// `ext_foreign_toplevel_handle_v1`, and `ext_image_copy_capture_session_v1`
     /// with current windows, outputs, shares, and lock state, and advances any

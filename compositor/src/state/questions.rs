@@ -16,6 +16,7 @@ use crate::{
     model::{
         agent::{AGENT_APP_ID, AGENT_NAMESPACE},
         capture::WindowVisMeta,
+        cursor::Cursor,
         grabs::Grab,
         ids::{ClientId, SurfaceId},
         layer::LayerSurface,
@@ -387,5 +388,17 @@ impl State {
             meta.disp_ws.as_ref().map(|(d, ws)| (d.as_str(), *ws)),
             self.workspace,
         )
+    }
+
+    /// The cursor surface, for its frame callbacks.
+    pub(crate) fn cursor_surface(&self) -> Option<SurfaceId> {
+        match self.seat.cursor {
+            Some(Cursor::Surface { surface, .. }) => Some(surface),
+            _ => None,
+        }
+    }
+
+    pub(crate) fn drag_icon(&self) -> Option<SurfaceId> {
+        self.data.drag.as_ref()?.icon
     }
 }

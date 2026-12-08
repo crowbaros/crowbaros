@@ -13,6 +13,7 @@ use crate::{
         ids::{BufferId, ClientId, PoolId, PositionerId, RegionId, SurfaceId},
         layer::LayerSurface,
         output::Output,
+        redraw::Redraw,
         scene::Scene,
         shm::{Buffer, Pool},
         surface::Surface,
@@ -349,6 +350,28 @@ impl State {
     pub(crate) fn next_serial(&mut self) -> u32 {
         self.serial_counter = self.serial_counter.wrapping_add(1).max(1);
         self.serial_counter
+    }
+
+    /// Something that this output shows has changed.
+    pub(crate) fn queue_redraw(&mut self, number: u64) {
+        let Some(output) = self.outputs.iter_mut().find(|output| output.number == number) else {
+            return;
+        };
+        match output.redraw {
+            Redraw::Idle => {
+                output.redraw = Redraw::Queued;
+                self.draws_due.push(number);
+            }
+            Redraw::Queued => {}
+            Redraw::Waiting { .. } => output.redraw = Redraw::Waiting { again: true },
+        }
+    }
+
+    pub(crate) fn queue_redraw_all(&mut self) {
+        let numbers: Vec<u64> = self.outputs.iter().map(|output| output.number).collect();
+        for number in numbers {
+            self.queue_redraw(number);
+        }
     }
 }
 
