@@ -30,6 +30,12 @@ pub const DEFAULT_SOCKET_PATH: &str = "/run/crowbar-root-helper/socket";
 /// Optional environment variable overriding [`DEFAULT_SOCKET_PATH`] (for tests).
 pub const ENV_SOCKET_PATH: &str = "CROWBAR_ROOT_HELPER_SOCKET";
 
+/// Environment variable naming the thread a call is made for. Lever sets it
+/// to the thread's ID on each thread's `crowbar` call and harness process, and
+/// a caller that finds it non-empty sends its value as the `thread_id` of its
+/// [`RootRequest`], so the root helper attributes the act to that thread.
+pub const ENV_THREAD_ID: &str = "CROWBAR_THREAD_ID";
+
 /// Default Unix socket path where Fulcrum listens for root helper asks (ADR 0054).
 pub const DEFAULT_FULCRUM_ASK_SOCKET: &str = "/run/crowbar-trusted/root-helper/compositor";
 

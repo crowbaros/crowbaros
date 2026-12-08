@@ -21,6 +21,8 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
+pub use crowbar_ipc::root_helper::ENV_THREAD_ID;
+
 /// Whether this program asks the person for their password at its
 /// controlling terminal when the root helper takes it.
 static PASSWORD_AT_TERMINAL: AtomicBool = AtomicBool::new(false);
@@ -91,9 +93,6 @@ fn no_terminal() -> ActionError {
         "This act as root takes the person's password at a terminal, since it was not asked on the desktop, and this program has none. Nothing ran.",
     )
 }
-
-/// Environment variable set by Lever when running `crowbar` on a thread's behalf.
-pub const ENV_THREAD_ID: &str = "CROWBAR_THREAD_ID";
 
 const CALL_TIMEOUT: Duration = Duration::from_secs(10);
 

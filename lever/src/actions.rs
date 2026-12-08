@@ -22,13 +22,10 @@ use std::process::{Command, Stdio};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
+pub(crate) use crowbar_ipc::root_helper::ENV_THREAD_ID;
+
 /// Environment variable overriding the `crowbar` command path (useful for tests).
 pub(crate) const ENV_CROWBAR_BIN: &str = "CROWBAR_BIN";
-
-/// Environment variable carrying the calling Lever thread ID to `crowbar`
-/// (and to each thread's harness process) so the root helper (ADR 0054) can
-/// attribute acts to that thread alongside its control group.
-pub(crate) const ENV_THREAD_ID: &str = "CROWBAR_THREAD_ID";
 
 /// Environment variable naming a Wayland socket. Lever sets it to the
 /// thread's own Fulcrum socket for each thread's `crowbar` call, so an action
