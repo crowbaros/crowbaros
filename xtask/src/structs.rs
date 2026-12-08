@@ -19,7 +19,11 @@ use crate::{
 /// Each directory and struct whose fields [`FIELD_USERS`] counts the users
 /// of: a struct with many fields that the modules directly inside the
 /// directory extend.
-const FIELD_REACH: &[(&str, &str)] = &[("compositor/src", "State"), ("lever/src/service", "Service")];
+const FIELD_REACH: &[(&str, &str)] = &[
+    ("apps/shell/src/agent/controller", "AgentController"),
+    ("compositor/src", "State"),
+    ("lever/src/service", "Service"),
+];
 
 const KNOTS_FILE: &str = "xtask/src/struct_knots.rs";
 const FIELDS_FILE: &str = "xtask/src/field_users.rs";
@@ -123,6 +127,7 @@ fn knots_source(rows: &KnotRows) -> String {
         "/// `let` written with the type. A module not here may not join such a\n",
         "/// cycle, and one that has left every cycle must leave, which\n",
         "/// `cargo run -p xtask -- knots --prune` does.\n",
+        "#[rustfmt::skip]\n",
         "pub(crate) const SHARED_STRUCT_KNOTS: &[(&str, &str, &str)] = ",
     )
     .to_owned();
@@ -151,6 +156,7 @@ fn fields_source(rows: &FieldRows) -> String {
         "/// the struct's type. A module not here for a field may not start naming\n",
         "/// it, and one that no longer names it must leave, which\n",
         "/// `cargo run -p xtask -- fields --prune` does.\n",
+        "#[rustfmt::skip]\n",
         "pub(crate) const FIELD_USERS: &[(&str, &str, &str, &str)] = ",
     )
     .to_owned();
@@ -2009,6 +2015,12 @@ mod tests {
             ("lever/src/service", "Service", "turns", "queue"),
             ("lever/src/service", "Service", "store", "turns"),
             ("compositor/src", "State", "clients", "seat"),
+            (
+                "apps/shell/src/agent/controller",
+                "AgentController",
+                "stop_unconfirmed",
+                "reconcile",
+            ),
         ]
         .iter()
         .map(|&(dir, type_name, field, module)| {
@@ -2024,7 +2036,9 @@ mod tests {
         assert!(source.starts_with("// SPDX-License-Identifier: MIT\n//! "), "{source}");
         assert!(
             source.ends_with(concat!(
+                "#[rustfmt::skip]\n",
                 "pub(crate) const FIELD_USERS: &[(&str, &str, &str, &str)] = &[\n",
+                "    (\"apps/shell/src/agent/controller\", \"AgentController\", \"stop_unconfirmed\", \"reconcile\"),\n",
                 "    (\"compositor/src\", \"State\", \"clients\", \"seat\"),\n",
                 "    (\"lever/src/service\", \"Service\", \"store\", \"turns\"),\n",
                 "    (\"lever/src/service\", \"Service\", \"turns\", \"queue\"),\n",
@@ -2040,7 +2054,7 @@ mod tests {
         );
         assert!(
             knots_source(&KnotRows::new())
-                .ends_with("pub(crate) const SHARED_STRUCT_KNOTS: &[(&str, &str, &str)] = &[];\n"),
+                .ends_with("#[rustfmt::skip]\npub(crate) const SHARED_STRUCT_KNOTS: &[(&str, &str, &str)] = &[];\n"),
             "{}",
             knots_source(&KnotRows::new())
         );

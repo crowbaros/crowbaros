@@ -11,6 +11,7 @@
 /// `let` written with the type. A module not here may not join such a
 /// cycle, and one that has left every cycle must leave, which
 /// `cargo run -p xtask -- knots --prune` does.
+#[rustfmt::skip]
 pub(crate) const SHARED_STRUCT_KNOTS: &[(&str, &str, &str)] = &[
     ("compositor/src", "State", "agent_input"),
     ("compositor/src", "State", "agent_ops"),
