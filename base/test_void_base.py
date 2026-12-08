@@ -842,6 +842,89 @@ class Desktop(BuildFixture):
         ))
 
 
+def binary_targets(directory):
+    """The programs Cargo builds from the package in this directory: each
+    `[[bin]]` its manifest names, and each file Cargo takes as a program
+    with no entry naming it (`src/main.rs`, a file in `src/bin`, and a
+    directory there that holds a `main.rs`)."""
+    manifest = tomllib.loads((directory / 'Cargo.toml').read_text())
+    package = manifest.get('package')
+    if package is None:
+        return set()
+    named = manifest.get('bin', [])
+    names = {target['name'] for target in named}
+    if package.get('autobins', True):
+        taken = {(directory / target['path']).resolve() for target in named if 'path' in target}
+        found = {directory / 'src/main.rs': package['name']}
+        for entry in (directory / 'src/bin').glob('*'):
+            if entry.suffix == '.rs':
+                found[entry] = entry.stem
+            else:
+                found[entry / 'main.rs'] = entry.name
+        names |= {name for source, name in found.items()
+                  if source.is_file() and source.resolve() not in taken}
+    return names
+
+
+class EveryProgramCargoBuilds(unittest.TestCase):
+    """A program in either Cargo workspace is one Base installs or a tool
+    named here with why no image holds it, so nothing that exists only for
+    a test is built as a program."""
+
+    TOOLS = {
+        'xtask': "checks the workspace's layering and hygiene from `cargo test -p xtask` and `cargo run -p xtask`",
+        'fulcrum-codegen': "writes fulcrum-wire's protocol code from the XML in `compositor/protocols/`, "
+                           "and its output is committed",
+    }
+
+    def built(self):
+        """Each program's name, and the package directories that build it."""
+        built = {}
+        for project in (rootfs.ROOT, rootfs.ROOT / image.COMPOSITOR_PROJECT):
+            members = tomllib.loads((project / 'Cargo.toml').read_text())['workspace']['members']
+            for directory in [project, *(found for member in members for found in sorted(project.glob(member)))]:
+                for name in binary_targets(directory):
+                    built.setdefault(name, []).append(directory.relative_to(rootfs.ROOT).as_posix())
+        return built
+
+    def test_each_is_one_base_installs_or_a_tool_named_with_its_reason(self):
+        built = self.built()
+        installed = {*image.PROGRAMS, *image.LAB_PROGRAMS}
+        for name, directories in sorted(built.items()):
+            with self.subTest(program=name):
+                self.assertIn(
+                    name, installed | set(self.TOOLS),
+                    f'{directories} builds a program Base does not install: name it in PROGRAMS of base/image.py, '
+                    'name it in TOOLS here with its reason, or make it an example or a test of its package')
+                self.assertEqual(len(directories), 1, directories)
+        self.assertEqual(installed - set(built), set())
+        self.assertEqual(set(self.TOOLS) - set(built), set())
+        self.assertEqual(set(self.TOOLS) & installed, set())
+        for name in image.PROGRAMS:
+            self.assertEqual(built[name], [image.PROGRAMS[name]])
+
+    def test_a_program_is_found_whether_its_manifest_names_it_or_cargo_takes_its_file(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            package = Path(temporary)
+            (package / 'src/bin/folder').mkdir(parents=True)
+            for source in ('src/main.rs', 'src/bin/renamed.rs', 'src/bin/file.rs', 'src/bin/notes.txt',
+                           'src/bin/folder/main.rs', 'src/bin/folder/part.rs'):
+                (package / source).write_text('')
+            entry = '[[bin]]\nname = "named"\npath = "src/bin/renamed.rs"\n'
+            (package / 'Cargo.toml').write_text('[package]\nname = "kept"\n' + entry)
+            self.assertEqual(binary_targets(package), {'kept', 'named', 'file', 'folder'})
+            (package / 'Cargo.toml').write_text('[package]\nname = "kept"\nautobins = false\n' + entry)
+            self.assertEqual(binary_targets(package), {'named'})
+            (package / 'Cargo.toml').write_text('[workspace]\nmembers = []\n')
+            self.assertEqual(binary_targets(package), set())
+
+    def test_levers_stub_harnesses_are_examples_and_no_program(self):
+        self.assertEqual(binary_targets(rootfs.ROOT / 'lever'), {'crowbar-lever', 'crowbar-tree-driver'})
+        examples = rootfs.ROOT / 'lever/examples'
+        self.assertTrue((examples / 'crowbar-stub-harness/main.rs').is_file())
+        self.assertTrue((examples / 'crowbar-stub-claude.rs').is_file())
+
+
 class NoHarnessOrNode(BuildFixture):
     """Base carries no Pi Durable Harness, no Node.js, and no `crowbar-agent`
     runit service (ADR 0036). `crowbar-agent` itself is Lever's Rust client."""
