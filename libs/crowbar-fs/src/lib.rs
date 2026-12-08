@@ -18,8 +18,8 @@ pub use config::{
     write_private_atomic, xdg_config_dir,
 };
 pub use read::{
-    ReadError, open_at_nofollow, open_dir_beneath_nofollow, open_regular_beneath_nofollow,
-    open_regular_nofollow_nonblock, open_regular_nonblock, read_regular_bounded, read_regular_prefix,
+    ReadError, open_dir_beneath_nofollow, open_regular_beneath_nofollow, open_regular_nonblock, read_regular_bounded,
+    read_regular_prefix,
 };
 pub use uri::{
     FileUriError, parse_file_uri, parse_file_uri_lenient, parse_open_path, percent_decode_lenient,

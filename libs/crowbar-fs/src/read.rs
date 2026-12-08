@@ -106,12 +106,6 @@ pub fn open_regular_nonblock(path: &Path, max_bytes: Option<u64>) -> Result<(Fil
     open_regular_flags(path, libc::O_NONBLOCK | libc::O_CLOEXEC, max_bytes)
 }
 
-/// Same as [`open_regular_nonblock`], additionally passing `O_NOFOLLOW` so the final path
-/// component cannot be a symbolic link.
-pub fn open_regular_nofollow_nonblock(path: &Path, max_bytes: Option<u64>) -> Result<(File, Metadata), ReadError> {
-    open_regular_flags(path, libc::O_NOFOLLOW | libc::O_NONBLOCK | libc::O_CLOEXEC, max_bytes)
-}
-
 fn c_path(path: &Path) -> io::Result<CString> {
     CString::new(path.as_os_str().as_bytes())
         .map_err(|_| io::Error::new(io::ErrorKind::InvalidInput, "path contains NUL"))
@@ -125,18 +119,6 @@ fn open_at(dir: Option<BorrowedFd<'_>>, path: &Path, flags: OFlags) -> io::Resul
         flags.union(NOFOLLOW_CLOEXEC),
         Mode::empty(),
     )?)
-}
-
-/// Open an existing path relative to `dir` (or `AT_FDCWD` when `dir` is `None`), always adding
-/// `O_NOFOLLOW | O_CLOEXEC`. Rejects `O_CREAT` / `O_TMPFILE` because no mode is accepted.
-pub fn open_at_nofollow(dir: Option<BorrowedFd<'_>>, path: &Path, flags: i32) -> io::Result<OwnedFd> {
-    if (flags & libc::O_CREAT) != 0 {
-        return Err(io::Error::new(
-            io::ErrorKind::InvalidInput,
-            "open_at_nofollow does not create files",
-        ));
-    }
-    open_at(dir, path, OFlags::from_bits_retain(flags.cast_unsigned()))
 }
 
 fn fstatat_nofollow(dir: BorrowedFd<'_>, name: &Path) -> io::Result<Stat> {
@@ -254,6 +236,20 @@ mod tests {
     };
 
     static TEST_COUNTER: AtomicU64 = AtomicU64::new(0);
+
+    fn open_regular_nofollow_nonblock(path: &Path, max_bytes: Option<u64>) -> Result<(File, Metadata), ReadError> {
+        open_regular_flags(path, libc::O_NOFOLLOW | libc::O_NONBLOCK | libc::O_CLOEXEC, max_bytes)
+    }
+
+    fn open_at_nofollow(dir: Option<BorrowedFd<'_>>, path: &Path, flags: i32) -> io::Result<OwnedFd> {
+        if (flags & libc::O_CREAT) != 0 {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "open_at_nofollow does not create files",
+            ));
+        }
+        open_at(dir, path, OFlags::from_bits_retain(flags.cast_unsigned()))
+    }
 
     fn temp_root(label: &str) -> PathBuf {
         let stamp = SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_nanos();
