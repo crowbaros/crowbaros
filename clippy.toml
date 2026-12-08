@@ -5,6 +5,9 @@ disallowed-methods = [
     { path = "std::process::exit", reason = "return std::process::ExitCode from main(); libraries must never exit the process" },
     { path = "std::process::abort", reason = "propagate errors cleanly instead of aborting the process" },
     { path = "fontdb::Database::load_system_fonts", reason = "ADR 0055: Fulcrum must load only verified root-owned system fonts" },
+    { path = "libc::inotify_init1", reason = "watch files through crowbar_fs::inotify, the one inotify wrapper" },
+    { path = "libc::inotify_add_watch", reason = "watch files through crowbar_fs::inotify, the one inotify wrapper" },
+    { path = "libc::inotify_rm_watch", reason = "watch files through crowbar_fs::inotify, the one inotify wrapper" },
 ]
 
 disallowed-types = [

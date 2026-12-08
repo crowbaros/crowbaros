@@ -100,7 +100,8 @@ impl AsFd for Inotify {
 
 #[expect(
     unsafe_code,
-    reason = "Linux inotify has no std wrapper: the instance, its watches, and its events go through libc"
+    clippy::disallowed_methods,
+    reason = "Linux inotify has no std wrapper: the instance, its watches, and its events go through libc, here alone"
 )]
 impl Inotify {
     /// Creates an instance with no watches.
