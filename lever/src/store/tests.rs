@@ -1530,3 +1530,71 @@ fn a_subagents_act_is_kept_where_its_answer_stood_and_its_words_after_begin_a_pa
     let places: Vec<Option<u64>> = kept.acts.iter().map(|a| a.at).collect();
     assert_eq!(places, vec![Some(0), Some(13), Some(31)]);
 }
+
+#[test]
+fn an_imported_act_is_placed_in_the_answer_as_kept_with_its_images_taken_out() {
+    use crate::harness::{ImportedAct, ImportedTurn};
+    let png_b64 = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==";
+    let store = store_in_temp("import-act-place");
+    store
+        .create_discovered_thread(
+            "t-imp",
+            "Thread",
+            "/tmp/work",
+            Some("opencode"),
+            Some("OpenCode"),
+            "ses-imp-1",
+            STARTING_MODE,
+            90,
+            95,
+        )
+        .unwrap();
+    // The harness places its acts in the answer as it told it, image and all.
+    let before = format!("Né: here it is {png_b64} shown.");
+    let answer = format!("{before}\n\nDone.");
+    let act = |call: &str, at: u64| ImportedAct {
+        harness_call_id: call.to_string(),
+        kind: "read".to_string(),
+        title: "README.md".to_string(),
+        state: "done".to_string(),
+        detail: None,
+        at: Some(at),
+    };
+    let history = SessionHistory {
+        title: None,
+        turns: vec![ImportedTurn {
+            message: "Show it".to_string(),
+            answer: answer.clone(),
+            acts: vec![
+                act("call-0", 0),
+                act("call-1", 4),
+                act("call-2", before.len() as u64),
+                act("call-3", 4000),
+            ],
+            notes: Vec::new(),
+            subagents: Vec::new(),
+            origin: None,
+        }],
+        model: None,
+        effort: None,
+    };
+    store.import_thread_history("t-imp", &history, None, 105).unwrap();
+
+    let record = store.get_thread("t-imp").unwrap().unwrap();
+    let turn = &record.turns[0];
+    assert!(
+        turn.answer.len() < answer.len(),
+        "the image is taken out of the answer kept"
+    );
+    let places: Vec<Option<u64>> = turn.acts.iter().map(|a| a.at).collect();
+    assert_eq!(
+        places,
+        vec![
+            Some(0),
+            Some(4),
+            Some(turn.answer.find("\n\nDone.").unwrap() as u64),
+            Some(turn.answer.len() as u64),
+        ],
+        "each act falls in the kept answer where it fell in the harness's"
+    );
+}

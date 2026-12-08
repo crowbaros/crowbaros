@@ -8,6 +8,25 @@ use crate::sys;
 use rusqlite::{OptionalExtension, params};
 use std::collections::{HashMap, HashSet};
 
+/// Where a place in an answer falls in the answer as kept, with its images
+/// taken out: as far in as what came before the place comes to once kept.
+/// An act read from a harness's history is placed in the answer as the
+/// harness told it, and shows by its place in the answer Lever keeps.
+fn place_in_kept(answer: &str, kept: &str, at: u64) -> u64 {
+    let mut at = usize::try_from(at).unwrap_or(usize::MAX).min(answer.len());
+    while !answer.is_char_boundary(at) {
+        at -= 1;
+    }
+    if answer.len() == kept.len() {
+        return at as u64;
+    }
+    let mut place = super::strip_base64_png_payloads(&answer[..at]).len().min(kept.len());
+    while !kept.is_char_boundary(place) {
+        place -= 1;
+    }
+    place as u64
+}
+
 impl Store {
     fn thread_instance_scope(&self, thread_id: &str) -> Result<String, String> {
         let inst: Option<String> = self
@@ -485,7 +504,7 @@ impl Store {
                                 act.state,
                                 safe_detail.as_deref(),
                                 act_seq,
-                                act.at.map(|at| at as i64),
+                                act.at.map(|at| place_in_kept(&turn.answer, &safe_answer, at) as i64),
                             ],
                         )
                         .map_err(|e| format!("could not insert imported act: {e}"))?;
