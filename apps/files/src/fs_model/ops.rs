@@ -1,8 +1,7 @@
 // SPDX-License-Identifier: MIT
 //! Safe, non-overwriting filesystem mutations: create, rename, copy, move, duplicate, and delete.
 
-use super::paths::{trash_root, validate_entry_name};
-use super::trash::trashinfo_name;
+use super::paths::{trash_root, trashinfo_name, validate_entry_name};
 use std::{
     ffi::{OsStr, OsString},
     fs::{self, Metadata},

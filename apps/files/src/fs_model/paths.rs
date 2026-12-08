@@ -3,7 +3,7 @@
 
 use std::{
     env,
-    ffi::OsString,
+    ffi::{OsStr, OsString},
     fs,
     os::unix::ffi::OsStringExt,
     path::{Component, Path, PathBuf},
@@ -22,6 +22,12 @@ pub(crate) fn trash_root() -> PathBuf {
         .filter(|p| p.is_absolute())
         .unwrap_or_else(|| home_dir().join(".local/share"));
     data.join("Trash")
+}
+
+pub(super) fn trashinfo_name(name: &OsStr) -> OsString {
+    let mut info = name.to_os_string();
+    info.push(".trashinfo");
+    info
 }
 
 pub(crate) fn breadcrumbs(path: &Path, home: &Path) -> Vec<(String, PathBuf)> {
@@ -90,7 +96,7 @@ pub(crate) fn encode_percent_path(path: &Path) -> String {
 
 pub(crate) fn expand_path(raw: &str, home: &Path, current: &Path) -> PathBuf {
     let trimmed = raw.trim();
-    if let Some(uri_path) = crowbar_fs::parse_file_uri_lenient(std::ffi::OsStr::new(trimmed)) {
+    if let Some(uri_path) = crowbar_fs::parse_file_uri_lenient(OsStr::new(trimmed)) {
         return normalize_path(&uri_path);
     }
     if trimmed.is_empty() || trimmed == "~" {

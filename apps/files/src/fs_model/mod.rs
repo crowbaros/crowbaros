@@ -36,10 +36,7 @@ pub(crate) use entry::classify;
 #[cfg(test)]
 pub(super) mod test_support {
     use std::{
-        env,
-        ffi::CString,
-        fs,
-        os::unix::ffi::OsStrExt,
+        env, fs,
         path::{Path, PathBuf},
         sync::atomic::{AtomicUsize, Ordering},
     };
@@ -55,14 +52,14 @@ pub(super) mod test_support {
 
     /// Root ignores permission bits, so the tests that rely on them say so and pass vacuously there.
     pub(super) fn permissions_apply() -> bool {
-        // SAFETY: geteuid has no preconditions.
-        unsafe { libc::geteuid() != 0 }
+        !rustix::process::geteuid().is_root()
     }
 
     pub(super) fn mkfifo(path: &Path) {
-        let c = CString::new(path.as_os_str().as_bytes()).unwrap();
-        // SAFETY: c is a valid NUL-terminated path.
-        assert_eq!(unsafe { libc::mkfifo(c.as_ptr(), 0o600) }, 0);
+        assert_eq!(
+            rustix::fs::mkfifoat(rustix::fs::CWD, path, rustix::fs::Mode::from_raw_mode(0o600)),
+            Ok(())
+        );
     }
 
     pub(super) fn count_entries(dir: &Path) -> usize {

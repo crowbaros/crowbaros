@@ -4,21 +4,14 @@
 use super::browse::build_entry;
 use super::entry::Entry;
 use super::ops::{file_name_of, is_ancestor, is_real_folder, move_into, remove_original};
-use super::paths::{decode_percent_path, encode_percent_path, trash_root};
+use super::paths::{decode_percent_path, encode_percent_path, trash_root, trashinfo_name};
 use chrono::{DateTime, Local};
 use std::{
-    ffi::{OsStr, OsString},
     fs, io,
     os::unix::fs::OpenOptionsExt,
     path::{Path, PathBuf},
     time::SystemTime,
 };
-
-pub(super) fn trashinfo_name(name: &OsStr) -> OsString {
-    let mut info = name.to_os_string();
-    info.push(".trashinfo");
-    info
-}
 
 /// Reads the original location from a `.trashinfo` file. A relative path is relative to the
 /// folder that holds the Trash, as the FreeDesktop Trash specification says.
@@ -156,6 +149,7 @@ mod tests {
         test_support::{count_entries, permissions_apply, temp_dir},
     };
     use std::{
+        ffi::OsStr,
         io::Write,
         os::unix::{ffi::OsStrExt, fs::PermissionsExt},
     };

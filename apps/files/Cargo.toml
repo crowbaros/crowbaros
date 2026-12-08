@@ -28,5 +28,8 @@ libc = { workspace = true }
 # GPUI's own image crate, to read an image's size from its header before anything decodes it.
 image = { workspace = true }
 
+[dev-dependencies]
+rustix = { workspace = true, features = ["process"] }
+
 [lints]
 workspace = true
