@@ -10,8 +10,11 @@ use super::CommandRunner;
 use super::app::person_tool;
 use crate::sys::Account;
 use crowbar_actions::power::PowerAct;
-use crowbar_protocol::launcher::PowerAction;
-use serde_json::{Value, json};
+use crowbar_protocol::launcher::{
+    AudioReply, AudioStatus, BluetoothReply, BluetoothStatus, BrightnessStatus, PowerAction, QuickStatus, Reply,
+    WifiReply, WifiStatus,
+};
+use serde_json::Value;
 use std::path::{Path, PathBuf};
 
 pub(super) const BACKLIGHT_ROOT: &str = "/sys/class/backlight";
@@ -78,18 +81,18 @@ pub(super) fn parse_default_sink_name(status: &str) -> Option<String> {
     None
 }
 
-pub(super) fn query_audio(person: &Account, runner: &mut dyn CommandRunner) -> Value {
+pub(super) fn query_audio(person: &Account, runner: &mut dyn CommandRunner) -> AudioStatus {
     let mut sink_cmd = person_tool("/usr/bin/wpctl", person);
     sink_cmd.args(["get-volume", "@DEFAULT_AUDIO_SINK@"]);
     let Ok(out) = runner.output(&mut sink_cmd) else {
-        return json!({"available": false});
+        return AudioStatus::unavailable();
     };
     if !out.success {
-        return json!({"available": false});
+        return AudioStatus::unavailable();
     }
     let stdout = String::from_utf8_lossy(&out.stdout);
     let Some((volume, muted)) = parse_wpctl_volume(&stdout) else {
-        return json!({"available": false});
+        return AudioStatus::unavailable();
     };
     let mut status_cmd = person_tool("/usr/bin/wpctl", person);
     status_cmd.arg("status");
@@ -108,14 +111,12 @@ pub(super) fn query_audio(person: &Account, runner: &mut dyn CommandRunner) -> V
         .and_then(|o| parse_wpctl_volume(&String::from_utf8_lossy(&o.stdout)))
         .map(|(_, m)| (true, m))
         .unwrap_or((false, false));
-    json!({
-        "available": true,
-        "volume": volume,
-        "muted": muted,
-        "sink_name": sink_name,
-        "mic_available": mic_available,
-        "mic_muted": mic_muted,
-    })
+    AudioStatus::available(volume, muted, sink_name, mic_available, mic_muted)
+}
+
+fn audio_reply(person: &Account, runner: &mut dyn CommandRunner) -> Value {
+    let audio = query_audio(person, runner);
+    Reply::Accepted(AudioReply { audio }).to_value()
 }
 
 fn write_sink_volume(
@@ -132,7 +133,7 @@ fn write_sink_volume(
     if !out.success {
         return Err(error_message.into());
     }
-    Ok(json!({"ok": true, "audio": query_audio(person, runner)}))
+    Ok(audio_reply(person, runner))
 }
 
 pub(super) fn set_volume(person: &Account, percent: u64, runner: &mut dyn CommandRunner) -> Result<Value, String> {
@@ -141,7 +142,7 @@ pub(super) fn set_volume(person: &Account, percent: u64, runner: &mut dyn Comman
 
 pub(super) fn step_volume(person: &Account, delta: i64, runner: &mut dyn CommandRunner) -> Result<Value, String> {
     let clamped_delta = delta.clamp(-25, 25);
-    let current = query_audio(person, runner)["volume"].as_u64().unwrap_or(50) as i64;
+    let current = query_audio(person, runner).volume.unwrap_or(50) as i64;
     let next = (current + clamped_delta).clamp(0, 100) as u64;
     write_sink_volume(person, next, "Could not adjust volume", runner)
 }
@@ -153,7 +154,7 @@ pub(super) fn toggle_mute(person: &Account, runner: &mut dyn CommandRunner) -> R
     if !out.success {
         return Err("Could not toggle mute".into());
     }
-    Ok(json!({"ok": true, "audio": query_audio(person, runner)}))
+    Ok(audio_reply(person, runner))
 }
 
 pub(super) fn toggle_mic_mute(person: &Account, runner: &mut dyn CommandRunner) -> Result<Value, String> {
@@ -163,7 +164,7 @@ pub(super) fn toggle_mic_mute(person: &Account, runner: &mut dyn CommandRunner) 
     if !out.success {
         return Err("Could not toggle microphone mute".into());
     }
-    Ok(json!({"ok": true, "audio": query_audio(person, runner)}))
+    Ok(audio_reply(person, runner))
 }
 
 fn parse_dbus_objects_for_iface(raw: &str, target_iface: &str) -> Vec<(String, String)> {
@@ -231,7 +232,7 @@ fn extract_dbus_string(block: &str, key: &str) -> Option<String> {
     None
 }
 
-pub(super) fn query_wifi(person: &Account, runner: &mut dyn CommandRunner) -> Value {
+pub(super) fn query_wifi(person: &Account, runner: &mut dyn CommandRunner) -> WifiStatus {
     let mut cmd = person_tool("/usr/bin/dbus-send", person);
     cmd.args([
         "--system",
@@ -241,30 +242,25 @@ pub(super) fn query_wifi(person: &Account, runner: &mut dyn CommandRunner) -> Va
         "org.freedesktop.DBus.ObjectManager.GetManagedObjects",
     ]);
     let Ok(out) = runner.output(&mut cmd) else {
-        return json!({"available": false});
+        return WifiStatus::unavailable();
     };
     if !out.success {
-        return json!({"available": false});
+        return WifiStatus::unavailable();
     }
     let text = String::from_utf8_lossy(&out.stdout);
     let devices = parse_dbus_objects_for_iface(&text, "net.connman.iwd.Device");
     let Some((dev_path, dev_block)) = devices.into_iter().next() else {
-        return json!({"available": false});
+        return WifiStatus::unavailable();
     };
     let powered = extract_dbus_bool(&dev_block, "Powered").unwrap_or(true);
     let connected_ssid = parse_dbus_objects_for_iface(&text, "net.connman.iwd.Network")
         .into_iter()
         .find(|(_, block)| extract_dbus_bool(block, "Connected") == Some(true))
         .and_then(|(_, block)| extract_dbus_string(&block, "Name"));
-    json!({
-        "available": true,
-        "powered": powered,
-        "ssid": connected_ssid,
-        "device_path": dev_path,
-    })
+    WifiStatus::available(powered, connected_ssid, dev_path)
 }
 
-pub(super) fn query_bluetooth(person: &Account, runner: &mut dyn CommandRunner) -> Value {
+pub(super) fn query_bluetooth(person: &Account, runner: &mut dyn CommandRunner) -> BluetoothStatus {
     let mut cmd = person_tool("/usr/bin/dbus-send", person);
     cmd.args([
         "--system",
@@ -274,22 +270,18 @@ pub(super) fn query_bluetooth(person: &Account, runner: &mut dyn CommandRunner) 
         "org.freedesktop.DBus.ObjectManager.GetManagedObjects",
     ]);
     let Ok(out) = runner.output(&mut cmd) else {
-        return json!({"available": false});
+        return BluetoothStatus::unavailable();
     };
     if !out.success {
-        return json!({"available": false});
+        return BluetoothStatus::unavailable();
     }
     let text = String::from_utf8_lossy(&out.stdout);
     let adapters = parse_dbus_objects_for_iface(&text, "org.bluez.Adapter1");
     let Some((adapter_path, block)) = adapters.into_iter().next() else {
-        return json!({"available": false});
+        return BluetoothStatus::unavailable();
     };
     let powered = extract_dbus_bool(&block, "Powered").unwrap_or(false);
-    json!({
-        "available": true,
-        "powered": powered,
-        "adapter_path": adapter_path,
-    })
+    BluetoothStatus::available(powered, adapter_path)
 }
 
 fn set_dbus_bool_property(
@@ -330,7 +322,7 @@ fn set_dbus_bool_property(
 
 pub(super) fn set_wifi_power(person: &Account, powered: bool, runner: &mut dyn CommandRunner) -> Result<Value, String> {
     let wifi = query_wifi(person, runner);
-    let path = wifi["device_path"].as_str().ok_or("No Wi-Fi adapter detected")?;
+    let path = wifi.device_path.as_deref().ok_or("No Wi-Fi adapter detected")?;
     set_dbus_bool_property(
         person,
         runner,
@@ -340,7 +332,8 @@ pub(super) fn set_wifi_power(person: &Account, powered: bool, runner: &mut dyn C
         "Powered",
         powered,
     )?;
-    Ok(json!({"ok": true, "wifi": query_wifi(person, runner)}))
+    let wifi = query_wifi(person, runner);
+    Ok(Reply::Accepted(WifiReply { wifi }).to_value())
 }
 
 pub(super) fn set_bluetooth_power(
@@ -349,7 +342,7 @@ pub(super) fn set_bluetooth_power(
     runner: &mut dyn CommandRunner,
 ) -> Result<Value, String> {
     let bt = query_bluetooth(person, runner);
-    let path = bt["adapter_path"].as_str().ok_or("No Bluetooth adapter detected")?;
+    let path = bt.adapter_path.as_deref().ok_or("No Bluetooth adapter detected")?;
     set_dbus_bool_property(
         person,
         runner,
@@ -359,7 +352,8 @@ pub(super) fn set_bluetooth_power(
         "Powered",
         powered,
     )?;
-    Ok(json!({"ok": true, "bluetooth": query_bluetooth(person, runner)}))
+    let bluetooth = query_bluetooth(person, runner);
+    Ok(Reply::Accepted(BluetoothReply { bluetooth }).to_value())
 }
 
 fn read_backlight_dir(base: &Path) -> Option<(PathBuf, u32, u32)> {
@@ -387,20 +381,16 @@ fn read_backlight_dir(base: &Path) -> Option<(PathBuf, u32, u32)> {
     Some((dir, cur.min(max), max))
 }
 
-pub(super) fn query_brightness_in(base: &Path) -> Value {
+pub(super) fn query_brightness_in(base: &Path) -> BrightnessStatus {
     let Some((dir, cur, max)) = read_backlight_dir(base) else {
-        return json!({"available": false});
+        return BrightnessStatus::unavailable();
     };
     let percent = ((cur as f64 / max as f64) * 100.0).round().clamp(0.0, 100.0) as u32;
     let device = dir.file_name().and_then(|n| n.to_str()).unwrap_or("backlight");
-    json!({
-        "available": true,
-        "percent": percent,
-        "device": device,
-    })
+    BrightnessStatus::available(percent, device.to_string())
 }
 
-pub(super) fn set_brightness_in(base: &Path, percent: u32) -> Result<Value, String> {
+pub(super) fn set_brightness_in(base: &Path, percent: u32) -> Result<BrightnessStatus, String> {
     let Some((dir, _, max)) = read_backlight_dir(base) else {
         return Err("No backlight device available".into());
     };
@@ -411,22 +401,22 @@ pub(super) fn set_brightness_in(base: &Path, percent: u32) -> Result<Value, Stri
     Ok(query_brightness_in(base))
 }
 
-pub(super) fn step_brightness_in(base: &Path, delta: i64) -> Result<Value, String> {
-    let current = query_brightness_in(base)["percent"]
-        .as_u64()
+pub(super) fn step_brightness_in(base: &Path, delta: i64) -> Result<BrightnessStatus, String> {
+    let current = query_brightness_in(base)
+        .percent
         .ok_or("No backlight device available")? as i64;
     let next = (current + delta.clamp(-25, 25)).clamp(5, 100) as u32;
     set_brightness_in(base, next)
 }
 
 pub(super) fn quick_status(person: &Account, backlight_root: &Path, runner: &mut dyn CommandRunner) -> Value {
-    json!({
-        "ok": true,
-        "audio": query_audio(person, runner),
-        "wifi": query_wifi(person, runner),
-        "bluetooth": query_bluetooth(person, runner),
-        "brightness": query_brightness_in(backlight_root),
+    Reply::Accepted(QuickStatus {
+        audio: query_audio(person, runner),
+        wifi: query_wifi(person, runner),
+        bluetooth: query_bluetooth(person, runner),
+        brightness: query_brightness_in(backlight_root),
     })
+    .to_value()
 }
 
 /// Hands the power act to the runner, which asks the root helper and waits
@@ -434,7 +424,7 @@ pub(super) fn quick_status(person: &Account, backlight_root: &Path, runner: &mut
 /// Quick Settings, and Fulcrum's ask is what the person sees next.
 pub(super) fn run_power(action: PowerAction, runner: &mut dyn CommandRunner) -> Result<Value, String> {
     runner.power(action)?;
-    Ok(json!({"ok": true}))
+    Ok(crate::done())
 }
 
 /// Asks Base's root helper for the power act, as the person, on a thread of
@@ -455,6 +445,14 @@ pub(super) fn ask_root_helper(action: PowerAction) -> Result<(), String> {
 mod tests {
     use super::*;
     use crate::sys::tests::TempDir;
+
+    fn query_brightness_in(base: &Path) -> Value {
+        serde_json::to_value(super::query_brightness_in(base)).unwrap()
+    }
+
+    fn set_brightness_in(base: &Path, percent: u32) -> Result<Value, String> {
+        super::set_brightness_in(base, percent).map(|brightness| serde_json::to_value(brightness).unwrap())
+    }
 
     #[test]
     fn quick_settings_parsers_and_backlight_helpers() {

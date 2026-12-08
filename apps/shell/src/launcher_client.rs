@@ -2,13 +2,18 @@
 //! Typed client for Base's launcher service (`CROWBAR_LAUNCH_SOCKET`), which
 //! runs as the person's account and takes requests from the shell's UID alone
 //! (ADR 0032, ADR 0038). It writes the requests `crowbar_protocol::launcher`
-//! defines, which the launcher service reads.
+//! defines, which the launcher service reads, and reads the replies that
+//! module defines, which the launcher service writes.
 
 use anyhow::{Context, Result, bail};
 use crowbar_ipc::line::{LineError, line_exchange_with_timeouts};
+pub(crate) use crowbar_protocol::launcher::PersonEntry;
 use crowbar_protocol::launcher::{
-    MAX_ENTRIES_REPLY_BYTES, MAX_REPLY_BYTES, MAX_THEMES_REPLY_BYTES, PowerAction, Request, SOCKET_ENV,
+    self as wire, AudioReply, BluetoothReply, BrightnessReply, Done, LauncherEntries, MAX_ENTRIES_REPLY_BYTES,
+    MAX_REPLY_BYTES, MAX_THEMES_REPLY_BYTES, PowerAction, Reply, Request, SOCKET_ENV, SavedDockPins, SavedDrawerPlace,
+    SavedPreferences, ScreenshotSaved, WallpaperData, WallpaperInfo, WifiReply,
 };
+use serde::de::DeserializeOwned;
 use serde_json::Value;
 use std::{
     collections::HashMap,
@@ -36,24 +41,6 @@ pub(crate) const THEME_STUDIO_DESKTOP: &str = "/usr/share/applications/com.crowb
 /// side.
 pub(crate) const ICON_EDGE: usize = crowbar_protocol::launcher::ICON_EDGE as usize;
 
-/// One of the person's launcher entries, as the launcher service read it.
-#[derive(Clone, Debug, Default, PartialEq, serde::Deserialize)]
-pub(crate) struct PersonEntry {
-    /// Its file name, which is its ID.
-    pub(crate) id: String,
-    /// Its full path, by which the launcher service starts it. None for a hidden one.
-    #[serde(default)]
-    pub(crate) path: PathBuf,
-    /// Its text. None for a hidden one.
-    #[serde(default)]
-    pub(crate) text: String,
-    /// Whether the launcher does not list it: it is hidden, kept from display,
-    /// or its `TryExec` program is not on the person's `PATH`. It still takes
-    /// the place of a system entry of its ID.
-    #[serde(default)]
-    pub(crate) hidden: bool,
-}
-
 /// The person's launcher entries, and the icons launcher entries name, drawn.
 #[derive(Clone, Debug, Default)]
 pub(crate) struct PersonEntries {
@@ -63,22 +50,8 @@ pub(crate) struct PersonEntries {
     pub(crate) icons: HashMap<String, Arc<Vec<u8>>>,
 }
 
-#[derive(serde::Deserialize)]
-struct WireIcon {
-    width: usize,
-    height: usize,
-    rgba: String,
-}
-
-#[derive(serde::Deserialize)]
-struct WireEntries {
-    entries: Vec<PersonEntry>,
-    icons: HashMap<String, WireIcon>,
-}
-
-fn person_entries(reply: Value) -> Result<PersonEntries> {
-    let wire: WireEntries = serde_json::from_value(reply)?;
-    let icons = wire
+fn person_entries(reply: LauncherEntries) -> PersonEntries {
+    let icons = reply
         .icons
         .into_iter()
         .filter_map(|(name, icon)| {
@@ -87,10 +60,10 @@ fn person_entries(reply: Value) -> Result<PersonEntries> {
             (square && rgba.len() == ICON_EDGE * ICON_EDGE * 4).then(|| (name, Arc::new(rgba)))
         })
         .collect();
-    Ok(PersonEntries {
-        entries: wire.entries,
+    PersonEntries {
+        entries: reply.entries,
         icons,
-    })
+    }
 }
 
 /// Typed client for Base's launcher socket. Cheap to clone and injectable in
@@ -116,11 +89,11 @@ impl LauncherClient {
         self.socket.is_some()
     }
 
-    fn request(&self, request: &Request) -> Result<Value> {
+    fn request<T: DeserializeOwned>(&self, request: &Request) -> Result<T> {
         self.request_bounded(request, MAX_REPLY_BYTES)
     }
 
-    fn request_bounded(&self, request: &Request, max_bytes: usize) -> Result<Value> {
+    fn request_bounded<T: DeserializeOwned>(&self, request: &Request, max_bytes: usize) -> Result<T> {
         let path = self.socket.as_deref().context("No launcher service")?;
         let reply: Value = line_exchange_with_timeouts(
             path,
@@ -135,10 +108,24 @@ impl LauncherClient {
             }
             other => other.into(),
         })?;
-        if reply["ok"] != true {
-            bail!("Launcher service: {}", reply["error"]);
+        match serde_json::from_value(reply)? {
+            Reply::Accepted(body) => Ok(body),
+            Reply::Refused(error) => bail!("Launcher service: {error}"),
         }
-        Ok(reply)
+    }
+
+    fn done(&self, request: &Request) -> Result<()> {
+        self.request::<Done>(request).map(drop)
+    }
+
+    fn audio(&self, request: &Request) -> Result<AudioQuickState, String> {
+        let reply: AudioReply = self.request(request).map_err(|e| e.to_string())?;
+        Ok(parse_audio(&reply.audio))
+    }
+
+    fn brightness(&self, request: &Request) -> Result<BrightnessState, String> {
+        let reply: BrightnessReply = self.request(request).map_err(|e| e.to_string())?;
+        Ok(parse_brightness(&reply.brightness))
     }
 
     pub(crate) fn save_screenshot(&self, png: &[u8]) -> Result<String> {
@@ -167,15 +154,12 @@ impl LauncherClient {
         BufReader::new(socket)
             .take(MAX_REPLY_BYTES as u64)
             .read_line(&mut line)?;
-        let reply: Value = serde_json::from_str(&line)?;
-        if reply["ok"] != true {
-            bail!("Could not save screenshot: {}", reply["error"]);
+        match serde_json::from_str(&line)? {
+            Reply::Accepted(ScreenshotSaved { name }) => Some(name)
+                .filter(|name| crowbar_fs::screenshot::valid_filename(name))
+                .context("Invalid screenshot filename"),
+            Reply::Refused(error) => bail!("Could not save screenshot: {error}"),
         }
-        Ok(reply["name"]
-            .as_str()
-            .filter(|s| crowbar_fs::screenshot::valid_filename(s))
-            .context("Invalid screenshot filename")?
-            .to_owned())
     }
 
     pub(crate) fn open_screenshot(&self, name: &str) -> Result<()> {
@@ -183,7 +167,7 @@ impl LauncherClient {
             bail!("Invalid screenshot filename");
         }
         if self.is_configured() {
-            self.request(&Request::OpenScreenshot { name: name.to_owned() })?;
+            self.request::<Done>(&Request::OpenScreenshot { name: name.to_owned() })?;
         } else {
             let home = std::env::var_os("HOME").context("No home directory")?;
             Command::new("gio")
@@ -199,8 +183,8 @@ impl LauncherClient {
     /// in same-user development sessions.
     pub(crate) fn appearance(&self) -> Option<Preferences> {
         if self.is_configured() {
-            let reply = self.request(&Request::Appearance {}).ok()?;
-            let prefs: Preferences = serde_json::from_value(reply["preferences"].clone()).ok()?;
+            let reply: SavedPreferences = self.request(&Request::Appearance {}).ok()?;
+            let prefs: Preferences = serde_json::from_value(reply.preferences?).ok()?;
             return (prefs.schema_version == 1).then_some(prefs);
         }
         let path = crowbar_fs::crowbar_config_path("appearance.json").ok()?;
@@ -216,46 +200,43 @@ impl LauncherClient {
         if !self.is_configured() {
             return Ok(PersonEntries::default());
         }
-        person_entries(self.request_bounded(&Request::LauncherEntries {}, MAX_ENTRIES_REPLY_BYTES)?)
+        self.request_bounded(&Request::LauncherEntries {}, MAX_ENTRIES_REPLY_BYTES)
+            .map(person_entries)
     }
 
     /// Reads the installed theme catalog and active theme through the launcher.
     pub(crate) fn themes(&self) -> Result<ThemeCatalog> {
-        let reply = self.request_bounded(&Request::Themes {}, MAX_THEMES_REPLY_BYTES)?;
-        Ok(serde_json::from_value(reply)?)
+        self.request_bounded(&Request::Themes {}, MAX_THEMES_REPLY_BYTES)
     }
 
     /// Reads the person's custom wallpaper header metadata through the launcher.
     pub(crate) fn wallpaper_info(&self) -> Result<Option<crowbar_theme::wallpaper::Info>> {
-        let reply = self.request(&Request::WallpaperInfo {})?;
-        Ok(serde_json::from_value(
-            reply.get("wallpaper").context("Missing wallpaper preference")?.clone(),
-        )?)
+        let reply: WallpaperInfo<crowbar_theme::wallpaper::Info> = self.request(&Request::WallpaperInfo {})?;
+        reply.wallpaper.context("Missing wallpaper preference")
     }
 
     /// Reads the person's base64-encoded custom wallpaper payload for `revision`.
     pub(crate) fn wallpaper_data(&self, revision: &str) -> Result<String> {
-        let reply = self.request_bounded(
+        let reply: WallpaperData<crowbar_theme::wallpaper::Info> = self.request_bounded(
             &Request::WallpaperData {
                 revision: revision.to_owned(),
             },
             crowbar_theme::wallpaper::MAX_DATA_REPLY_BYTES,
         )?;
-        Ok(reply["data"].as_str().context("Missing wallpaper pixels")?.to_string())
+        reply.data.context("Missing wallpaper pixels")
     }
 
     /// Applies an installed theme (and optional named background).
     pub(crate) fn apply_theme(&self, id: &str, background: Option<&str>) -> Result<()> {
-        self.request(&Request::ApplyTheme {
+        self.done(&Request::ApplyTheme {
             id: id.to_owned(),
             background: background.map(str::to_owned),
         })
-        .map(drop)
     }
 
     /// Cycles to the next background of the active theme.
     pub(crate) fn cycle_background(&self) -> Result<()> {
-        self.request(&Request::CycleBackground {}).map(drop)
+        self.done(&Request::CycleBackground {})
     }
 
     /// Launches a `.desktop` entry synchronously through Base's launcher
@@ -269,27 +250,27 @@ impl LauncherClient {
     /// Where the person left the Agent's surface, as the launcher service
     /// has it saved: null when nothing is.
     pub(crate) fn drawer_place(&self) -> Result<Value> {
-        let reply = self.request(&Request::DrawerPlace {})?;
-        Ok(reply["place"].clone())
+        let reply: SavedDrawerPlace = self.request(&Request::DrawerPlace {})?;
+        Ok(reply.place.unwrap_or_default())
     }
 
     /// Saves where the person left the Agent's surface with their other
     /// preferences: the drawer's width as a part of its display's, or none
     /// for a third, and whether the surface is a window.
     pub(crate) fn save_drawer_place(&self, fraction: Option<f64>, popped: bool) -> Result<()> {
-        self.request(&Request::SaveDrawerPlace { fraction, popped }).map(drop)
+        self.done(&Request::SaveDrawerPlace { fraction, popped })
     }
 
     /// The apps the person keeps in the dock, as the launcher service has
     /// them saved: `{"pins": [...]}`, or none when nothing is.
     pub(crate) fn dock_pins(&self) -> Result<Option<Value>> {
-        let reply = self.request(&Request::DockPins {})?;
-        Ok(Some(reply["pins"].clone()).filter(|pins| !pins.is_null()))
+        let reply: SavedDockPins = self.request(&Request::DockPins {})?;
+        Ok(reply.pins)
     }
 
     /// Saves the apps the person keeps in the dock, by launcher entry ID.
     pub(crate) fn save_dock_pins(&self, pins: &[String]) -> Result<()> {
-        self.request(&Request::SaveDockPins { pins: pins.to_vec() }).map(drop)
+        self.done(&Request::SaveDockPins { pins: pins.to_vec() })
     }
 
     /// Reads a saved preference document (`"input"` or `"power"`).
@@ -299,13 +280,13 @@ impl LauncherClient {
             "power" => Request::PowerPreferences {},
             _ => bail!("No saved {kind} preferences"),
         };
-        let reply = self.request(&request)?;
-        Ok(reply["preferences"].clone())
+        let reply: SavedPreferences = self.request(&request)?;
+        Ok(reply.preferences.unwrap_or_default())
     }
 
     /// Fetches Quick Settings hardware status (defaults to unavailable on error).
     pub(crate) fn quick_status(&self) -> QuickStatus {
-        match self.request(&Request::QuickStatus {}) {
+        match self.request::<wire::QuickStatus>(&Request::QuickStatus {}) {
             Ok(reply) => parse_quick_status(&reply),
             Err(_) => QuickStatus::default(),
         }
@@ -313,70 +294,54 @@ impl LauncherClient {
 
     pub(crate) fn set_volume(&self, percent: u32) -> Result<AudioQuickState, String> {
         let clamped = clamp_volume_percent(percent);
-        let reply = self
-            .request(&Request::SetVolume {
-                percent: u64::from(clamped),
-            })
-            .map_err(|e| e.to_string())?;
-        Ok(parse_audio(&reply["audio"]))
+        self.audio(&Request::SetVolume {
+            percent: u64::from(clamped),
+        })
     }
 
     pub(crate) fn step_volume(&self, delta: i32) -> Result<AudioQuickState, String> {
-        let reply = self
-            .request(&Request::StepVolume {
-                delta: i64::from(delta),
-            })
-            .map_err(|e| e.to_string())?;
-        Ok(parse_audio(&reply["audio"]))
+        self.audio(&Request::StepVolume {
+            delta: i64::from(delta),
+        })
     }
 
     pub(crate) fn toggle_mute(&self) -> Result<AudioQuickState, String> {
-        let reply = self.request(&Request::ToggleMute {}).map_err(|e| e.to_string())?;
-        Ok(parse_audio(&reply["audio"]))
+        self.audio(&Request::ToggleMute {})
     }
 
     pub(crate) fn toggle_mic_mute(&self) -> Result<AudioQuickState, String> {
-        let reply = self.request(&Request::ToggleMicMute {}).map_err(|e| e.to_string())?;
-        Ok(parse_audio(&reply["audio"]))
+        self.audio(&Request::ToggleMicMute {})
     }
 
     pub(crate) fn set_brightness(&self, percent: u32) -> Result<BrightnessState, String> {
         let clamped = clamp_brightness_percent(percent);
-        let reply = self
-            .request(&Request::SetBrightness {
-                percent: u64::from(clamped),
-            })
-            .map_err(|e| e.to_string())?;
-        Ok(parse_brightness(&reply["brightness"]))
+        self.brightness(&Request::SetBrightness {
+            percent: u64::from(clamped),
+        })
     }
 
     pub(crate) fn step_brightness(&self, delta: i32) -> Result<BrightnessState, String> {
-        let reply = self
-            .request(&Request::StepBrightness {
-                delta: i64::from(delta),
-            })
-            .map_err(|e| e.to_string())?;
-        Ok(parse_brightness(&reply["brightness"]))
+        self.brightness(&Request::StepBrightness {
+            delta: i64::from(delta),
+        })
     }
 
     pub(crate) fn set_wifi_power(&self, powered: bool) -> Result<WifiQuickState, String> {
-        let reply = self
+        let reply: WifiReply = self
             .request(&Request::SetWifiPower { powered })
             .map_err(|e| e.to_string())?;
-        Ok(parse_wifi(&reply["wifi"]))
+        Ok(parse_wifi(&reply.wifi))
     }
 
     pub(crate) fn set_bluetooth_power(&self, powered: bool) -> Result<BluetoothQuickState, String> {
-        let reply = self
+        let reply: BluetoothReply = self
             .request(&Request::SetBluetoothPower { powered })
             .map_err(|e| e.to_string())?;
-        Ok(parse_bluetooth(&reply["bluetooth"]))
+        Ok(parse_bluetooth(&reply.bluetooth))
     }
 
     pub(crate) fn power_action(&self, action: PowerAction) -> Result<(), String> {
-        self.request(&Request::Power { action })
-            .map(drop)
-            .map_err(|e| e.to_string())
+        self.done(&Request::Power { action }).map_err(|e| e.to_string())
     }
 
     fn launch_desktop_async(
@@ -740,5 +705,599 @@ mod tests {
         assert_eq!(got.icons.keys().collect::<Vec<_>>(), ["mine"]);
         assert_eq!(got.icons["mine"].len(), ICON_EDGE * ICON_EDGE * 4);
         assert!(LauncherClient::default().launcher_entries().unwrap().entries.is_empty());
+    }
+
+    type Asked = std::thread::JoinHandle<Vec<(Value, Vec<u8>)>>;
+
+    fn answering(replies: Vec<Vec<u8>>) -> (LauncherClient, Asked) {
+        use std::io::Read;
+        static NEXT: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+        let dir = PathBuf::from("/tmp").join(format!(
+            "crowbaros-launcher-replies-{}-{}",
+            std::process::id(),
+            NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("launcher.sock");
+        let listener = UnixListener::bind(&path).unwrap();
+        let asked = std::thread::spawn(move || {
+            let mut asked = Vec::new();
+            for reply in replies {
+                let (stream, _) = listener.accept().unwrap();
+                let mut reader = BufReader::new(stream.try_clone().unwrap());
+                let mut line = String::new();
+                reader.read_line(&mut line).unwrap();
+                let request: Value = serde_json::from_str(&line).unwrap();
+                let mut followed = vec![0; request["bytes"].as_u64().unwrap_or(0) as usize];
+                reader.read_exact(&mut followed).unwrap();
+                (&stream).write_all(&reply).unwrap();
+                asked.push((request, followed));
+            }
+            let _ = std::fs::remove_dir_all(dir);
+            asked
+        });
+        (LauncherClient::with_socket(path), asked)
+    }
+
+    fn line(reply: Value) -> Vec<u8> {
+        format!("{reply}\n").into_bytes()
+    }
+
+    fn told<T>(result: Result<T>) -> std::result::Result<T, String> {
+        result.map_err(|error| error.to_string())
+    }
+
+    #[test]
+    fn quick_status_takes_what_a_reply_says_and_treats_the_rest_as_absent() {
+        let audio = |volume: u32, sink_name: &str| AudioQuickState {
+            available: true,
+            volume,
+            sink_name: sink_name.into(),
+            ..Default::default()
+        };
+        let cases = [
+            (line(json!({"ok": true})), QuickStatus::default()),
+            (
+                line(json!({"ok": true, "audio": null, "wifi": [], "bluetooth": "on", "brightness": 80})),
+                QuickStatus::default(),
+            ),
+            (
+                line(json!({
+                    "ok": true,
+                    "audio": {"available": "yes", "volume": 70},
+                    "wifi": {"available": 1, "powered": true},
+                    "bluetooth": {"powered": true},
+                    "brightness": {"available": null, "percent": 80},
+                })),
+                QuickStatus::default(),
+            ),
+            (
+                line(json!({
+                    "ok": true,
+                    "audio": [true, 70, false, "Speakers", true, true],
+                    "wifi": [true, true, "StudioWifi", "/net/connman/iwd/0/3"],
+                    "bluetooth": [true, true, "/org/bluez/hci0"],
+                    "brightness": [true, 80, "amdgpu_bl0"],
+                })),
+                QuickStatus::default(),
+            ),
+            (
+                line(json!({
+                    "ok": true,
+                    "audio": {"available": true},
+                    "wifi": {"available": true},
+                    "bluetooth": {"available": true},
+                    "brightness": {"available": true},
+                })),
+                QuickStatus {
+                    audio: audio(0, "Audio Output"),
+                    wifi: WifiQuickState {
+                        available: true,
+                        powered: false,
+                        ssid: None,
+                    },
+                    bluetooth: BluetoothQuickState {
+                        available: true,
+                        powered: false,
+                    },
+                    brightness: BrightnessState {
+                        available: true,
+                        percent: 50,
+                    },
+                },
+            ),
+            (
+                line(json!({
+                    "ok": true,
+                    "audio": {
+                        "available": true, "volume": "loud", "muted": 1, "sink_name": 7,
+                        "mic_available": null, "mic_muted": "no",
+                    },
+                    "wifi": {"available": true, "powered": "on", "ssid": 7, "device_path": 3},
+                    "bluetooth": {"available": true, "powered": 1, "adapter_path": null},
+                    "brightness": {"available": true, "percent": "bright", "device": 9},
+                })),
+                QuickStatus {
+                    audio: audio(0, "Audio Output"),
+                    wifi: WifiQuickState {
+                        available: true,
+                        powered: false,
+                        ssid: None,
+                    },
+                    bluetooth: BluetoothQuickState {
+                        available: true,
+                        powered: false,
+                    },
+                    brightness: BrightnessState {
+                        available: true,
+                        percent: 50,
+                    },
+                },
+            ),
+            (
+                line(json!({
+                    "ok": true,
+                    "audio": {
+                        "available": true, "volume": 250, "muted": true, "sink_name": "  ",
+                        "mic_available": true, "mic_muted": true, "balance": 0.5,
+                    },
+                    "wifi": {"available": true, "powered": true, "ssid": null, "device_path": "/net/connman/iwd/0/3"},
+                    "bluetooth": {"available": true, "powered": true, "adapter_path": "/org/bluez/hci0"},
+                    "brightness": {"available": true, "percent": 2, "device": "amdgpu_bl0"},
+                    "battery": {"available": false},
+                })),
+                QuickStatus {
+                    audio: AudioQuickState {
+                        available: true,
+                        volume: 100,
+                        muted: true,
+                        sink_name: "Audio Output".into(),
+                        mic_available: true,
+                        mic_muted: true,
+                    },
+                    wifi: WifiQuickState {
+                        available: true,
+                        powered: true,
+                        ssid: None,
+                    },
+                    bluetooth: BluetoothQuickState {
+                        available: true,
+                        powered: true,
+                    },
+                    brightness: BrightnessState {
+                        available: true,
+                        percent: 5,
+                    },
+                },
+            ),
+            (
+                line(json!({
+                    "ok": true,
+                    "audio": {"available": true, "volume": 4_294_967_297_u64, "sink_name": "Speakers"},
+                    "wifi": {"available": true, "ssid": "StudioWifi"},
+                    "brightness": {"available": true, "percent": 4_294_967_376_u64},
+                })),
+                QuickStatus {
+                    audio: audio(1, "Speakers"),
+                    wifi: WifiQuickState {
+                        available: true,
+                        powered: false,
+                        ssid: Some("StudioWifi".into()),
+                    },
+                    bluetooth: BluetoothQuickState::default(),
+                    brightness: BrightnessState {
+                        available: true,
+                        percent: 80,
+                    },
+                },
+            ),
+            (
+                line(json!({
+                    "ok": true,
+                    "audio": {"available": true, "volume": 70.5},
+                    "brightness": {"available": true, "percent": -3},
+                })),
+                QuickStatus {
+                    audio: audio(0, "Audio Output"),
+                    brightness: BrightnessState {
+                        available: true,
+                        percent: 50,
+                    },
+                    ..Default::default()
+                },
+            ),
+            (
+                line(json!({"ok": false, "error": "no", "audio": {"available": true, "volume": 70}})),
+                QuickStatus::default(),
+            ),
+            (
+                line(json!({"ok": "true", "audio": {"available": true, "volume": 70}})),
+                QuickStatus::default(),
+            ),
+            (b"{not-json\n".to_vec(), QuickStatus::default()),
+            (b"{\"ok\":true}".to_vec(), QuickStatus::default()),
+        ];
+        let (client, asked) = answering(cases.iter().map(|(reply, _)| reply.clone()).collect());
+        for (reply, status) in cases {
+            assert_eq!(client.quick_status(), status, "{}", String::from_utf8_lossy(&reply));
+        }
+        for (request, _) in asked.join().unwrap() {
+            assert_eq!(request, json!({"op": "quick_status"}));
+        }
+    }
+
+    #[test]
+    fn each_quick_control_reads_its_part_of_a_reply_and_reports_a_refusal_as_before() {
+        let replies = vec![
+            line(json!({"ok": true})),
+            line(
+                json!({"ok": true, "audio": {"available": true, "volume": 35, "muted": true, "sink_name": "Speakers"}}),
+            ),
+            line(json!({"ok": true, "audio": {"available": true, "mic_available": true, "mic_muted": true}})),
+            line(json!({"ok": true, "audio": 7})),
+            line(json!({"ok": true})),
+            line(json!({"ok": true, "brightness": {"available": true, "percent": 65, "device": "amdgpu_bl0"}})),
+            line(json!({"ok": true, "wifi": {"available": true, "powered": true, "ssid": "StudioWifi"}})),
+            line(json!({"ok": true})),
+            line(json!({"ok": true, "bluetooth": {"available": true, "powered": true}})),
+            line(json!({"ok": true, "wifi": {"available": true, "powered": true}})),
+            line(json!({"ok": false, "error": "Could not set volume"})),
+            line(json!({"ok": false, "error": {"code": 5}})),
+            line(json!({"ok": false})),
+            line(json!(["ok", true])),
+            line(json!({"ok": 1, "error": 5})),
+            line(json!({"error": "No Wi-Fi adapter detected"})),
+            line(json!(null)),
+            b"{\"ok\":true}".to_vec(),
+        ];
+        let (client, asked) = answering(replies);
+        assert_eq!(client.set_volume(40), Ok(AudioQuickState::default()));
+        assert_eq!(
+            client.step_volume(-5),
+            Ok(AudioQuickState {
+                available: true,
+                volume: 35,
+                muted: true,
+                sink_name: "Speakers".into(),
+                mic_available: false,
+                mic_muted: false,
+            })
+        );
+        assert_eq!(
+            client.toggle_mic_mute(),
+            Ok(AudioQuickState {
+                available: true,
+                mic_available: true,
+                mic_muted: true,
+                ..Default::default()
+            })
+        );
+        assert_eq!(client.toggle_mute(), Ok(AudioQuickState::default()));
+        assert_eq!(client.set_brightness(1), Ok(BrightnessState::default()));
+        assert_eq!(
+            client.step_brightness(-15),
+            Ok(BrightnessState {
+                available: true,
+                percent: 65
+            })
+        );
+        assert_eq!(
+            client.set_wifi_power(true),
+            Ok(WifiQuickState {
+                available: true,
+                powered: true,
+                ssid: Some("StudioWifi".into())
+            })
+        );
+        assert_eq!(client.set_wifi_power(false), Ok(WifiQuickState::default()));
+        assert_eq!(
+            client.set_bluetooth_power(true),
+            Ok(BluetoothQuickState {
+                available: true,
+                powered: true
+            })
+        );
+        assert_eq!(client.set_bluetooth_power(false), Ok(BluetoothQuickState::default()));
+        assert_eq!(
+            client.set_volume(50),
+            Err("Launcher service: \"Could not set volume\"".to_string())
+        );
+        assert_eq!(client.toggle_mute(), Err("Launcher service: {\"code\":5}".to_string()));
+        assert_eq!(
+            client.power_action(PowerAction::Reboot),
+            Err("Launcher service: null".to_string())
+        );
+        assert_eq!(
+            client.power_action(PowerAction::Poweroff),
+            Err("Launcher service: null".to_string())
+        );
+        assert_eq!(client.step_brightness(5), Err("Launcher service: 5".to_string()));
+        assert_eq!(
+            client.set_wifi_power(true),
+            Err("Launcher service: \"No Wi-Fi adapter detected\"".to_string())
+        );
+        assert_eq!(
+            client.set_bluetooth_power(true),
+            Err("Launcher service: null".to_string())
+        );
+        assert_eq!(
+            client.power_action(PowerAction::Suspend),
+            Err("Invalid launcher service response".to_string())
+        );
+        let asked: Vec<Value> = asked.join().unwrap().into_iter().map(|(request, _)| request).collect();
+        assert_eq!(asked[0], json!({"op": "set_volume", "percent": 40}));
+        assert_eq!(asked[4], json!({"op": "set_brightness", "percent": 5}));
+        assert_eq!(asked[17], json!({"op": "power", "action": "suspend"}));
+    }
+
+    #[test]
+    fn saved_preferences_and_places_come_back_as_the_reply_holds_them() {
+        let saved = json!({"schema_version": 1, "layout": "gb", "repeat": {"delay": 250.5}});
+        let replies = vec![
+            line(json!({"ok": true, "preferences": saved})),
+            line(json!({"ok": true, "preferences": null})),
+            line(json!({"ok": true})),
+            line(json!({"ok": false, "error": "Preferences exceed 64 KiB"})),
+            line(json!({"ok": true, "place": {"fraction": null, "popped": true}})),
+            line(json!({"ok": true, "place": null})),
+            line(json!({"ok": true})),
+            line(json!({"ok": true, "place": 7})),
+            line(json!({"ok": true, "pins": {"pins": ["foot.desktop"]}})),
+            line(json!({"ok": true, "pins": null})),
+            line(json!({"ok": true})),
+            line(json!({"ok": true, "pins": "foot.desktop"})),
+            line(json!({
+                "ok": true,
+                "preferences": {"schema_version": 1, "theme": "light", "studio": true, "reduced_motion": false},
+            })),
+            line(json!({
+                "ok": true,
+                "preferences": {"schema_version": 2, "theme": "light", "studio": true, "reduced_motion": false},
+            })),
+            line(json!({"ok": true, "preferences": null})),
+            line(json!({"ok": true})),
+            line(json!({"ok": true, "preferences": {"theme": "light"}})),
+            line(json!({"ok": false, "error": "no"})),
+        ];
+        let (client, asked) = answering(replies);
+        assert_eq!(told(client.saved_preferences("input")), Ok(saved));
+        assert_eq!(told(client.saved_preferences("power")), Ok(Value::Null));
+        assert_eq!(told(client.saved_preferences("input")), Ok(Value::Null));
+        assert_eq!(
+            told(client.saved_preferences("power")),
+            Err("Launcher service: \"Preferences exceed 64 KiB\"".to_string())
+        );
+        assert_eq!(
+            told(client.saved_preferences("display")),
+            Err("No saved display preferences".to_string())
+        );
+        assert_eq!(
+            told(client.drawer_place()),
+            Ok(json!({"fraction": null, "popped": true}))
+        );
+        assert_eq!(told(client.drawer_place()), Ok(Value::Null));
+        assert_eq!(told(client.drawer_place()), Ok(Value::Null));
+        assert_eq!(told(client.drawer_place()), Ok(json!(7)));
+        assert_eq!(told(client.dock_pins()), Ok(Some(json!({"pins": ["foot.desktop"]}))));
+        assert_eq!(told(client.dock_pins()), Ok(None));
+        assert_eq!(told(client.dock_pins()), Ok(None));
+        assert_eq!(told(client.dock_pins()), Ok(Some(json!("foot.desktop"))));
+        assert_eq!(
+            client.appearance(),
+            Some(Preferences {
+                theme: crate::appearance::Theme::Light,
+                studio: true,
+                ..Default::default()
+            })
+        );
+        for _ in 0..5 {
+            assert_eq!(client.appearance(), None);
+        }
+        let asked: Vec<Value> = asked.join().unwrap().into_iter().map(|(request, _)| request).collect();
+        assert_eq!(asked[0], json!({"op": "input_preferences"}));
+        assert_eq!(asked[1], json!({"op": "power_preferences"}));
+        assert_eq!(asked[4], json!({"op": "drawer_place"}));
+        assert_eq!(asked[8], json!({"op": "dock_pins"}));
+        assert_eq!(asked[12], json!({"op": "appearance"}));
+    }
+
+    #[test]
+    fn entries_themes_and_wallpaper_are_refused_where_a_reply_lacks_what_they_need() {
+        let nord = crowbar_theme::builtin::nord();
+        let active = crowbar_theme::ActiveTheme::from_theme(nord.clone(), false, None);
+        let icon = json!({"width": 48, "height": 48, "rgba": ""});
+        let info = json!({"revision": "ab".repeat(16), "width": 2, "height": 1});
+        let replies = vec![
+            line(json!({"ok": true, "entries": [], "icons": {}})),
+            line(json!({"ok": true, "entries": [], "icons": {}, "omitted": "none", "deferred": null, "more": 1})),
+            line(json!({"ok": true, "icons": {}})),
+            line(json!({"ok": true, "entries": []})),
+            line(json!({"ok": true, "entries": [{"hidden": true}], "icons": {}})),
+            line(json!({"ok": true, "entries": [{"id": "a.desktop", "hidden": "yes"}], "icons": {}})),
+            line(json!({"ok": true, "entries": [7], "icons": {}})),
+            line(json!({"ok": true, "entries": [], "icons": {"a": {"width": 48, "height": 48}}})),
+            line(json!({"ok": true, "entries": [], "icons": {"a": {"width": -1, "height": 48, "rgba": ""}}})),
+            line(json!({"ok": true, "entries": [], "icons": {"a": 7}})),
+            line(json!({"ok": true, "entries": [["a.desktop", "/a", "text", true]], "icons": {"a": [48, 48, ""]}})),
+            line(
+                json!({"ok": true, "entries": [], "icons": {"a": icon, "b": {"width": 1_099_511_627_776_u64, "height": 48, "rgba": ""}}}),
+            ),
+            line(json!({"ok": false, "error": "The person's launcher entries cannot be read"})),
+            line(json!({"ok": true, "active": active, "themes": [nord], "extra": 1})),
+            line(json!({"ok": true, "themes": [nord]})),
+            line(json!({"ok": true, "active": active})),
+            line(json!({"ok": true, "active": active, "themes": [{"id": "x"}]})),
+            line(json!({"ok": true, "wallpaper": info})),
+            line(json!({"ok": true, "wallpaper": null})),
+            line(json!({"ok": true})),
+            line(json!({"ok": true, "wallpaper": {"revision": "ab", "width": 2}})),
+            line(json!({"ok": true, "wallpaper": 5})),
+            line(json!({"ok": true, "wallpaper": {"revision": "ab", "width": 2, "height": 1, "depth": 8}})),
+            line(json!({"ok": true, "wallpaper": info, "data": "AAAA"})),
+            line(json!({"ok": true, "data": ""})),
+            line(json!({"ok": true, "wallpaper": 5, "data": "AAAA"})),
+            line(json!({"ok": true, "wallpaper": info})),
+            line(json!({"ok": true, "wallpaper": info, "data": 5})),
+            line(json!({"ok": false, "error": "No custom wallpaper is saved"})),
+        ];
+        let (client, asked) = answering(replies);
+        let entries =
+            |client: &LauncherClient| told(client.launcher_entries()).map(|got| (got.entries, got.icons.len()));
+        assert_eq!(entries(&client), Ok((Vec::new(), 0)));
+        assert_eq!(entries(&client), Ok((Vec::new(), 0)));
+        assert_eq!(entries(&client), Err("missing field `entries`".to_string()));
+        assert_eq!(entries(&client), Err("missing field `icons`".to_string()));
+        assert_eq!(entries(&client), Err("missing field `id`".to_string()));
+        assert_eq!(
+            entries(&client),
+            Err("invalid type: string \"yes\", expected a boolean".to_string())
+        );
+        assert_eq!(
+            entries(&client),
+            Err("invalid type: integer `7`, expected struct PersonEntry".to_string())
+        );
+        assert_eq!(entries(&client), Err("missing field `rgba`".to_string()));
+        assert_eq!(
+            entries(&client),
+            Err("invalid value: integer `-1`, expected usize".to_string())
+        );
+        assert_eq!(
+            entries(&client),
+            Err("invalid type: integer `7`, expected struct WireIcon".to_string())
+        );
+        assert_eq!(
+            entries(&client),
+            Ok((
+                vec![PersonEntry {
+                    id: "a.desktop".into(),
+                    path: "/a".into(),
+                    text: "text".into(),
+                    hidden: true,
+                }],
+                0
+            ))
+        );
+        assert_eq!(entries(&client), Ok((Vec::new(), 0)));
+        assert_eq!(
+            entries(&client),
+            Err("Launcher service: \"The person's launcher entries cannot be read\"".to_string())
+        );
+
+        assert_eq!(
+            told(client.themes()),
+            Ok(ThemeCatalog {
+                active,
+                themes: vec![crowbar_theme::Theme { builtin: false, ..nord }],
+            })
+        );
+        assert_eq!(told(client.themes()), Err("missing field `active`".to_string()));
+        assert_eq!(told(client.themes()), Err("missing field `themes`".to_string()));
+        assert_eq!(told(client.themes()), Err("missing field `name`".to_string()));
+
+        let whole = crowbar_theme::wallpaper::Info {
+            revision: "ab".repeat(16),
+            width: 2,
+            height: 1,
+        };
+        assert_eq!(told(client.wallpaper_info()), Ok(Some(whole)));
+        assert_eq!(told(client.wallpaper_info()), Ok(None));
+        assert_eq!(
+            told(client.wallpaper_info()),
+            Err("Missing wallpaper preference".to_string())
+        );
+        assert_eq!(told(client.wallpaper_info()), Err("missing field `height`".to_string()));
+        assert_eq!(
+            told(client.wallpaper_info()),
+            Err("invalid type: integer `5`, expected struct Info".to_string())
+        );
+        assert_eq!(
+            told(client.wallpaper_info()),
+            Ok(Some(crowbar_theme::wallpaper::Info {
+                revision: "ab".into(),
+                width: 2,
+                height: 1,
+            }))
+        );
+
+        let revision = "ab".repeat(16);
+        assert_eq!(told(client.wallpaper_data(&revision)), Ok("AAAA".to_string()));
+        assert_eq!(told(client.wallpaper_data(&revision)), Ok(String::new()));
+        assert_eq!(told(client.wallpaper_data(&revision)), Ok("AAAA".to_string()));
+        assert_eq!(
+            told(client.wallpaper_data(&revision)),
+            Err("Missing wallpaper pixels".to_string())
+        );
+        assert_eq!(
+            told(client.wallpaper_data(&revision)),
+            Err("Missing wallpaper pixels".to_string())
+        );
+        assert_eq!(
+            told(client.wallpaper_data(&revision)),
+            Err("Launcher service: \"No custom wallpaper is saved\"".to_string())
+        );
+        assert_eq!(asked.join().unwrap().len(), 29);
+    }
+
+    #[test]
+    fn a_screenshot_goes_as_one_line_and_its_bytes_and_its_reply_is_read_as_before() {
+        let png = b"\x89PNG\r\n\x1a\nnot a real image".to_vec();
+        let replies = vec![
+            line(json!({"ok": true, "name": "screenshot-20261204-132244.png"})),
+            b"{\"ok\":true,\"name\":\"screenshot-20261204-132245.png\"}".to_vec(),
+            line(json!({"ok": true, "name": "screenshot-20261204-132244.png", "path": "/elsewhere"})),
+            line(json!({"ok": true, "name": "../notes.png"})),
+            line(json!({"ok": true, "name": 7})),
+            line(json!({"ok": true})),
+            line(json!({"ok": false, "error": "No space left on device"})),
+            line(json!({"ok": false})),
+            line(json!(["ok"])),
+            b"{not-json\n".to_vec(),
+            Vec::new(),
+        ];
+        let (client, asked) = answering(replies);
+        assert_eq!(
+            told(client.save_screenshot(&png)),
+            Ok("screenshot-20261204-132244.png".to_string())
+        );
+        assert_eq!(
+            told(client.save_screenshot(&png)),
+            Ok("screenshot-20261204-132245.png".to_string())
+        );
+        assert_eq!(
+            told(client.save_screenshot(&png)),
+            Ok("screenshot-20261204-132244.png".to_string())
+        );
+        for _ in 0..3 {
+            assert_eq!(
+                told(client.save_screenshot(&png)),
+                Err("Invalid screenshot filename".to_string())
+            );
+        }
+        assert_eq!(
+            told(client.save_screenshot(&png)),
+            Err("Could not save screenshot: \"No space left on device\"".to_string())
+        );
+        for _ in 0..2 {
+            assert_eq!(
+                told(client.save_screenshot(&png)),
+                Err("Could not save screenshot: null".to_string())
+            );
+        }
+        assert_eq!(
+            told(client.save_screenshot(&png)),
+            Err("key must be a string at line 1 column 2".to_string())
+        );
+        assert_eq!(
+            told(client.save_screenshot(&png)),
+            Err("EOF while parsing a value at line 1 column 0".to_string())
+        );
+        for (request, followed) in asked.join().unwrap() {
+            assert_eq!(request["op"], "save_screenshot");
+            assert_eq!(request["bytes"], png.len());
+            assert_eq!(request.as_object().unwrap().len(), 3);
+            let stamp = request["stamp"].as_str().unwrap();
+            assert_eq!(stamp.len(), 15, "{stamp}");
+            assert_eq!(followed, png);
+        }
     }
 }

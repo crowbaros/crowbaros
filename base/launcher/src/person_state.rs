@@ -5,7 +5,7 @@ use crate::sys::Account;
 use base64::Engine;
 use crowbar_actions::appearance::AppearancePaths;
 use crowbar_fs::{ReadError, open_dir_beneath_nofollow, open_regular_beneath_nofollow};
-use crowbar_protocol::launcher::{MAX_DOCK_PINS, is_dock_pin_id};
+use crowbar_protocol::launcher::{MAX_DOCK_PINS, Reply, Themes, WallpaperData, is_dock_pin_id};
 use crowbar_protocol::lever::DrawerPlace;
 use crowbar_theme::wallpaper;
 use serde_json::{Value, json};
@@ -103,7 +103,7 @@ fn save(person: &Account, filename: &str, body: &Value) -> Result<Value, String>
         ..crowbar_fs::WriteOptions::private()
     };
     crowbar_fs::write_atomic(&path, body.to_string().as_bytes(), options).map_err(|e| e.to_string())?;
-    Ok(json!({"ok": true}))
+    Ok(crate::done())
 }
 
 /// Opens a fixed file through directory descriptors, following no symlinks.
@@ -157,11 +157,8 @@ pub(super) fn wallpaper_data(home: &Path, uid: u32, revision: &str) -> Result<Va
         .map_err(|e| e.to_string())?;
     // Also checks the actual payload length if the file changed during reading.
     wallpaper::decode(&bytes)?;
-    Ok(json!({
-        "ok": true,
-        "wallpaper": info,
-        "data": base64::engine::general_purpose::STANDARD.encode(bytes),
-    }))
+    let data = base64::engine::general_purpose::STANDARD.encode(bytes);
+    Ok(Reply::Accepted(WallpaperData::of(info, data)).to_value())
 }
 
 fn appearance_paths(person: &Account) -> AppearancePaths {
@@ -186,7 +183,7 @@ pub(super) fn list_themes(person: &Account) -> Value {
             theme
         })
         .collect();
-    json!({"ok": true, "active": active, "themes": themes})
+    Reply::Accepted(Themes { active, themes }).to_value()
 }
 
 /// Applies a theme the shell names (ADR 0038), through the appearance
@@ -199,12 +196,12 @@ pub(super) fn apply_theme(person: &Account, id: &str, background: Option<&str>) 
         crowbar_theme::validate_filename(background)?;
     }
     crowbar_actions::appearance::apply_theme(&appearance_paths(person), id, background)?;
-    Ok(json!({"ok": true}))
+    Ok(crate::done())
 }
 
 pub(super) fn cycle_background(person: &Account) -> Result<Value, String> {
     crowbar_actions::appearance::cycle_background(&appearance_paths(person))?;
-    Ok(json!({"ok": true}))
+    Ok(crate::done())
 }
 
 #[cfg(test)]

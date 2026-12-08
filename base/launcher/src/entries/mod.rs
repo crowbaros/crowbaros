@@ -18,11 +18,11 @@ use crate::sys::Account;
 use base64::Engine;
 use crowbar_actions::apps as actions_apps;
 use crowbar_fs::open_regular_nonblock;
-use crowbar_protocol::launcher::{ICON_EDGE, MAX_ENTRIES_REPLY_BYTES};
+use crowbar_protocol::launcher::{ICON_EDGE, LauncherEntries, MAX_ENTRIES_REPLY_BYTES, PersonEntry, Reply, WireIcon};
 use icon_cache::{DRAW_BUDGET, LATE, Lookup};
 use icon_render::draw;
-use serde_json::{Value, json};
-use std::collections::BTreeSet;
+use serde_json::Value;
+use std::collections::{BTreeMap, BTreeSet};
 use std::ffi::OsStr;
 use std::fs::File;
 use std::io::{self, Read};
@@ -142,6 +142,13 @@ impl Places {
 /// value that names each. `omitted` counts the entries left out for the
 /// reply's bounds, and `deferred` the icons left to draw for a later reply.
 pub(super) fn reply(places: &Places, path: &str) -> Value {
+    match entries(places, path) {
+        Ok(entries) => Reply::Accepted(entries).to_value(),
+        Err(error) => Reply::<LauncherEntries>::refused(error).to_value(),
+    }
+}
+
+fn entries(places: &Places, path: &str) -> Result<LauncherEntries, serde_json::Error> {
     let mut budget = MAX_ENTRIES_REPLY_BYTES - 256;
     let mut omitted = 0;
     let mut entries = Vec::new();
@@ -163,12 +170,14 @@ pub(super) fn reply(places: &Places, path: &str) -> Value {
             omitted += 1;
             continue;
         }
+        let icon = keys.icon.map(str::to_string);
         let entry = if shown {
-            json!({"id": id, "path": places.home.join(APPLICATIONS).join(&id), "text": text})
+            let file = places.home.join(APPLICATIONS).join(&id);
+            PersonEntry::listed(id, file, text)
         } else {
-            json!({"id": id, "hidden": true})
+            PersonEntry::unlisted(id)
         };
-        let cost = entry.to_string().len() + 1;
+        let cost = serde_json::to_string(&entry)?.len() + 1;
         if cost > budget {
             omitted += 1;
             continue;
@@ -177,12 +186,12 @@ pub(super) fn reply(places: &Places, path: &str) -> Value {
         entries.push(entry);
         if shown {
             listed += 1;
-            names.extend(keys.icon.map(str::to_string));
+            names.extend(icon);
         }
     }
     names.extend(system_icon_names(places));
     let mut lookup = Lookup::new(places, MAX_ICON_LOOKUPS);
-    let mut icons = serde_json::Map::new();
+    let mut icons = BTreeMap::new();
     let mut seen = BTreeSet::new();
     for name in names {
         if icons.len() == MAX_ICONS || !seen.insert(name.clone()) {
@@ -191,20 +200,23 @@ pub(super) fn reply(places: &Places, path: &str) -> Value {
         let Some(rgba) = lookup.icon(&name) else {
             continue;
         };
-        let icon = json!({
-            "width": ICON_EDGE,
-            "height": ICON_EDGE,
-            "rgba": base64::engine::general_purpose::STANDARD.encode(rgba),
-        });
-        let cost = icon.to_string().len() + name.len() * 6 + 4;
+        let icon = WireIcon {
+            width: ICON_EDGE as usize,
+            height: ICON_EDGE as usize,
+            rgba: base64::engine::general_purpose::STANDARD.encode(rgba),
+        };
+        let cost = serde_json::to_string(&icon)?.len() + name.len() * 6 + 4;
         if cost > budget {
             continue;
         }
         budget -= cost;
         icons.insert(name, icon);
     }
-    json!({
-        "ok": true, "entries": entries, "icons": icons, "omitted": omitted, "deferred": lookup.deferred,
+    Ok(LauncherEntries {
+        entries,
+        icons,
+        omitted,
+        deferred: lookup.deferred,
     })
 }
 

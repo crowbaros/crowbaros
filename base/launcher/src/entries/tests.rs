@@ -3,6 +3,7 @@ use super::icon_render::{MAX_ICON_SOURCE_EDGE, MAX_SVG_BYTES, draw};
 use super::*;
 use crate::sys;
 use crate::sys::tests::TempDir;
+use serde_json::json;
 use std::os::fd::AsRawFd;
 use std::os::unix::fs::PermissionsExt;
 use std::sync::atomic::Ordering;
@@ -115,6 +116,53 @@ fn an_entry_in_the_persons_folder_comes_back_with_its_text_path_and_icon() {
     let rgba = pixels(&reply, "mine");
     assert_eq!(rgba.len(), 48 * 48 * 4);
     assert_eq!(centre(&rgba), [0, 0, 255, 255]);
+}
+
+#[test]
+fn the_reply_is_this_json() {
+    let home = Fixture::new();
+    let listed = home.entry("mine.desktop", "Icon=mine\n");
+    home.entry("gone.desktop", "Hidden=true\nIcon=gone\n");
+    home.entry("kept.desktop", "NoDisplay=true\n");
+    home.write(
+        "home/.local/share/icons/hicolor/48x48/apps/mine.png",
+        png(48, 48, [0, 0, 255, 255]),
+    );
+    home.write(
+        "home/.local/share/icons/hicolor/48x48/apps/gone.png",
+        png(48, 48, [0, 255, 0, 255]),
+    );
+    home.write(
+        "system/applications/sys.desktop",
+        "[Desktop Entry]\nType=Application\nName=Sys\nExec=true\nIcon=sys\n",
+    );
+    home.write("system/icons/hicolor/48x48/apps/sys.png", png(48, 48, [255, 0, 0, 255]));
+    let square = |rgba: [u8; 4]| base64::engine::general_purpose::STANDARD.encode(rgba.repeat(48 * 48));
+    let reply = home.reply();
+    assert_eq!(
+        reply,
+        json!({
+            "ok": true,
+            "entries": [
+                {"id": "gone.desktop", "hidden": true},
+                {"id": "kept.desktop", "hidden": true},
+                {
+                    "id": "mine.desktop",
+                    "path": listed.to_str().unwrap(),
+                    "text": "[Desktop Entry]\nType=Application\nName=mine.desktop\nExec=true\nIcon=mine\n",
+                },
+            ],
+            "icons": {
+                "mine": {"width": 48, "height": 48, "rgba": square([0, 0, 255, 255])},
+                "sys": {"width": 48, "height": 48, "rgba": square([255, 0, 0, 255])},
+            },
+            "omitted": 0,
+            "deferred": 0,
+        })
+    );
+    let entries = reply["entries"].as_array().unwrap();
+    assert_eq!(entries[0].as_object().unwrap().len(), 2);
+    assert_eq!(entries[2].as_object().unwrap().len(), 3);
 }
 
 #[test]

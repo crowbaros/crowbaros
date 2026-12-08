@@ -34,7 +34,24 @@ links none of what is here (`xtask` checks it,
   (`ICON_EDGE`), a launch's arguments and time (`MAX_LAUNCH_ARGS`,
   `MAX_LAUNCH_ARG_BYTES`, `LAUNCH_TIMEOUT`), and the dock's pins
   (`MAX_DOCK_PINS`). Its tests hold each request to the line its client
-  wrote before the types were shared. Replies stay untyped JSON.
+  wrote before the types were shared.
+
+  The service writes its replies from the types here and the shell reads
+  them: `Reply<T>`, which is `"ok": true` with the fields of `T` beside it or
+  `"ok": false` with an `error`, and one `T` for each kind of reply: `Done`,
+  `Themes`, `SavedPreferences`, `WallpaperInfo`, `WallpaperData`,
+  `SavedDrawerPlace`, `SavedDockPins`, `LauncherEntries` with `PersonEntry`
+  and `WireIcon`, `ScreenshotSaved`, `QuickStatus` with `AudioStatus`,
+  `WifiStatus`, `BluetoothStatus`, and `BrightnessStatus`, and `AudioReply`,
+  `BrightnessReply`, `WifiReply`, and `BluetoothReply`. Each `Request` names
+  the type of its reply. `Themes`, `WallpaperInfo`, and `WallpaperData` take
+  the theme library's types as parameters, since this crate names no other
+  workspace crate but `crowbar-ipc`. Where the service passes a saved file's
+  JSON through (`SavedPreferences`, `SavedDrawerPlace`, `SavedDockPins`), the
+  reply holds it as a `serde_json::Value`. A reply type reads as leniently as
+  the shell always has: a field the shell took as absent when it was missing
+  or of another type is read so, and none refuses a field it does not name.
+  Its tests hold each reply to the JSON the service wrote by hand.
 - **`lever`**: Strongly typed `serde` contract for Lever's surface, person,
   and tool sockets (`ClientRequest`, `Reply`, `Event`, `ServerMessage`,
   `DesktopContext`, `TurnWire`, `ActWire`, `RequestWire`, `SubagentWire`,

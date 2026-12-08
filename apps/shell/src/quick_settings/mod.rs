@@ -6,7 +6,7 @@ pub(crate) mod view;
 
 pub(crate) use view::{OsdOverlay, QuickSettingsPopover, close_osd, handle_media_key, show_osd, toggle};
 
-use serde_json::Value;
+use crowbar_protocol::launcher::{self as wire, AudioStatus, BluetoothStatus, BrightnessStatus, WifiStatus};
 use std::time::{Duration, Instant};
 
 pub(crate) const OSD_DURATION: Duration = Duration::from_millis(1600);
@@ -139,62 +139,62 @@ pub(crate) fn clamp_brightness_percent(percent: u32) -> u32 {
     percent.clamp(5, 100)
 }
 
-pub(crate) fn parse_audio(v: &Value) -> AudioQuickState {
-    let available = v["available"].as_bool().unwrap_or(false);
-    if !available {
+pub(crate) fn parse_audio(v: &AudioStatus) -> AudioQuickState {
+    if !v.available {
         return AudioQuickState::default();
     }
     AudioQuickState {
         available: true,
-        volume: clamp_volume_percent(v["volume"].as_u64().unwrap_or(0) as u32),
-        muted: v["muted"].as_bool().unwrap_or(false),
-        sink_name: v["sink_name"]
-            .as_str()
+        volume: clamp_volume_percent(v.volume.unwrap_or(0) as u32),
+        muted: v.muted.unwrap_or(false),
+        sink_name: v
+            .sink_name
+            .as_deref()
             .filter(|s| !s.trim().is_empty())
             .unwrap_or("Audio Output")
             .to_string(),
-        mic_available: v["mic_available"].as_bool().unwrap_or(false),
-        mic_muted: v["mic_muted"].as_bool().unwrap_or(false),
+        mic_available: v.mic_available.unwrap_or(false),
+        mic_muted: v.mic_muted.unwrap_or(false),
     }
 }
 
-pub(crate) fn parse_wifi(v: &Value) -> WifiQuickState {
-    if !v["available"].as_bool().unwrap_or(false) {
+pub(crate) fn parse_wifi(v: &WifiStatus) -> WifiQuickState {
+    if !v.available {
         return WifiQuickState::default();
     }
     WifiQuickState {
         available: true,
-        powered: v["powered"].as_bool().unwrap_or(false),
-        ssid: v["ssid"].as_str().map(str::to_string),
+        powered: v.powered.unwrap_or(false),
+        ssid: v.ssid.clone().flatten(),
     }
 }
 
-pub(crate) fn parse_bluetooth(v: &Value) -> BluetoothQuickState {
-    if !v["available"].as_bool().unwrap_or(false) {
+pub(crate) fn parse_bluetooth(v: &BluetoothStatus) -> BluetoothQuickState {
+    if !v.available {
         return BluetoothQuickState::default();
     }
     BluetoothQuickState {
         available: true,
-        powered: v["powered"].as_bool().unwrap_or(false),
+        powered: v.powered.unwrap_or(false),
     }
 }
 
-pub(crate) fn parse_brightness(v: &Value) -> BrightnessState {
-    if !v["available"].as_bool().unwrap_or(false) {
+pub(crate) fn parse_brightness(v: &BrightnessStatus) -> BrightnessState {
+    if !v.available {
         return BrightnessState::default();
     }
     BrightnessState {
         available: true,
-        percent: clamp_brightness_percent(v["percent"].as_u64().unwrap_or(50) as u32),
+        percent: clamp_brightness_percent(v.percent.unwrap_or(50) as u32),
     }
 }
 
-pub(crate) fn parse_quick_status(reply: &Value) -> QuickStatus {
+pub(crate) fn parse_quick_status(reply: &wire::QuickStatus) -> QuickStatus {
     QuickStatus {
-        audio: parse_audio(&reply["audio"]),
-        wifi: parse_wifi(&reply["wifi"]),
-        bluetooth: parse_bluetooth(&reply["bluetooth"]),
-        brightness: parse_brightness(&reply["brightness"]),
+        audio: parse_audio(&reply.audio),
+        wifi: parse_wifi(&reply.wifi),
+        bluetooth: parse_bluetooth(&reply.bluetooth),
+        brightness: parse_brightness(&reply.brightness),
     }
 }
 
@@ -246,7 +246,7 @@ mod tests {
             "bluetooth": {"available": false},
             "brightness": {"available": false}
         });
-        let status = parse_quick_status(&reply);
+        let status = parse_quick_status(&serde_json::from_value(reply).unwrap());
         assert!(status.audio.available);
         assert_eq!(status.audio.volume, 65);
         assert_eq!(status.audio.sink_name, "Dummy Output");
