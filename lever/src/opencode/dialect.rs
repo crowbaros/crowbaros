@@ -2,6 +2,8 @@
 //! configuration it is started with, its agent names for Lever's modes, and
 //! its own steering, child-session, and retry extensions.
 
+use super::discoverer::configured_var;
+use super::permissions::OPENCODE_MCP_META_SESSION_KEY;
 use super::{ASK_FIRST_AGENT, build_discovery_env, build_harness_env_with_mcp, person_settings, provider_name};
 use crate::acp::{AcpDialect, ChildUpdateBody, ChildUpdateEnvelope};
 use crate::harness::{HarnessConfig, HarnessLaunchOptions};
@@ -14,9 +16,6 @@ const OPENCODE_STEERING: &str = "_session/steering";
 
 /// OpenCode's custom notification carrying child/subagent session updates.
 const OPENCODE_CHILD_UPDATE: &str = "opencode/session/child_update";
-
-/// OpenCode's `_meta` key on MCP `tools/call` carrying the caller's native session ID.
-const OPENCODE_MCP_META_SESSION_KEY: &str = "ai.opencode/sessionID";
 
 /// What the person is told when the harness did not take a message into its
 /// turn because the turn had ended as the message came.
@@ -78,13 +77,7 @@ impl AcpDialect for OpenCodeAcpDialect {
                 .is_some_and(|s| s.name == mcp::MCP_SERVER_NAME),
             std::sync::atomic::Ordering::Relaxed,
         );
-        let existing_config = config
-            .env
-            .iter()
-            .rev()
-            .find(|(k, _)| k == "OPENCODE_CONFIG_CONTENT")
-            .map(|(_, v)| v.clone())
-            .or_else(|| std::env::var("OPENCODE_CONFIG_CONTENT").ok());
+        let existing_config = configured_var(&config.env, "OPENCODE_CONFIG_CONTENT");
         let person = person_settings(&config.env, existing_config.as_deref());
         build_harness_env_with_mcp(
             &config.env,

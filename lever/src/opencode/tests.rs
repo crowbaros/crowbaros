@@ -1707,3 +1707,16 @@ fn opencode_tells_a_tool_server_its_session_key_unless_the_server_names_one() {
     ));
     assert_eq!(session_keys(&oc.enrich_mcp_server(&named)), ["example/session"]);
 }
+
+#[test]
+fn a_variable_an_instance_does_not_name_is_levers_own_and_one_it_names_is_its_own_even_empty() {
+    let Some((key, value)) =
+        std::env::vars_os().find_map(|(k, v)| Some((k.into_string().ok()?, v.into_string().ok()?)))
+    else {
+        return;
+    };
+    let configured_var = super::discoverer::configured_var;
+    assert_eq!(configured_var(&[], &key), Some(value));
+    let named = [(key.clone(), "first".to_string()), (key.clone(), String::new())];
+    assert_eq!(configured_var(&named, &key), Some(String::new()));
+}

@@ -55,14 +55,20 @@ pub(crate) fn data_dir(env: &[(String, String)]) -> Option<PathBuf> {
         .or_else(|| var("HOME").map(|h| PathBuf::from(h).join(".local/share/opencode")))
 }
 
-/// A variable from the harness's environment, over Lever's own.
-pub(super) fn env_var(env: &[(String, String)], key: &str) -> Option<String> {
+/// A variable as a harness of the instance has it: the last its
+/// environment names, or else Lever's own.
+pub(super) fn configured_var(env: &[(String, String)], key: &str) -> Option<String> {
     env.iter()
         .rev()
         .find(|(k, _)| k == key)
         .map(|(_, v)| v.clone())
         .or_else(|| std::env::var(key).ok())
-        .filter(|v| !v.is_empty())
+}
+
+/// A variable from the harness's environment, over Lever's own, when it is
+/// not empty.
+pub(super) fn env_var(env: &[(String, String)], key: &str) -> Option<String> {
+    configured_var(env, key).filter(|v| !v.is_empty())
 }
 
 /// OpenCode's database, as a release build of OpenCode finds it:
@@ -129,13 +135,7 @@ fn database_watch(db: &Path) -> Option<WatchSpec> {
 /// `models.opencode.ai`, disables self-update, strips `CROWBAR_THREAD_ID`, and
 /// removes `PWD` so `.current_dir(...)` is honored.
 pub(crate) fn build_discovery_env(config: &HarnessConfig) -> (Vec<(String, String)>, Vec<&'static str>) {
-    let existing_config = config
-        .env
-        .iter()
-        .rev()
-        .find(|(k, _)| k == "OPENCODE_CONFIG_CONTENT")
-        .map(|(_, v)| v.clone())
-        .or_else(|| std::env::var("OPENCODE_CONFIG_CONTENT").ok());
+    let existing_config = configured_var(&config.env, "OPENCODE_CONFIG_CONTENT");
     let mut env_set: Vec<(String, String)> = config
         .env
         .iter()

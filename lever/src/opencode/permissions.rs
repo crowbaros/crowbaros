@@ -10,8 +10,9 @@ use std::path::PathBuf;
 /// OpenCode MCP request timeout (5 minutes) so inline Share ask cards and
 /// paced Agent input ops never trip OpenCode's 5-second default timeout.
 pub(super) const OPENCODE_MCP_TIMEOUT_MS: u64 = 300_000;
-/// OpenCode `_meta` key identifying the calling native session on shared MCP servers.
-const OPENCODE_MCP_META_SESSION_KEY: &str = "ai.opencode/sessionID";
+/// OpenCode's `_meta` key on MCP `tools/call` carrying the caller's native
+/// session ID, which tells the sessions that share one MCP server apart.
+pub(super) const OPENCODE_MCP_META_SESSION_KEY: &str = "ai.opencode/sessionID";
 
 /// The OpenCode agent that is Lever's Ask first mode.
 pub(crate) const ASK_FIRST_AGENT: &str = "crowbar-ask-first";
