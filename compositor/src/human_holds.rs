@@ -46,36 +46,21 @@ impl State {
     /// Returns whether the person currently holds `pkey` via an active key/button
     /// or an unexpired quiet period.
     pub(crate) fn is_process_held_by_human(&mut self, pkey: ProcessKey) -> bool {
-        let now = Instant::now();
-        if self.human_holds.presses.values().any(|held| *held == pkey) {
-            let deadline = now + self.human_holds.duration;
-            self.human_holds.holds.insert(pkey, deadline);
-            return true;
-        }
-        if let Some(&until) = self.human_holds.holds.get(&pkey) {
-            if until > now {
-                return true;
-            }
-            self.human_holds.holds.remove(&pkey);
-        }
-        false
+        self.human_holds.is_held(pkey, Instant::now())
     }
 
     /// Holds the app process of `surface` for the person's press there, and
     /// returns that process. A surface that is no app's window holds
     /// nothing, and `input` is no longer counted as held anywhere.
     pub(crate) fn hold_for_human_press(&mut self, surface: SurfaceId, input: Option<HumanInput>) -> Option<ProcessKey> {
-        let deadline = Instant::now() + self.human_holds.duration;
+        let now = Instant::now();
         let Some(pkey) = self.app_surface_process_key(surface) else {
             if let Some(input) = input {
-                self.human_holds.presses.remove(&input);
+                self.human_holds.forget_press(input);
             }
             return None;
         };
-        if let Some(input) = input {
-            self.human_holds.presses.insert(input, pkey);
-        }
-        self.human_holds.holds.insert(pkey, deadline);
+        self.human_holds.press(pkey, input, now);
         Some(pkey)
     }
 
@@ -85,9 +70,7 @@ impl State {
     /// elsewhere (such as the Escape that put the Agent's drawer away) holds
     /// nothing.
     pub(crate) fn note_human_release(&mut self, input: HumanInput) {
-        if let Some(pkey) = self.human_holds.presses.remove(&input) {
-            let deadline = Instant::now() + self.human_holds.duration;
-            self.human_holds.holds.insert(pkey, deadline);
+        if self.human_holds.release(input, Instant::now()) {
             self.schedule_human_hold_timer();
         }
     }
@@ -96,11 +79,7 @@ impl State {
     /// or resize takes them over, and reschedules the hold expiry timer so
     /// `hold(window, 0)` still fires promptly on an idle desktop.
     pub(crate) fn forget_human_button_presses(&mut self) {
-        let before = self.human_holds.presses.len();
-        self.human_holds
-            .presses
-            .retain(|input, _| !matches!(input, HumanInput::Button(_)));
-        if self.human_holds.presses.len() < before {
+        if self.human_holds.forget_button_presses() {
             self.schedule_human_hold_timer();
         }
     }
@@ -114,14 +93,13 @@ impl State {
             .filter(|&cid| cid != client_id)
             .map(|cid| self.process_key_for_client(cid))
             .collect();
-        self.human_holds.holds.retain(|pk, _| live_pkeys.contains(pk));
-        self.human_holds.presses.retain(|_, pk| live_pkeys.contains(pk));
+        self.human_holds.retain_processes(&live_pkeys);
     }
 
     /// Overrides the human-input hold quiet period (for tests).
     #[cfg(any(test, feature = "test-support"))]
     pub fn set_human_hold_duration(&mut self, duration: std::time::Duration) {
-        self.human_holds.duration = duration;
+        self.human_holds.set_duration(duration);
     }
 
     /// Whether the single human-hold expiration timer is currently armed.
