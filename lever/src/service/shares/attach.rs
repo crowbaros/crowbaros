@@ -9,7 +9,6 @@ use crowbar_protocol::lever::{
     ErrorCode, SHARE_KIND_CLIPBOARD, SHARE_KIND_DISPLAY, SHARE_KIND_SELECTION, SHARE_KIND_USE_DISPLAY,
     SHARE_KIND_USE_WINDOW, SHARE_KIND_WINDOW, SendShare, ShareAudit, share_kind_is_capture, share_kind_is_use,
 };
-use std::ffi::OsStr;
 use std::os::fd::AsFd;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
@@ -434,8 +433,8 @@ impl Service {
             .and_then(runtime_dir::normalize_abs_dir);
         #[cfg(not(any(test, feature = "test-support")))]
         let overridden = None;
-        let runtime_root =
-            overridden.or_else(|| volatile_runtime_root(std::env::var_os("XDG_RUNTIME_DIR").as_deref()))?;
+        let runtime_root = overridden
+            .or_else(|| runtime_dir::volatile_runtime_root(std::env::var_os("XDG_RUNTIME_DIR").as_deref()))?;
         let bytes = fulcrum::decode_base64(data_base64)?;
         let (path, filename) = write_volatile_capture_bytes(&runtime_root, thread_id, mime_type, &bytes)?;
         self.capture_files
@@ -448,13 +447,6 @@ impl Service {
             });
         Some(path)
     }
-}
-
-/// Resolves the verified volatile runtime root from `XDG_RUNTIME_DIR`.
-/// Returns `None` when unset, empty, relative, or containing `..` so captures
-/// are never written to disk-backed `/tmp`.
-fn volatile_runtime_root(xdg_runtime_dir: Option<&OsStr>) -> Option<PathBuf> {
-    runtime_dir::volatile_runtime_root(xdg_runtime_dir)
 }
 
 fn volatile_capture_extension(mime_type: &str) -> &'static str {
@@ -495,7 +487,7 @@ pub(super) fn remove_volatile_capture_entry(entry: &CaptureEntry) {
 /// Startup orphan sweep: removes any leftover `.png` files in this user's
 /// verified volatile captures directory from a prior abruptly exited Lever.
 pub fn sweep_stale_captures_dir() {
-    if let Some(root) = volatile_runtime_root(std::env::var_os("XDG_RUNTIME_DIR").as_deref()) {
+    if let Some(root) = runtime_dir::volatile_runtime_root(std::env::var_os("XDG_RUNTIME_DIR").as_deref()) {
         sweep_stale_captures_in(&root);
     }
 }
@@ -513,15 +505,16 @@ fn sweep_stale_captures_in(runtime_root: &Path) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::ffi::OsStr;
     use std::os::unix::fs::{MetadataExt, PermissionsExt};
 
     #[test]
     fn volatile_capture_requires_absolute_xdg_runtime_dir_and_never_falls_back_to_tmp() {
-        assert!(volatile_runtime_root(None).is_none());
-        assert!(volatile_runtime_root(Some(OsStr::new(""))).is_none());
-        assert!(volatile_runtime_root(Some(OsStr::new("relative/runtime"))).is_none());
+        assert!(runtime_dir::volatile_runtime_root(None).is_none());
+        assert!(runtime_dir::volatile_runtime_root(Some(OsStr::new(""))).is_none());
+        assert!(runtime_dir::volatile_runtime_root(Some(OsStr::new("relative/runtime"))).is_none());
         assert_eq!(
-            volatile_runtime_root(Some(OsStr::new("/run/user/1000"))),
+            runtime_dir::volatile_runtime_root(Some(OsStr::new("/run/user/1000"))),
             Some(PathBuf::from("/run/user/1000"))
         );
     }
