@@ -12,37 +12,37 @@ use std::time::Duration;
 pub(super) const UNSAVED_RETRY: Duration = Duration::from_millis(250);
 
 /// How a turn ended, kept until the database has it.
-pub(super) struct Ending {
-    pub(super) thread_id: String,
-    pub(super) turn: u64,
-    pub(super) state: TurnState,
-    pub(super) error: Option<String>,
+struct Ending {
+    thread_id: String,
+    turn: u64,
+    state: TurnState,
+    error: Option<String>,
 }
 
 /// How a subagent ended, kept until the database has it.
-pub(super) struct SubagentEnding {
-    pub(super) thread_id: String,
-    pub(super) subagent_id: String,
-    pub(super) state: SubagentState,
-    pub(super) error: Option<String>,
+struct SubagentEnding {
+    thread_id: String,
+    subagent_id: String,
+    state: SubagentState,
+    error: Option<String>,
 }
 
 /// How a request ended, kept until the database has it.
-pub(super) struct RequestEnd {
-    pub(super) request_id: String,
-    pub(super) thread_id: String,
-    pub(super) state: RequestState,
-    pub(super) answer: Option<String>,
+struct RequestEnd {
+    request_id: String,
+    thread_id: String,
+    state: RequestState,
+    answer: Option<String>,
 }
 
 #[derive(Default)]
 pub(super) struct WriteBehindJournal {
     /// Ends the database did not take, tried again on each wake.
-    pub(super) unsaved_endings: Vec<Ending>,
+    unsaved_endings: Vec<Ending>,
     /// Ends of subagents the database did not take, tried again on each wake.
-    pub(super) unsaved_subagent_endings: Vec<SubagentEnding>,
+    unsaved_subagent_endings: Vec<SubagentEnding>,
     /// Ends of requests the database did not take, tried again on each wake.
-    pub(super) unsaved_request_ends: Vec<RequestEnd>,
+    unsaved_request_ends: Vec<RequestEnd>,
 }
 
 impl WriteBehindJournal {
