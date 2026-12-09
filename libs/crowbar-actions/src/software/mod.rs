@@ -13,8 +13,6 @@ pub use preview::{
     DryRun, InstalledSizes, PACKAGE_DATABASE, TransactionPreview, XBPS_INSTALL, XBPS_REMOVE,
     is_valid_preview_package_name, split_preview_package_identifier, summarize_dry_run,
 };
-#[cfg(feature = "package-database")]
-pub use preview::{parse_installed_sizes, read_installed_sizes};
 pub use xbps::{
     install, install_at, needs_index, needs_index_with, parse_installed, parse_repos_need_index, parse_search,
     parse_show, remove, remove_at, search, search_with, show, show_with, split_package_identifier, update, update_at,

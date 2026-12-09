@@ -127,27 +127,6 @@ fn the_programs_and_the_database_are_at_their_paths_on_void() {
     assert_eq!(PACKAGE_DATABASE, "/var/db/xbps/pkgdb-0.38.plist");
 }
 
-#[cfg(feature = "package-database")]
-#[test]
-fn preview_accounts_for_the_prior_version_and_excludes_removed_archives() {
-    let db = r#"<plist><dict><key>tool</key><dict><key>pkgver</key><string>tool-1_1</string><key>installed_size</key><integer>100</integer></dict></dict></plist>"#;
-    let sizes = parse_installed_sizes(db).unwrap();
-    let plan = summarize_dry_run(
-        "tool-2_1 update x86_64 https://example.org 120 80\nlib-1_1 install noarch /local 12 4\nold-1_1 remove noarch repo 40 8",
-        &sizes,
-    )
-    .unwrap();
-    assert_eq!((plan.download, plan.disk_change), (80, -8));
-    assert!(plan.rows[0].contains("tool-1_1 → tool-2_1"));
-    for row in [
-        "malformed",
-        "tool-2_1 surprise x86_64 repo 4 1",
-        "other-1_1 update noarch repo 12 4",
-    ] {
-        assert!(summarize_dry_run(row, &sizes).is_err());
-    }
-}
-
 #[test]
 fn a_dry_runs_rows_are_summed_and_each_unreadable_row_is_refused_in_its_own_words() {
     let sizes = InstalledSizes::from([("tool".to_owned(), ("tool-1_1".to_owned(), 100))]);
@@ -210,67 +189,4 @@ fn a_dry_runs_rows_are_summed_and_each_unreadable_row_is_refused_in_its_own_word
         assert_eq!(refused.kind, ErrorKind::CorruptState, "{row:?}");
         assert_eq!(refused.message, message, "{row:?}");
     }
-}
-
-#[cfg(feature = "package-database")]
-#[test]
-fn the_database_gives_each_package_with_a_size_and_refuses_what_it_cannot_read() {
-    let sizes = parse_installed_sizes(
-        r#"<?xml version="1.0" encoding="UTF-8"?>
-<!DOCTYPE plist PUBLIC "-//Apple Computer//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
-<plist version="1.0">
-<dict>
-	<key>tool</key>
-	<dict>
-		<key>installed_size</key>
-		<integer>100</integer>
-		<key>pkgver</key>
-		<string>tool-1_1</string>
-	</dict>
-	<key>font-util</key>
-	<dict>
-		<key>pkgver</key>
-		<string>font-util-1.4.1_1</string>
-		<key>installed_size</key>
-		<integer>7</integer>
-	</dict>
-	<key>meta</key>
-	<dict>
-		<key>pkgver</key>
-		<string>meta-1_1</string>
-	</dict>
-</dict>
-</plist>"#,
-    )
-    .unwrap();
-    assert_eq!(
-        sizes,
-        InstalledSizes::from([
-            ("tool".to_owned(), ("tool-1_1".to_owned(), 100)),
-            ("font-util".to_owned(), ("font-util-1.4.1_1".to_owned(), 7)),
-        ])
-    );
-    for (db, message) in [
-        ("<plist><array/></plist>", "Missing XBPS database dictionary"),
-        ("<plist/>", "Missing XBPS database dictionary"),
-        (
-            "<plist><dict><key>a</key><dict><key>pkgver</key><string>a-1</string><key>installed_size</key><integer>big</integer></dict></dict></plist>",
-            "Invalid installed size",
-        ),
-        (
-            "<plist><dict><key>a</key><dict><key>pkgver</key><string>a</string><key>installed_size</key><integer>1</integer></dict></dict></plist>",
-            "Invalid XBPS package identifier: a",
-        ),
-    ] {
-        let refused = parse_installed_sizes(db).unwrap_err();
-        assert_eq!(refused.kind, ErrorKind::CorruptState, "{db:?}");
-        assert_eq!(refused.message, message, "{db:?}");
-    }
-    let unreadable = parse_installed_sizes("not xml").unwrap_err();
-    assert_eq!(unreadable.kind, ErrorKind::CorruptState);
-    assert!(
-        unreadable.message.starts_with("Reading XBPS database: "),
-        "{}",
-        unreadable.message
-    );
 }

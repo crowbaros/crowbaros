@@ -2,18 +2,15 @@
 //! The preview of a package transaction: the dry runs XBPS is asked for, and
 //! the reader of the rows they print.
 //!
-//! Nothing here runs a process. [`DryRun::command`] gives the program and its
-//! arguments to the caller that does, and [`summarize_dry_run`] reads what
-//! the program printed. The sizes of what is installed come from XBPS's
-//! package database, which the `package-database` feature reads.
+//! Nothing here runs a process or reads a file. [`DryRun::command`] gives
+//! the program and its arguments to the caller that runs it, and
+//! [`summarize_dry_run`] reads what the program printed. The sizes of what
+//! is installed come from XBPS's package database at [`PACKAGE_DATABASE`],
+//! which is XML: the caller reads it, so that this library links no XML
+//! reader.
 
-#[cfg(feature = "package-database")]
-mod database;
 #[cfg(test)]
 mod tests;
-
-#[cfg(feature = "package-database")]
-pub use database::{parse_installed_sizes, read_installed_sizes};
 
 use super::xbps::split_package_identifier;
 use crate::error::ActionError;
@@ -25,7 +22,7 @@ pub const XBPS_INSTALL: &str = "/usr/bin/xbps-install";
 /// Void's program that removes packages.
 pub const XBPS_REMOVE: &str = "/usr/bin/xbps-remove";
 
-/// XBPS's database of the installed packages.
+/// XBPS's database of the installed packages, a property list in XML.
 pub const PACKAGE_DATABASE: &str = "/var/db/xbps/pkgdb-0.38.plist";
 
 /// The preview's rule for a package name: it starts with an ASCII letter or

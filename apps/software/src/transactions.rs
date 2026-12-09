@@ -1,8 +1,10 @@
 // SPDX-License-Identifier: MIT
+use crowbar_actions::software::InstalledSizes;
 pub use crowbar_actions::software::{SoftwarePackage, SoftwareSearchHit as SearchHit, TransactionPreview as Preview};
 pub use crowbar_actions::vendor_apps::{VendorAppDetails, VendorAppList, VendorAppSummary};
 use crowbar_actions::{ErrorKind, root_helper, software};
 use std::{
+    fs,
     path::Path,
     process::{Command, Stdio},
 };
@@ -99,14 +101,49 @@ pub fn format_details(pkg: &SoftwarePackage) -> String {
     )
 }
 
+fn installed_sizes(db: &str) -> Result<InstalledSizes, String> {
+    let xml = roxmltree::Document::parse_with_options(
+        db,
+        roxmltree::ParsingOptions {
+            allow_dtd: true,
+            ..Default::default()
+        },
+    )
+    .map_err(|e| format!("Reading XBPS database: {e}"))?;
+    let dict = xml
+        .root_element()
+        .first_element_child()
+        .filter(|n| n.has_tag_name("dict"))
+        .ok_or("Missing XBPS database dictionary")?;
+    let mut sizes = InstalledSizes::new();
+    for item in dict.children().filter(|n| n.has_tag_name("dict")) {
+        let get = |key: &str| {
+            item.children()
+                .find(|n| n.has_tag_name("key") && n.text() == Some(key))?
+                .next_sibling_element()?
+                .text()
+        };
+        if let (Some(id), Some(size)) = (get("pkgver"), get("installed_size")) {
+            sizes.insert(
+                software::split_preview_package_identifier(id)
+                    .map_err(|e| e.message)?
+                    .0
+                    .to_owned(),
+                (id.to_owned(), size.parse().map_err(|_| "Invalid installed size")?),
+            );
+        }
+    }
+    Ok(sizes)
+}
+
 pub fn preview(op: &Operation) -> Result<Preview, String> {
     let dry_run = op.dry_run();
     dry_run.validate().map_err(|e| e.message)?;
     let index_missing = dry_run.reads_indexes_from_disk() && software::needs_index().map_err(|e| e.message)?;
     let (tool, args) = dry_run.command(index_missing).map_err(|e| e.message)?;
     let text = output(tool, &args)?;
-    let installed = software::read_installed_sizes().map_err(|e| e.message)?;
-    software::summarize_dry_run(&text, &installed).map_err(|e| e.message)
+    let db = fs::read_to_string(software::PACKAGE_DATABASE).map_err(|e| format!("Reading installed sizes: {e}"))?;
+    software::summarize_dry_run(&text, &installed_sizes(&db)?).map_err(|e| e.message)
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -197,8 +234,11 @@ pub fn execute_at(socket: &Path, op: &Operation, mut progress: impl FnMut(&str))
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::fs;
     use std::path::PathBuf;
+
+    fn summarize(text: &str, installed: &InstalledSizes) -> Result<Preview, String> {
+        software::summarize_dry_run(text, installed).map_err(|e| e.message)
+    }
 
     #[test]
     fn search_and_details_use_crowbar_actions_for_results_older_versions_empty_and_missing() {
@@ -341,6 +381,81 @@ esac
             "Installed size Unavailable   ·   License Unavailable"
         );
     }
+    #[test]
+    fn preview_accounts_for_the_prior_version_and_excludes_removed_archives() {
+        let db = r#"<plist><dict><key>tool</key><dict><key>pkgver</key><string>tool-1_1</string><key>installed_size</key><integer>100</integer></dict></dict></plist>"#;
+        let sizes = installed_sizes(db).unwrap();
+        let plan = summarize(
+            "tool-2_1 update x86_64 https://example.org 120 80\nlib-1_1 install noarch /local 12 4\nold-1_1 remove noarch repo 40 8",
+            &sizes,
+        )
+        .unwrap();
+        assert_eq!((plan.download, plan.disk_change), (80, -8));
+        assert!(plan.rows[0].contains("tool-1_1 → tool-2_1"));
+        for row in [
+            "malformed",
+            "tool-2_1 surprise x86_64 repo 4 1",
+            "other-1_1 update noarch repo 12 4",
+        ] {
+            assert!(summarize(row, &sizes).is_err());
+        }
+    }
+
+    #[test]
+    fn the_database_gives_each_package_with_a_size_and_refuses_what_it_cannot_read() {
+        let sizes = installed_sizes(
+            r#"<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple Computer//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+	<key>tool</key>
+	<dict>
+		<key>installed_size</key>
+		<integer>100</integer>
+		<key>pkgver</key>
+		<string>tool-1_1</string>
+	</dict>
+	<key>font-util</key>
+	<dict>
+		<key>pkgver</key>
+		<string>font-util-1.4.1_1</string>
+		<key>installed_size</key>
+		<integer>7</integer>
+	</dict>
+	<key>meta</key>
+	<dict>
+		<key>pkgver</key>
+		<string>meta-1_1</string>
+	</dict>
+</dict>
+</plist>"#,
+        )
+        .unwrap();
+        assert_eq!(
+            sizes,
+            InstalledSizes::from([
+                ("tool".to_owned(), ("tool-1_1".to_owned(), 100)),
+                ("font-util".to_owned(), ("font-util-1.4.1_1".to_owned(), 7)),
+            ])
+        );
+        for (db, message) in [
+            ("<plist><array/></plist>", "Missing XBPS database dictionary"),
+            ("<plist/>", "Missing XBPS database dictionary"),
+            (
+                "<plist><dict><key>a</key><dict><key>pkgver</key><string>a-1</string><key>installed_size</key><integer>big</integer></dict></dict></plist>",
+                "Invalid installed size",
+            ),
+            (
+                "<plist><dict><key>a</key><dict><key>pkgver</key><string>a</string><key>installed_size</key><integer>1</integer></dict></dict></plist>",
+                "Invalid XBPS package identifier: a",
+            ),
+        ] {
+            assert_eq!(installed_sizes(db).unwrap_err(), message, "{db:?}");
+        }
+        let unreadable = installed_sizes("not xml").unwrap_err();
+        assert!(unreadable.starts_with("Reading XBPS database: "), "{unreadable}");
+    }
+
     #[test]
     fn unreachable_repository_with_zero_exit_is_an_error() {
         use std::os::unix::process::ExitStatusExt;
