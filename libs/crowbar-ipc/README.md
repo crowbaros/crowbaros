@@ -41,7 +41,11 @@ both, [the layers](../../docs/architecture.md)).
   its path via `unshare(CLONE_NEWCGROUP)`.
 - **`frames`**: 4-byte big-endian length-prefixed JSON framing, incremental
   `FrameDecoder`, version-1 handshakes, and monotonic deadline `FramedStream`
-  I/O. (`compositor/src/frames.rs` stays independent and zero-`serde`.)
+  I/O. `version_frame` is the one builder of the frame that states a version,
+  `{"version": n}`, which each end of a channel writes first:
+  `states_version` reads its payload back, and `state_version` is the
+  blocking handshake. (`compositor/src/frames.rs` stays independent and
+  zero-`serde`.)
 - **`line`**: Bounded newline-delimited JSON request/reply exchange over Unix
   stream sockets (`line_exchange_with_timeouts`, `line_exchange_stream`, `write_json_line`,
   `read_bounded_line`, `read_buffered_bounded_bytes`), with best-effort zeroing of serialized request buffers

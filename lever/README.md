@@ -42,6 +42,25 @@ cargo clippy --locked --all-targets -- -D warnings
 cargo test --locked
 ```
 
+The integration tests are three programs under `tests/`:
+
+- `tests/suite/` (`--test suite`) starts `crowbar-lever` and the stubs as
+  processes and speaks to Lever over its sockets. No test there runs code of
+  Lever's library that waits for the test program's children.
+- `tests/in_process/` (`--test in_process`) runs Lever's `Service` in the
+  test's own process, against fake harnesses and a real database. That
+  service waits for every ended child of its process that it did not start,
+  so no test there starts a process of its own.
+- `tests/terminal_client.rs` (`--test terminal_client`) runs the terminal
+  client against `crowbar-lever` and `crowbar-stub-harness` over a real
+  person socket.
+
+Each of the first two has a test that holds it to its rule, so a test that
+starts a process is one of `tests/suite/` and a test that runs Lever's own
+service is one of `tests/in_process/`. `tests/shared/` holds what both use:
+the stand-in root helper, the `crowbar` command with one action of each
+kind, and the temporary folder.
+
 What only the tests use of Lever's library is behind its `test-support`
 feature. The tests turn it on through the package's dev-dependency on itself,
 and Base builds Lever without it.
