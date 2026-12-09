@@ -10,6 +10,10 @@ description = "CrowbarOS OS actions library. Part of Base."
 name = "crowbar_actions"
 path = "src/lib.rs"
 
+[features]
+# The reader of XBPS's package database, which is XML. Packages alone turns it on.
+package-database = ["dep:roxmltree"]
+
 [dependencies]
 crowbar-fs = { path = "../crowbar-fs" }
 crowbar-ipc = { path = "../crowbar-ipc" }
@@ -17,6 +21,7 @@ crowbar-protocol = { path = "../crowbar-protocol" }
 crowbar-theme = { path = "../crowbar-theme", features = ["images"] }
 fulcrum-wire = { path = "../../compositor/wire" }
 libc = { workspace = true }
+roxmltree = { version = "0.21", optional = true }
 rustix = { workspace = true, features = ["event", "pipe", "termios"] }
 serde = { workspace = true }
 serde_json = { workspace = true }

@@ -1,10 +1,8 @@
 // SPDX-License-Identifier: MIT
-pub use crowbar_actions::software::{SoftwarePackage, SoftwareSearchHit as SearchHit};
+pub use crowbar_actions::software::{SoftwarePackage, SoftwareSearchHit as SearchHit, TransactionPreview as Preview};
 pub use crowbar_actions::vendor_apps::{VendorAppDetails, VendorAppList, VendorAppSummary};
 use crowbar_actions::{ErrorKind, root_helper, software};
 use std::{
-    collections::HashMap,
-    fs,
     path::Path,
     process::{Command, Stdio},
 };
@@ -17,21 +15,21 @@ pub enum Operation {
 }
 
 impl Operation {
-    fn validate(&self) -> Result<(), String> {
+    fn dry_run(&self) -> software::DryRun<'_> {
         match self {
-            Self::Install(name) | Self::Remove(name) if !valid_name(name) => Err("Invalid package name".into()),
-            _ => Ok(()),
+            Self::Install(name) => software::DryRun::Install(name),
+            Self::Remove(name) => software::DryRun::Remove(name),
+            Self::Updates => software::DryRun::Updates,
         }
     }
 
+    fn validate(&self) -> Result<(), String> {
+        self.dry_run().validate().map_err(|e| e.message)
+    }
+
+    #[cfg(test)]
     fn dry_run_command(&self) -> Result<(&'static str, Vec<&str>), String> {
-        self.validate()?;
-        Ok(match self {
-            Self::Install(name) => ("/usr/bin/xbps-install", vec!["-n", "--", name.as_str()]),
-            Self::Remove(name) => ("/usr/bin/xbps-remove", vec!["-R", "-n", "--", name.as_str()]),
-            // -M fetches indexes in memory so unprivileged dry runs work with a read-only system index.
-            Self::Updates => ("/usr/bin/xbps-install", vec!["-M", "-u", "-n"]),
-        })
+        self.dry_run().command(false).map_err(|e| e.message)
     }
 
     pub fn title(&self) -> String {
@@ -41,11 +39,6 @@ impl Operation {
             Self::Updates => "System updates".into(),
         }
     }
-}
-
-fn valid_name(name: &str) -> bool {
-    name.as_bytes().first().is_some_and(u8::is_ascii_alphanumeric)
-        && name.bytes().all(|b| b.is_ascii_alphanumeric() || b"._+-".contains(&b))
 }
 
 fn output(program: &str, args: &[&str]) -> Result<String, String> {
@@ -74,10 +67,6 @@ fn check_output(program: &str, out: std::process::Output) -> Result<String, Stri
         return Err(format!("{program} ({})\n{}", out.status, diagnostic.trim()));
     }
     String::from_utf8(out.stdout).map_err(|_| format!("{program} returned invalid text"))
-}
-
-fn split_id(id: &str) -> Result<(&str, &str), String> {
-    software::split_package_identifier(id, valid_name).ok_or_else(|| format!("Invalid XBPS package identifier: {id}"))
 }
 
 pub fn search(query: &str) -> Result<Vec<SearchHit>, String> {
@@ -110,97 +99,14 @@ pub fn format_details(pkg: &SoftwarePackage) -> String {
     )
 }
 
-#[derive(Debug, PartialEq)]
-pub struct Preview {
-    pub rows: Vec<String>,
-    pub download: u128,
-    pub disk_change: i128,
-}
-
-fn installed_sizes(db: &str) -> Result<HashMap<String, (String, u64)>, String> {
-    let xml = roxmltree::Document::parse_with_options(
-        db,
-        roxmltree::ParsingOptions {
-            allow_dtd: true,
-            ..Default::default()
-        },
-    )
-    .map_err(|e| format!("Reading XBPS database: {e}"))?;
-    let dict = xml
-        .root_element()
-        .first_element_child()
-        .filter(|n| n.has_tag_name("dict"))
-        .ok_or("Missing XBPS database dictionary")?;
-    let mut sizes = HashMap::new();
-    for item in dict.children().filter(|n| n.has_tag_name("dict")) {
-        let get = |key: &str| {
-            item.children()
-                .find(|n| n.has_tag_name("key") && n.text() == Some(key))?
-                .next_sibling_element()?
-                .text()
-        };
-        if let (Some(id), Some(size)) = (get("pkgver"), get("installed_size")) {
-            sizes.insert(
-                split_id(id)?.0.to_owned(),
-                (id.to_owned(), size.parse().map_err(|_| "Invalid installed size")?),
-            );
-        }
-    }
-    Ok(sizes)
-}
-
-fn summarize(text: &str, installed: &HashMap<String, (String, u64)>) -> Result<Preview, String> {
-    let mut plan = Preview {
-        rows: Vec::new(),
-        download: 0,
-        disk_change: 0,
-    };
-    for line in text.lines().filter(|l| !l.trim().is_empty()) {
-        // -M announces remote index downloads on stdout before the dry run.
-        if line.starts_with("[*] Updating repository ") {
-            continue;
-        }
-        let columns: Vec<_> = line.split_whitespace().collect();
-        let [id, action, _arch, repo, size, archive] = columns.as_slice() else {
-            return Err(format!("Unexpected XBPS transaction row: {line}"));
-        };
-        let size = size.parse::<u64>().map_err(|_| "Invalid installed size")?;
-        let archive = archive.parse::<u64>().map_err(|_| "Invalid download size")?;
-        // A local repository supplies its archive without a network transfer.
-        let remote_bytes = if repo.contains("://") { u128::from(archive) } else { 0 };
-        let (name, _) = split_id(id)?;
-        let mut label = format!("{action}   {id}");
-        match *action {
-            "install" => {
-                plan.disk_change += i128::from(size);
-                plan.download += remote_bytes;
-            }
-            "update" | "reinstall" | "downgrade" => {
-                let (old_id, old_size) = installed
-                    .get(name)
-                    .ok_or_else(|| format!("Installed size unavailable for {name}. Refresh the preview."))?;
-                plan.disk_change += i128::from(size) - i128::from(*old_size);
-                plan.download += remote_bytes;
-                label = format!("{action}   {old_id} → {id}");
-            }
-            "remove" => plan.disk_change -= i128::from(size),
-            "configure" | "hold" => (),
-            other => return Err(format!("Unknown XBPS transaction action: {other}")),
-        }
-        plan.rows.push(label);
-    }
-    Ok(plan)
-}
-
 pub fn preview(op: &Operation) -> Result<Preview, String> {
-    let (tool, mut args) = op.dry_run_command()?;
-    if matches!(op, Operation::Install(_)) && software::needs_index().map_err(|e| e.message)? {
-        args.insert(0, "-M");
-    }
+    let dry_run = op.dry_run();
+    dry_run.validate().map_err(|e| e.message)?;
+    let index_missing = dry_run.reads_indexes_from_disk() && software::needs_index().map_err(|e| e.message)?;
+    let (tool, args) = dry_run.command(index_missing).map_err(|e| e.message)?;
     let text = output(tool, &args)?;
-    let db =
-        fs::read_to_string("/var/db/xbps/pkgdb-0.38.plist").map_err(|e| format!("Reading installed sizes: {e}"))?;
-    summarize(&text, &installed_sizes(&db)?)
+    let installed = software::read_installed_sizes().map_err(|e| e.message)?;
+    software::summarize_dry_run(&text, &installed).map_err(|e| e.message)
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -291,34 +197,8 @@ pub fn execute_at(socket: &Path, op: &Operation, mut progress: impl FnMut(&str))
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::fs;
     use std::path::PathBuf;
-
-    #[test]
-    fn an_identifier_splits_at_its_last_hyphen_into_a_name_of_any_length_and_a_version() {
-        let long = format!("{}-1.0_1", "a".repeat(129));
-        for (id, split) in [
-            ("ripgrep-14.1.1_1", Some(("ripgrep", "14.1.1_1"))),
-            ("font-util-1.4.1_1", Some(("font-util", "1.4.1_1"))),
-            ("foo-1.0-rc1", Some(("foo-1.0", "rc1"))),
-            ("gtk+3-3.24.43_1", Some(("gtk+3", "3.24.43_1"))),
-            (long.as_str(), Some((&long[..129], "1.0_1"))),
-            ("ripgrep", None),
-            ("", None),
-            ("-1.0", None),
-            ("ripgrep-", None),
-            ("-", None),
-            ("-ripgrep-1.0", None),
-            ("rip grep-1.0", None),
-            ("rip/grep-1.0", None),
-            ("ripgr\u{e9}p-1.0", None),
-        ] {
-            assert_eq!(
-                split_id(id),
-                split.ok_or(format!("Invalid XBPS package identifier: {id}")),
-                "{id:?}"
-            );
-        }
-    }
 
     #[test]
     fn search_and_details_use_crowbar_actions_for_results_older_versions_empty_and_missing() {
@@ -460,25 +340,6 @@ esac
             format_details(&missing_meta),
             "Installed size Unavailable   ·   License Unavailable"
         );
-    }
-    #[test]
-    fn preview_accounts_for_the_prior_version_and_excludes_removed_archives() {
-        let db = r#"<plist><dict><key>tool</key><dict><key>pkgver</key><string>tool-1_1</string><key>installed_size</key><integer>100</integer></dict></dict></plist>"#;
-        let sizes = installed_sizes(db).unwrap();
-        let plan = summarize(
-            "tool-2_1 update x86_64 https://example.org 120 80\nlib-1_1 install noarch /local 12 4\nold-1_1 remove noarch repo 40 8",
-            &sizes,
-        )
-        .unwrap();
-        assert_eq!((plan.download, plan.disk_change), (80, -8));
-        assert!(plan.rows[0].contains("tool-1_1 → tool-2_1"));
-        for row in [
-            "malformed",
-            "tool-2_1 surprise x86_64 repo 4 1",
-            "other-1_1 update noarch repo 12 4",
-        ] {
-            assert!(summarize(row, &sizes).is_err());
-        }
     }
     #[test]
     fn unreachable_repository_with_zero_exit_is_an_error() {

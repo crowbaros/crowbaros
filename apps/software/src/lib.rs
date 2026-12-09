@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: MIT
 pub mod transactions;
-use std::{collections::HashSet, process::Command};
+use crowbar_actions::software::{self, InventoryPackage, PackageState};
+use std::process::Command;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum Filter {
@@ -36,37 +37,29 @@ impl Package {
     }
 }
 
-fn parse_inventory(list: &str, manual: &str) -> Result<Vec<Package>, String> {
-    let manual: HashSet<_> = manual.split_whitespace().collect();
-    let mut packages = Vec::new();
-    for line in list.lines().map(str::trim).filter(|s| !s.is_empty()) {
-        let (status, rest) = line
-            .split_once(char::is_whitespace)
-            .ok_or("Missing XBPS package identifier")?;
-        let rest = rest.trim_start();
-        let (id, description) = rest.split_once(char::is_whitespace).unwrap_or((rest, ""));
-        let (name, version) = id
-            .rsplit_once('-')
-            .filter(|(n, v)| !n.is_empty() && !v.is_empty())
-            .ok_or("Invalid XBPS package identifier")?;
-        let description = description.trim_start();
-        let state = match status {
-            "ii" => "Installed",
-            "uu" => "Unconfigured",
-            "hr" => "Half-removed",
-            "??" => "Unknown state",
-            _ => return Err(format!("Unexpected XBPS package state {status}")),
-        };
-        packages.push(Package {
-            name: name.into(),
-            version: version.into(),
-            description: description.into(),
-            state,
-            manual: manual.contains(id),
-            search_text: format!("{id} {description}").to_lowercase(),
-        });
+impl From<InventoryPackage> for Package {
+    fn from(row: InventoryPackage) -> Self {
+        let search_text = format!("{}-{} {}", row.name, row.version, row.description).to_lowercase();
+        Self {
+            name: row.name,
+            version: row.version,
+            description: row.description,
+            state: match row.state {
+                PackageState::Installed => "Installed",
+                PackageState::Unconfigured => "Unconfigured",
+                PackageState::HalfRemoved => "Half-removed",
+                PackageState::Unknown => "Unknown state",
+            },
+            manual: row.manual,
+            search_text,
+        }
     }
-    Ok(packages)
+}
+
+fn parse_inventory(list: &str, manual: &str) -> Result<Vec<Package>, String> {
+    software::parse_inventory(list, manual)
+        .map(|rows| rows.into_iter().map(Package::from).collect())
+        .map_err(|e| e.message)
 }
 
 fn query(flag: &str) -> Result<String, String> {
