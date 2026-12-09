@@ -484,11 +484,8 @@ impl Service {
                 .by_instance
                 .get_mut(&id)
                 .and_then(|d| d.live_list_owner.take());
-            if let Some(owner) = owner
-                && let Some(slot) = self.harnesses.get_mut(&owner)
-            {
-                slot.harness.abandon_list_sessions();
-                slot.live_list_unanswered = true;
+            if let Some(owner) = owner {
+                self.harnesses.abandon_list_sessions(&owner);
             }
             let _ = log.write(Event::Error, "the harness did not answer a session listing");
             if let Some(d) = self.discovery.by_instance.get_mut(&id) {
@@ -608,29 +605,10 @@ impl Service {
             d.live_list_rescan_wanted = true;
             return;
         }
-        let probe_key = HarnessKey::Probe(instance_id.to_string());
-        let candidate = self
-            .harnesses
-            .iter()
-            .find(|(k, s)| {
-                **k == probe_key
-                    && !s.env_stale
-                    && s.harness.capabilities().supports_list_sessions
-                    && !s.live_list_unanswered
-            })
-            .or_else(|| {
-                self.harnesses.iter().find(|(_, s)| {
-                    s.instance_id == instance_id
-                        && !s.env_stale
-                        && s.harness.capabilities().supports_list_sessions
-                        && !s.live_list_unanswered
-                })
-            })
-            .map(|(k, _)| k.clone());
-        if let Some(key) = candidate
-            && let Some(slot) = self.harnesses.get_mut(&key)
+        if let Some(key) = self.harnesses.live_list_candidate(instance_id)
+            && let Some(harness) = self.harnesses.harness_mut(&key)
         {
-            if slot.harness.is_listing_sessions() {
+            if harness.is_listing_sessions() {
                 if let Some(d) = self.discovery.by_instance.get_mut(instance_id) {
                     d.live_list_rescan_wanted = true;
                 }
@@ -638,7 +616,7 @@ impl Service {
                 if let Some(d) = self.discovery.by_instance.get_mut(instance_id) {
                     d.live_list_rescan_wanted = false;
                 }
-                if slot.harness.list_sessions()
+                if harness.list_sessions()
                     && let Some(d) = self.discovery.by_instance.get_mut(instance_id)
                 {
                     d.live_list_owner = Some(key);
@@ -763,10 +741,8 @@ impl Service {
         if let Some(d) = self.discovery.by_instance.get_mut(instance_id) {
             d.read_retry = DISCOVERY_READ_RETRY;
         }
-        for slot in self.harnesses.values().filter(|s| s.instance_id == instance_id) {
-            for sid in slot.harness.own_session_ids() {
-                owned.insert(sid);
-            }
+        for sid in self.harnesses.own_session_ids_of(instance_id) {
+            owned.insert(sid);
         }
         for cid in self.harness_children_for_instance(instance_id) {
             ignored.insert(cid);
@@ -818,12 +794,7 @@ impl Service {
                 };
             }
         };
-        let live_own: HashSet<String> = self
-            .harnesses
-            .values()
-            .filter(|s| s.instance_id == instance_id)
-            .flat_map(|s| s.harness.own_session_ids())
-            .collect();
+        let live_own: HashSet<String> = self.harnesses.own_session_ids_of(instance_id).collect();
         let harness_name = self.instance_config(instance_id).map(|c| c.name.clone());
         let default_mode = self.default_mode();
         let now = unix_now();

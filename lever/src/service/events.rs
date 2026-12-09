@@ -200,10 +200,9 @@ impl Service {
 
     fn on_initialized(&mut self, key: &HarnessKey, log: &mut Log) -> Effects {
         let mut effects = Effects::default();
-        if let Some(slot) = self.harnesses.get(key) {
-            let inst_id = slot.instance_id.clone();
-            let steering = slot.harness.capabilities().supports_steering;
-            let who = slot.harness.signed_in_as().map(str::to_string);
+        if let Some(inst_id) = self.harnesses.instance_of(key).map(str::to_string)
+            && let Some((steering, who)) = self.harnesses.steering_and_sign_in(key)
+        {
             self.catalog.note_steering(&inst_id, steering);
             if who.is_some() {
                 effects
@@ -262,7 +261,7 @@ impl Service {
         let Some(instance_id) = self.slot_instance_id(key) else {
             return effects;
         };
-        if self.harnesses.get(key).is_some_and(|s| s.env_stale) || self.any_free_models_stale_for(&instance_id) {
+        if self.harnesses.is_env_stale(key) || self.any_free_models_stale_for(&instance_id) {
             let msg = "Lever is restarting the harness after its settings changed; try again when active turns finish.";
             self.catalog
                 .refuse_models_waiters(&instance_id, ErrorCode::Working, msg, &mut effects.replies);
@@ -319,10 +318,8 @@ impl Service {
         self.sync_fallback_pid(&thread_key);
         let instance_id = self.slot_instance_id(&thread_key);
         if let Some(ref inst_id) = instance_id
-            && let Some(slot) = self.harnesses.get(&thread_key)
+            && let Some((steering, who)) = self.harnesses.steering_and_sign_in(&thread_key)
         {
-            let steering = slot.harness.capabilities().supports_steering;
-            let who = slot.harness.signed_in_as().map(str::to_string);
             self.catalog.note_steering(inst_id, steering);
             if who.is_some() {
                 effects
@@ -330,7 +327,7 @@ impl Service {
                     .extend(self.note_harness_signed_in_as(inst_id, who.as_deref()));
             }
         }
-        let slot_stale = self.harnesses.get(&thread_key).is_some_and(|s| s.env_stale);
+        let slot_stale = self.harnesses.is_env_stale(&thread_key);
         if let Some(cat) = catalog
             && !slot_stale
             && let Some(ref inst_id) = instance_id
@@ -552,10 +549,8 @@ impl Service {
         self.sync_fallback_pid(&thread_key);
         let instance_id = self.slot_instance_id(&thread_key);
         if let Some(ref inst_id) = instance_id
-            && let Some(slot) = self.harnesses.get(&thread_key)
+            && let Some((steering, who)) = self.harnesses.steering_and_sign_in(&thread_key)
         {
-            let steering = slot.harness.capabilities().supports_steering;
-            let who = slot.harness.signed_in_as().map(str::to_string);
             self.catalog.note_steering(inst_id, steering);
             if who.is_some() {
                 effects
@@ -563,7 +558,7 @@ impl Service {
                     .extend(self.note_harness_signed_in_as(inst_id, who.as_deref()));
             }
         }
-        let slot_stale = self.harnesses.get(&thread_key).is_some_and(|s| s.env_stale);
+        let slot_stale = self.harnesses.is_env_stale(&thread_key);
         if !slot_stale
             && let Some(catalog) = catalog
             && let Some(ref inst_id) = instance_id
@@ -690,7 +685,7 @@ impl Service {
             return effects;
         };
         let waiting = self.catalog.take_efforts_waiters(&instance_id, &model);
-        if self.harnesses.get(key).is_some_and(|s| s.env_stale) || self.any_free_models_stale_for(&instance_id) {
+        if self.harnesses.is_env_stale(key) || self.any_free_models_stale_for(&instance_id) {
             let msg = "Lever is restarting the harness after its settings changed; try again when active turns finish.";
             for peer_id in waiting {
                 effects.replies.push(PeerReply {

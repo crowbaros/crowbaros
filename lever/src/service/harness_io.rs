@@ -2,6 +2,7 @@
 //! applied, an exited harness is torn down, and a stale or idle one is
 //! stopped, above the parts of the service that each event reaches.
 
+use super::slots::HarnessBatch;
 use super::{HarnessKey, HarnessPollFd, Service, wire};
 use crate::harness::HarnessEvent;
 use crate::log::Log;
@@ -9,15 +10,7 @@ use crate::log::Log;
 impl Service {
     /// Pollable descriptors for every running harness process.
     pub fn harness_poll_fds(&self) -> Vec<HarnessPollFd> {
-        self.harnesses
-            .iter()
-            .map(|(key, slot)| HarnessPollFd {
-                key: key.clone(),
-                stdout_fd: slot.harness.stdout_fd(),
-                stdin_fd: slot.harness.wants_write().then(|| slot.harness.stdin_fd()).flatten(),
-            })
-            .chain(self.title_poll_fds())
-            .collect()
+        self.harnesses.poll_fds().chain(self.title_poll_fds()).collect()
     }
 
     /// Detects any harness process that exited on its own (even when a
@@ -26,16 +19,11 @@ impl Service {
     /// queue draining, and runs full exit teardown right away.
     pub(super) fn reap_harnesses(&mut self, log: &mut Log) -> wire::Effects {
         let mut effects = wire::Effects::default();
-        let exited_keys: Vec<HarnessKey> = self
-            .harnesses
-            .iter_mut()
-            .filter_map(|(k, slot)| slot.harness.has_exited().then(|| k.clone()))
-            .collect();
-        for key in exited_keys {
-            if self.harnesses.contains_key(&key) {
+        for key in self.harnesses.exited_keys() {
+            if self.harnesses.holds(&key) {
                 effects.extend(self.drain_harness_readable_only(&key, log));
             }
-            if self.harnesses.contains_key(&key) {
+            if self.harnesses.holds(&key) {
                 effects.extend(self.on_harness_exited_for(&key, log));
             }
         }
@@ -49,17 +37,12 @@ impl Service {
     pub(super) fn apply_pending_harness_events(&mut self, log: &mut Log) -> wire::Effects {
         let mut effects = wire::Effects::default();
         for _ in 0..8 {
-            let pending_keys: Vec<HarnessKey> = self
-                .harnesses
-                .iter()
-                .filter(|(_, slot)| slot.harness.has_pending_events())
-                .map(|(k, _)| k.clone())
-                .collect();
+            let pending_keys = self.harnesses.keys_with_pending_events();
             if pending_keys.is_empty() {
                 break;
             }
             for key in pending_keys {
-                if self.harnesses.contains_key(&key) {
+                if self.harnesses.holds(&key) {
                     effects.extend(self.harness_readable_for(&key, log));
                 }
             }
@@ -68,12 +51,11 @@ impl Service {
     }
 
     pub(super) fn reap_stale_and_idle_harnesses(&mut self, log: &mut Log) {
-        let keys: Vec<HarnessKey> = self.harnesses.keys().cloned().collect();
-        for key in keys {
-            let Some(slot) = self.harnesses.get(&key) else {
+        for key in self.harnesses.keys() {
+            if !self.harnesses.holds(&key) {
                 continue;
-            };
-            let stale = slot.env_stale;
+            }
+            let stale = self.harnesses.is_env_stale(&key);
             let active = self.slot_has_active_work(&key);
             if stale && !active {
                 self.stop_harness_slot(&key, "after harness settings changed", log);
@@ -97,7 +79,7 @@ impl Service {
                 replies: self.drain_peer_replies(),
             };
         }
-        let ok = self.harnesses.get_mut(key).is_none_or(|s| s.harness.on_writable());
+        let ok = self.harnesses.harness_mut(key).is_none_or(|h| h.on_writable());
         if !ok {
             let mut effects = self.on_harness_exited_for(key, log);
             effects.broadcasts.extend(self.drain_queues(log));
@@ -109,13 +91,14 @@ impl Service {
     }
 
     fn drain_harness_readable_only(&mut self, key: &HarnessKey, log: &mut Log) -> wire::Effects {
-        let (events, probes, batch_gen, instance_id) = match self.harnesses.get_mut(key) {
-            Some(slot) => {
-                let events = slot.harness.on_readable();
-                let probes = slot.harness.take_new_probe_sessions();
-                (events, probes, slot.generation, slot.instance_id.clone())
-            }
-            None => return wire::Effects::default(),
+        let Some(HarnessBatch {
+            events,
+            probes,
+            generation: batch_gen,
+            instance_id,
+        }) = self.harnesses.read(key)
+        else {
+            return wire::Effects::default();
         };
         // Persist probe sessions as ignored before handling events in case an event ends the harness.
         for probe in probes {
@@ -131,12 +114,12 @@ impl Service {
                 }
                 other => effects.extend(self.apply_harness_event(key, other, log)),
             }
-            let kill_why = self.harnesses.get_mut(key).and_then(|s| s.kill_wanted.take());
+            let kill_why = self.harnesses.take_kill_wanted(key);
             if let Some(why) = kill_why {
                 effects.extend(self.kill_harness_slot(key, why, log));
             }
             // Stop processing remaining events from the batch if the slot was replaced or stopped.
-            if self.harnesses.get(key).is_none_or(|s| s.generation != batch_gen) {
+            if !self.harnesses.is_generation(key, batch_gen) {
                 break;
             }
         }
@@ -156,7 +139,7 @@ impl Service {
         self.mark_own_turn_changes();
         let mut effects = self.drain_harness_readable_only(key, log);
         // Tear down exited harness groups even without stdout EOF (surviving child) before reaping/draining (#427).
-        if self.harnesses.get_mut(key).is_some_and(|s| s.harness.has_exited()) {
+        if self.harnesses.has_exited(key) {
             effects.extend(self.on_harness_exited_for(key, log));
         }
         // Flush held prompts after the batch in case a withdrawn request or ended subagent unblocked one.
@@ -173,9 +156,8 @@ impl Service {
     /// in-process tests).
     #[cfg(any(test, feature = "test-support"))]
     pub(super) fn harness_readable(&mut self, log: &mut Log) -> wire::Effects {
-        let keys: Vec<HarnessKey> = self.harnesses.keys().cloned().collect();
         let mut effects = wire::Effects::default();
-        for key in keys {
+        for key in self.harnesses.keys() {
             effects.extend(self.harness_readable_for(&key, log));
         }
         for id in self.title_run_ids() {

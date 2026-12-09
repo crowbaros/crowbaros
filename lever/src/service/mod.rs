@@ -73,7 +73,7 @@ use crate::settings::SettingsManager;
 use crate::store::Store;
 use crate::wayland::FulcrumWaylandManager;
 use crowbar_protocol::lever::{SHARE_KIND_DISPLAY, SHARE_KIND_USE_DISPLAY, SHARE_KIND_USE_WINDOW, SHARE_KIND_WINDOW};
-use std::collections::{BTreeMap, HashMap, HashSet};
+use std::collections::{HashMap, HashSet};
 use std::os::fd::RawFd;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
@@ -130,49 +130,13 @@ pub struct HarnessPollFd {
     pub stdin_fd: Option<RawFd>,
 }
 
-pub(super) struct ManagedHarness {
-    pub(super) instance_id: String,
-    pub(super) harness: Box<dyn Harness>,
-    pub(super) generation: u64,
-    pub(super) idle_since: Option<Instant>,
-    /// True when launch settings, `free_hosted_models`, or OS action
-    /// permissions changed while this harness was running, so it should be
-    /// stopped once idle.
-    pub(super) env_stale: bool,
-    /// True when `free_hosted_models` changed while this harness was running,
-    /// holding new turns and catalog queries on this instance until active
-    /// turns finish.
-    pub(super) free_models_stale: bool,
-    /// Why this harness is to be stopped once the event in hand is applied.
-    pub(super) kill_wanted: Option<&'static str>,
-    /// True once this harness left a live `session/list` unanswered.
-    pub(super) live_list_unanswered: bool,
-    /// True when the slot was configured for per-thread cgroup placement.
-    pub(super) in_cgroup: bool,
-}
-
-pub(super) fn session_owned_by_other_in(
-    harnesses: &BTreeMap<HarnessKey, ManagedHarness>,
-    instance_id: &str,
-    thread_id: &str,
-    session_id: &str,
-) -> bool {
-    harnesses.values().any(|slot| {
-        slot.instance_id == instance_id
-            && slot
-                .harness
-                .thread_for_session(session_id)
-                .is_some_and(|owner| owner != thread_id)
-    })
-}
-
 pub struct Service {
     store: Store,
     instances: instances::InstanceCoordinator,
     fulcrum_wayland: Option<FulcrumWaylandManager>,
     fulcrum_wayland_gen: u64,
     captures: CaptureCoordinator,
-    harnesses: BTreeMap<HarnessKey, ManagedHarness>,
+    harnesses: slots::HarnessSlots,
     harness_factory: Box<dyn HarnessFactory>,
     next_harness_gen: u64,
     cgroups: CgroupManager,
@@ -311,7 +275,7 @@ impl Service {
             fulcrum_wayland,
             fulcrum_wayland_gen,
             captures,
-            harnesses: BTreeMap::new(),
+            harnesses: slots::HarnessSlots::default(),
             harness_factory,
             next_harness_gen: 0,
             cgroups: CgroupManager::disabled(),
@@ -488,24 +452,15 @@ impl Service {
             })
             || self.catalog.has_active_work_for(key)
             || self.discovery.has_active_work_for(key)
-            || self.harnesses.get(key).is_some_and(|s| s.harness.probing_models())
+            || self.harnesses.harness(key).is_some_and(Harness::probing_models)
     }
 
     /// Starts the idle clock of each harness nothing needs, and stops it for
     /// each that something does.
     fn refresh_idle_timers(&mut self) {
-        let keys: Vec<HarnessKey> = self.harnesses.keys().cloned().collect();
-        for key in keys {
+        for key in self.harnesses.keys() {
             let active = self.slot_has_active_work(&key);
-            if let Some(slot) = self.harnesses.get_mut(&key) {
-                if !active {
-                    if slot.idle_since.is_none() {
-                        slot.idle_since = Some(Instant::now());
-                    }
-                } else {
-                    slot.idle_since = None;
-                }
-            }
+            self.harnesses.note_active(&key, active);
         }
     }
 
@@ -514,9 +469,7 @@ impl Service {
     /// leave alone.
     fn active_harness_pids(&self, exclude: Option<&HarnessKey>) -> Vec<u32> {
         self.harnesses
-            .iter()
-            .filter(|(k, _)| exclude != Some(*k))
-            .filter_map(|(_, s)| s.harness.pid())
+            .pids_except(exclude)
             .chain(self.titles.run_pids())
             .collect()
     }
@@ -717,11 +670,7 @@ impl Service {
             self.captures.clear_sessions();
             self.trees.on_fulcrum_reconnected();
             self.waits.on_fulcrum_reconnected();
-            for (key, slot) in &mut self.harnesses {
-                if matches!(key, HarnessKey::Thread(_)) {
-                    slot.env_stale = true;
-                }
-            }
+            self.harnesses.mark_thread_slots_env_stale();
         }
     }
 
@@ -761,9 +710,7 @@ impl Service {
                     Event::Harness,
                     &format!("reloaded {count} OS action tool(s) from crowbar describe"),
                 );
-                for slot in self.harnesses.values_mut() {
-                    slot.env_stale = true;
-                }
+                self.harnesses.mark_all_env_stale();
             }
             Ok(false) => {}
             Err(err) => {
@@ -890,7 +837,7 @@ impl Service {
     /// Whether a harness, or a title's run, has read what Lever has yet to
     /// apply.
     fn harness_events_pending(&self) -> bool {
-        self.harnesses.values().any(|s| s.harness.has_pending_events()) || self.titles.has_pending_events()
+        self.harnesses.any_pending_events() || self.titles.has_pending_events()
     }
 
     /// The soonest of what the service keeps itself and waits on: an end the

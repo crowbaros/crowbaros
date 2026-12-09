@@ -5,7 +5,7 @@ use super::turns::{DeleteTarget, PendingDelete};
 use super::wire::{
     Broadcast, Effects, PeerReply, RequestOutcome, error_outcome, error_reply, refusal_about, store_failed,
 };
-use super::{HarnessKey, Service, session_owned_by_other_in};
+use super::{HarnessKey, Service};
 use crate::log::{Event, Log};
 use crowbar_protocol::lever::{ErrorCode, Event as WireEvent, Reply as WireReply};
 use serde_json::Value;
@@ -164,7 +164,7 @@ impl Service {
             });
             if let Some(inst_id) = runnable {
                 let thread_key = HarnessKey::Thread(thread.to_string());
-                let harness_key = if self.harnesses.contains_key(&thread_key) {
+                let harness_key = if self.harnesses.holds(&thread_key) {
                     thread_key
                 } else {
                     HarnessKey::Probe(inst_id.to_string())
@@ -354,11 +354,11 @@ impl Service {
     pub(super) fn dispatch_deletes_for(&mut self, key: &HarnessKey, log: &mut Log) -> Effects {
         let mut unsupported = Vec::new();
         let mut finished = Vec::new();
-        let ready = self.harnesses.get(key).is_some_and(|s| s.harness.is_initialized());
+        let ready = self.harnesses.harness(key).is_some_and(|h| h.is_initialized());
         let slot_instance = self
             .harnesses
-            .get(key)
-            .map(|s| s.instance_id.clone())
+            .instance_of(key)
+            .map(str::to_string)
             .unwrap_or_else(|| crate::settings::OPENCODE_INSTANCE_ID.to_string());
         if ready {
             let mut to_send: Vec<(usize, String, String)> = Vec::new();
@@ -368,7 +368,10 @@ impl Service {
                 }
                 let mut dispatched = false;
                 while let Some(target) = pending.remaining.pop_front() {
-                    if session_owned_by_other_in(&self.harnesses, &slot_instance, &pending.thread, &target.session_id) {
+                    if self
+                        .harnesses
+                        .session_owned_by_other(&slot_instance, &pending.thread, &target.session_id)
+                    {
                         continue;
                     }
                     let sid = target.session_id.clone();
@@ -384,8 +387,8 @@ impl Service {
             for (idx, thread, sid) in to_send {
                 let sent = self
                     .harnesses
-                    .get_mut(key)
-                    .is_some_and(|s| s.harness.delete_session(&thread, &sid));
+                    .harness_mut(key)
+                    .is_some_and(|h| h.delete_session(&thread, &sid));
                 if !sent {
                     if let Some(pending) = self.turns.pending_delete_mut(idx) {
                         pending.in_flight = None;

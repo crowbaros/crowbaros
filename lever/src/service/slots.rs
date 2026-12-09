@@ -1,81 +1,115 @@
 //! Harness slot management, spawn/fallback, idle timeout calculation, and exit cleanup.
 
 use super::wire::PeerReply;
-use super::{HarnessKey, ManagedHarness, Service, session_owned_by_other_in};
-use crate::harness::{Harness, HarnessConfig, HarnessLaunchOptions, HarnessSpawnError};
+use super::{HarnessKey, HarnessPollFd, Service};
+use crate::harness::{Harness, HarnessConfig, HarnessEvent, HarnessLaunchOptions, HarnessSpawnError};
 use crate::log::{Event, Log};
-use std::time::Duration;
+use std::collections::BTreeMap;
+use std::time::{Duration, Instant};
 
 /// Maximum idle time for the short-lived probe harness used for non-thread
 /// catalog (`models`, `efforts`, `commands`) and idle-thread `delete` calls.
 const MAX_PROBE_IDLE_TIMEOUT: Duration = Duration::from_secs(30);
 
-impl Service {
-    pub(super) fn thread_harness(&self, thread_id: &str) -> Option<&dyn Harness> {
-        self.harnesses
-            .get(&HarnessKey::Thread(thread_id.to_string()))
-            .map(|s| s.harness.as_ref())
+struct ManagedHarness {
+    instance_id: String,
+    harness: Box<dyn Harness>,
+    generation: u64,
+    idle_since: Option<Instant>,
+    /// True when launch settings, `free_hosted_models`, or OS action
+    /// permissions changed while this harness was running, so it should be
+    /// stopped once idle.
+    env_stale: bool,
+    /// True when `free_hosted_models` changed while this harness was running,
+    /// holding new turns and catalog queries on this instance until active
+    /// turns finish.
+    free_models_stale: bool,
+    /// Why this harness is to be stopped once the event in hand is applied.
+    kill_wanted: Option<&'static str>,
+    /// True once this harness left a live `session/list` unanswered.
+    live_list_unanswered: bool,
+    /// True when the slot was configured for per-thread cgroup placement.
+    in_cgroup: bool,
+}
+
+/// What a harness sent since Lever last read it.
+pub(super) struct HarnessBatch {
+    pub(super) events: Vec<HarnessEvent>,
+    /// The sessions the harness opened to probe what it offers.
+    pub(super) probes: Vec<String>,
+    /// Which start of the slot's harness sent it.
+    pub(super) generation: u64,
+    pub(super) instance_id: String,
+}
+
+/// The harness processes Lever has running, each in the slot of the thread
+/// or the instance's probe it serves.
+#[derive(Default)]
+pub(super) struct HarnessSlots {
+    slots: BTreeMap<HarnessKey, ManagedHarness>,
+}
+
+impl HarnessSlots {
+    /// Whether a slot holds a harness.
+    pub(super) fn holds(&self, key: &HarnessKey) -> bool {
+        self.slots.contains_key(key)
     }
 
-    pub(super) fn thread_harness_mut(&mut self, thread_id: &str) -> Option<&mut Box<dyn Harness>> {
-        self.harnesses
-            .get_mut(&HarnessKey::Thread(thread_id.to_string()))
-            .map(|s| &mut s.harness)
+    /// The slots that hold a harness.
+    pub(super) fn keys(&self) -> Vec<HarnessKey> {
+        self.slots.keys().cloned().collect()
     }
 
-    pub(super) fn probe_harness(&self, instance_id: &str) -> Option<&dyn Harness> {
-        self.harnesses
-            .get(&HarnessKey::Probe(instance_id.to_string()))
-            .map(|s| s.harness.as_ref())
+    /// The harness in a slot.
+    pub(super) fn harness(&self, key: &HarnessKey) -> Option<&dyn Harness> {
+        self.slots.get(key).map(|s| s.harness.as_ref())
     }
 
-    pub(super) fn probe_harness_mut(&mut self, instance_id: &str) -> Option<&mut Box<dyn Harness>> {
-        self.harnesses
-            .get_mut(&HarnessKey::Probe(instance_id.to_string()))
-            .map(|s| &mut s.harness)
+    /// The harness in a slot, for the caller to send to or read from.
+    pub(super) fn harness_mut(&mut self, key: &HarnessKey) -> Option<&mut Box<dyn Harness>> {
+        self.slots.get_mut(key).map(|s| &mut s.harness)
     }
 
-    pub(super) fn slot_instance_id(&self, key: &HarnessKey) -> Option<String> {
-        self.harnesses
-            .get(key)
-            .map(|s| s.instance_id.clone())
-            .or_else(|| key.probe_instance_id().map(str::to_string))
+    /// The instance whose harness a slot holds.
+    pub(super) fn instance_of(&self, key: &HarnessKey) -> Option<&str> {
+        self.slots.get(key).map(|s| s.instance_id.as_str())
     }
 
-    /// Whether any harness runs.
-    pub(super) fn any_harness_runs(&self) -> bool {
-        !self.harnesses.is_empty()
+    /// What a slot's harness says of itself: whether it can take a message
+    /// into a turn under way, and who is signed in to it.
+    pub(super) fn steering_and_sign_in(&self, key: &HarnessKey) -> Option<(bool, Option<String>)> {
+        let slot = self.slots.get(key)?;
+        let steering = slot.harness.capabilities().supports_steering;
+        let who = slot.harness.signed_in_as().map(str::to_string);
+        Some((steering, who))
     }
 
-    /// Whether [`Self::ensure_harness`] would start a harness in the slot
-    /// `key`: it holds none, or one that is stale and that nothing needs.
-    pub(super) fn harness_would_start(&self, key: &HarnessKey) -> bool {
-        !self.harnesses.contains_key(key)
-            || (self.harnesses.get(key).is_some_and(|s| s.env_stale) && !self.slot_has_active_work(key))
+    /// Whether a slot's harness started before a change of its settings, of
+    /// the OS actions, or of Fulcrum's sockets, and is to be stopped once
+    /// idle.
+    pub(super) fn is_env_stale(&self, key: &HarnessKey) -> bool {
+        self.slots.get(key).is_some_and(|s| s.env_stale)
     }
 
-    pub(super) fn any_free_models_stale_for(&self, instance_id: &str) -> bool {
-        self.harnesses
+    /// Whether a running harness of the instance started before free hosted
+    /// Models were switched.
+    fn any_free_models_stale_for(&self, instance_id: &str) -> bool {
+        self.slots
             .values()
             .any(|s| s.instance_id == instance_id && s.free_models_stale)
     }
 
     /// Whether a running harness of the instance offers modes.
-    pub(super) fn any_harness_supports_modes_for(&self, instance_id: &str) -> bool {
-        self.harnesses
+    fn any_supports_modes_for(&self, instance_id: &str) -> bool {
+        self.slots
             .values()
             .any(|s| s.instance_id == instance_id && s.harness.capabilities().supports_modes)
     }
 
     /// Whether `session_id` is currently owned or being loaded by any running
     /// harness of the same instance for a thread other than `thread_id`.
-    pub(super) fn session_owned_or_loading_elsewhere(
-        &self,
-        instance_id: &str,
-        thread_id: &str,
-        session_id: &str,
-    ) -> bool {
-        self.harnesses.iter().any(|(key, slot)| {
+    fn session_owned_or_loading_elsewhere(&self, instance_id: &str, thread_id: &str, session_id: &str) -> bool {
+        self.slots.iter().any(|(key, slot)| {
             if slot.instance_id != instance_id || key.thread_id() == Some(thread_id) {
                 return false;
             }
@@ -89,7 +123,216 @@ impl Service {
     /// Whether `session_id` is currently owned by any running harness of the
     /// same instance for a thread other than `thread_id`.
     pub(super) fn session_owned_by_other(&self, instance_id: &str, thread_id: &str, session_id: &str) -> bool {
-        session_owned_by_other_in(&self.harnesses, instance_id, thread_id, session_id)
+        self.slots.values().any(|slot| {
+            slot.instance_id == instance_id
+                && slot
+                    .harness
+                    .thread_for_session(session_id)
+                    .is_some_and(|owner| owner != thread_id)
+        })
+    }
+
+    /// The sessions the running harnesses of an instance have as their own.
+    pub(super) fn own_session_ids_of<'a>(&'a self, instance_id: &'a str) -> impl Iterator<Item = String> + 'a {
+        self.slots
+            .values()
+            .filter(move |s| s.instance_id == instance_id)
+            .flat_map(|s| s.harness.own_session_ids())
+    }
+
+    /// The slot to ask for an instance's sessions: its probe, or else any
+    /// harness of the instance, that is not stale, lists sessions, and has
+    /// left no listing unanswered.
+    pub(super) fn live_list_candidate(&self, instance_id: &str) -> Option<HarnessKey> {
+        let probe_key = HarnessKey::Probe(instance_id.to_string());
+        self.slots
+            .iter()
+            .find(|(k, s)| {
+                **k == probe_key
+                    && !s.env_stale
+                    && s.harness.capabilities().supports_list_sessions
+                    && !s.live_list_unanswered
+            })
+            .or_else(|| {
+                self.slots.iter().find(|(_, s)| {
+                    s.instance_id == instance_id
+                        && !s.env_stale
+                        && s.harness.capabilities().supports_list_sessions
+                        && !s.live_list_unanswered
+                })
+            })
+            .map(|(k, _)| k.clone())
+    }
+
+    /// Gives up on a session listing a slot's harness left unanswered, and
+    /// asks that harness for no other.
+    pub(super) fn abandon_list_sessions(&mut self, key: &HarnessKey) {
+        if let Some(slot) = self.slots.get_mut(key) {
+            slot.harness.abandon_list_sessions();
+            slot.live_list_unanswered = true;
+        }
+    }
+
+    /// Starts the idle clock of a harness nothing needs, where it does not
+    /// run yet, and stops it for one something does.
+    pub(super) fn note_active(&mut self, key: &HarnessKey, active: bool) {
+        if let Some(slot) = self.slots.get_mut(key) {
+            if !active {
+                if slot.idle_since.is_none() {
+                    slot.idle_since = Some(Instant::now());
+                }
+            } else {
+                slot.idle_since = None;
+            }
+        }
+    }
+
+    /// Takes why a slot's harness is to be stopped once the event in hand
+    /// is applied, when something asked for that.
+    pub(super) fn take_kill_wanted(&mut self, key: &HarnessKey) -> Option<&'static str> {
+        self.slots.get_mut(key).and_then(|s| s.kill_wanted.take())
+    }
+
+    /// Whether a slot still holds the harness started as `generation`.
+    pub(super) fn is_generation(&self, key: &HarnessKey, generation: u64) -> bool {
+        self.slots.get(key).is_some_and(|s| s.generation == generation)
+    }
+
+    /// Reads what a slot's harness sent.
+    pub(super) fn read(&mut self, key: &HarnessKey) -> Option<HarnessBatch> {
+        let slot = self.slots.get_mut(key)?;
+        let events = slot.harness.on_readable();
+        let probes = slot.harness.take_new_probe_sessions();
+        Some(HarnessBatch {
+            events,
+            probes,
+            generation: slot.generation,
+            instance_id: slot.instance_id.clone(),
+        })
+    }
+
+    /// Whether a slot's harness process has exited.
+    pub(super) fn has_exited(&mut self, key: &HarnessKey) -> bool {
+        self.slots.get_mut(key).is_some_and(|s| s.harness.has_exited())
+    }
+
+    /// The slots whose harness process has exited.
+    pub(super) fn exited_keys(&mut self) -> Vec<HarnessKey> {
+        self.slots
+            .iter_mut()
+            .filter_map(|(k, slot)| slot.harness.has_exited().then(|| k.clone()))
+            .collect()
+    }
+
+    /// The slots whose harness has read what Lever has yet to apply.
+    pub(super) fn keys_with_pending_events(&self) -> Vec<HarnessKey> {
+        self.slots
+            .iter()
+            .filter(|(_, slot)| slot.harness.has_pending_events())
+            .map(|(k, _)| k.clone())
+            .collect()
+    }
+
+    /// Whether a harness has read what Lever has yet to apply.
+    pub(super) fn any_pending_events(&self) -> bool {
+        self.slots.values().any(|s| s.harness.has_pending_events())
+    }
+
+    /// Pollable descriptors for every running harness process.
+    pub(super) fn poll_fds(&self) -> impl Iterator<Item = HarnessPollFd> + '_ {
+        self.slots.iter().map(|(key, slot)| HarnessPollFd {
+            key: key.clone(),
+            stdout_fd: slot.harness.stdout_fd(),
+            stdin_fd: slot.harness.wants_write().then(|| slot.harness.stdin_fd()).flatten(),
+        })
+    }
+
+    /// The process of each running harness but the one in `exclude`.
+    pub(super) fn pids_except<'a>(&'a self, exclude: Option<&'a HarnessKey>) -> impl Iterator<Item = u32> + 'a {
+        self.slots
+            .iter()
+            .filter(move |(k, _)| exclude != Some(*k))
+            .filter_map(|(_, s)| s.harness.pid())
+    }
+
+    /// Marks every running harness to be stopped once idle.
+    pub(super) fn mark_all_env_stale(&mut self) {
+        for slot in self.slots.values_mut() {
+            slot.env_stale = true;
+        }
+    }
+
+    /// Marks every thread's running harness to be stopped once idle.
+    pub(super) fn mark_thread_slots_env_stale(&mut self) {
+        for (key, slot) in &mut self.slots {
+            if matches!(key, HarnessKey::Thread(_)) {
+                slot.env_stale = true;
+            }
+        }
+    }
+}
+
+impl Service {
+    pub(super) fn thread_harness(&self, thread_id: &str) -> Option<&dyn Harness> {
+        self.harnesses.harness(&HarnessKey::Thread(thread_id.to_string()))
+    }
+
+    pub(super) fn thread_harness_mut(&mut self, thread_id: &str) -> Option<&mut Box<dyn Harness>> {
+        self.harnesses.harness_mut(&HarnessKey::Thread(thread_id.to_string()))
+    }
+
+    pub(super) fn probe_harness(&self, instance_id: &str) -> Option<&dyn Harness> {
+        self.harnesses.harness(&HarnessKey::Probe(instance_id.to_string()))
+    }
+
+    pub(super) fn probe_harness_mut(&mut self, instance_id: &str) -> Option<&mut Box<dyn Harness>> {
+        self.harnesses.harness_mut(&HarnessKey::Probe(instance_id.to_string()))
+    }
+
+    pub(super) fn slot_instance_id(&self, key: &HarnessKey) -> Option<String> {
+        self.harnesses
+            .instance_of(key)
+            .map(str::to_string)
+            .or_else(|| key.probe_instance_id().map(str::to_string))
+    }
+
+    /// Whether any harness runs.
+    pub(super) fn any_harness_runs(&self) -> bool {
+        !self.harnesses.slots.is_empty()
+    }
+
+    /// Whether [`Self::ensure_harness`] would start a harness in the slot
+    /// `key`: it holds none, or one that is stale and that nothing needs.
+    pub(super) fn harness_would_start(&self, key: &HarnessKey) -> bool {
+        !self.harnesses.holds(key) || (self.harnesses.is_env_stale(key) && !self.slot_has_active_work(key))
+    }
+
+    pub(super) fn any_free_models_stale_for(&self, instance_id: &str) -> bool {
+        self.harnesses.any_free_models_stale_for(instance_id)
+    }
+
+    /// Whether a running harness of the instance offers modes.
+    pub(super) fn any_harness_supports_modes_for(&self, instance_id: &str) -> bool {
+        self.harnesses.any_supports_modes_for(instance_id)
+    }
+
+    /// Whether `session_id` is currently owned or being loaded by any running
+    /// harness of the same instance for a thread other than `thread_id`.
+    pub(super) fn session_owned_or_loading_elsewhere(
+        &self,
+        instance_id: &str,
+        thread_id: &str,
+        session_id: &str,
+    ) -> bool {
+        self.harnesses
+            .session_owned_or_loading_elsewhere(instance_id, thread_id, session_id)
+    }
+
+    /// Whether `session_id` is currently owned by any running harness of the
+    /// same instance for a thread other than `thread_id`.
+    pub(super) fn session_owned_by_other(&self, instance_id: &str, thread_id: &str, session_id: &str) -> bool {
+        self.harnesses
+            .session_owned_by_other(instance_id, thread_id, session_id)
     }
 
     /// Resolves the harness instance owning `thread_id` from its live slot,
@@ -131,13 +374,11 @@ impl Service {
     }
 
     pub(super) fn clear_idle_since(&mut self, key: &HarnessKey) {
-        if let Some(slot) = self.harnesses.get_mut(key) {
-            slot.idle_since = None;
-        }
+        self.harnesses.note_active(key, true);
     }
 
     pub(super) fn request_kill_for_thread(&mut self, thread_id: &str, why: &'static str) {
-        if let Some(slot) = self.harnesses.get_mut(&HarnessKey::Thread(thread_id.to_string())) {
+        if let Some(slot) = self.harnesses.slots.get_mut(&HarnessKey::Thread(thread_id.to_string())) {
             slot.kill_wanted = Some(why);
         }
     }
@@ -174,7 +415,7 @@ impl Service {
 
     /// How long `key` may still sit idle, when it is idle.
     pub(super) fn slot_idle_remaining(&self, key: &HarnessKey) -> Option<Duration> {
-        let slot = self.harnesses.get(key)?;
+        let slot = self.harnesses.slots.get(key)?;
         let since = slot.idle_since?;
         if self.slot_has_active_work(key) {
             return None;
@@ -185,6 +426,7 @@ impl Service {
     /// How long until the first idle harness has sat idle for its timeout.
     pub(super) fn next_idle_wait(&self) -> Option<Duration> {
         self.harnesses
+            .slots
             .keys()
             .filter_map(|key| self.slot_idle_remaining(key))
             .min()
@@ -201,8 +443,8 @@ impl Service {
         pre_resolved: Option<HarnessConfig>,
         log: &mut Log,
     ) -> Result<(), String> {
-        if self.harnesses.contains_key(&key) {
-            if self.harnesses.get(&key).is_some_and(|s| s.env_stale) && !self.slot_has_active_work(&key) {
+        if self.harnesses.holds(&key) {
+            if self.harnesses.is_env_stale(&key) && !self.slot_has_active_work(&key) {
                 self.stop_harness_slot(&key, "after harness settings changed", log);
             } else {
                 return Ok(());
@@ -281,7 +523,7 @@ impl Service {
             self.record().harness_started(tid);
         }
         let slot_in_cgroup = in_cgroup && harness.is_in_cgroup();
-        self.harnesses.insert(
+        self.harnesses.slots.insert(
             key,
             ManagedHarness {
                 instance_id: instance_id.to_string(),
@@ -305,7 +547,7 @@ impl Service {
         let Some(tid) = key.thread_id() else {
             return;
         };
-        let Some(slot) = self.harnesses.get(key) else {
+        let Some(slot) = self.harnesses.slots.get(key) else {
             return;
         };
         if let Some(pid) = slot.harness.pid()
@@ -319,7 +561,7 @@ impl Service {
     pub(super) fn stop_harness_slot(&mut self, key: &HarnessKey, reason: &str, log: &mut Log) {
         let keep = self.active_harness_pids(Some(key));
         let mut stopped_instance = None;
-        if let Some(slot) = self.harnesses.remove(key) {
+        if let Some(slot) = self.harnesses.slots.remove(key) {
             let pid = slot.harness.pid();
             let inst_id = slot.instance_id;
             slot.harness.stop();
@@ -336,8 +578,7 @@ impl Service {
 
     /// Stops every harness.
     pub(super) fn stop_harness_slots(&mut self, reason: &str, log: &mut Log) {
-        let keys: Vec<HarnessKey> = self.harnesses.keys().cloned().collect();
-        for key in keys {
+        for key in self.harnesses.keys() {
             self.stop_harness_slot(&key, reason, log);
         }
     }
@@ -346,18 +587,14 @@ impl Service {
     /// `env_stale` so the next harness process reads updated settings/secrets
     /// without interrupting an active turn.
     pub(super) fn mark_instance_slots_stale(&mut self, instance_id: &str, log: &mut Log) {
-        let keys: Vec<HarnessKey> = self.harnesses.keys().cloned().collect();
-        for key in keys {
-            let affects = self
-                .harnesses
-                .get(&key)
-                .is_some_and(|slot| slot.instance_id == instance_id);
+        for key in self.harnesses.keys() {
+            let affects = self.harnesses.instance_of(&key) == Some(instance_id);
             if !affects {
                 continue;
             }
             if !self.slot_has_active_work(&key) {
                 self.stop_harness_slot(&key, "after harness settings changed", log);
-            } else if let Some(slot) = self.harnesses.get_mut(&key) {
+            } else if let Some(slot) = self.harnesses.slots.get_mut(&key) {
                 slot.env_stale = true;
             }
         }
@@ -367,18 +604,14 @@ impl Service {
     /// stale, and their free hosted Models with them, after that setting
     /// changed.
     pub(super) fn mark_instance_slots_free_models_stale(&mut self, instance_id: &str, log: &mut Log) {
-        let keys: Vec<HarnessKey> = self.harnesses.keys().cloned().collect();
-        for key in keys {
-            let matches_inst = self
-                .harnesses
-                .get(&key)
-                .is_some_and(|slot| slot.instance_id == instance_id);
+        for key in self.harnesses.keys() {
+            let matches_inst = self.harnesses.instance_of(&key) == Some(instance_id);
             if !matches_inst {
                 continue;
             }
             if !self.slot_has_active_work(&key) {
                 self.stop_harness_slot(&key, "after free hosted Models setting changed", log);
-            } else if let Some(slot) = self.harnesses.get_mut(&key) {
+            } else if let Some(slot) = self.harnesses.slots.get_mut(&key) {
                 slot.env_stale = true;
                 slot.free_models_stale = true;
             }
@@ -390,7 +623,7 @@ impl Service {
     pub(super) fn kill_slot(&mut self, key: &HarnessKey, why: &str, log: &mut Log) -> Option<String> {
         let keep = self.active_harness_pids(Some(key));
         let mut stopped_instance = None;
-        if let Some(slot) = self.harnesses.remove(key) {
+        if let Some(slot) = self.harnesses.slots.remove(key) {
             let pid = slot.harness.pid();
             let inst_id = slot.instance_id;
             slot.harness.kill_tree(&keep);
@@ -416,7 +649,7 @@ impl Service {
         let key = HarnessKey::Thread(thread_id.to_string());
         let keep = self.active_harness_pids(Some(&key));
         let mut stopped_instance = None;
-        if let Some(slot) = self.harnesses.remove(&key) {
+        if let Some(slot) = self.harnesses.slots.remove(&key) {
             let pid = slot.harness.pid();
             let inst_id = slot.instance_id;
             slot.harness.kill_tree(&keep);
@@ -437,7 +670,7 @@ impl Service {
     pub(super) fn reap_exited_slot(&mut self, key: &HarnessKey, log: &mut Log) -> Option<String> {
         let keep = self.active_harness_pids(Some(key));
         let mut stopped_instance = None;
-        if let Some(slot) = self.harnesses.remove(key) {
+        if let Some(slot) = self.harnesses.slots.remove(key) {
             let pid = slot.harness.pid();
             let fault = slot.harness.fault();
             let inst_id = slot.instance_id;
@@ -473,11 +706,11 @@ impl Service {
             HarnessKey::Title(_) => {}
         }
         if let Some(inst_id) = instance_id
-            && !self.harnesses.values().any(|s| s.instance_id == inst_id)
+            && !self.harnesses.slots.values().any(|s| s.instance_id == inst_id)
         {
             self.catalog.clear_on_all_harnesses_stopped_for(inst_id);
         }
-        if self.harnesses.is_empty() {
+        if self.harnesses.slots.is_empty() {
             self.catalog.clear_thread_ephemeral_on_all_stopped();
         }
     }

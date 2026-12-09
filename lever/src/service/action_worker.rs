@@ -1,23 +1,18 @@
 //! Background worker pool and cancellation tracking for non-root `crowbar` OS actions.
 
+use super::slots::HarnessSlots;
 use super::wire::{PeerReply, mcp_result};
-use super::{HarnessKey, ManagedHarness};
 use crate::actions::ActionCatalog;
-use std::collections::{BTreeMap, HashMap};
+use std::collections::HashMap;
 use std::os::fd::RawFd;
 use std::path::PathBuf;
 
 /// Reads the OS action catalog again, and marks every running harness stale
 /// when it changed. Says whether it changed.
-pub(super) fn refresh_actions_catalog(
-    actions: &mut ActionCatalog,
-    harnesses: &mut BTreeMap<HarnessKey, ManagedHarness>,
-) -> bool {
+pub(super) fn refresh_actions_catalog(actions: &mut ActionCatalog, harnesses: &mut HarnessSlots) -> bool {
     match actions.refresh() {
         Ok(true) => {
-            for slot in harnesses.values_mut() {
-                slot.env_stale = true;
-            }
+            harnesses.mark_all_env_stale();
             true
         }
         Ok(false) | Err(_) => false,
