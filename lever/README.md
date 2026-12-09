@@ -209,7 +209,7 @@ share one pinned control group layout in [`libs/crowbar-ipc`](../libs/crowbar-ip
   (`.probe-<pid>`). Every valid thread ID round-trips losslessly through
   `/proc/<pid>/cgroup`.
 - **Shared parser**: callers outside Lever (such as the root helper) use
-  `crowbar_ipc::cgroup::thread_id_from_proc_cgroup` or
+  `crowbar_ipc::cgroup::thread_id_from_proc_cgroup_under` or
   `crowbar_ipc::cgroup::thread_id_for_pid` (and their `*_under` variants for
   tests running under a custom delegated subtree). The parser reads only the
   unified cgroup v2 (`0::`) line, returns `Some(thread_id)` for a process in
