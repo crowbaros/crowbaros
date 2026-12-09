@@ -5,7 +5,7 @@
 mod ops;
 
 use super::Service;
-use super::wire::{ACTIVITY, Broadcast, Effects, PeerReply, ReplyFrame, error_reply, store_failed};
+use super::wire::{ACTIVITY, Broadcast, Effects, PeerReply, ReplyFrame, store_failed};
 use crate::keyring::{KEYRING_LOCKED_DETAIL, Keyring, KeyringError, KeyringSignal};
 use crate::log::{Event, Log};
 use crate::probe::{InstanceProber, ProbeBatchResults, ProbeResult, ProbeRunner};
@@ -505,7 +505,7 @@ impl Service {
                         let _ = self.instances.keyring.remove_instance(&old.id);
                     }
                     stale_ids.push(old.id.clone());
-                    self.drain_instance_catalog_waiters(
+                    self.catalog.refuse_probe_waiters(
                         &old.id,
                         ErrorCode::InstanceRemoved,
                         &format!("Harness instance '{}' was removed.", old.name),
@@ -521,7 +521,7 @@ impl Service {
                         }
                     }
                     if !new_inst.enabled {
-                        self.drain_instance_catalog_waiters(
+                        self.catalog.refuse_probe_waiters(
                             &old.id,
                             ErrorCode::InstanceOff,
                             &format!("Harness instance '{}' is switched off.", new_inst.name),
@@ -618,43 +618,5 @@ impl Service {
             broadcasts: vec![self.instances_broadcast()],
             replies,
         }
-    }
-
-    fn drain_instance_catalog_waiters(
-        &mut self,
-        instance_id: &str,
-        code: ErrorCode,
-        message: &str,
-        replies: &mut Vec<PeerReply>,
-    ) {
-        if let Some(cat) = self.catalog.by_instance.get_mut(instance_id) {
-            for (peer_id, _) in cat.pending_models.drain(..) {
-                replies.push(PeerReply {
-                    peer_id,
-                    message: error_reply(code.clone(), message),
-                    subscribe: None,
-                });
-            }
-            for (peer_id, _) in cat.pending_efforts.drain(..) {
-                replies.push(PeerReply {
-                    peer_id,
-                    message: error_reply(code.clone(), message),
-                    subscribe: None,
-                });
-            }
-        }
-        let mut remaining = Vec::new();
-        for item in std::mem::take(&mut self.catalog.pending_set_models) {
-            if item.in_flight_on_session || item.instance_id != instance_id {
-                remaining.push(item);
-            } else if let Some(peer_id) = item.peer_id {
-                replies.push(PeerReply {
-                    peer_id,
-                    message: error_reply(code.clone(), message),
-                    subscribe: None,
-                });
-            }
-        }
-        self.catalog.pending_set_models = remaining;
     }
 }

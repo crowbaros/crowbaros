@@ -1,7 +1,6 @@
 //! Per-instance cached harness catalog state (Models, Modes, Efforts, Commands,
 //! steering capability) and the peer requests that query or mutate them.
 
-use super::turns::PendingSetModel;
 use super::wire::{
     ACTIVITY, Broadcast, Effects, NO_MODEL_MESSAGE, PeerReply, RequestOutcome, ThreadChange, commands_wire,
     default_cwd, efforts_reply, error_outcome, error_reply, models_event, models_reply, store_failed, thread_updated,
@@ -19,67 +18,80 @@ use std::time::{Duration, Instant};
 /// A mode the person set between turns, sent to the thread's live session:
 /// it is the thread's once the session takes it, so a turn the harness begins
 /// meanwhile runs, and is recorded, in the mode the session is in.
-pub(super) struct PendingSetMode {
+struct PendingSetMode {
     /// Peer waiting for the reply, or `None` if it went away.
-    pub(super) peer_id: Option<u64>,
-    pub(super) thread_id: String,
-    pub(super) mode: String,
+    peer_id: Option<u64>,
+    thread_id: String,
+    mode: String,
     /// The mode the thread had, which the session goes back to if the
     /// record cannot take the new one.
-    pub(super) previous: String,
+    previous: String,
     /// The session is going back to `mode`, the thread's still, after the
     /// record did not take another.
-    pub(super) reverting: bool,
+    reverting: bool,
+}
+
+/// A change of a thread's Model that waits on its harness.
+pub(super) struct PendingSetModel {
+    /// Peer waiting for the reply, or `None` if that peer disconnected while
+    /// `session/set_config_option` was already in flight on the harness.
+    pub(super) peer_id: Option<u64>,
+    pub(super) instance_id: String,
+    pub(super) thread_id: String,
+    pub(super) model: String,
+    /// True when `session/set_config_option` is already in flight on an active
+    /// session; false when waiting on the harness's Model catalogue probe.
+    in_flight_on_session: bool,
 }
 
 /// Cached catalog state for one harness instance.
 #[derive(Default)]
-pub(super) struct InstanceCatalog {
-    pub(super) model_catalog: Option<ModelCatalog>,
+struct InstanceCatalog {
+    model_catalog: Option<ModelCatalog>,
     /// True when `models` with `refresh: true` arrived while this instance's
     /// probe harness was busy, so Lever restarts and re-probes Models as soon
     /// as active work finishes.
-    pub(super) models_refresh_pending: bool,
+    models_refresh_pending: bool,
     /// Peers waiting for a `models` reply on this instance: `(peer_id, include_hidden)`.
-    pub(super) pending_models: Vec<(u64, bool)>,
+    pending_models: Vec<(u64, bool)>,
     /// The harness last started for this instance says it can take a message
     /// into a turn under way.
-    pub(super) steering: bool,
+    steering: bool,
     /// The effort levels of each Model, as this instance's harness said them.
     /// A Model with none has an empty list.
-    pub(super) efforts: HashMap<String, Vec<EffortOption>>,
+    efforts: HashMap<String, Vec<EffortOption>>,
     /// Peers that wait for a Model's effort levels on this instance.
-    pub(super) pending_efforts: Vec<(u64, String)>,
+    pending_efforts: Vec<(u64, String)>,
     /// The commands this instance's probe session last reported.
-    pub(super) commands: Option<Vec<HarnessCommand>>,
+    commands: Option<Vec<HarnessCommand>>,
     /// Whether this instance's probe harness has already completed a probe for
     /// what it offers.
-    pub(super) commands_probed: bool,
+    commands_probed: bool,
     /// What this instance offers is to be read once its probe harness is initialized.
-    pub(super) probe_wanted: bool,
+    probe_wanted: bool,
 }
 
 #[derive(Default)]
 pub(super) struct CatalogState {
-    pub(super) by_instance: HashMap<String, InstanceCatalog>,
+    by_instance: HashMap<String, InstanceCatalog>,
     /// Commands each thread's own session last reported.
-    pub(super) thread_commands: HashMap<String, Vec<HarnessCommand>>,
-    pub(super) pending_set_models: Vec<PendingSetModel>,
-    pub(super) pending_set_modes: Vec<PendingSetMode>,
+    thread_commands: HashMap<String, Vec<HarnessCommand>>,
+    pending_set_models: Vec<PendingSetModel>,
+    pending_set_modes: Vec<PendingSetMode>,
     /// Threads whose effort was saved via `set-effort` while idle and has not
     /// yet been applied to the harness session on the next turn.
-    pub(super) pending_effort_threads: HashSet<String>,
+    pending_effort_threads: HashSet<String>,
     /// Threads whose session the harness is setting to a mode or effort with
     /// no turn waiting on it.
-    pub(super) modes_in_flight: Vec<(String, Instant)>,
+    modes_in_flight: Vec<(String, Instant)>,
 }
 
 impl CatalogState {
-    pub(super) fn instance(&self, instance_id: &str) -> Option<&InstanceCatalog> {
+    fn instance(&self, instance_id: &str) -> Option<&InstanceCatalog> {
         self.by_instance.get(instance_id)
     }
 
-    pub(super) fn instance_mut(&mut self, instance_id: &str) -> &mut InstanceCatalog {
+    fn instance_mut(&mut self, instance_id: &str) -> &mut InstanceCatalog {
         self.by_instance.entry(instance_id.to_string()).or_default()
     }
 
@@ -160,35 +172,251 @@ impl CatalogState {
     }
 
     pub(super) fn fail_pending_probe(&mut self, instance_id: &str, message: &str, replies: &mut Vec<PeerReply>) {
+        self.refuse_probe_waiters(instance_id, ErrorCode::HarnessError, message, replies);
+    }
+
+    /// Refuses each peer that waits on an instance's probe harness: for its
+    /// Models, for a Model's effort levels, or to set a thread's Model once
+    /// the Models are read.
+    pub(super) fn refuse_probe_waiters(
+        &mut self,
+        instance_id: &str,
+        code: ErrorCode,
+        message: &str,
+        replies: &mut Vec<PeerReply>,
+    ) {
         if let Some(cat) = self.by_instance.get_mut(instance_id) {
             for (peer_id, _) in cat.pending_models.drain(..) {
                 replies.push(PeerReply {
                     peer_id,
-                    message: error_reply(ErrorCode::HarnessError, message),
+                    message: error_reply(code.clone(), message),
                     subscribe: None,
                 });
             }
             for (peer_id, _) in cat.pending_efforts.drain(..) {
                 replies.push(PeerReply {
                     peer_id,
-                    message: error_reply(ErrorCode::HarnessError, message),
+                    message: error_reply(code.clone(), message),
                     subscribe: None,
                 });
             }
         }
-        let mut remaining_set_models = Vec::new();
-        for item in self.pending_set_models.drain(..) {
+        self.refuse_set_models_waiting_on_models(instance_id, &code, message, replies);
+    }
+
+    /// Refuses each peer that waits for an instance's Models, or to set a
+    /// thread's Model once they are read. A peer that waits for a Model's
+    /// effort levels waits on.
+    pub(super) fn refuse_models_waiters(
+        &mut self,
+        instance_id: &str,
+        code: ErrorCode,
+        message: &str,
+        replies: &mut Vec<PeerReply>,
+    ) {
+        if let Some(cat) = self.by_instance.get_mut(instance_id) {
+            for (peer_id, _) in cat.pending_models.drain(..) {
+                replies.push(PeerReply {
+                    peer_id,
+                    message: error_reply(code.clone(), message),
+                    subscribe: None,
+                });
+            }
+        }
+        self.refuse_set_models_waiting_on_models(instance_id, &code, message, replies);
+    }
+
+    fn refuse_set_models_waiting_on_models(
+        &mut self,
+        instance_id: &str,
+        code: &ErrorCode,
+        message: &str,
+        replies: &mut Vec<PeerReply>,
+    ) {
+        let mut remaining = Vec::new();
+        for item in std::mem::take(&mut self.pending_set_models) {
             if item.in_flight_on_session || item.instance_id != instance_id {
-                remaining_set_models.push(item);
+                remaining.push(item);
             } else if let Some(peer_id) = item.peer_id {
                 replies.push(PeerReply {
                     peer_id,
-                    message: error_reply(ErrorCode::HarnessError, message),
+                    message: error_reply(code.clone(), message),
                     subscribe: None,
                 });
             }
         }
-        self.pending_set_models = remaining_set_models;
+        self.pending_set_models = remaining;
+    }
+
+    /// Takes the peers that wait for an instance's Models, each with whether
+    /// it asked for the hidden ones too.
+    pub(super) fn take_models_waiters(&mut self, instance_id: &str) -> Vec<(u64, bool)> {
+        self.by_instance
+            .get_mut(instance_id)
+            .map(|c| std::mem::take(&mut c.pending_models))
+            .unwrap_or_default()
+    }
+
+    /// Takes each change of a thread's Model that waited for an instance's
+    /// Models to be read, in the order they were asked.
+    pub(super) fn take_set_models_waiting_on_models(&mut self, instance_id: &str) -> Vec<PendingSetModel> {
+        let mut waiting = Vec::new();
+        let mut remaining = Vec::new();
+        for item in std::mem::take(&mut self.pending_set_models) {
+            if item.in_flight_on_session || item.instance_id != instance_id {
+                remaining.push(item);
+            } else {
+                waiting.push(item);
+            }
+        }
+        self.pending_set_models = remaining;
+        waiting
+    }
+
+    /// Takes the change of Model that is on its way to a thread's session.
+    pub(super) fn take_set_model_on_session(&mut self, thread_id: &str) -> Option<PendingSetModel> {
+        let pos = self
+            .pending_set_models
+            .iter()
+            .position(|p| p.in_flight_on_session && p.thread_id == thread_id)?;
+        Some(self.pending_set_models.remove(pos))
+    }
+
+    /// Lets go of a change of Model on its way to a thread's session that
+    /// no peer waits on.
+    pub(super) fn forget_unwatched_set_model(&mut self, thread_id: &str) {
+        if let Some(pos) = self
+            .pending_set_models
+            .iter()
+            .position(|p| p.in_flight_on_session && p.peer_id.is_none() && p.thread_id == thread_id)
+        {
+            self.pending_set_models.remove(pos);
+        }
+    }
+
+    /// Keeps a thread held until its session answers a change of Model that
+    /// no peer waits on.
+    pub(super) fn hold_for_set_model(&mut self, instance_id: String, thread_id: &str, model: String) {
+        self.pending_set_models.push(PendingSetModel {
+            peer_id: None,
+            instance_id,
+            thread_id: thread_id.to_string(),
+            model,
+            in_flight_on_session: true,
+        });
+    }
+
+    /// What an instance's probe harness, now initialized, is to read:
+    /// whether its Models, and each Model whose effort levels a peer waits
+    /// for.
+    pub(super) fn take_probe_wants(&mut self, instance_id: &str) -> (bool, Vec<String>) {
+        let pending_set_for_inst = self
+            .pending_set_models
+            .iter()
+            .any(|p| !p.in_flight_on_session && p.instance_id == instance_id);
+        let cat = self.instance_mut(instance_id);
+        let needs = std::mem::take(&mut cat.probe_wanted) || !cat.pending_models.is_empty() || pending_set_for_inst;
+        let models: Vec<String> = cat.pending_efforts.iter().map(|(_, m)| m.clone()).collect();
+        (needs, models)
+    }
+
+    /// Nothing waits to be read by an instance's probe harness, which is
+    /// gone.
+    pub(super) fn probe_harness_gone(&mut self, instance_id: &str) {
+        if let Some(cat) = self.by_instance.get_mut(instance_id) {
+            cat.probe_wanted = false;
+            cat.models_refresh_pending = false;
+        }
+    }
+
+    /// Notes that an instance's probe harness has read what it offers.
+    pub(super) fn note_offer_read(&mut self, instance_id: &str) {
+        self.instance_mut(instance_id).commands_probed = true;
+    }
+
+    /// Whether the harness last started for an instance can take a message
+    /// into a turn under way.
+    pub(super) fn steering(&self, instance_id: &str) -> bool {
+        self.instance(instance_id).is_some_and(|c| c.steering)
+    }
+
+    /// Keeps whether the harness last started for an instance can take a
+    /// message into a turn under way.
+    pub(super) fn note_steering(&mut self, instance_id: &str, steering: bool) {
+        self.instance_mut(instance_id).steering = steering;
+    }
+
+    /// Keeps the effort levels an instance's harness says a Model has.
+    pub(super) fn note_efforts(&mut self, instance_id: &str, model: String, levels: Vec<EffortOption>) {
+        self.instance_mut(instance_id).efforts.insert(model, levels);
+    }
+
+    /// Takes the peers that wait for a Model's effort levels on an instance.
+    pub(super) fn take_efforts_waiters(&mut self, instance_id: &str, model: &str) -> Vec<u64> {
+        self.by_instance
+            .get_mut(instance_id)
+            .map(|cat| {
+                let w: Vec<u64> = cat
+                    .pending_efforts
+                    .iter()
+                    .filter(|(_, wanted)| *wanted == model)
+                    .map(|(peer_id, _)| *peer_id)
+                    .collect();
+                cat.pending_efforts.retain(|(_, wanted)| *wanted != model);
+                w
+            })
+            .unwrap_or_default()
+    }
+
+    /// Keeps the commands a thread's session reports, and gives them back
+    /// when they are not the ones it held.
+    pub(super) fn note_thread_commands(
+        &mut self,
+        thread_id: &str,
+        commands: Vec<HarnessCommand>,
+    ) -> Option<&[HarnessCommand]> {
+        if self.thread_commands.get(thread_id) == Some(&commands) {
+            return None;
+        }
+        self.thread_commands.insert(thread_id.to_string(), commands);
+        self.thread_commands.get(thread_id).map(Vec::as_slice)
+    }
+
+    /// Keeps the commands an instance's probe session reports, and gives
+    /// them back when they are not the ones it held.
+    pub(super) fn note_instance_commands(
+        &mut self,
+        instance_id: &str,
+        commands: Vec<HarnessCommand>,
+    ) -> Option<&[HarnessCommand]> {
+        let cat = self.instance_mut(instance_id);
+        if cat.commands.as_ref() == Some(&commands) {
+            return None;
+        }
+        cat.commands = Some(commands);
+        cat.commands.as_deref()
+    }
+
+    /// Whether a thread's effort, saved while it was idle, has yet to reach
+    /// its session.
+    pub(super) fn has_pending_effort(&self, thread_id: &str) -> bool {
+        self.pending_effort_threads.contains(thread_id)
+    }
+
+    /// A thread's saved effort no longer waits to reach its session.
+    pub(super) fn forget_pending_effort(&mut self, thread_id: &str) {
+        self.pending_effort_threads.remove(thread_id);
+    }
+
+    /// Notes that a thread's session was asked for a mode or effort with no
+    /// turn waiting on it.
+    pub(super) fn mode_asked(&mut self, thread_id: &str) {
+        self.modes_in_flight.push((thread_id.to_string(), Instant::now()));
+    }
+
+    /// A thread's session is no longer being set to a mode or effort.
+    pub(super) fn mode_settled(&mut self, thread_id: &str) {
+        self.modes_in_flight.retain(|(t, _)| t != thread_id);
     }
 
     pub(super) fn fail_pending_for_thread(&mut self, thread_id: &str, message: &str, replies: &mut Vec<PeerReply>) {
@@ -347,7 +575,7 @@ impl Service {
         {
             let models = self.customized_models_for(instance_id, &current, false);
             let free = self.free_hosted_models_for(instance_id);
-            let steering = self.catalog.instance(instance_id).is_some_and(|c| c.steering);
+            let steering = self.catalog.steering(instance_id);
             effects.broadcasts.push(Broadcast {
                 thread_id: ACTIVITY.to_string(),
                 message: models_event(Some(instance_id), &current, models, free, steering),
@@ -401,7 +629,7 @@ impl Service {
         {
             let models = self.customized_models_for(&instance_id, &catalog, include_hidden);
             let free = self.free_hosted_models_for(&instance_id);
-            let steering = self.catalog.instance(&instance_id).is_some_and(|c| c.steering);
+            let steering = self.catalog.steering(&instance_id);
             return RequestOutcome {
                 reply: Some(models_reply(Some(&instance_id), &catalog, models, free, steering)),
                 subscribe: None,
@@ -673,10 +901,11 @@ impl Service {
         let selector = harness.session_effort(session_id).cloned();
         let model = harness.session_current_model(session_id).map(str::to_string);
         if let Some(model) = model {
-            self.catalog
-                .instance_mut(&instance_id)
-                .efforts
-                .insert(model, selector.as_ref().map(|s| s.options.clone()).unwrap_or_default());
+            self.catalog.note_efforts(
+                &instance_id,
+                model,
+                selector.as_ref().map(|s| s.options.clone()).unwrap_or_default(),
+            );
         }
         Some(selector)
     }
@@ -956,7 +1185,7 @@ impl Service {
         }
         self.flush_pending_session_reset(thread_id);
         if !broadcasts.is_empty() {
-            self.catalog.pending_effort_threads.remove(thread_id);
+            self.catalog.forget_pending_effort(thread_id);
             broadcasts.extend(self.save_effort(thread_id, None, log));
         }
         self.update_last_pick(Some(instance_id), Some(model), Some(None), log);
@@ -1067,9 +1296,7 @@ impl Service {
             && harness.session_current_mode(&session_id) != Some(mode)
         {
             harness.set_session_mode(thread_id, None, &session_id, mode);
-            self.catalog
-                .modes_in_flight
-                .push((thread_id.to_string(), Instant::now()));
+            self.catalog.mode_asked(thread_id);
             self.catalog.pending_set_modes.push(PendingSetMode {
                 peer_id: Some(peer_id),
                 thread_id: thread_id.to_string(),
@@ -1119,9 +1346,7 @@ impl Service {
             && let Some(session_id) = harness.session_for_thread(thread_id).map(str::to_string)
         {
             harness.set_session_mode(thread_id, None, &session_id, &item.previous);
-            self.catalog
-                .modes_in_flight
-                .push((thread_id.to_string(), Instant::now()));
+            self.catalog.mode_asked(thread_id);
             self.catalog.pending_set_modes.push(PendingSetMode {
                 peer_id: None,
                 thread_id: thread_id.to_string(),

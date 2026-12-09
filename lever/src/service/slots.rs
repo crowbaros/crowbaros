@@ -468,10 +468,7 @@ impl Service {
                 self.discovery.clear_history_load_for(tid);
             }
             HarnessKey::Probe(inst_id) => {
-                if let Some(cat) = self.catalog.by_instance.get_mut(inst_id) {
-                    cat.probe_wanted = false;
-                    cat.models_refresh_pending = false;
-                }
+                self.catalog.probe_harness_gone(inst_id);
             }
             HarnessKey::Title(_) => {}
         }
@@ -496,7 +493,7 @@ impl Service {
         self.cleanup_slot_ephemeral(key, instance_id);
         let replies = self.fail_pending_peer_requests_for(key, why);
         if let Some(tid) = key.thread_id() {
-            self.catalog.modes_in_flight.retain(|(t, _)| t != tid);
+            self.catalog.mode_settled(tid);
         }
         replies
     }

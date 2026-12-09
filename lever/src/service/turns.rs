@@ -175,18 +175,6 @@ impl Wanted<'_> {
     }
 }
 
-pub(super) struct PendingSetModel {
-    /// Peer waiting for the reply, or `None` if that peer disconnected while
-    /// `session/set_config_option` was already in flight on the harness.
-    pub(super) peer_id: Option<u64>,
-    pub(super) instance_id: String,
-    pub(super) thread_id: String,
-    pub(super) model: String,
-    /// True when `session/set_config_option` is already in flight on an active
-    /// session; false when waiting on the harness's Model catalogue probe.
-    pub(super) in_flight_on_session: bool,
-}
-
 pub(super) struct DeleteTarget {
     pub(super) session_id: String,
     pub(super) retired: bool,
@@ -1223,9 +1211,7 @@ impl Service {
                 // End unprompted turn now, but track modes_in_flight so the thread stays busy until the mode/effort RPC settles.
                 let turn = active.turn;
                 self.turns.take_working_turn(thread_id);
-                self.catalog
-                    .modes_in_flight
-                    .push((thread_id.to_string(), Instant::now()));
+                self.catalog.mode_asked(thread_id);
                 let mut ended = self.end_turn(thread_id, turn, TurnState::Stopped, None, log);
                 self.refresh_idle_timers();
                 ended.push(Broadcast {
@@ -1247,13 +1233,7 @@ impl Service {
                     let instance_id = self
                         .slot_instance_id(&HarnessKey::Thread(thread_id.to_string()))
                         .unwrap_or_default();
-                    self.catalog.pending_set_models.push(PendingSetModel {
-                        peer_id: None,
-                        instance_id,
-                        thread_id: thread_id.to_string(),
-                        model: desired_model,
-                        in_flight_on_session: true,
-                    });
+                    self.catalog.hold_for_set_model(instance_id, thread_id, desired_model);
                 }
                 let mut ended = self.end_turn(thread_id, turn, TurnState::Stopped, None, log);
                 self.refresh_idle_timers();
@@ -1433,7 +1413,7 @@ impl Service {
             return Vec::new();
         }
 
-        self.catalog.pending_effort_threads.remove(thread_id);
+        self.catalog.forget_pending_effort(thread_id);
         // Bounded by fulcrum::SNAPSHOT_TIMEOUT (1 s) so a stalled Fulcrum cannot block harness dispatch.
         let ambient = self.ambient_desktop_context(!from_surface, thread_id, Some(&session_id));
         let mut share_audits = share_audits;
@@ -1625,21 +1605,17 @@ impl Service {
             // Hold the thread via modes_in_flight/pending_set_models until in-flight session config RPCs settle.
             match active.dispatch {
                 TurnDispatch::WaitingForMode | TurnDispatch::WaitingForEffort => {
-                    self.catalog
-                        .modes_in_flight
-                        .push((thread_id.to_string(), Instant::now()));
+                    self.catalog.mode_asked(thread_id);
                 }
                 TurnDispatch::WaitingForModel => {
                     let instance_id = self
                         .slot_instance_id(&HarnessKey::Thread(thread_id.to_string()))
                         .unwrap_or_default();
-                    self.catalog.pending_set_models.push(PendingSetModel {
-                        peer_id: None,
+                    self.catalog.hold_for_set_model(
                         instance_id,
-                        thread_id: thread_id.to_string(),
-                        model: active.desired_model.clone().unwrap_or_default(),
-                        in_flight_on_session: true,
-                    });
+                        thread_id,
+                        active.desired_model.clone().unwrap_or_default(),
+                    );
                 }
                 _ => {}
             }
