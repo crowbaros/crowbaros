@@ -6,16 +6,53 @@ use crate::model::ids::SurfaceId;
 pub(crate) struct Agent {
     /// The output the pointer was on at the last summon gesture: where the
     /// surface the shell then makes goes.
-    pub(crate) summoned_on: Option<u64>,
+    summoned_on: Option<u64>,
     /// The shell asked for the keyboard to go to the surface before the
     /// surface was shown: it takes the keyboard as it shows.
-    pub(crate) wants_keyboard: bool,
+    wants_keyboard: bool,
     /// What had the keyboard when the surface took it, for the shell to
     /// give it back to. Forgotten once the keyboard goes anywhere else.
-    pub(crate) keyboard_before: Option<SurfaceId>,
+    keyboard_before: Option<SurfaceId>,
 }
 
 impl Agent {
+    /// Notes the output the pointer was on when the Agent was summoned.
+    pub(crate) fn summoned_on(&mut self, output: u64) {
+        self.summoned_on = Some(output);
+    }
+
+    /// The output the pointer was on at the last summon gesture, if any.
+    pub(crate) fn last_summoned_on(&self) -> Option<u64> {
+        self.summoned_on
+    }
+
+    /// Remembers that the shell asked for the keyboard before the surface showed.
+    pub(crate) fn request_keyboard(&mut self) {
+        self.wants_keyboard = true;
+    }
+
+    /// Consumes a pending keyboard request when the Agent's layer surface shows.
+    pub(crate) fn take_keyboard_request(&mut self) -> bool {
+        std::mem::take(&mut self.wants_keyboard)
+    }
+
+    /// Drops any pending keyboard request once the Agent's surface shows as a window.
+    pub(crate) fn clear_keyboard_request(&mut self) {
+        self.wants_keyboard = false;
+    }
+
+    /// The surface that held the keyboard when the Agent's surface took it.
+    pub(crate) fn keyboard_before(&self) -> Option<SurfaceId> {
+        self.keyboard_before
+    }
+
+    /// Clears any pending keyboard request and returns the surface that held
+    /// the keyboard before the Agent's surface took it.
+    pub(crate) fn unfocus(&mut self) -> Option<SurfaceId> {
+        self.wants_keyboard = false;
+        self.keyboard_before.take()
+    }
+
     /// The desktop's focus is about to go from `current` to `next`: what has
     /// the keyboard as the Agent's surface, `agent`, takes it is remembered,
     /// and forgotten when the keyboard goes anywhere else.

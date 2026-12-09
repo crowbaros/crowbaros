@@ -39,7 +39,7 @@ impl State {
             "\"output\":{},\"width\":{width},\"keyboard\":{keyboard}",
             quote(&output.name)
         );
-        self.agent.summoned_on = Some(number);
+        self.agent.summoned_on(number);
         self.control_event_with("summon", &fields);
     }
 
@@ -48,7 +48,7 @@ impl State {
     /// one it is on now if that display has gone.
     pub(crate) fn output_for_agent_surface(&self) -> Option<u64> {
         self.agent
-            .summoned_on
+            .last_summoned_on()
             .filter(|number| self.outputs().iter().any(|output| output.number == *number))
             .or_else(|| self.output_for_new_window())
     }
@@ -90,7 +90,7 @@ impl State {
             // Popped-out windows may be buried or on a hidden workspace, so bring them forward too.
             Some(surface) if self.is_agent_window(surface) => self.focus_window(surface),
             Some(surface) => self.set_keyboard_focus(Some(surface)),
-            None => self.agent.wants_keyboard = true,
+            None => self.agent.request_keyboard(),
         }
         Ok(())
     }
@@ -98,7 +98,7 @@ impl State {
     /// The window the keyboard goes back to when the Agent's surface lets
     /// go of it.
     pub(crate) fn agent_keyboard_before(&self) -> Option<SurfaceId> {
-        self.agent.keyboard_before
+        self.agent.keyboard_before()
     }
 
     /// The shell's `unfocus_agent`: the keyboard leaves the Agent's surface
@@ -110,8 +110,7 @@ impl State {
         if self.locked() {
             return Err("the desktop is locked".into());
         }
-        self.agent.wants_keyboard = false;
-        let before = self.agent.keyboard_before.take();
+        let before = self.agent.unfocus();
         let focus = self.desktop_keyboard_focus();
         if focus.is_some() && focus != self.agent_surface() {
             return Ok(());
@@ -154,7 +153,7 @@ impl State {
                 rect.height
             );
         }
-        if std::mem::take(&mut self.agent.wants_keyboard) {
+        if self.agent.take_keyboard_request() {
             self.set_keyboard_focus(Some(surface));
         }
     }
@@ -163,7 +162,7 @@ impl State {
     /// by now, as a new window does, so nothing waits to give it one.
     pub(crate) fn window_shown(&mut self, surface: SurfaceId) {
         if self.is_agent_window(surface) {
-            self.agent.wants_keyboard = false;
+            self.agent.clear_keyboard_request();
             log::info!("agent surface shown as a window");
         }
     }
@@ -183,7 +182,7 @@ impl State {
     /// took it, if that window is still on the workspace that shows.
     pub(crate) fn window_for_desktop_context(&self) -> Option<SurfaceId> {
         let focus = if self.agent_has_keyboard() {
-            self.agent.keyboard_before
+            self.agent.keyboard_before()
         } else {
             self.keyboard_focus_surface()
         };
