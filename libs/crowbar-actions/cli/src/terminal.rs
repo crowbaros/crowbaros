@@ -20,6 +20,7 @@
 //! it. It reads one byte at a time, watching the root helper's socket as it
 //! does, so the helper giving up ends the prompt too.
 
+use crowbar_actions::root_helper::{PasswordAnswer, PasswordPrompt, PasswordSource, Waited};
 use crowbar_ipc::root_helper::MAX_PASSWORD_BYTES;
 use crowbar_ipc::secret::{Secret, wipe};
 use rustix::event::{PollFd, PollFlags, poll};
@@ -31,22 +32,43 @@ use std::os::fd::{AsFd, AsRawFd, BorrowedFd, OwnedFd};
 use std::os::unix::fs::OpenOptionsExt;
 use std::sync::atomic::{AtomicI32, Ordering};
 
-/// What the person gave when asked for their password.
-#[derive(Debug)]
-pub enum PasswordAnswer {
-    /// The password typed, ended by Enter.
-    Password(Secret),
-    /// The person pressed `Ctrl+C`, or `Ctrl+D` on an empty line, or the
-    /// terminal closed.
-    Cancelled,
-    /// The program has no controlling terminal to ask at.
-    NoTerminal,
-    /// The root helper spoke, or hung up, before the person finished: its
-    /// own word, such as that it gave up waiting, ends the prompt.
-    HelperSpoke,
-    /// A signal from elsewhere came while the prompt waited
-    /// ([`caught_signal`]).
-    Interrupted,
+/// Registers the controlling terminal as the root helper's password source.
+pub(crate) struct TerminalPasswordSource;
+
+impl PasswordSource for TerminalPasswordSource {
+    fn prompt(&self) -> Box<dyn PasswordPrompt> {
+        Box::new(TerminalPrompt::default())
+    }
+}
+
+/// The controlling terminal, held quiet from the first prompt until the root
+/// helper says something else, so echo stays off while it checks a password.
+#[derive(Default)]
+struct TerminalPrompt {
+    terminal: Option<PasswordTerminal>,
+}
+
+impl PasswordPrompt for TerminalPrompt {
+    fn ask(&mut self, act: &str, account: &str, wrong: bool, helper: BorrowedFd<'_>) -> PasswordAnswer {
+        if self.terminal.is_none() {
+            self.terminal = PasswordTerminal::open();
+        }
+        match &mut self.terminal {
+            Some(terminal) => terminal.ask(act, account, wrong, helper),
+            None => PasswordAnswer::NoTerminal,
+        }
+    }
+
+    fn wait_for_helper(&mut self, helper: BorrowedFd<'_>) -> Waited {
+        match &mut self.terminal {
+            Some(terminal) => terminal.wait_for(helper),
+            None => Waited::Helper,
+        }
+    }
+
+    fn done(&mut self) {
+        self.terminal = None;
+    }
 }
 
 const CTRL_C: u8 = 0x03;
@@ -111,7 +133,7 @@ impl LineEditor {
 /// byte read is held only in the [`Secret`] returned, or in one that is
 /// zeroed.
 #[cfg(test)]
-pub(crate) fn read_password(input: &mut impl Read) -> io::Result<PasswordAnswer> {
+fn read_password(input: &mut impl Read) -> io::Result<PasswordAnswer> {
     let mut editor = LineEditor::new();
     let mut byte = [0u8; 1];
     let answer = loop {
@@ -138,7 +160,7 @@ pub(crate) fn read_password(input: &mut impl Read) -> io::Result<PasswordAnswer>
 
 /// What the terminal shows before the person types: the exact act, as an ask
 /// would show it, and whose password it takes.
-pub fn prompt_text(act: &str, account: &str, wrong: bool) -> String {
+fn prompt_text(act: &str, account: &str, wrong: bool) -> String {
     let mut text = String::new();
     if wrong {
         text.push_str("Wrong password.\n");
@@ -152,17 +174,6 @@ pub fn prompt_text(act: &str, account: &str, wrong: bool) -> String {
     }
     text.push_str(&format!("Password for {account}: "));
     text
-}
-
-/// How a wait for the root helper's answer ended.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Waited {
-    /// The root helper spoke, or hung up.
-    Helper,
-    /// The person pressed `Ctrl+C`, or the terminal went.
-    Cancelled,
-    /// A caught signal came.
-    Signal,
 }
 
 /// The signals that end the prompt, and then the program, while the
@@ -193,7 +204,7 @@ extern "C" fn note_signal(signal: libc::c_int) {
 }
 
 /// The signal caught while the terminal was held quiet, if any.
-pub fn caught_signal() -> Option<i32> {
+fn caught_signal() -> Option<i32> {
     match CAUGHT.load(Ordering::SeqCst) {
         0 => None,
         signal => Some(signal),
@@ -203,7 +214,7 @@ pub fn caught_signal() -> Option<i32> {
 /// Ends the program by the signal caught while the terminal was held quiet,
 /// as that signal would have, once the terminal is back as it was. Does
 /// nothing when none was caught.
-pub fn reraise_caught_signal() {
+pub(crate) fn reraise_caught_signal() {
     if let Some(signal) = caught_signal() {
         // SAFETY: `signal` and `raise` are plain syscalls on this process with no pointers passed.
         unsafe {
@@ -262,7 +273,7 @@ impl Drop for CaughtSignals {
 
 /// The controlling terminal, held quiet for one exchange with the root
 /// helper, and put back as it was when dropped.
-pub struct PasswordTerminal {
+struct PasswordTerminal {
     tty: File,
     saved: Termios,
     signals: CaughtSignals,
@@ -272,7 +283,7 @@ impl PasswordTerminal {
     /// The controlling terminal, held quiet, or None when the program has
     /// none. `/dev/tty` is the controlling terminal whatever stdin and stdout
     /// are, so `crowbar … --json | jq` still asks there.
-    pub fn open() -> Option<Self> {
+    fn open() -> Option<Self> {
         let tty = OpenOptions::new()
             .read(true)
             .write(true)
@@ -285,7 +296,7 @@ impl PasswordTerminal {
     /// `tty`, held quiet: echo, line editing, and keyboard signals off, and
     /// what was typed before dropped. The signals that would end the program
     /// end the prompt instead while it is held.
-    pub fn on(tty: File) -> Option<Self> {
+    fn on(tty: File) -> Option<Self> {
         let saved = termios::tcgetattr(&tty).ok()?;
         let signals = CaughtSignals::catch()?;
         let mut quiet = saved.clone();
@@ -301,7 +312,7 @@ impl PasswordTerminal {
     /// Asks for the password: drops what was typed before the prompt, shows
     /// the act and the prompt, and reads the password, until Enter, a
     /// cancel, a word from `helper`, or a caught signal.
-    pub fn ask(&mut self, act: &str, account: &str, wrong: bool, helper: BorrowedFd<'_>) -> PasswordAnswer {
+    fn ask(&mut self, act: &str, account: &str, wrong: bool, helper: BorrowedFd<'_>) -> PasswordAnswer {
         // Discard typeahead typed before the prompt or while checking the previous attempt.
         let _ = termios::tcflush(&self.tty, QueueSelector::IFlush);
         if (&self.tty)
@@ -364,7 +375,7 @@ impl PasswordTerminal {
     /// Waits, with the terminal still quiet, for the root helper's answer to
     /// a password on `helper`. `Ctrl+C` typed meanwhile cancels; anything
     /// else typed is dropped.
-    pub fn wait_for(&mut self, helper: BorrowedFd<'_>) -> Waited {
+    fn wait_for(&mut self, helper: BorrowedFd<'_>) -> Waited {
         let mut byte = [0u8; 1];
         let waited = loop {
             if caught_signal().is_some() {

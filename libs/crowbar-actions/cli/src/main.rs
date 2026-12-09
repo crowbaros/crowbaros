@@ -3,6 +3,11 @@
 
 mod cli_flags;
 mod cli_help;
+#[expect(
+    unsafe_code,
+    reason = "sigaction, the handler's write to its wake pipe, and re-raising a caught signal use libc"
+)]
+mod terminal;
 
 use cli_flags::{parse_action_flags, split_flag};
 use cli_help::{action_help, usage};
@@ -261,10 +266,10 @@ fn run(raw_args: &[String]) -> Result<(String, bool), (ActionError, bool)> {
 fn main() -> ExitCode {
     let args: Vec<String> = std::env::args().skip(1).collect();
     // Off the desktop, CLI acts as root prompt for the user's password on the terminal (ADR 0054).
-    root_helper::take_password_at_terminal();
+    root_helper::set_password_source(Box::new(terminal::TerminalPasswordSource));
     let result = run(&args);
     // Re-raise any signal caught during the password prompt now that the terminal is restored.
-    crowbar_actions::terminal::reraise_caught_signal();
+    terminal::reraise_caught_signal();
     match result {
         Ok((output, _)) => {
             println!("{output}");

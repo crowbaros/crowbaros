@@ -14,14 +14,17 @@ path = "src/main.rs"
 crowbar-actions = { path = ".." }
 crowbar-ipc = { path = "../../crowbar-ipc" }
 crowbar-vendor-apps = { path = "../../crowbar-vendor-apps" }
+libc = { workspace = true }
+rustix = { workspace = true, features = ["event", "pipe", "termios"] }
 serde_json = { workspace = true }
 
 [dev-dependencies]
 backhand = { workspace = true }
+crowbar-ipc = { path = "../../crowbar-ipc", features = ["test-support"] }
 flate2 = { workspace = true }
 fulcrum-wire = { path = "../../../compositor/wire" }
-libc = { workspace = true }
 liblzma = { workspace = true }
+rustix = { workspace = true, features = ["pty"] }
 ruzstd = { workspace = true }
 sha2 = { workspace = true }
 tar = { workspace = true }
