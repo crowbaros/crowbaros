@@ -30,9 +30,8 @@ impl Service {
         &mut self,
         mut send: impl FnMut(&mut Self, CapturedSend, &mut Effects),
     ) -> Effects {
-        let completions = match self.captures.worker.as_ref() {
-            Some(worker) => worker.drain(),
-            None => return Effects::default(),
+        let Some(completions) = self.captures.take_finished() else {
+            return Effects::default();
         };
         let mut effects = Effects::default();
         for comp in completions {

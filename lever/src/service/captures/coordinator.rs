@@ -1,6 +1,6 @@
 use super::super::decode::SendRequest;
 use super::super::shares::{AnswerShareCtx, AttachedSharePayload, PendingInputOp};
-use crate::wayland::{CaptureSpec, CaptureWorker};
+use crate::wayland::{CaptureCompletion, CaptureSpec, CaptureWorker};
 use crowbar_protocol::lever::SendShare;
 use std::collections::HashMap;
 use std::os::fd::RawFd;
@@ -100,7 +100,7 @@ impl PendingCapture {
 /// Owns the off-loop [`CaptureWorker`] and the map of in-flight capture jobs.
 #[derive(Default)]
 pub(in super::super) struct CaptureCoordinator {
-    pub(super) worker: Option<CaptureWorker>,
+    worker: Option<CaptureWorker>,
     pending: HashMap<u64, PendingCapture>,
 }
 
@@ -115,6 +115,12 @@ impl CaptureCoordinator {
 
     pub(in super::super) fn fd(&self) -> Option<RawFd> {
         self.worker.as_ref().map(CaptureWorker::fd)
+    }
+
+    /// The capture jobs the worker has finished since they were last taken,
+    /// or `None` when no worker runs.
+    pub(super) fn take_finished(&self) -> Option<Vec<CaptureCompletion>> {
+        self.worker.as_ref().map(CaptureWorker::drain)
     }
 
     /// Hands a capture job to the worker and keeps what waits on it. When

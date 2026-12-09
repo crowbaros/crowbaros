@@ -22,6 +22,8 @@ pub use manager::{FulcrumWaylandManager, TreeBridgeEvent};
 pub(crate) use manager::{ThreadContextWatcher, WindowEvent};
 pub use tree_messages::{OutNode, Output, SCALE_ONE, Watch};
 pub(crate) use wire::{DISPLAY_ID, RawWayland, WireError};
-pub(crate) use worker::{CaptureSpec, CaptureWorker, DamageMode, expected_capture_size, owned_window_refusal};
+pub(crate) use worker::{
+    CaptureCompletion, CaptureSpec, CaptureWorker, DamageMode, expected_capture_size, owned_window_refusal,
+};
 #[cfg(test)]
 use worker::{classify_capture_refusal, expected_window_capture_pixel_size};
