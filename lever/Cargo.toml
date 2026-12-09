@@ -16,7 +16,7 @@ path = "src/main.rs"
 
 [[bin]]
 name = "crowbar-tree-driver"
-path = "src/bin/tree_driver.rs"
+path = "src/bin/tree_driver/main.rs"
 
 [dependencies]
 # The tree's vocabulary (ADR 0047): roles and acts by AccessKit's names.

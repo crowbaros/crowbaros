@@ -1,6 +1,8 @@
 //! `crowbar-tree-driver`: Lever's tree bridge alone, for the lab's compositor
 //! check. Base installs it only in an image built with the lab account.
 
+mod driver;
+
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
@@ -10,7 +12,7 @@ fn main() -> ExitCode {
         eprintln!("usage: crowbar-tree-driver <fulcrum-agent-socket> <listen-socket>");
         return ExitCode::from(2);
     };
-    if let Err(err) = crowbar_lever::tree::driver::run(PathBuf::from(manager), Path::new(listen)) {
+    if let Err(err) = driver::run(PathBuf::from(manager), Path::new(listen)) {
         eprintln!("crowbar-tree-driver: {err}");
         return ExitCode::from(1);
     }

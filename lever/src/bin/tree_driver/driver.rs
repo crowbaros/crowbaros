@@ -23,13 +23,17 @@ use std::{
 
 use serde_json::{Value, json};
 
-use super::{
-    bridge::Bus,
-    read::{TreeRead, TreeSnapshot},
-    vocab,
-    worker::{BridgeHandle, Command},
+use crowbar_lever::{
+    fulcrum::FulcrumError,
+    tree::{
+        bridge::Bus,
+        dbus,
+        read::{TreeRead, TreeSnapshot},
+        vocab,
+        worker::{BridgeHandle, Command},
+    },
+    wayland::{FulcrumWaylandManager, TreeBridgeEvent},
 };
-use crate::{fulcrum::FulcrumError, wayland::FulcrumWaylandManager, wayland::TreeBridgeEvent};
 
 const STEP: Duration = Duration::from_millis(20);
 const READ_TIMEOUT: Duration = Duration::from_secs(10);
@@ -135,14 +139,14 @@ fn tree_json(tree: &TreeSnapshot) -> Value {
 }
 
 /// Runs the driver until its socket's client sends `quit`, or it is killed.
-pub fn run(manager_socket: PathBuf, listen: &Path) -> Result<(), String> {
+pub(crate) fn run(manager_socket: PathBuf, listen: &Path) -> Result<(), String> {
     let mut manager = FulcrumWaylandManager::new(manager_socket);
     manager.try_connect(CONNECT_TIMEOUT);
     if manager.raw_fd().is_none() {
         return Err("could not connect to Fulcrum's agent socket".into());
     }
     let bridge = BridgeHandle::start(Some(Box::new(|events| {
-        super::dbus::connect(events).map(|bus| Box::new(bus) as Box<dyn Bus + Send>)
+        dbus::connect(events).map(|bus| Box::new(bus) as Box<dyn Bus + Send>)
     })))?;
     let mut driver = Driver { manager, bridge };
     let _ = std::fs::remove_file(listen);

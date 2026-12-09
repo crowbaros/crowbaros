@@ -18,7 +18,8 @@ pub(crate) use capture_session::{CaptureOutcome, CaptureTarget, LogicalCrop, Unc
 use encode::{CAPTURE_LOSSLESS_BUDGET_BYTES, encode_capture_frame, encode_capture_frame_with_budget};
 #[cfg(test)]
 use manager::{ContextCache, refresh_tree_watch_scales};
-pub(crate) use manager::{FulcrumWaylandManager, ThreadContextWatcher, TreeBridgeEvent, WindowEvent};
+pub use manager::{FulcrumWaylandManager, TreeBridgeEvent};
+pub(crate) use manager::{ThreadContextWatcher, WindowEvent};
 pub use tree_messages::{OutNode, Output, SCALE_ONE, Watch};
 pub(crate) use wire::{DISPLAY_ID, RawWayland, WireError};
 pub(crate) use worker::{CaptureSpec, CaptureWorker, DamageMode, expected_capture_size, owned_window_refusal};

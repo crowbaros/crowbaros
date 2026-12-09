@@ -282,7 +282,7 @@ struct ManagerConn {
 
 /// What Fulcrum tells Lever's tree bridge (#530).
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub(crate) enum TreeBridgeEvent {
+pub enum TreeBridgeEvent {
     Watch(Watch),
     Unwatch(String),
     /// Fulcrum refused a change to this window's tree: the bridge gives the
@@ -296,7 +296,7 @@ pub(crate) enum TreeBridgeEvent {
 /// Lever's single persistent Wayland connection to Fulcrum's
 /// `--agent-wayland-socket`, managing per-thread Wayland sockets over
 /// `crowbar_agent_manager_v1`.
-pub(crate) struct FulcrumWaylandManager {
+pub struct FulcrumWaylandManager {
     socket_path: PathBuf,
     conn: Option<ManagerConn>,
     last_connect_attempt: Option<Instant>,
@@ -320,7 +320,7 @@ impl SocketCreateError {
 }
 
 impl FulcrumWaylandManager {
-    pub(crate) fn new(socket_path: PathBuf) -> Self {
+    pub fn new(socket_path: PathBuf) -> Self {
         Self {
             socket_path,
             conn: None,
@@ -337,11 +337,11 @@ impl FulcrumWaylandManager {
         self.reconnect_generation
     }
 
-    pub(crate) fn raw_fd(&self) -> Option<RawFd> {
+    pub fn raw_fd(&self) -> Option<RawFd> {
         self.conn.as_ref().map(|c| c.raw.raw_fd())
     }
 
-    pub(crate) fn try_connect(&mut self, timeout: Duration) {
+    pub fn try_connect(&mut self, timeout: Duration) {
         self.last_connect_attempt = Some(Instant::now());
         let deadline = Instant::now() + timeout;
         let _ = self.ensure_connected(deadline);
@@ -546,7 +546,7 @@ impl FulcrumWaylandManager {
     /// Non-blockingly drains queued desktop-context and thread-socket events
     /// from Lever's persistent Wayland manager connection, dropping the
     /// connection if the peer closed it.
-    pub(crate) fn drain_events(&mut self) {
+    pub fn drain_events(&mut self) {
         let Some(conn) = self.conn.as_mut() else {
             return;
         };
@@ -595,7 +595,7 @@ impl FulcrumWaylandManager {
 
     /// Fetches a fresh desktop context snapshot over `crowbar_agent_context_v1`
     /// on Lever's persistent manager connection.
-    pub(crate) fn fetch_snapshot(&mut self, timeout: Duration) -> Option<DesktopContext> {
+    pub fn fetch_snapshot(&mut self, timeout: Duration) -> Option<DesktopContext> {
         let deadline = Instant::now() + timeout;
         let had_conn = self.conn.is_some();
         match self.fetch_snapshot_once(deadline) {
@@ -749,7 +749,7 @@ impl FulcrumWaylandManager {
 
     /// Returns the Wayland socket path for `thread_id`, creating it on Fulcrum
     /// if this thread does not yet hold one.
-    pub(crate) fn ensure_thread_socket(&mut self, thread_id: &str, timeout: Duration) -> Result<PathBuf, String> {
+    pub fn ensure_thread_socket(&mut self, thread_id: &str, timeout: Duration) -> Result<PathBuf, String> {
         let deadline = Instant::now() + timeout;
         let had_conn = self.conn.is_some();
         match self.ensure_thread_socket_once(thread_id, deadline) {
@@ -866,7 +866,7 @@ impl FulcrumWaylandManager {
     }
 
     /// What Fulcrum has told the tree bridge since this was last asked.
-    pub(crate) fn take_tree_events(&mut self) -> Vec<TreeBridgeEvent> {
+    pub fn take_tree_events(&mut self) -> Vec<TreeBridgeEvent> {
         self.conn
             .as_mut()
             .map(|c| c.tree_events.drain(..).collect())
@@ -875,7 +875,7 @@ impl FulcrumWaylandManager {
 
     /// Gives Fulcrum what the bridge has: a window's tree, or a change to it,
     /// or that none can be read.
-    pub(crate) fn send_tree_output(&mut self, output: &Output, timeout: Duration) -> Result<(), String> {
+    pub fn send_tree_output(&mut self, output: &Output, timeout: Duration) -> Result<(), String> {
         let Some(conn) = self.conn.as_mut() else {
             return Err("Lever has no connection to Fulcrum".into());
         };

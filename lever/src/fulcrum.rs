@@ -348,7 +348,7 @@ pub(crate) fn format_desktop_context_json(ctx: &DesktopContext, thread: Option<&
 
 /// Error returned when interacting with Fulcrum over `crowbar_agent_v1`.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) enum FulcrumError {
+pub enum FulcrumError {
     /// Desktop is locked (always refused, even with an active allowance or YOLO mode).
     Locked,
     /// Thread has no matching active Share or Allowance in Fulcrum.
