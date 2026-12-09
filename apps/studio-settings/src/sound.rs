@@ -5,6 +5,7 @@
 //! mutations, and `pw-mon` to detect external audio graph changes (such as
 //! keyboard media keys or the shell) without waking the UI while idle.
 
+use crowbar_actions::pw_mon;
 use crowbar_actions::wpctl::status::{self as wpctl_status, StatusList, StatusRow, StatusTree};
 use crowbar_actions::wpctl::{self, Node};
 use std::io::{BufRead, BufReader};
@@ -218,15 +219,14 @@ fn run_wpctl(mut command: Command) -> Result<(), SoundError> {
     }
 }
 
-fn is_pw_mon_trigger(line: &str) -> bool {
-    let trimmed = line.trim();
-    trimmed.starts_with("changed:")
-        || trimmed.starts_with("added:")
-        || trimmed.starts_with("removed:")
-        || trimmed.contains("default.audio.")
-        || trimmed.contains("Props")
-        || trimmed.contains(":volume")
-        || trimmed.contains(":mute")
+fn monitor_command() -> Command {
+    let mut command = Command::new(pw_mon::PROGRAM);
+    command
+        .args(pw_mon::watch_args())
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null());
+    command
 }
 
 /// Trailing-edge coalescer so a `changed:` volume/mute event arriving after `added:` is never dropped.
@@ -286,13 +286,7 @@ pub(crate) fn spawn_sound_watcher(tx: Sender<SoundSnapshot>) {
     let _ = thread::Builder::new()
         .name("crowbar-sound-watch".into())
         .spawn(move || {
-            let Ok(mut child) = Command::new("pw-mon")
-                .arg("--no-colors")
-                .stdin(Stdio::null())
-                .stdout(Stdio::piped())
-                .stderr(Stdio::null())
-                .spawn()
-            else {
+            let Ok(mut child) = monitor_command().spawn() else {
                 return;
             };
             let Some(stdout) = child.stdout.take() else {
@@ -307,7 +301,7 @@ pub(crate) fn spawn_sound_watcher(tx: Sender<SoundSnapshot>) {
                 match reader.read_line(&mut line) {
                     Ok(0) | Err(_) => break,
                     Ok(_) => {
-                        if is_pw_mon_trigger(&line) && ping_tx.send(()).is_err() {
+                        if pw_mon::names_a_change(&line) && ping_tx.send(()).is_err() {
                             break;
                         }
                     }
@@ -658,6 +652,17 @@ Audio
             assert_eq!(command.get_envs().count(), 0);
             assert_eq!(command.get_current_dir(), None);
         }
+    }
+
+    #[test]
+    fn the_monitor_is_run_from_the_path_with_these_arguments() {
+        let command = monitor_command();
+        assert_eq!(
+            command_line(&command),
+            ("pw-mon".to_owned(), vec!["--no-colors".to_owned()])
+        );
+        assert_eq!(command.get_envs().count(), 0);
+        assert_eq!(command.get_current_dir(), None);
     }
 
     #[test]

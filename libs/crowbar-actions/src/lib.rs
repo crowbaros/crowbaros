@@ -17,6 +17,7 @@ pub mod fulcrum;
 pub mod input;
 pub mod iwd;
 pub mod power;
+pub mod pw_mon;
 pub mod root_helper;
 pub mod services;
 pub(crate) mod settings_model;
