@@ -106,8 +106,9 @@ impl State {
         let time = self.start_time.elapsed().as_millis() as u32;
         let fx = Fixed::from_f64(sx);
         let fy = Fixed::from_f64(sy);
-        let wanted = (hit_surface, FocusHolder::Agent(thread.to_string()));
-        let already_entered = self.agent_input.client_pointer_focus.get(&client_id) == Some(&wanted);
+        let already_entered = self
+            .agent_input
+            .client_has_agent_pointer_focus(client_id, hit_surface, thread);
         if !already_entered {
             self.leave_client_pointer(client_id);
             let serial = self.next_serial();
@@ -129,7 +130,8 @@ impl State {
                     }
                 }
             }
-            self.agent_input.client_pointer_focus.insert(client_id, wanted);
+            self.agent_input
+                .set_pointer_focus(client_id, hit_surface, FocusHolder::Agent(thread.to_string()));
         } else {
             for pointer in self.objects_of(client_id, false) {
                 if let Some(client) = self.client_mut(client_id) {
@@ -148,10 +150,7 @@ impl State {
                 }
             }
         }
-        let st = self.agent_input.threads.entry(thread.to_string()).or_default();
-        let moved = st.pointer_window != Some(target.surface) || st.pointer_pos != Some(local);
-        st.pointer_window = Some(target.surface);
-        st.pointer_pos = Some(local);
+        let moved = self.agent_input.set_thread_pointer(thread, target.surface, local);
         if moved && self.window_is_shown(target.surface) {
             self.queue_redraw_all();
         }
@@ -176,8 +175,10 @@ impl State {
         else {
             return false;
         };
-        let wanted = (grabbed_surface, FocusHolder::Agent(thread.to_string()));
-        if self.agent_input.client_pointer_focus.get(&client_id) != Some(&wanted) {
+        if !self
+            .agent_input
+            .client_has_agent_pointer_focus(client_id, grabbed_surface, thread)
+        {
             self.leave_client_pointer(client_id);
             let serial = self.next_serial();
             self.agent_input.record_serial(serial, thread);
@@ -198,7 +199,8 @@ impl State {
                     }
                 }
             }
-            self.agent_input.client_pointer_focus.insert(client_id, wanted);
+            self.agent_input
+                .set_pointer_focus(client_id, grabbed_surface, FocusHolder::Agent(thread.to_string()));
         }
         true
     }
@@ -217,8 +219,7 @@ impl State {
         let time = self.start_time.elapsed().as_millis() as u32;
         let has_dnd = self
             .agent_input
-            .threads
-            .get(thread)
+            .thread(thread)
             .is_some_and(|st| st.active_drag.is_some());
         if has_dnd {
             self.agent_drag_motion(thread, time, local);
@@ -245,10 +246,7 @@ impl State {
                 }
             }
         }
-        let st = self.agent_input.threads.entry(thread.to_string()).or_default();
-        let moved = st.pointer_window != Some(target.surface) || st.pointer_pos != Some(local);
-        st.pointer_window = Some(target.surface);
-        st.pointer_pos = Some(local);
+        let moved = self.agent_input.set_thread_pointer(thread, target.surface, local);
         if moved && self.window_is_shown(target.surface) {
             self.queue_redraw_all();
         }
@@ -354,13 +352,10 @@ impl State {
     /// Sends one evdev key press or release directly to `client_id` using
     /// `thread`'s own xkb state. Never runs Fulcrum bindings.
     pub(super) fn send_agent_evdev_key(&mut self, thread: &str, client_id: ClientId, evdev: u32, pressed: bool) {
-        let (changed, modifiers) = match self.ensure_agent_keyboard(thread) {
-            Some(kb) => {
-                let changed = kb.update(evdev + 8, pressed);
-                (changed, kb.modifiers())
-            }
-            None => (false, Default::default()),
-        };
+        let layout = self.input_config().layout.clone();
+        let (changed, modifiers) = self
+            .agent_input
+            .update_thread_keyboard(thread, layout, evdev + 8, pressed);
         let time = self.start_time.elapsed().as_millis() as u32;
         let serial = self.next_serial();
         self.agent_input.record_serial(serial, thread);

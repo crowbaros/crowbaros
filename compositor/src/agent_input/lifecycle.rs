@@ -2,7 +2,6 @@ use super::*;
 use crate::{
     State, log,
     model::{
-        agent_input::FocusHolder,
         human_holds::HumanInput,
         ids::{ClientId, SurfaceId},
         shares::UseAuthorization,
@@ -21,27 +20,19 @@ impl State {
             return;
         };
 
-        let paced_ids: Vec<u64> = self
+        let paced_ids = self
             .agent_input
-            .pending_paced
-            .iter()
-            .filter(|(_, p)| self.app_surface_process_key(p.target.surface) == Some(pkey))
-            .map(|(&id, _)| id)
-            .collect();
+            .paced_ids_where(|p| self.app_surface_process_key(p.target.surface) == Some(pkey));
         for id in paced_ids {
-            if let Some(pending) = self.agent_input.pending_paced.remove(&id) {
+            if let Some(pending) = self.agent_input.take_paced(id) {
                 self.abort_paced_op(pending, Some(("stepped_in", "the person stepped in to this window")));
             }
         }
-        let wait_ids: Vec<u64> = self
+        let wait_ids = self
             .agent_input
-            .pending_waits
-            .iter()
-            .filter(|(_, p)| p.abort_on_step_in && self.app_surface_process_key(p.surface) == Some(pkey))
-            .map(|(&id, _)| id)
-            .collect();
+            .wait_ids_where(|p| p.abort_on_step_in && self.app_surface_process_key(p.surface) == Some(pkey));
         for id in wait_ids {
-            if let Some(pending) = self.agent_input.pending_waits.remove(&id) {
+            if let Some(pending) = self.agent_input.take_wait(id) {
                 self.cancel_timer(pending.timer);
                 self.deactivate_offscreen_window_if_inactive(pending.surface);
                 self.finish_agent_op(
@@ -50,13 +41,9 @@ impl State {
                 );
             }
         }
-        let owned: Vec<SurfaceId> = self
+        let owned = self
             .agent_input
-            .window_owner
-            .keys()
-            .copied()
-            .filter(|&s| self.app_surface_process_key(s) == Some(pkey))
-            .collect();
+            .owned_windows_where(|s, _| self.app_surface_process_key(s) == Some(pkey));
         for win in owned {
             self.release_window_ownership(win);
         }
@@ -67,45 +54,23 @@ impl State {
     /// Holds all Agent input across every thread and window immediately while
     /// preserving active shares and allowances (ADR 0046).
     pub(crate) fn stop_all_agent_input(&mut self) {
-        let was_stopped = self.agent_input.global_stop;
-        self.agent_input.global_stop = true;
+        let was_stopped = self.agent_input.set_stopped(true);
         self.refuse_thread_asks("stopped");
         self.cancel_pending_paced_ops(|_| true, "stopped", "the person stopped the Agent's hands");
-        let drag_threads: Vec<String> = self
-            .agent_input
-            .threads
-            .iter()
-            .filter(|(_, st)| st.active_drag.is_some())
-            .map(|(t, _)| t.clone())
-            .collect();
+        let drag_threads = self.agent_input.threads_where(|_, st| st.active_drag.is_some());
         for thread in drag_threads {
             self.cancel_agent_drag(&thread);
         }
-        let button_threads: Vec<String> = self
-            .agent_input
-            .threads
-            .iter()
-            .filter(|(_, st)| !st.held_buttons.is_empty())
-            .map(|(t, _)| t.clone())
-            .collect();
+        let button_threads = self.agent_input.threads_where(|_, st| !st.held_buttons.is_empty());
         for thread in button_threads {
             self.release_held_agent_buttons(&thread, None);
         }
-        let key_threads: Vec<String> = self
-            .agent_input
-            .threads
-            .iter()
-            .filter(|(_, st)| !st.held_keys.is_empty())
-            .map(|(t, _)| t.clone())
-            .collect();
+        let key_threads = self.agent_input.threads_where(|_, st| !st.held_keys.is_empty());
         for thread in key_threads {
             self.release_held_agent_keys(&thread, None);
         }
-        for st in self.agent_input.threads.values_mut() {
-            st.drag_press = None;
-        }
-        let owned: Vec<SurfaceId> = self.agent_input.window_owner.keys().copied().collect();
-        for surface in owned {
+        self.agent_input.clear_all_drag_presses();
+        for surface in self.agent_input.owned_windows() {
             self.release_window_ownership(surface);
         }
         self.cancel_pending_input_waits(|_| true, "stopped", "the person stopped the Agent's hands");
@@ -130,9 +95,7 @@ impl State {
         if self.locked() {
             return Err("cannot resume Agent input while locked".into());
         }
-        let was_stopped = self.agent_input.global_stop;
-        self.agent_input.global_stop = false;
-        if was_stopped {
+        if self.agent_input.set_stopped(false) {
             self.notify_agent_stop(false);
         }
         Ok(())
@@ -140,10 +103,7 @@ impl State {
 
     /// Cleans up Agent focus tracking when a client disconnects.
     pub(crate) fn agent_input_client_disconnected(&mut self, client_id: ClientId) {
-        self.agent_input.client_keyboard_focus.remove(&client_id);
-        self.agent_input.client_pointer_focus.remove(&client_id);
-        self.agent_input.client_selection_holder.remove(&client_id);
-        self.agent_input.client_keymap.remove(&client_id);
+        self.agent_input.forget_client(client_id);
         self.forget_human_holds_without(client_id);
     }
 
@@ -151,32 +111,16 @@ impl State {
     pub(crate) fn agent_input_window_closed(&mut self, surface: SurfaceId, was_shown: bool) {
         self.redraws.take_nudge(surface);
         self.cancel_pending_paced_ops(|p| p.target.surface == surface, "not_found", "window closed");
-        let mut changed = self.agent_input.window_owner.remove(&surface).is_some();
+        let mut changed = self.agent_input.release_window(surface).is_some();
         self.agent_input_surface_removed(surface);
-        let cancel_drag_threads: Vec<String> = self
+        let cancel_drag_threads = self
             .agent_input
-            .threads
-            .iter()
-            .filter(|(_, st)| st.active_drag.as_ref().is_some_and(|d| d.window == surface))
-            .map(|(t, _)| t.clone())
-            .collect();
+            .threads_where(|_, st| st.active_drag.as_ref().is_some_and(|d| d.window == surface));
         for thread in cancel_drag_threads {
             self.cancel_agent_drag(&thread);
         }
-        for st in self.agent_input.threads.values_mut() {
-            if st.pointer_window == Some(surface) {
-                st.pointer_window = None;
-                st.pointer_pos = None;
-                changed = true;
-            }
-            if st.drag_press.is_some_and(|(orig, _)| orig == surface) {
-                st.drag_press = None;
-            }
-            st.held_buttons.retain(|(win, _)| *win != surface);
-            st.held_keys.retain(|(win, _)| *win != surface);
-            if st.keyboard_window == Some(surface) {
-                st.keyboard_window = None;
-            }
+        if self.agent_input.forget_window_in_threads(surface) {
+            changed = true;
         }
         if changed && was_shown {
             self.queue_redraw_all();
@@ -185,50 +129,38 @@ impl State {
     }
 
     fn cancel_unauthorized_paced(&mut self, thread_filter: Option<&str>, message: &str) {
-        let unauthorized_paced: Vec<u64> = self
-            .agent_input
-            .pending_paced
-            .iter()
-            .filter_map(|(&id, p)| {
-                if let Some(tid) = thread_filter
-                    && p.target.thread != tid
-                {
-                    return None;
-                }
-                matches!(
-                    self.authorize_window_use(&p.target.thread, p.target.surface),
-                    UseAuthorization::Denied
-                )
-                .then_some(id)
-            })
-            .collect();
+        let unauthorized_paced = self.agent_input.paced_ids_where(|p| {
+            if let Some(tid) = thread_filter
+                && p.target.thread != tid
+            {
+                return false;
+            }
+            matches!(
+                self.authorize_window_use(&p.target.thread, p.target.surface),
+                UseAuthorization::Denied
+            )
+        });
         for id in unauthorized_paced {
-            if let Some(pending) = self.agent_input.pending_paced.remove(&id) {
+            if let Some(pending) = self.agent_input.take_paced(id) {
                 self.abort_paced_op(pending, Some(("not_shared", message)));
             }
         }
     }
 
     fn cancel_unauthorized_waits(&mut self, thread_filter: Option<&str>, message: &str) {
-        let unauthorized_waits: Vec<u64> = self
-            .agent_input
-            .pending_waits
-            .iter()
-            .filter_map(|(&id, p)| {
-                if let Some(tid) = thread_filter
-                    && p.thread != tid
-                {
-                    return None;
-                }
-                matches!(
-                    self.authorize_window_use(&p.thread, p.surface),
-                    UseAuthorization::Denied
-                )
-                .then_some(id)
-            })
-            .collect();
+        let unauthorized_waits = self.agent_input.wait_ids_where(|p| {
+            if let Some(tid) = thread_filter
+                && p.thread != tid
+            {
+                return false;
+            }
+            matches!(
+                self.authorize_window_use(&p.thread, p.surface),
+                UseAuthorization::Denied
+            )
+        });
         for id in unauthorized_waits {
-            if let Some(pending) = self.agent_input.pending_waits.remove(&id) {
+            if let Some(pending) = self.agent_input.take_wait(id) {
                 self.cancel_timer(pending.timer);
                 self.deactivate_offscreen_window_if_inactive(pending.surface);
                 self.finish_agent_op(pending.reply, Err(("not_shared", message)));
@@ -243,32 +175,22 @@ impl State {
     /// standing outline, drawn pointer, and `Using` mark immediately.
     pub(crate) fn agent_input_reconcile_owners(&mut self) {
         self.reconcile_agent_keyboard_windows();
-        if self.agent_input.window_owner.is_empty()
-            && self.agent_input.pending_paced.is_empty()
-            && self.agent_input.pending_waits.is_empty()
-        {
+        if !self.agent_input.has_active_work() {
             return;
         }
-        if !self.agent_input.pending_paced.is_empty() {
+        if self.agent_input.has_pending_paced() {
             self.cancel_unauthorized_paced(None, "window left the shared display or workspace");
         }
-        if !self.agent_input.window_owner.is_empty() {
+        if self.agent_input.has_window_owners() {
             let has_session = self.active_agent_session_id().is_some();
-            let to_release: Vec<SurfaceId> = self
-                .agent_input
-                .window_owner
-                .iter()
-                .filter_map(|(&surface, thread)| {
-                    let still_ok =
-                        has_session && !matches!(self.authorize_window_use(thread, surface), UseAuthorization::Denied);
-                    (!still_ok).then_some(surface)
-                })
-                .collect();
+            let to_release = self.agent_input.owned_windows_where(|surface, thread| {
+                !(has_session && !matches!(self.authorize_window_use(thread, surface), UseAuthorization::Denied))
+            });
             for surface in to_release {
                 self.release_window_ownership(surface);
             }
         }
-        if !self.agent_input.pending_waits.is_empty() {
+        if self.agent_input.has_pending_waits() {
             self.cancel_unauthorized_waits(None, "window left the shared display or workspace");
         }
     }
@@ -279,16 +201,13 @@ impl State {
     fn reconcile_agent_keyboard_windows(&mut self) {
         let ended: Vec<(String, SurfaceId)> = self
             .agent_input
-            .threads
-            .iter()
-            .filter_map(|(thread, st)| st.keyboard_window.map(|window| (thread.clone(), window)))
+            .keyboard_windows()
+            .into_iter()
             .filter(|(thread, window)| matches!(self.authorize_window_use(thread, *window), UseAuthorization::Denied))
             .collect();
         for (thread, window) in ended {
             self.release_held_agent_keys(&thread, Some(window));
-            if let Some(st) = self.agent_input.threads.get_mut(&thread) {
-                st.keyboard_window = None;
-            }
+            self.agent_input.set_thread_keyboard_window(&thread, None);
             self.captures.request_reconcile();
         }
     }
@@ -299,14 +218,9 @@ impl State {
             return;
         }
         self.cancel_unauthorized_paced(None, "shared display was removed");
-        let to_release: Vec<SurfaceId> = self
-            .agent_input
-            .window_owner
-            .iter()
-            .filter_map(|(&surface, thread)| {
-                matches!(self.authorize_window_use(thread, surface), UseAuthorization::Denied).then_some(surface)
-            })
-            .collect();
+        let to_release = self.agent_input.owned_windows_where(|surface, thread| {
+            matches!(self.authorize_window_use(thread, surface), UseAuthorization::Denied)
+        });
         for surface in to_release {
             self.release_window_ownership(surface);
         }
@@ -317,16 +231,9 @@ impl State {
     pub(crate) fn agent_input_yolo_disabled(&mut self) {
         self.cancel_unauthorized_paced(None, "YOLO mode was disabled");
         let has_session = self.active_agent_session_id().is_some();
-        let to_release: Vec<SurfaceId> = self
-            .agent_input
-            .window_owner
-            .iter()
-            .filter_map(|(&surface, thread)| {
-                let still_ok =
-                    has_session && !matches!(self.authorize_window_use(thread, surface), UseAuthorization::Denied);
-                (!still_ok).then_some(surface)
-            })
-            .collect();
+        let to_release = self.agent_input.owned_windows_where(|surface, thread| {
+            !(has_session && !matches!(self.authorize_window_use(thread, surface), UseAuthorization::Denied))
+        });
         for surface in to_release {
             self.release_window_ownership(surface);
         }
@@ -339,14 +246,7 @@ impl State {
     pub(crate) fn agent_input_share_revoked(&mut self, thread: &str) {
         self.cancel_unauthorized_paced(Some(thread), "use share was revoked");
         let has_session = self.active_agent_session_id().is_some();
-        let owned: Vec<SurfaceId> = self
-            .agent_input
-            .window_owner
-            .iter()
-            .filter(|(_, owner)| owner.as_str() == thread)
-            .map(|(s, _)| *s)
-            .collect();
-        for surface in owned {
+        for surface in self.agent_input.windows_owned_by(thread) {
             let still_ok =
                 has_session && !matches!(self.authorize_window_use(thread, surface), UseAuthorization::Denied);
             if !still_ok {
@@ -360,41 +260,20 @@ impl State {
     pub(crate) fn agent_input_thread_ended(&mut self, thread: &str) {
         self.cancel_pending_paced_ops(|p| p.target.thread == thread, "not_shared", "thread ended");
         self.cancel_agent_drag(thread);
-        let owned: Vec<SurfaceId> = self
-            .agent_input
-            .window_owner
-            .iter()
-            .filter(|(_, owner)| owner.as_str() == thread)
-            .map(|(s, _)| *s)
-            .collect();
-        for surface in owned {
+        for surface in self.agent_input.windows_owned_by(thread) {
             self.release_window_ownership(surface);
         }
         self.release_held_agent_buttons(thread, None);
         self.release_held_agent_keys(thread, None);
-        let kb_clients: Vec<ClientId> = self
-            .agent_input
-            .client_keyboard_focus
-            .iter()
-            .filter(|(_, (_, h))| matches!(h, FocusHolder::Agent(t) if t == thread))
-            .map(|(cid, _)| *cid)
-            .collect();
-        for cid in kb_clients {
+        for cid in self.agent_input.clients_with_agent_keyboard_focus(thread) {
             self.leave_client_keyboard(cid);
             // Reset any virtual keymap back to the person's.
             self.ensure_client_keymap(cid, None);
         }
-        let ptr_clients: Vec<ClientId> = self
-            .agent_input
-            .client_pointer_focus
-            .iter()
-            .filter(|(_, (_, h))| matches!(h, FocusHolder::Agent(t) if t == thread))
-            .map(|(cid, _)| *cid)
-            .collect();
-        for cid in ptr_clients {
+        for cid in self.agent_input.clients_with_agent_pointer_focus(thread) {
             self.leave_client_pointer(cid);
         }
-        if let Some(st) = self.agent_input.threads.remove(thread) {
+        if let Some(st) = self.agent_input.remove_thread(thread) {
             if let Some(src) = st.clipboard {
                 self.cancel_source(src);
             }
@@ -402,19 +281,12 @@ impl State {
                 self.cancel_primary_source(src);
             }
         }
-        self.agent_input.agent_serials.retain(|(_, t)| t != thread);
-        let sel_clients: Vec<ClientId> = self
-            .agent_input
-            .client_selection_holder
-            .iter()
-            .filter(|(_, h)| matches!(h, FocusHolder::Agent(t) if t == thread))
-            .map(|(cid, _)| *cid)
-            .collect();
-        for cid in sel_clients {
+        self.agent_input.forget_thread_serials(thread);
+        for cid in self.agent_input.clients_with_agent_selection_holder(thread) {
             if self.keyboard_client() == Some(cid) {
                 self.ensure_human_selection_offer(cid);
             } else {
-                self.agent_input.client_selection_holder.remove(&cid);
+                self.agent_input.remove_selection_holder(cid);
             }
         }
         self.cancel_pending_input_waits(|p| p.thread == thread, "not_shared", "thread ended");
@@ -422,11 +294,11 @@ impl State {
 
     /// Rebinds `from` (`pending:...`) to `thread` on `bind_share`.
     pub(crate) fn agent_input_rebind_thread(&mut self, from: &str, thread: &str) {
-        if let Some(st) = self.agent_input.threads.remove(from) {
-            if self.agent_input.threads.contains_key(thread) {
+        if let Some(st) = self.agent_input.remove_thread(from) {
+            if self.agent_input.has_thread(thread) {
                 self.cancel_agent_drag(thread);
             }
-            if let Some(prev) = self.agent_input.threads.insert(thread.to_string(), st) {
+            if let Some(prev) = self.agent_input.insert_thread(thread.to_string(), st) {
                 if let Some(src) = prev.clipboard {
                     self.cancel_source(src);
                 }
@@ -435,41 +307,7 @@ impl State {
                 }
             }
         }
-        for owner in self.agent_input.window_owner.values_mut() {
-            if owner == from {
-                *owner = thread.to_string();
-            }
-        }
-        for (_, holder) in self.agent_input.client_keyboard_focus.values_mut() {
-            if matches!(holder, FocusHolder::Agent(t) if t == from) {
-                *holder = FocusHolder::Agent(thread.to_string());
-            }
-        }
-        for (_, holder) in self.agent_input.client_pointer_focus.values_mut() {
-            if matches!(holder, FocusHolder::Agent(t) if t == from) {
-                *holder = FocusHolder::Agent(thread.to_string());
-            }
-        }
-        for holder in self.agent_input.client_selection_holder.values_mut() {
-            if matches!(holder, FocusHolder::Agent(t) if t == from) {
-                *holder = FocusHolder::Agent(thread.to_string());
-            }
-        }
-        for (_, t) in &mut self.agent_input.agent_serials {
-            if t == from {
-                *t = thread.to_string();
-            }
-        }
-        for pending in self.agent_input.pending_waits.values_mut() {
-            if pending.thread == from {
-                pending.thread = thread.to_string();
-            }
-        }
-        for pending in self.agent_input.pending_paced.values_mut() {
-            if pending.target.thread == from {
-                pending.target.thread = thread.to_string();
-            }
-        }
+        self.agent_input.rebind_thread_references(from, thread);
     }
 
     /// Cancels pending Agent waits and paced ops and pauses off-screen
@@ -477,11 +315,8 @@ impl State {
     pub(crate) fn agent_input_on_lock(&mut self) {
         let mut affected_hidden: Vec<SurfaceId> = self
             .agent_input
-            .window_owner
-            .keys()
-            .copied()
-            .chain(self.agent_input.pending_waits.values().map(|p| p.surface))
-            .chain(self.agent_input.pending_paced.values().map(|p| p.target.surface))
+            .active_surfaces()
+            .into_iter()
             .filter(|&surface| !self.window_is_shown(surface))
             .collect();
         affected_hidden.sort_unstable();
@@ -499,41 +334,22 @@ impl State {
             "locked",
             "the desktop is locked",
         );
-        let drag_threads: Vec<String> = self
+        let drag_threads = self
             .agent_input
-            .threads
-            .iter()
-            .filter(|(t, st)| st.active_drag.as_ref().is_some_and(|drag| !is_owned(t, drag.window)))
-            .map(|(t, _)| t.clone())
-            .collect();
+            .threads_where(|t, st| st.active_drag.as_ref().is_some_and(|drag| !is_owned(t, drag.window)));
         for thread in drag_threads {
             self.cancel_agent_drag(&thread);
         }
-        let held: Vec<(String, SurfaceId)> = self
-            .agent_input
-            .threads
-            .iter()
-            .flat_map(|(t, st)| st.held_buttons.iter().map(move |&(window, _)| (t.clone(), window)))
-            .filter(|(t, window)| !is_owned(t, *window))
-            .collect();
+        let held = self.agent_input.held_buttons_where(|t, window| !is_owned(t, window));
         for (thread, window) in held {
             self.release_held_agent_buttons(&thread, Some(window));
         }
-        let held_keys: Vec<(String, SurfaceId)> = self
-            .agent_input
-            .threads
-            .iter()
-            .flat_map(|(t, st)| st.held_keys.iter().map(move |&(window, _)| (t.clone(), window)))
-            .filter(|(t, window)| !is_owned(t, *window))
-            .collect();
+        let held_keys = self.agent_input.held_keys_where(|t, window| !is_owned(t, window));
         for (thread, window) in held_keys {
             self.release_held_agent_keys(&thread, Some(window));
         }
-        for (thread, st) in &mut self.agent_input.threads {
-            if st.drag_press.is_some_and(|(window, _)| !is_owned(thread, window)) {
-                st.drag_press = None;
-            }
-        }
+        self.agent_input
+            .clear_drag_presses_where(|thread, window| !is_owned(thread, window));
         self.cancel_pending_input_waits(|p| !is_owned(&p.thread, p.surface), "locked", "the desktop is locked");
         for surface in affected_hidden {
             self.update_outputs_of_window_tree(surface);
@@ -550,16 +366,12 @@ impl State {
     /// callbacks for hidden-workspace windows still owned by an Agent thread
     /// when the desktop unlocks.
     pub(crate) fn agent_input_on_unlock(&mut self) {
-        if self.agent_input.global_stop {
+        if self.agent_input.is_stopped() {
             return;
         }
-        let owned_hidden: Vec<SurfaceId> = self
+        let owned_hidden = self
             .agent_input
-            .window_owner
-            .keys()
-            .copied()
-            .filter(|&surface| !self.window_is_shown(surface))
-            .collect();
+            .owned_windows_where(|surface, _| !self.window_is_shown(surface));
         for surface in owned_hidden {
             self.activate_offscreen_window(surface);
         }
@@ -587,11 +399,8 @@ impl State {
         });
         let active_hidden: Vec<SurfaceId> = self
             .agent_input
-            .window_owner
-            .keys()
-            .copied()
-            .chain(self.agent_input.pending_waits.values().map(|p| p.surface))
-            .chain(self.agent_input.pending_paced.values().map(|p| p.target.surface))
+            .active_surfaces()
+            .into_iter()
             .filter(|&surface| !self.window_is_shown(surface))
             .collect();
         for surface in active_hidden {
@@ -602,29 +411,15 @@ impl State {
     /// Cancels one pending Wayland `crowbar_agent_op_v1` object when destroyed by its client.
     pub(crate) fn cancel_wayland_op(&mut self, client_id: ClientId, object_id: u32) {
         let wanted = AgentOpReplyTarget::Wayland { client_id, object_id };
-        let paced_ids: Vec<u64> = self
-            .agent_input
-            .pending_paced
-            .iter()
-            .filter(|(_, p)| p.target.reply == wanted)
-            .map(|(&id, _)| id)
-            .collect();
-        for id in paced_ids {
-            if let Some(p) = self.agent_input.pending_paced.remove(&id) {
+        for id in self.agent_input.paced_ids_where(|p| p.target.reply == wanted) {
+            if let Some(p) = self.agent_input.take_paced(id) {
                 let surface = p.target.surface;
                 self.abort_paced_op(p, None);
                 self.deactivate_offscreen_window_if_inactive(surface);
             }
         }
-        let wait_ids: Vec<u64> = self
-            .agent_input
-            .pending_waits
-            .iter()
-            .filter(|(_, p)| p.reply == wanted)
-            .map(|(&id, _)| id)
-            .collect();
-        for id in wait_ids {
-            if let Some(p) = self.agent_input.pending_waits.remove(&id) {
+        for id in self.agent_input.wait_ids_where(|p| p.reply == wanted) {
+            if let Some(p) = self.agent_input.take_wait(id) {
                 self.cancel_timer(p.timer);
                 self.deactivate_offscreen_window_if_inactive(p.surface);
             }
@@ -633,29 +428,21 @@ impl State {
 
     /// Cancels all pending Wayland ops owned by `client_id` on client disconnect.
     pub(crate) fn cancel_wayland_ops_for_client(&mut self, client_id: ClientId) {
-        let paced_ids: Vec<u64> = self
-            .agent_input
-            .pending_paced
-            .iter()
-            .filter(|(_, p)| matches!(p.target.reply, AgentOpReplyTarget::Wayland { client_id: cid, .. } if cid == client_id))
-            .map(|(&id, _)| id)
-            .collect();
+        let paced_ids = self.agent_input.paced_ids_where(
+            |p| matches!(p.target.reply, AgentOpReplyTarget::Wayland { client_id: cid, .. } if cid == client_id),
+        );
         for id in paced_ids {
-            if let Some(p) = self.agent_input.pending_paced.remove(&id) {
+            if let Some(p) = self.agent_input.take_paced(id) {
                 let surface = p.target.surface;
                 self.abort_paced_op(p, None);
                 self.deactivate_offscreen_window_if_inactive(surface);
             }
         }
-        let wait_ids: Vec<u64> = self
-            .agent_input
-            .pending_waits
-            .iter()
-            .filter(|(_, p)| matches!(p.reply, AgentOpReplyTarget::Wayland { client_id: cid, .. } if cid == client_id))
-            .map(|(&id, _)| id)
-            .collect();
+        let wait_ids = self.agent_input.wait_ids_where(
+            |p| matches!(p.reply, AgentOpReplyTarget::Wayland { client_id: cid, .. } if cid == client_id),
+        );
         for id in wait_ids {
-            if let Some(p) = self.agent_input.pending_waits.remove(&id) {
+            if let Some(p) = self.agent_input.take_wait(id) {
                 self.cancel_timer(p.timer);
                 self.deactivate_offscreen_window_if_inactive(p.surface);
             }
@@ -665,27 +452,23 @@ impl State {
     /// Tears down all Agent pointer/keyboard/clipboard state when Lever disconnects
     /// from its Wayland manager socket (and no legacy JSON agent socket remains).
     pub(crate) fn agent_input_all_disconnected(&mut self) {
-        let mut hidden_surfaces: Vec<SurfaceId> = self.agent_input.window_owner.keys().copied().collect();
-        let paced_ids: Vec<u64> = self.agent_input.pending_paced.keys().copied().collect();
-        for id in paced_ids {
-            if let Some(p) = self.agent_input.pending_paced.remove(&id) {
+        let mut hidden_surfaces = self.agent_input.owned_windows();
+        for id in self.agent_input.paced_ids_where(|_| true) {
+            if let Some(p) = self.agent_input.take_paced(id) {
                 hidden_surfaces.push(p.target.surface);
                 self.abort_paced_op(p, None);
             }
         }
-        let wait_ids: Vec<u64> = self.agent_input.pending_waits.keys().copied().collect();
-        for id in wait_ids {
-            if let Some(p) = self.agent_input.pending_waits.remove(&id) {
+        for id in self.agent_input.wait_ids_where(|_| true) {
+            if let Some(p) = self.agent_input.take_wait(id) {
                 self.cancel_timer(p.timer);
                 hidden_surfaces.push(p.surface);
             }
         }
-        let threads: Vec<String> = self.agent_input.threads.keys().cloned().collect();
-        for thread in threads {
+        for thread in self.agent_input.thread_names() {
             self.agent_input_thread_ended(&thread);
         }
-        self.agent_input.window_owner.clear();
-        self.agent_input.agent_serials.clear();
+        self.agent_input.clear_window_owners_and_serials();
         self.clear_all_offscreen_redraws();
         hidden_surfaces.sort_unstable();
         hidden_surfaces.dedup();
@@ -699,14 +482,7 @@ impl State {
     pub(crate) fn end_turn_for_thread(&mut self, thread: &str) {
         self.cancel_pending_paced_ops(|p| p.target.thread == thread, "not_shared", "turn ended");
         self.shares.end_turn_use_shares(thread);
-        let owned: Vec<SurfaceId> = self
-            .agent_input
-            .window_owner
-            .iter()
-            .filter(|(_, owner)| owner.as_str() == thread)
-            .map(|(s, _)| *s)
-            .collect();
-        for surface in owned {
+        for surface in self.agent_input.windows_owned_by(thread) {
             self.release_window_ownership(surface);
         }
         self.cancel_pending_input_waits(|p| p.thread == thread, "not_shared", "turn ended");

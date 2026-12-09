@@ -18,7 +18,7 @@ impl State {
             return;
         };
         self.agent_ops.watch_ops((client_id, object_id), thread.clone());
-        if self.agent_input.global_stop
+        if self.agent_input.is_stopped()
             && let Some(client) = self.client_mut(client_id)
         {
             client.send(object_id, crowbar_agent_ops_v1::Event::Stop { active: 1 });

@@ -12,16 +12,14 @@ impl State {
     /// frame callbacks are answered alongside the window they ride over.
     pub(crate) fn agent_drag_icons_on_output(&self, output: u64) -> Vec<SurfaceId> {
         self.agent_input
-            .threads
-            .values()
-            .filter_map(|st| {
-                let drag = st.active_drag.as_ref()?;
-                let icon = drag.icon?;
+            .active_drag_icons()
+            .into_iter()
+            .filter_map(|(window, icon)| {
                 let on_output = self
                     .windows
                     .iter()
-                    .find(|w| w.surface == drag.window && self.window_is_shown(w.surface))
-                    .is_some_and(|_| self.output_of_window(drag.window) == Some(output));
+                    .find(|w| w.surface == window && self.window_is_shown(w.surface))
+                    .is_some_and(|_| self.output_of_window(window) == Some(output));
                 on_output.then_some(icon)
             })
             .collect()
@@ -31,13 +29,9 @@ impl State {
     /// `workspace` so off-screen frame passes answer their callbacks too.
     pub(crate) fn agent_drag_icons_on_workspace(&self, workspace: u32) -> Vec<SurfaceId> {
         self.agent_input
-            .threads
-            .values()
-            .filter_map(|st| {
-                let drag = st.active_drag.as_ref()?;
-                let icon = drag.icon?;
-                (self.workspace_of(drag.window) == Some(workspace)).then_some(icon)
-            })
+            .active_drag_icons()
+            .into_iter()
+            .filter_map(|(window, icon)| (self.workspace_of(window) == Some(workspace)).then_some(icon))
             .collect()
     }
 }

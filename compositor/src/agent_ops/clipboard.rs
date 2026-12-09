@@ -132,12 +132,12 @@ impl State {
         let clip_source_id = if is_person {
             self.data.selection()
         } else {
-            self.agent_input.threads.get(&thread).and_then(|t| t.clipboard)
+            self.agent_input.thread(&thread).and_then(|t| t.clipboard)
         };
         let prim_source_id = if is_person {
             self.primary.selection
         } else {
-            self.agent_input.threads.get(&thread).and_then(|t| t.primary)
+            self.agent_input.thread(&thread).and_then(|t| t.primary)
         };
 
         let clip_target = if want_clip.0 {

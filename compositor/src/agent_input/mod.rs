@@ -15,7 +15,6 @@ use fulcrum_wire::{Fixed, ObjectId};
 use crate::{
     geometry::Rect,
     model::{
-        agent_input::AgentInput,
         agent_ops::AgentOpReplyTarget,
         ids::{ClientId, SurfaceId},
         shares::UseAuthorization,
@@ -46,12 +45,6 @@ const XKB_MOD_LOCK_BIT: u32 = 1 << 1;
 const MAX_INPUT_TEXT_BYTES: usize = 2048;
 /// Maximum time an input op may wait for the target window to commit a frame.
 pub(crate) const MAX_WAIT_MS: u64 = 5000;
-/// Maximum number of recent Agent input serials kept for selection isolation.
-/// Large enough to cover an entire 2048-char `input_text` burst with Shift.
-const MAX_AGENT_SERIALS: usize = 16384;
-/// Maximum number of recent human input serials kept so human copies are never
-/// misattributed to an Agent thread.
-const MAX_HUMAN_SERIALS: usize = 2048;
 /// Conservative per-stroke wire byte budget for `wl_keyboard.key` +
 /// `wl_keyboard.modifiers` events (covers Shift + AltGr + key press/release).
 const BYTES_PER_KEY_EVENT: usize = 64;
@@ -93,56 +86,6 @@ pub(crate) struct AgentWindowOp<'a> {
     pub(crate) thread: &'a str,
     pub(crate) window_id: &'a str,
     pub(crate) wait_ms: u64,
-}
-
-impl AgentInput {
-    pub(crate) fn record_serial(&mut self, serial: u32, thread: &str) {
-        if self.agent_serials.len() >= MAX_AGENT_SERIALS {
-            self.agent_serials.pop_front();
-        }
-        self.agent_serials.push_back((serial, thread.to_string()));
-    }
-
-    pub(crate) fn record_human_serial(&mut self, serial: u32) {
-        if self.human_serials.len() >= MAX_HUMAN_SERIALS {
-            self.human_serials.pop_front();
-        }
-        self.human_serials.push_back(serial);
-    }
-
-    pub(crate) fn thread_for_serial(&self, serial: u32) -> Option<&str> {
-        self.agent_serials
-            .iter()
-            .rev()
-            .find(|(s, _)| *s == serial)
-            .map(|(_, t)| t.as_str())
-    }
-
-    pub(crate) fn is_human_serial(&self, serial: u32) -> bool {
-        self.human_serials.iter().rev().any(|&s| s == serial)
-    }
-
-    /// Deterministic JSON array of windows currently owned by an Agent thread's
-    /// pointer: `[{"thread":"t-1","window":"0x2"}]`.
-    pub(crate) fn active_uses_json(&self) -> String {
-        let mut entries: Vec<(&str, String)> = self
-            .window_owner
-            .iter()
-            .map(|(surface, thread)| (thread.as_str(), crate::model::ids::window_id(*surface)))
-            .collect();
-        entries.sort();
-        let items: Vec<String> = entries
-            .into_iter()
-            .map(|(thread, window)| {
-                format!(
-                    r#"{{"thread":{},"window":{}}}"#,
-                    crate::json::quote(thread),
-                    crate::json::quote(&window)
-                )
-            })
-            .collect();
-        format!("[{}]", items.join(","))
-    }
 }
 
 struct AuthorizedWindow {

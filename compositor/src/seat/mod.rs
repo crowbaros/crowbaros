@@ -111,18 +111,14 @@ impl State {
                     });
                 };
                 // Send the owning agent's virtual keymap while it holds client focus; otherwise send the human keymap.
-                let agent_has_keys = matches!(
-                    self.agent_input.client_keyboard_focus.get(&client_id),
-                    Some((_, crate::model::agent_input::FocusHolder::Agent(_)))
-                );
+                let agent_has_keys = self.agent_input.client_has_any_agent_keyboard_focus(client_id);
                 let virtual_keymap = self
                     .agent_input
-                    .client_keymap
-                    .get(&client_id)
+                    .client_keymap(client_id)
                     .filter(|_| agent_has_keys)
                     .and_then(|keymap| keymap.file.try_clone().ok().map(|file| (file, keymap.size)));
                 // Clear any agent keymap on this client before sending the human keymap to the new keyboard.
-                if !agent_has_keys && self.agent_input.client_keymap.contains_key(&client_id) {
+                if !agent_has_keys && self.agent_input.has_client_keymap(client_id) {
                     self.ensure_client_keymap(client_id, None);
                 }
                 let (file, size) = virtual_keymap.unwrap_or((person_file, person_size));
@@ -158,7 +154,7 @@ impl State {
                 }
                 // Skip sending human keyboard focus on creation if an agent already holds wire keyboard focus on this client.
                 if let Some((agent_surface, crate::model::agent_input::FocusHolder::Agent(thread))) =
-                    self.agent_input.client_keyboard_focus.get(&client_id).cloned()
+                    self.agent_input.keyboard_focus(client_id).cloned()
                 {
                     self.send_agent_keyboard_enter_on(&thread, client_id, id.0, agent_surface);
                 } else if let Some(focus) = self.seat.keyboard_focus()
@@ -167,9 +163,11 @@ impl State {
                     let serial = self.next_serial();
                     self.agent_input.record_human_serial(serial);
                     self.send_keyboard_enter(client_id, id.0, focus, serial);
-                    self.agent_input
-                        .client_keyboard_focus
-                        .insert(client_id, (focus, crate::model::agent_input::FocusHolder::Human));
+                    self.agent_input.set_keyboard_focus(
+                        client_id,
+                        focus,
+                        crate::model::agent_input::FocusHolder::Human,
+                    );
                 }
                 Ok(())
             }

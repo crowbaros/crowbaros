@@ -340,14 +340,8 @@ impl State {
                 let root = self.root_of(origin);
                 let toplevel = self.toplevel_of(root).unwrap_or(root);
                 self.agent_input
-                    .threads
-                    .iter()
-                    .find(|(thread, st)| {
-                        st.active_drag.is_none()
-                            && st.drag_press == Some((origin, request.serial))
-                            && self.agent_input.window_owner.get(&toplevel) == Some(*thread)
-                    })
-                    .map(|(thread, _)| (thread.clone(), toplevel))
+                    .find_drag_start_thread(origin, request.serial, toplevel)
+                    .map(|thread| (thread, toplevel))
             } else {
                 None
             };
@@ -356,18 +350,18 @@ impl State {
                 self.assign_drag_icon(icon);
             }
             self.leave_client_pointer(client);
-            if let Some(st) = self.agent_input.threads.get_mut(&thread) {
-                st.drag_press = None;
-                st.active_drag = Some(AgentDrag {
+            self.agent_input.start_thread_drag(
+                &thread,
+                AgentDrag {
                     client,
                     origin,
                     window,
                     source,
                     icon,
                     target: None,
-                });
-            }
-            let pos = self.agent_input.threads.get(&thread).and_then(|st| st.pointer_pos);
+                },
+            );
+            let pos = self.agent_input.thread(&thread).and_then(|st| st.pointer_pos);
             if let Some(local) = pos {
                 let time = self.start_time.elapsed().as_millis() as u32;
                 self.agent_drag_motion(&thread, time, local);

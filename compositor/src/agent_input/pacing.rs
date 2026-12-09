@@ -27,13 +27,12 @@ impl State {
         if wait_ms == 0 {
             return Some(self.build_input_done_result(thread, surface, false, abort_on_step_in));
         }
-        self.agent_input.next_wait += 1;
-        let wait_id = self.agent_input.next_wait;
+        let wait_id = self.agent_input.allocate_wait_id();
         let timer = self.set_timer(
             Instant::now() + Duration::from_millis(wait_ms),
             TimerKey::AgentInputWait(wait_id),
         );
-        self.agent_input.pending_waits.insert(
+        self.agent_input.insert_wait(
             wait_id,
             PendingInputWait {
                 reply,
@@ -59,7 +58,7 @@ impl State {
         if self.locked_for(thread, surface) {
             return Err(("locked", "the desktop is locked".into()));
         }
-        if self.agent_input.global_stop {
+        if self.agent_input.is_stopped() {
             return Err(("stopped", "the person stopped the Agent's hands".into()));
         }
         if check_human_hold
@@ -93,15 +92,9 @@ impl State {
     pub(crate) fn agent_input_surface_committed(&mut self, surface: SurfaceId) {
         let root = self.root_of(surface);
         let toplevel = self.toplevel_of(root).unwrap_or(root);
-        let ready: Vec<u64> = self
-            .agent_input
-            .pending_waits
-            .iter()
-            .filter(|(_, p)| p.surface == toplevel)
-            .map(|(id, _)| *id)
-            .collect();
+        let ready = self.agent_input.wait_ids_where(|p| p.surface == toplevel);
         for id in ready {
-            if let Some(pending) = self.agent_input.pending_waits.remove(&id) {
+            if let Some(pending) = self.agent_input.take_wait(id) {
                 self.cancel_timer(pending.timer);
                 let result =
                     self.build_input_done_result(&pending.thread, pending.surface, true, pending.abort_on_step_in);
@@ -116,7 +109,7 @@ impl State {
 
     /// Event loop timer callback when a wait-for-draw input op times out.
     pub(crate) fn agent_input_wait_timeout(&mut self, wait_id: u64) {
-        let Some(pending) = self.agent_input.pending_waits.remove(&wait_id) else {
+        let Some(pending) = self.agent_input.take_wait(wait_id) else {
             return;
         };
         let result = self.build_input_done_result(&pending.thread, pending.surface, false, pending.abort_on_step_in);
@@ -133,15 +126,9 @@ impl State {
         code: &str,
         message: &str,
     ) {
-        let ids: Vec<u64> = self
-            .agent_input
-            .pending_waits
-            .iter()
-            .filter(|(_, p)| pred(p))
-            .map(|(id, _)| *id)
-            .collect();
+        let ids = self.agent_input.wait_ids_where(pred);
         for id in ids {
-            if let Some(pending) = self.agent_input.pending_waits.remove(&id) {
+            if let Some(pending) = self.agent_input.take_wait(id) {
                 self.cancel_timer(pending.timer);
                 self.deactivate_offscreen_window_if_inactive(pending.surface);
                 self.finish_agent_op(pending.reply, Err((code, message)));
@@ -157,21 +144,17 @@ impl State {
         grabbed_origin: (i32, i32),
         button: u32,
     ) {
-        if let Some(st) = self.agent_input.threads.get_mut(thread) {
-            st.drag_press = None;
-        }
+        self.agent_input.set_thread_drag_press(thread, None);
         let had_dnd = self
             .agent_input
-            .threads
-            .get(thread)
+            .thread(thread)
             .is_some_and(|st| st.active_drag.is_some());
         if had_dnd {
             self.drop_agent_drag(thread);
         } else {
             let local = self
                 .agent_input
-                .threads
-                .get(thread)
+                .thread(thread)
                 .and_then(|st| st.pointer_pos)
                 .unwrap_or((0, 0));
             let desktop = (target.rect.x + local.0, target.rect.y + local.1);
@@ -189,15 +172,9 @@ impl State {
         code: &str,
         message: &str,
     ) {
-        let ids: Vec<u64> = self
-            .agent_input
-            .pending_paced
-            .iter()
-            .filter(|(_, p)| pred(p))
-            .map(|(id, _)| *id)
-            .collect();
+        let ids = self.agent_input.paced_ids_where(pred);
         for id in ids {
-            if let Some(pending) = self.agent_input.pending_paced.remove(&id) {
+            if let Some(pending) = self.agent_input.take_paced(id) {
                 self.abort_paced_op(pending, Some((code, message)));
             }
         }
@@ -212,13 +189,10 @@ impl State {
             ..
         } = pending.action
         {
-            if let Some(st) = self.agent_input.threads.get_mut(&pending.target.thread) {
-                st.drag_press = None;
-            }
+            self.agent_input.set_thread_drag_press(&pending.target.thread, None);
             let had_dnd = self
                 .agent_input
-                .threads
-                .get(&pending.target.thread)
+                .thread(&pending.target.thread)
                 .is_some_and(|st| st.active_drag.is_some());
             if had_dnd {
                 self.cancel_agent_drag(&pending.target.thread);
@@ -227,8 +201,7 @@ impl State {
             {
                 let local = self
                     .agent_input
-                    .threads
-                    .get(&pending.target.thread)
+                    .thread(&pending.target.thread)
                     .and_then(|st| st.pointer_pos)
                     .unwrap_or((0, 0));
                 let fx = Fixed::from_f64(f64::from(local.0 - grabbed_offset.0));
@@ -249,12 +222,10 @@ impl State {
     }
 
     pub(super) fn schedule_paced_op(&mut self, target: PacedTarget, delay: Duration, action: PacedAction) {
-        self.agent_input.next_pace += 1;
-        let id = self.agent_input.next_pace;
+        let id = self.agent_input.allocate_pace_id();
         let timer = self.set_timer(Instant::now() + delay, TimerKey::AgentInputPace(id));
         self.agent_input
-            .pending_paced
-            .insert(id, PendingPacedOp { target, timer, action });
+            .insert_paced(id, PendingPacedOp { target, timer, action });
     }
 
     pub(super) fn check_client_key_budget(
@@ -285,7 +256,7 @@ impl State {
                 y.clamp(0, rect.height.saturating_sub(1)),
             )
         };
-        if let Some(st) = self.agent_input.threads.get(thread)
+        if let Some(st) = self.agent_input.thread(thread)
             && st.pointer_window == Some(surface)
             && let Some(prev) = st.pointer_pos
         {
@@ -309,7 +280,7 @@ impl State {
         if self.locked_for(&paced.thread, paced.surface) {
             return Err(("locked", "the desktop is locked"));
         }
-        if self.agent_input.global_stop {
+        if self.agent_input.is_stopped() {
             return Err(("stopped", "the person stopped the Agent's hands"));
         }
         let Some(window) = self
@@ -334,7 +305,7 @@ impl State {
         if self.is_process_held_by_human(pkey) {
             return Err(("stepped_in", "the person stepped in to this window"));
         }
-        if self.agent_input.window_owner.get(&paced.surface).map(String::as_str) != Some(paced.thread.as_str()) {
+        if !self.agent_input.is_window_owned_by(paced.surface, &paced.thread) {
             return Err(("in_use", "another thread is currently using this window"));
         }
         Ok((
@@ -365,9 +336,8 @@ impl State {
         let (grabbed_surface, grabbed_origin) = self.send_agent_pointer_move(&paced.thread, target, from);
         let grabbed_offset = (grabbed_origin.0 - target.rect.x, grabbed_origin.1 - target.rect.y);
         let press_serial = self.send_agent_pointer_button(&paced.thread, target.client_id, button, true);
-        if let Some(st) = self.agent_input.threads.get_mut(&paced.thread) {
-            st.drag_press = Some((grabbed_surface, press_serial));
-        }
+        self.agent_input
+            .set_thread_drag_press(&paced.thread, Some((grabbed_surface, press_serial)));
         // Hold briefly after press so clients can start a `wl_data_device.start_drag` grab even on unpaced hidden windows.
         let points = if pace {
             glide_points(
@@ -475,7 +445,7 @@ impl State {
     /// Event loop timer callback advancing one step of an in-flight paced Agent
     /// input op, or finishing it immediately if the window moved out of sight.
     pub(crate) fn agent_input_pace_tick(&mut self, pace_id: u64) {
-        let Some(mut pending) = self.agent_input.pending_paced.remove(&pace_id) else {
+        let Some(mut pending) = self.agent_input.take_paced(pace_id) else {
             return;
         };
         let (target, auth) = match self.revalidate_paced_target(&pending.target) {

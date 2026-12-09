@@ -83,8 +83,7 @@ impl State {
         }
         let existing_pos = self
             .agent_input
-            .threads
-            .get(thread)
+            .thread(thread)
             .filter(|st| st.pointer_window == Some(target.surface))
             .and_then(|st| st.pointer_pos);
         let pos = existing_pos.unwrap_or((target.rect.width / 2, target.rect.height / 2));
@@ -96,22 +95,14 @@ impl State {
         let (hit_surface, _) = self.send_agent_pointer_move(thread, &target, pos);
         if pressed {
             let serial = self.send_agent_pointer_button(thread, target.client_id, button, true);
-            if let Some(st) = self.agent_input.threads.get_mut(thread) {
-                st.drag_press = Some((hit_surface, serial));
-                if !st.held_buttons.contains(&(target.surface, button)) {
-                    st.held_buttons.push((target.surface, button));
-                }
-            }
+            self.agent_input
+                .record_thread_button_press(thread, target.surface, hit_surface, button, serial);
         } else {
-            if let Some(st) = self.agent_input.threads.get_mut(thread) {
-                st.drag_press = None;
-                st.held_buttons
-                    .retain(|&(win, btn)| !(win == target.surface && btn == button));
-            }
+            self.agent_input
+                .record_thread_button_release(thread, target.surface, button);
             let had_dnd = self
                 .agent_input
-                .threads
-                .get(thread)
+                .thread(thread)
                 .is_some_and(|st| st.active_drag.is_some());
             if had_dnd {
                 self.drop_agent_drag(thread);
@@ -506,8 +497,7 @@ impl State {
     pub(crate) fn set_agent_keyboard_window(&mut self, thread: &str, surface: SurfaceId) {
         let elsewhere: Vec<SurfaceId> = self
             .agent_input
-            .threads
-            .get(thread)
+            .thread(thread)
             .map(|st| {
                 st.held_keys
                     .iter()
@@ -519,8 +509,7 @@ impl State {
         for window in elsewhere {
             self.release_held_agent_keys(thread, Some(window));
         }
-        let st = self.agent_input.threads.entry(thread.to_string()).or_default();
-        st.keyboard_window = Some(surface);
+        self.agent_input.set_thread_keyboard_window(thread, Some(surface));
         self.captures.request_reconcile();
     }
 
@@ -537,19 +526,15 @@ impl State {
     /// Lets go of one key a thread's virtual keyboard holds in a window, when
     /// its release was refused.
     pub(crate) fn force_release_agent_key(&mut self, thread: &str, window: SurfaceId, key: u32) {
-        let held = self.agent_input.threads.get_mut(thread).is_some_and(|st| {
-            let before = st.held_keys.len();
-            st.held_keys.retain(|&held| held != (window, key));
-            st.held_keys.len() < before
-        });
+        let held = self.agent_input.force_release_thread_key(thread, window, key);
         let Some(client_id) = self.surface(window).map(|s| s.client) else {
             return;
         };
-        let entered = matches!(
-            self.agent_input.client_keyboard_focus.get(&client_id),
-            Some((s, FocusHolder::Agent(t))) if *s == window && t == thread
-        );
-        if held && entered {
+        if held
+            && self
+                .agent_input
+                .client_has_agent_keyboard_focus(client_id, window, thread)
+        {
             self.send_raw_agent_key(thread, client_id, key, false);
         }
     }
@@ -557,21 +542,12 @@ impl State {
     /// Lets go of one button the thread's Agent's pointer holds in a window,
     /// when its release was refused.
     pub(crate) fn force_release_agent_button(&mut self, thread: &str, window: SurfaceId, button: u32) {
-        let held = self.agent_input.threads.get_mut(thread).is_some_and(|st| {
-            let before = st.held_buttons.len();
-            st.held_buttons.retain(|&held| held != (window, button));
-            if st.drag_press.is_some() && st.held_buttons.is_empty() {
-                st.drag_press = None;
-            }
-            st.held_buttons.len() < before
-        });
-        if !held {
+        if !self.agent_input.force_release_thread_button(thread, window, button) {
             return;
         }
         let dragging = self
             .agent_input
-            .threads
-            .get(thread)
+            .thread(thread)
             .is_some_and(|st| st.active_drag.as_ref().is_some_and(|drag| drag.window == window));
         if dragging {
             // A refused release on an active DnD drag cancels the drag.
@@ -584,8 +560,7 @@ impl State {
         // Only send release if the thread's pointer is still in `window`; leaving already released it, and releasing elsewhere would hit another window.
         let still_in = self
             .agent_input
-            .client_pointer_focus
-            .get(&client_id)
+            .pointer_focus(client_id)
             .is_some_and(|(surface, holder)| {
                 let root = self.root_of(*surface);
                 self.toplevel_of(root).unwrap_or(root) == window
@@ -602,17 +577,14 @@ impl State {
         self.release_held_agent_keys(thread, None);
         let buttons: Vec<(SurfaceId, u32)> = self
             .agent_input
-            .threads
-            .get(thread)
+            .thread(thread)
             .map(|st| st.held_buttons.clone())
             .unwrap_or_default();
         for (window, button) in buttons {
             self.force_release_agent_button(thread, window, button);
         }
         self.cancel_agent_drag(thread);
-        if let Some(st) = self.agent_input.threads.get_mut(thread) {
-            st.drag_press = None;
-        }
+        self.agent_input.set_thread_drag_press(thread, None);
     }
 
     /// One key, or one change of modifiers, from a thread's virtual keyboard
@@ -632,14 +604,13 @@ impl State {
         if let Some((evdev, false)) = key.key {
             let held = self
                 .agent_input
-                .threads
-                .get(thread)
+                .thread(thread)
                 .is_some_and(|st| st.held_keys.contains(&(target.surface, evdev)));
             if !held {
                 return Err(("invalid_request", "that key is not held in this window".into()));
             }
         }
-        let sends_keymap = self.agent_input.client_keymap.get(&target.client_id).map(|k| k.id) != Some(key.keymap.id);
+        let sends_keymap = self.agent_input.client_keymap_id(target.client_id) != Some(key.keymap.id);
         let keyboards = self.objects_of(target.client_id, true).len();
         if sends_keymap && self.may_hold_descriptors(target.client_id, keyboards).is_err() {
             return Err((
@@ -662,15 +633,8 @@ impl State {
                 self.agent_input.record_serial(serial, thread);
                 self.send_keyboard_modifiers(target.client_id, serial, key.modifiers);
                 self.send_raw_agent_key(thread, target.client_id, evdev, pressed);
-                if let Some(st) = self.agent_input.threads.get_mut(thread) {
-                    if pressed {
-                        if !st.held_keys.contains(&(target.surface, evdev)) {
-                            st.held_keys.push((target.surface, evdev));
-                        }
-                    } else {
-                        st.held_keys.retain(|&held| held != (target.surface, evdev));
-                    }
-                }
+                self.agent_input
+                    .record_thread_key_state(thread, target.surface, evdev, pressed);
             }
             None => {
                 let serial = self.next_serial();

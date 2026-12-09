@@ -11,21 +11,7 @@ use crate::{
 
 impl State {
     fn count_pending_wayland_ops_for_client(&self, client_id: ClientId) -> usize {
-        let paced = self
-            .agent_input
-            .pending_paced
-            .values()
-            .filter(
-                |p| matches!(p.target.reply, AgentOpReplyTarget::Wayland { client_id: cid, .. } if cid == client_id),
-            )
-            .count();
-        let waits = self
-            .agent_input
-            .pending_waits
-            .values()
-            .filter(|p| matches!(p.reply, AgentOpReplyTarget::Wayland { client_id: cid, .. } if cid == client_id))
-            .count();
-        paced + waits
+        self.agent_input.pending_wayland_op_count(client_id)
     }
 
     pub(crate) fn create_agent_op_object(
@@ -61,13 +47,7 @@ impl State {
             self.finish_agent_op(target, Err(("busy", "too many pending Agent ops on this client")));
             return false;
         }
-        if !is_wait
-            && self
-                .agent_input
-                .pending_paced
-                .values()
-                .any(|p| p.target.thread == thread)
-        {
+        if !is_wait && self.agent_input.has_pending_paced_for_thread(thread) {
             self.finish_agent_op(
                 target,
                 Err(("busy", "another paced input op is already in flight for this thread")),

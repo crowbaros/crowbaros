@@ -214,13 +214,9 @@ impl State {
         if self.data.drag_uses_source(source) {
             self.cancel_drag();
         }
-        let agent_threads: Vec<String> = self
+        let agent_threads = self
             .agent_input
-            .threads
-            .iter()
-            .filter(|(_, st)| st.active_drag.as_ref().is_some_and(|d| d.source == Some(source)))
-            .map(|(t, _)| t.clone())
-            .collect();
+            .threads_where(|_, st| st.active_drag.as_ref().is_some_and(|d| d.source == Some(source)));
         for thread in agent_threads {
             self.cancel_agent_drag(&thread);
         }
@@ -230,20 +226,7 @@ impl State {
         if let Some(target) = self.data.take_drag_target_for_device(client, device) {
             self.leave_drag_target(target, false);
         }
-        let agent_targets: Vec<Target> = self
-            .agent_input
-            .threads
-            .values_mut()
-            .filter_map(|st| {
-                let drag = st.active_drag.as_mut()?;
-                let target = drag
-                    .target
-                    .filter(|target| target.client == client && target.device == device)?;
-                drag.target = None;
-                Some(target)
-            })
-            .collect();
-        for target in agent_targets {
+        for target in self.agent_input.take_thread_drag_targets_for_device(client, device) {
             self.leave_drag_target(target, false);
         }
     }
@@ -255,54 +238,26 @@ impl State {
         {
             self.forget_drag_press();
         }
-        let clear_press_threads: Vec<String> = self
-            .agent_input
-            .threads
-            .iter()
-            .filter(|(_, st)| {
-                st.drag_press
-                    .is_some_and(|(origin, _)| self.in_drag_subtree(origin, surface))
-            })
-            .map(|(t, _)| t.clone())
-            .collect();
+        let clear_press_threads = self.agent_input.threads_where(|_, st| {
+            st.drag_press
+                .is_some_and(|(origin, _)| self.in_drag_subtree(origin, surface))
+        });
         for thread in clear_press_threads {
-            if let Some(st) = self.agent_input.threads.get_mut(&thread) {
-                st.drag_press = None;
-            }
+            self.agent_input.set_thread_drag_press(&thread, None);
         }
-        let agent_cancel: Vec<String> = self
-            .agent_input
-            .threads
-            .iter()
-            .filter(|(_, st)| {
-                st.active_drag
-                    .as_ref()
-                    .is_some_and(|d| self.in_drag_subtree(d.origin, surface) || d.window == surface)
-            })
-            .map(|(t, _)| t.clone())
-            .collect();
+        let agent_cancel = self.agent_input.threads_where(|_, st| {
+            st.active_drag
+                .as_ref()
+                .is_some_and(|d| self.in_drag_subtree(d.origin, surface) || d.window == surface)
+        });
         for thread in agent_cancel {
             self.cancel_agent_drag(&thread);
         }
-        let agent_leave: Vec<(String, Target)> = self
+        let agent_leave = self
             .agent_input
-            .threads
-            .iter()
-            .filter_map(|(t, st)| {
-                let target = st.active_drag.as_ref()?.target?;
-                self.in_drag_subtree(target.surface, surface)
-                    .then(|| (t.clone(), target))
-            })
-            .collect();
+            .active_drag_targets_where(|target_surface| self.in_drag_subtree(target_surface, surface));
         for (thread, target) in agent_leave {
-            if let Some(drag) = self
-                .agent_input
-                .threads
-                .get_mut(&thread)
-                .and_then(|st| st.active_drag.as_mut())
-            {
-                drag.target = None;
-            }
+            self.agent_input.set_thread_drag_target(&thread, None);
             self.leave_drag_target(target, true);
         }
         let Some(drag) = self.data.drag() else {
@@ -336,20 +291,7 @@ impl State {
         if self.data.clear_drag_icon_if(surface) {
             self.queue_redraw_all();
         }
-        let icon_windows: Vec<SurfaceId> = self
-            .agent_input
-            .threads
-            .values_mut()
-            .filter_map(|st| {
-                let drag = st.active_drag.as_mut()?;
-                if drag.icon == Some(surface) {
-                    drag.icon = None;
-                    Some(drag.window)
-                } else {
-                    None
-                }
-            })
-            .collect();
+        let icon_windows = self.agent_input.clear_thread_drag_icons_if(surface);
         let mut visible_icon_cleared = false;
         let mut hidden_workspaces = Vec::new();
         for window in icon_windows {
@@ -374,8 +316,7 @@ impl State {
     pub(crate) fn agent_drag_motion(&mut self, thread: &str, time: u32, local: (i32, i32)) {
         let Some((window, drag_client, source, old)) = self
             .agent_input
-            .threads
-            .get(thread)
+            .thread(thread)
             .and_then(|st| st.active_drag.as_ref())
             .map(|d| (d.window, d.client, d.source, d.target))
         else {
@@ -395,25 +336,13 @@ impl State {
             .is_some_and(|s| source.is_some() || s.client == drag_client);
         let hit = hit_allowed.then_some((hit_surface, (sx, sy)));
         let target = self.step_drag_target(old, hit, source, time);
-        if let Some(drag) = self
-            .agent_input
-            .threads
-            .get_mut(thread)
-            .and_then(|st| st.active_drag.as_mut())
-        {
-            drag.target = target;
-        }
+        self.agent_input.set_thread_drag_target(thread, target);
     }
 
     /// Completes an active per-thread Agent drag on button release without
     /// touching the person's seat or clipboard.
     pub(crate) fn drop_agent_drag(&mut self, thread: &str) {
-        let Some(drag) = self
-            .agent_input
-            .threads
-            .get_mut(thread)
-            .and_then(|st| st.active_drag.take())
-        else {
+        let Some(drag) = self.agent_input.take_thread_drag(thread) else {
             return;
         };
         self.finish_taken_drag(drag.source, drag.target);
@@ -424,12 +353,7 @@ impl State {
 
     /// Cancels an active per-thread Agent drag without touching the human seat.
     pub(crate) fn cancel_agent_drag(&mut self, thread: &str) {
-        let Some(drag) = self
-            .agent_input
-            .threads
-            .get_mut(thread)
-            .and_then(|st| st.active_drag.take())
-        else {
+        let Some(drag) = self.agent_input.take_thread_drag(thread) else {
             return;
         };
         self.cancel_drag_parts(drag.source, drag.target);

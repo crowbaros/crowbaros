@@ -8,7 +8,7 @@
 
 use std::sync::Arc;
 
-use fulcrum_sys::xkb::{Keyboard, KeymapNames, Modifiers};
+use fulcrum_sys::xkb::{Keyboard, Modifiers};
 use fulcrum_wire::{
     ObjectId,
     protocol::wayland::{wl_keyboard, wl_pointer},
@@ -42,14 +42,7 @@ impl State {
     /// Returns the Agent thread currently owning `client_id`'s offered
     /// clipboard/primary selection, if any.
     pub(crate) fn agent_selection_holder_for_client(&self, client_id: ClientId) -> Option<String> {
-        match self.agent_input.client_selection_holder.get(&client_id) {
-            Some(FocusHolder::Agent(thread)) => Some(thread.clone()),
-            Some(FocusHolder::Human) => None,
-            None => match self.agent_input.client_keyboard_focus.get(&client_id) {
-                Some((_, FocusHolder::Agent(thread))) => Some(thread.clone()),
-                _ => None,
-            },
-        }
+        self.agent_input.agent_selection_holder(client_id)
     }
 
     /// Ensures `client_id` holds the person's clipboard and primary selection
@@ -60,7 +53,7 @@ impl State {
     pub(crate) fn ensure_human_selection_offer(&mut self, client_id: ClientId) {
         if self.keyboard_client() != Some(client_id) {
             if matches!(
-                self.agent_input.client_selection_holder.remove(&client_id),
+                self.agent_input.remove_selection_holder(client_id),
                 Some(FocusHolder::Agent(_))
             ) {
                 self.offer_source_to_client(client_id, None);
@@ -68,63 +61,39 @@ impl State {
             }
             return;
         }
-        if self.agent_input.client_selection_holder.get(&client_id) == Some(&FocusHolder::Human) {
+        if self.agent_input.selection_holder(client_id) == Some(&FocusHolder::Human) {
             return;
         }
         self.offer_selection(client_id);
         self.offer_primary_selection(client_id);
-        self.agent_input
-            .client_selection_holder
-            .insert(client_id, FocusHolder::Human);
+        self.agent_input.set_selection_holder(client_id, FocusHolder::Human);
     }
 
     /// Ensures `client_id` is currently offered ONLY `thread`'s isolated
     /// clipboard and primary selection (never the person's).
     pub(crate) fn ensure_agent_selection_offer(&mut self, thread: &str, client_id: ClientId) {
         let wanted = FocusHolder::Agent(thread.to_string());
-        if self.agent_input.client_selection_holder.get(&client_id) == Some(&wanted) {
+        if self.agent_input.selection_holder(client_id) == Some(&wanted) {
             return;
         }
         let (clip, prim) = self
             .agent_input
-            .threads
-            .get(thread)
+            .thread(thread)
             .map(|t| (t.clipboard, t.primary))
             .unwrap_or((None, None));
         self.offer_source_to_client(client_id, clip);
         self.offer_primary_source_to_client(client_id, prim);
-        self.agent_input.client_selection_holder.insert(client_id, wanted);
+        self.agent_input.set_selection_holder(client_id, wanted);
     }
 
     fn clients_holding_agent_selection(&self, thread: &str) -> Vec<ClientId> {
-        let mut clients: Vec<ClientId> = self
-            .agent_input
-            .client_selection_holder
-            .iter()
-            .filter(|(_, holder)| matches!(holder, FocusHolder::Agent(t) if t == thread))
-            .map(|(cid, _)| *cid)
-            .collect();
-        for (cid, (_, holder)) in &self.agent_input.client_keyboard_focus {
-            if matches!(holder, FocusHolder::Agent(t) if t == thread)
-                && !matches!(
-                    self.agent_input.client_selection_holder.get(cid),
-                    Some(FocusHolder::Human)
-                )
-                && !clients.contains(cid)
-            {
-                clients.push(*cid);
-            }
-        }
-        clients
+        self.agent_input.clients_holding_agent_selection(thread)
     }
 
     /// Stores a new clipboard `SourceId` on `thread`'s isolated Agent clipboard
     /// without touching the person's clipboard or clipboard history.
     pub(crate) fn set_agent_clipboard(&mut self, thread: &str, new: Option<SourceId>) {
-        let old = {
-            let entry = self.agent_input.threads.entry(thread.to_string()).or_default();
-            std::mem::replace(&mut entry.clipboard, new)
-        };
+        let old = self.agent_input.replace_thread_clipboard(thread, new);
         if let Some(old) = old.filter(|old| Some(*old) != new) {
             self.cancel_source(old);
         }
@@ -136,10 +105,7 @@ impl State {
     /// Stores a new primary selection on `thread`'s isolated Agent primary
     /// selection without touching the person's primary selection.
     pub(crate) fn set_agent_primary_selection(&mut self, thread: &str, new: Option<PrimarySourceId>) {
-        let old = {
-            let entry = self.agent_input.threads.entry(thread.to_string()).or_default();
-            std::mem::replace(&mut entry.primary, new)
-        };
+        let old = self.agent_input.replace_thread_primary(thread, new);
         if let Some(old) = old.filter(|old| Some(*old) != new) {
             self.cancel_primary_source(old);
         }
@@ -150,20 +116,7 @@ impl State {
 
     /// Clears a destroyed clipboard `SourceId` from any Agent thread that held it.
     pub(crate) fn forget_agent_clipboard_source(&mut self, source: SourceId) {
-        let affected: Vec<String> = self
-            .agent_input
-            .threads
-            .iter_mut()
-            .filter_map(|(thread, st)| {
-                if st.clipboard == Some(source) {
-                    st.clipboard = None;
-                    Some(thread.clone())
-                } else {
-                    None
-                }
-            })
-            .collect();
-        for thread in affected {
+        for thread in self.agent_input.clear_clipboard_source(source) {
             for client_id in self.clients_holding_agent_selection(&thread) {
                 self.offer_source_to_client(client_id, None);
             }
@@ -172,20 +125,7 @@ impl State {
 
     /// Clears a destroyed primary selection source from any Agent thread that held it.
     pub(crate) fn forget_agent_primary_source(&mut self, source: PrimarySourceId) {
-        let affected: Vec<String> = self
-            .agent_input
-            .threads
-            .iter_mut()
-            .filter_map(|(thread, st)| {
-                if st.primary == Some(source) {
-                    st.primary = None;
-                    Some(thread.clone())
-                } else {
-                    None
-                }
-            })
-            .collect();
-        for thread in affected {
+        for thread in self.agent_input.clear_primary_source(source) {
             for client_id in self.clients_holding_agent_selection(&thread) {
                 self.offer_primary_source_to_client(client_id, None);
             }
@@ -195,7 +135,7 @@ impl State {
     /// Sends a true `wl_keyboard.leave` on `client_id` if `client_id` currently
     /// has a wire keyboard focus entered.
     pub(crate) fn leave_client_keyboard(&mut self, client_id: ClientId) {
-        let Some((surface, _)) = self.agent_input.client_keyboard_focus.remove(&client_id) else {
+        let Some((surface, _)) = self.agent_input.take_keyboard_focus(client_id) else {
             return;
         };
         let Some(object) = self.surface(surface).map(|s| s.object) else {
@@ -218,7 +158,7 @@ impl State {
     /// Sends a true `wl_pointer.leave` on `client_id` if `client_id` currently
     /// has a wire pointer focus entered.
     pub(crate) fn leave_client_pointer(&mut self, client_id: ClientId) {
-        let Some((surface, _)) = self.agent_input.client_pointer_focus.remove(&client_id) else {
+        let Some((surface, _)) = self.agent_input.take_pointer_focus(client_id) else {
             return;
         };
         let Some(object) = self.surface(surface).map(|s| s.object) else {
@@ -253,12 +193,10 @@ impl State {
         };
         let held_by_thread = self
             .agent_input
-            .client_pointer_focus
-            .get(&client_id)
+            .pointer_focus(client_id)
             .is_some_and(|(surface, holder)| {
                 let root = self.root_of(*surface);
-                self.toplevel_of(root).unwrap_or(root) == from
-                    && matches!(holder, crate::model::agent_input::FocusHolder::Agent(t) if t == thread)
+                self.toplevel_of(root).unwrap_or(root) == from && matches!(holder, FocusHolder::Agent(t) if t == thread)
             });
         if held_by_thread {
             self.leave_client_pointer(client_id);
@@ -272,10 +210,7 @@ impl State {
         if !held_there {
             self.leave_virtual_pointer(thread, from, None);
         }
-        if let Some(st) = self.agent_input.threads.get_mut(thread) {
-            st.pointer_window = None;
-            st.pointer_pos = None;
-        }
+        self.agent_input.clear_thread_pointer(thread);
         if from.is_some_and(|from| self.window_is_shown(from)) {
             self.queue_redraw_all();
         }
@@ -290,7 +225,7 @@ impl State {
         };
         // Restore the person's keymap in case a thread's virtual keyboard changed this client's keymap.
         let keymap_changed = self.ensure_client_keymap(client_id, None);
-        if self.agent_input.client_keyboard_focus.get(&client_id) == Some(&(focus, FocusHolder::Human)) {
+        if self.agent_input.client_has_human_keyboard_focus(client_id, focus) {
             self.ensure_human_selection_offer(client_id);
             if keymap_changed {
                 let serial = self.next_serial();
@@ -303,17 +238,14 @@ impl State {
         self.leave_client_keyboard(client_id);
         self.offer_selection(client_id);
         self.offer_primary_selection(client_id);
-        self.agent_input
-            .client_selection_holder
-            .insert(client_id, FocusHolder::Human);
+        self.agent_input.set_selection_holder(client_id, FocusHolder::Human);
         let serial = self.next_serial();
         self.agent_input.record_human_serial(serial);
         for keyboard in self.objects_of(client_id, true) {
             self.send_keyboard_enter(client_id, keyboard, focus, serial);
         }
         self.agent_input
-            .client_keyboard_focus
-            .insert(client_id, (focus, FocusHolder::Human));
+            .set_keyboard_focus(client_id, focus, FocusHolder::Human);
     }
 
     /// Sends Agent `wl_keyboard.enter` + `modifiers` on a single newly created
@@ -331,7 +263,7 @@ impl State {
         };
         let modifiers = self
             .ensure_agent_keyboard(thread)
-            .map(|kb| kb.modifiers())
+            .map(Keyboard::modifiers)
             .unwrap_or_default();
         let serial = self.next_serial();
         self.agent_input.record_serial(serial, thread);
@@ -364,7 +296,7 @@ impl State {
     pub(crate) fn ensure_agent_keyboard_focus(&mut self, thread: &str, client_id: ClientId, surface: SurfaceId) {
         let modifiers = self
             .ensure_agent_keyboard(thread)
-            .map(|kb| kb.modifiers())
+            .map(Keyboard::modifiers)
             .unwrap_or_default();
         self.ensure_agent_keyboard_focus_with(thread, client_id, surface, None, modifiers);
     }
@@ -384,8 +316,10 @@ impl State {
             return;
         };
         let keymap_changed = self.ensure_client_keymap(client_id, keymap);
-        let wanted = (surface, FocusHolder::Agent(thread.to_string()));
-        if self.agent_input.client_keyboard_focus.get(&client_id) == Some(&wanted) {
+        if self
+            .agent_input
+            .client_has_agent_keyboard_focus(client_id, surface, thread)
+        {
             self.ensure_agent_selection_offer(thread, client_id);
             if keymap_changed {
                 let serial = self.next_serial();
@@ -397,15 +331,13 @@ impl State {
         self.leave_client_keyboard(client_id);
         let (clip, prim) = self
             .agent_input
-            .threads
-            .get(thread)
+            .thread(thread)
             .map(|t| (t.clipboard, t.primary))
             .unwrap_or((None, None));
         self.offer_source_to_client(client_id, clip);
         self.offer_primary_source_to_client(client_id, prim);
         self.agent_input
-            .client_selection_holder
-            .insert(client_id, FocusHolder::Agent(thread.to_string()));
+            .set_selection_holder(client_id, FocusHolder::Agent(thread.to_string()));
         let serial = self.next_serial();
         self.agent_input.record_serial(serial, thread);
         for keyboard in self.objects_of(client_id, true) {
@@ -430,13 +362,14 @@ impl State {
                 );
             }
         }
-        self.agent_input.client_keyboard_focus.insert(client_id, wanted);
+        self.agent_input
+            .set_keyboard_focus(client_id, surface, FocusHolder::Agent(thread.to_string()));
     }
 
     /// Makes the keymap `client_id`'s `wl_keyboard`s read keys in the
     /// person's (`None`) or a virtual keyboard's. Returns whether it sent one.
     pub(crate) fn ensure_client_keymap(&mut self, client_id: ClientId, keymap: Option<&Arc<SealedKeymap>>) -> bool {
-        let current = self.agent_input.client_keymap.get(&client_id).map(|k| k.id);
+        let current = self.agent_input.client_keymap_id(client_id);
         if current == keymap.map(|k| k.id) {
             return false;
         }
@@ -462,14 +395,7 @@ impl State {
                 );
             }
         }
-        match keymap {
-            Some(keymap) => {
-                self.agent_input.client_keymap.insert(client_id, keymap.clone());
-            }
-            None => {
-                self.agent_input.client_keymap.remove(&client_id);
-            }
-        }
+        self.agent_input.set_client_keymap(client_id, keymap.cloned());
         true
     }
 
@@ -490,41 +416,20 @@ impl State {
         }
     }
 
-    pub(crate) fn ensure_agent_keyboard(&mut self, thread: &str) -> Option<&mut Keyboard> {
+    pub(crate) fn ensure_agent_keyboard(&mut self, thread: &str) -> Option<&Keyboard> {
         let layout = self.input_config().layout.clone();
-        let entry = self.agent_input.threads.entry(thread.to_string()).or_default();
-        if entry.keyboard.is_none() {
-            let names = KeymapNames {
-                layout,
-                ..Default::default()
-            };
-            entry.keyboard = Keyboard::new(&names)
-                .or_else(|_| Keyboard::new(&KeymapNames::default()))
-                .ok();
-        }
-        entry.keyboard.as_mut()
+        self.agent_input.ensure_thread_keyboard(thread, layout)
     }
 
     /// Rebuilds per-thread Agent xkb states when the person changes keyboard layout.
     pub(crate) fn agent_input_layout_changed(&mut self) {
-        for thread in self.agent_input.threads.values_mut() {
-            thread.keyboard = None;
-        }
+        self.agent_input.clear_thread_keyboards();
     }
 
     /// Cleans up Agent focus tracking when a surface is destroyed or unmapped.
     pub(crate) fn agent_input_surface_removed(&mut self, surface: SurfaceId) {
         // Clear any virtual keymap alongside the thread's keyboard focus when the surface leaves.
-        let left: Vec<ClientId> = self
-            .agent_input
-            .client_keyboard_focus
-            .iter()
-            .filter(|(_, (s, holder))| *s == surface && matches!(holder, FocusHolder::Agent(_)))
-            .map(|(cid, _)| *cid)
-            .collect();
-        self.agent_input.client_keyboard_focus.retain(|_, (s, _)| *s != surface);
-        self.agent_input.client_pointer_focus.retain(|_, (s, _)| *s != surface);
-        for client_id in left {
+        for client_id in self.agent_input.remove_surface_focus(surface) {
             self.ensure_client_keymap(client_id, None);
         }
     }
@@ -560,7 +465,6 @@ impl State {
 fn st_holds_any_button(state: &State, thread: &str, window: SurfaceId) -> bool {
     state
         .agent_input
-        .threads
-        .get(thread)
+        .thread(thread)
         .is_some_and(|st| st.held_buttons.iter().any(|&(held, _)| held == window))
 }

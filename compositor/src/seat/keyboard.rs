@@ -78,10 +78,7 @@ impl State {
         }
         if let Some(old) = old
             && let Some(client_id) = self.surface(old).map(|s| s.client)
-            && matches!(
-                self.agent_input.client_keyboard_focus.get(&client_id),
-                Some((entered, crate::model::agent_input::FocusHolder::Human)) if *entered == old
-            )
+            && self.agent_input.client_has_human_keyboard_focus(client_id, old)
         {
             self.leave_client_keyboard(client_id);
         }

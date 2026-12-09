@@ -30,7 +30,7 @@ impl State {
         if self.locked_for(thread, surface) {
             return Err(("locked", "the desktop is locked".into()));
         }
-        if self.agent_input.global_stop {
+        if self.agent_input.is_stopped() {
             return Err(("stopped", "the person stopped the Agent's hands".into()));
         }
         let Some(window_idx) = self
@@ -55,7 +55,7 @@ impl State {
         if check_human_hold && self.is_process_held_by_human(pkey) {
             return Err(("stepped_in", "the person stepped in to this window".into()));
         }
-        if let Some(owner) = self.agent_input.window_owner.get(&surface).cloned()
+        if let Some(owner) = self.agent_input.window_owner(surface).cloned()
             && owner != thread
         {
             let owner_still_authorized = !self.locked_for(&owner, surface)
@@ -79,21 +79,7 @@ impl State {
     /// `pointer_button(pressed)`), optionally filtered to a single window, so
     /// cancellation paths never leave a target app with a stuck button.
     pub(super) fn release_held_agent_buttons(&mut self, thread: &str, window_filter: Option<SurfaceId>) {
-        let buttons: Vec<(SurfaceId, u32)> = {
-            let Some(st) = self.agent_input.threads.get_mut(thread) else {
-                return;
-            };
-            let mut released = Vec::new();
-            st.held_buttons.retain(|&(win, btn)| {
-                if window_filter.is_none_or(|target| target == win) {
-                    released.push((win, btn));
-                    false
-                } else {
-                    true
-                }
-            });
-            released
-        };
+        let buttons = self.agent_input.take_thread_held_buttons(thread, window_filter);
         for (win, button) in buttons {
             if let Some(client_id) = self.surface(win).map(|s| s.client) {
                 self.send_agent_pointer_button(thread, client_id, button, false);
@@ -104,43 +90,24 @@ impl State {
     /// Releases the keys a thread's virtual keyboard holds down, optionally
     /// in one window, as [`Self::release_held_agent_buttons`] does buttons.
     pub(super) fn release_held_agent_keys(&mut self, thread: &str, window_filter: Option<SurfaceId>) {
-        let keys: Vec<(SurfaceId, u32)> = {
-            let Some(st) = self.agent_input.threads.get_mut(thread) else {
-                return;
-            };
-            let mut released = Vec::new();
-            st.held_keys.retain(|&(win, key)| {
-                if window_filter.is_none_or(|target| target == win) {
-                    released.push((win, key));
-                    false
-                } else {
-                    true
-                }
-            });
-            released
-        };
+        let keys = self.agent_input.take_thread_held_keys(thread, window_filter);
         for (win, key) in keys {
             let Some(client_id) = self.surface(win).map(|s| s.client) else {
                 continue;
             };
-            let entered = matches!(
-                self.agent_input.client_keyboard_focus.get(&client_id),
-                Some((s, FocusHolder::Agent(t))) if *s == win && t == thread
-            );
-            if entered {
+            if self.agent_input.client_has_agent_keyboard_focus(client_id, win, thread) {
                 self.send_raw_agent_key(thread, client_id, key, false);
             }
         }
     }
 
     pub(super) fn release_window_ownership(&mut self, surface: SurfaceId) {
-        let Some(thread) = self.agent_input.window_owner.remove(&surface) else {
+        let Some(thread) = self.agent_input.release_window(surface) else {
             return;
         };
         if self
             .agent_input
-            .threads
-            .get(&thread)
+            .thread(&thread)
             .is_some_and(|st| st.active_drag.as_ref().is_some_and(|d| d.window == surface))
         {
             self.cancel_agent_drag(&thread);
@@ -149,27 +116,19 @@ impl State {
         self.release_held_agent_keys(&thread, Some(surface));
         let clear_press = self
             .agent_input
-            .threads
-            .get(&thread)
+            .thread(&thread)
             .and_then(|st| st.drag_press)
             .is_some_and(|(orig, _)| {
                 let root = self.root_of(orig);
                 self.toplevel_of(root).unwrap_or(root) == surface
             });
-        if let Some(st) = self.agent_input.threads.get_mut(&thread) {
-            if st.pointer_window == Some(surface) {
-                st.pointer_window = None;
-                st.pointer_pos = None;
-            }
-            if clear_press {
-                st.drag_press = None;
-            }
-        }
+        self.agent_input
+            .clear_thread_window_state(&thread, surface, clear_press);
         if let Some(client_id) = self.surface(surface).map(|s| s.client) {
-            if matches!(
-                self.agent_input.client_keyboard_focus.get(&client_id),
-                Some((s, FocusHolder::Agent(t))) if *s == surface && t == &thread
-            ) {
+            if self
+                .agent_input
+                .client_has_agent_keyboard_focus(client_id, surface, &thread)
+            {
                 self.leave_client_keyboard(client_id);
                 // Reset any virtual keymap back to the person's.
                 self.ensure_client_keymap(client_id, None);
@@ -179,7 +138,7 @@ impl State {
                     self.ensure_human_keyboard_focus(human_focus);
                 }
             }
-            if let Some((s, FocusHolder::Agent(t))) = self.agent_input.client_pointer_focus.get(&client_id).cloned() {
+            if let Some((s, FocusHolder::Agent(t))) = self.agent_input.pointer_focus(client_id).cloned() {
                 let root = self.root_of(s);
                 let top = self.toplevel_of(root).unwrap_or(root);
                 if top == surface && t == thread {
@@ -187,13 +146,13 @@ impl State {
                 }
             }
             if matches!(
-                self.agent_input.client_selection_holder.get(&client_id),
+                self.agent_input.selection_holder(client_id),
                 Some(FocusHolder::Agent(t)) if t == &thread
             ) {
                 if self.keyboard_client() == Some(client_id) {
                     self.ensure_human_selection_offer(client_id);
                 } else {
-                    self.agent_input.client_selection_holder.remove(&client_id);
+                    self.agent_input.remove_selection_holder(client_id);
                 }
             }
         }
@@ -205,7 +164,7 @@ impl State {
     }
 
     pub(super) fn claim_window_owner(&mut self, surface: SurfaceId, thread: &str) {
-        let prev = self.agent_input.window_owner.insert(surface, thread.to_string());
+        let prev = self.agent_input.claim_window(surface, thread);
         if self.window_is_shown(surface) {
             if prev.as_deref() != Some(thread) {
                 self.queue_redraw_all();

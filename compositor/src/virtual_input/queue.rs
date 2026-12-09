@@ -151,13 +151,7 @@ impl State {
     fn run_virtual_event(&mut self, queue: u64, thread: &str, event: VirtualEvent) -> Ran {
         let reply = AgentOpReplyTarget::Virtual { queue };
         // Serialize one op at a time per thread, except releases which only undo prior input.
-        if !event.is_release()
-            && self
-                .agent_input
-                .pending_paced
-                .values()
-                .any(|p| p.target.thread == thread)
-        {
+        if !event.is_release() && self.agent_input.has_pending_paced_for_thread(thread) {
             if matches!(event, VirtualEvent::Motion(_))
                 && let Some(queue) = self.virtual_input.queue_mut(queue)
             {
@@ -171,7 +165,7 @@ impl State {
             );
             return self.virtual_dropped("busy", "another paced op is in flight for this thread");
         }
-        let st = self.agent_input.threads.get(thread);
+        let st = self.agent_input.thread(thread);
         let pointer_window = st.and_then(|st| st.pointer_window);
         let pointer_pos = st.and_then(|st| st.pointer_pos);
         let keyboard_window = st.and_then(|st| st.keyboard_window);
@@ -268,8 +262,7 @@ impl State {
             VirtualEvent::Button { button, pressed } => {
                 let pressed_in = self
                     .agent_input
-                    .threads
-                    .get(thread)
+                    .thread(thread)
                     .and_then(|st| st.held_buttons.iter().find(|&&(_, held)| held == button))
                     .map(|&(window, _)| window);
                 let target = if pressed { pointer_window } else { pressed_in };
@@ -390,7 +383,7 @@ impl State {
 
     /// The window that has the thread's Agent's keyboard, with its size.
     fn virtual_keyboard_window(&self, thread: &str) -> Option<(SurfaceId, (i32, i32))> {
-        let surface = self.agent_input.threads.get(thread)?.keyboard_window?;
+        let surface = self.agent_input.thread(thread)?.keyboard_window?;
         let window = self.window_stack().iter().find(|w| w.surface == surface)?;
         let rect = self.window_rect(window);
         (rect.width > 0 && rect.height > 0).then_some((surface, (rect.width, rect.height)))
@@ -427,8 +420,7 @@ impl State {
 fn st_holds_button(state: &State, thread: &str, window: SurfaceId, button: u32) -> bool {
     state
         .agent_input
-        .threads
-        .get(thread)
+        .thread(thread)
         .is_some_and(|st| st.held_buttons.contains(&(window, button)))
 }
 
