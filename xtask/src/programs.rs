@@ -23,10 +23,9 @@
 //!   `use` or call it by a path;
 //! - `current_exe()`, which is the program itself and no other.
 //!
-//! A string that is the whole path of a file in one of the system's program
-//! folders names a program wherever it is written, since such a path is
-//! written to be run: this is how a program kept in a constant that a
-//! closure or a table hands to a start is found.
+//! Each start belongs to the file that calls `Command::new` or calls the
+//! function that starts what it is given, even when the program's name is
+//! taken from a constant another file or crate declares.
 //!
 //! Anything else given to a start is a name made as the program runs: a
 //! setting, a recipe's step, an argument. Such a start is reported with the
@@ -44,17 +43,6 @@ use crate::{
     source::{Token, group_end, read_code, spells},
     test_hooks::kept_out_of_what_ships,
 };
-
-/// The folders a string names a program by its whole path in.
-const PROGRAM_FOLDERS: [&str; 7] = [
-    "/bin/",
-    "/sbin/",
-    "/usr/bin/",
-    "/usr/sbin/",
-    "/usr/local/bin/",
-    "/usr/local/sbin/",
-    "/usr/libexec/",
-];
 
 /// The types whose constructor, given a string, is that string as a path or
 /// a name.
@@ -86,8 +74,8 @@ const FOLLOWED: usize = 8;
 /// What the sources say of the programs they start, outside tests.
 #[derive(Debug, Default, PartialEq, Eq)]
 pub(crate) struct Programs {
-    /// Each string that names a program where one is started, as the file
-    /// that writes it and the string as the source has it.
+    /// Each start whose program a string or constant names, as the file that
+    /// starts it and the string as the source has it.
     pub(crate) named: BTreeSet<(String, String)>,
     /// Each start no string names, as its file and the function it is in.
     pub(crate) unnamed: BTreeSet<(String, String)>,
@@ -96,19 +84,6 @@ pub(crate) struct Programs {
 /// The program a string names: what follows its last `/`.
 pub(crate) fn program_of(literal: &str) -> &str {
     literal.rsplit('/').next().unwrap_or(literal)
-}
-
-/// Whether `text` is the whole path of a file in one of
-/// [`PROGRAM_FOLDERS`].
-fn is_program_path(text: &str) -> bool {
-    PROGRAM_FOLDERS.iter().any(|folder| {
-        text.strip_prefix(folder).is_some_and(|name| {
-            !name.is_empty()
-                && name
-                    .chars()
-                    .all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | '+' | '-'))
-        })
-    })
 }
 
 /// A function, as a start inside it and a call of it are read.
@@ -144,8 +119,8 @@ struct File<'a> {
 
 /// What a start is given, once read.
 enum Value {
-    /// A string, and the file that writes it.
-    Literal(usize, String),
+    /// A string literal naming the program.
+    Literal(String),
     /// The parameter at this place of the function the start is in.
     Parameter(usize),
     /// The program itself.
@@ -203,8 +178,8 @@ pub(crate) fn program_starts(files: &[(String, String)]) -> Programs {
         let function = read.function_around(file, start);
         for value in read.values_at(file, start..end) {
             match value {
-                Value::Literal(written_in, text) => {
-                    programs.named.insert((read.files[written_in].path.to_owned(), text));
+                Value::Literal(text) => {
+                    programs.named.insert((read.files[file].path.to_owned(), text));
                 }
                 Value::Unnamed => {
                     programs.unnamed.insert((
@@ -213,15 +188,6 @@ pub(crate) fn program_starts(files: &[(String, String)]) -> Programs {
                     ));
                 }
                 Value::Parameter(_) | Value::Own => {}
-            }
-        }
-    }
-    for file in &read.files {
-        for token in &file.tokens {
-            if let Token::Text(text) = token
-                && is_program_path(text)
-            {
-                programs.named.insert((file.path.to_owned(), text.clone()));
             }
         }
     }
@@ -398,7 +364,7 @@ impl<'a> Sources<'a> {
             return;
         };
         match expression {
-            [Token::Text(text)] => values.push(Value::Literal(file, text.clone())),
+            [Token::Text(text)] => values.push(Value::Literal(text.clone())),
             [Token::Ident(word), ..] if word == "if" => {
                 for branch in branches(tokens, given) {
                     match branch {
@@ -980,7 +946,7 @@ mod tests {
     }
 
     #[test]
-    fn a_constant_given_to_a_start_names_the_program_where_the_constant_is_written() {
+    fn a_constant_given_to_a_start_belongs_to_the_file_that_starts_it() {
         let files = [
             (
                 "libs/crowbar-actions/src/wpctl/mod.rs",
@@ -1037,10 +1003,10 @@ mod tests {
             pairs(&[
                 ("apps/studio-settings/src/sound.rs", "pw-mon"),
                 ("apps/studio-settings/src/sound.rs", "pw-top"),
+                ("apps/studio-settings/src/sound.rs", "wpctl"),
                 ("base/helpers/src/keyring.rs", "keyring-daemon"),
-                ("libs/crowbar-actions/src/software/xbps.rs", "xbps-query"),
-                ("libs/crowbar-actions/src/wpctl/mod.rs", "/opt/audio/wpctl"),
-                ("libs/crowbar-actions/src/wpctl/mod.rs", "wpctl"),
+                ("base/launcher/src/quick_controls.rs", "/opt/audio/wpctl"),
+                ("libs/crowbar-vendor-apps/src/void.rs", "xbps-query"),
             ])
         );
         assert_eq!(
@@ -1208,65 +1174,27 @@ mod tests {
     }
 
     #[test]
-    fn the_whole_path_of_a_file_in_a_program_folder_names_a_program_wherever_it_is_written() {
-        for path in [
-            "/bin/sh",
-            "/sbin/ip",
-            "/usr/bin/xbps-query",
-            "/usr/sbin/sv",
-            "/usr/local/bin/crowbar",
-            "/usr/local/sbin/tool",
-            "/usr/libexec/at-spi-bus-launcher",
-            "/usr/bin/g++",
-            "/usr/bin/python3.13",
+    fn a_program_path_not_passed_to_a_start_is_not_a_start() {
+        for (path, expected) in [
+            ("/bin/sh", "sh"),
+            ("/sbin/ip", "ip"),
+            ("/usr/bin/xbps-query", "xbps-query"),
+            ("/usr/sbin/sv", "sv"),
+            ("/usr/local/bin/crowbar", "crowbar"),
+            ("/usr/libexec/at-spi-bus-launcher", "at-spi-bus-launcher"),
+            ("pw-mon", "pw-mon"),
         ] {
-            assert!(is_program_path(path), "{path}");
-            assert_eq!(program_of(path), path.rsplit('/').next().unwrap());
+            assert_eq!(program_of(path), expected);
         }
-        for other in [
-            "/usr/bin",
-            "/usr/bin/",
-            "/usr/bin:/usr/sbin",
-            "/usr/bin/env sh",
-            "/usr/bin/{name}",
-            "/usr/share/crowbaros/recipes",
-            "/usr/bin/a/b",
-            "usr/bin/sv",
-            "{root}/usr/bin/sv",
-            "/home/alex/bin/tool",
-            "",
-        ] {
-            assert!(!is_program_path(other), "{other}");
-        }
-        assert_eq!(program_of("pw-mon"), "pw-mon");
 
-        let files = [(
-            "base/helpers/src/root_helper/acts.rs",
-            concat!(
-                "const DAEMON: &str = \"/usr/bin/gnome-keyring-daemon\";\n",
-                "fn spec(act: &Act) -> (&'static str, Vec<String>) {\n",
-                "    match act { Act::Restart => (\"/usr/bin/reboot\", Vec::new()), Act::Service => (\"/usr/bin/sv\", args()) }\n",
-                "}\n",
-                "fn run(act: &Act, as_person: &dyn Fn(&str) -> Command) {\n",
-                "    let (program, args) = spec(act);\n",
-                "    Command::new(program).args(args).status();\n",
-                "    as_person(DAEMON).status();\n",
-                "}\n",
-                "const PATH: &str = \"/usr/bin:/usr/sbin\";\n",
-                "#[cfg(test)]\nmod tests { const SHELL: &str = \"/bin/bash\"; }\n",
+        let files = [
+            (
+                "libs/a/src/lib.rs",
+                "pub const PROG: &str = \"/usr/local/bin/tool\";\npub const SAMPLE: &str = \"/usr/local/bin/unused\";\n",
             ),
-        )];
-        assert_eq!(
-            named(&files),
-            pairs(&[
-                ("base/helpers/src/root_helper/acts.rs", "/usr/bin/gnome-keyring-daemon"),
-                ("base/helpers/src/root_helper/acts.rs", "/usr/bin/reboot"),
-                ("base/helpers/src/root_helper/acts.rs", "/usr/bin/sv"),
-            ])
-        );
-        assert_eq!(
-            unnamed(&files),
-            pairs(&[("base/helpers/src/root_helper/acts.rs", "run")])
-        );
+            ("apps/b/src/main.rs", "fn run() -> Command { Command::new(a::PROG) }\n"),
+        ];
+        assert_eq!(named(&files), pairs(&[("apps/b/src/main.rs", "/usr/local/bin/tool")]));
+        assert_eq!(unnamed(&files), []);
     }
 }
