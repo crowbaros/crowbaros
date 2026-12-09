@@ -35,12 +35,15 @@ pub(crate) mod testing {
     pub(crate) use super::history::HistoryBuilder;
 }
 
+use crate::discovery::{SessionDiscoverer, watch_specs_from_paths};
 use crate::harness::{
-    EffortSelector, ExternalSession, Harness, HarnessCapabilities, HarnessConfig, HarnessEvent, HarnessLaunchOptions,
-    HarnessSpawnError,
+    EffortSelector, ExternalSession, FirstTitleTiming, Harness, HarnessCapabilities, HarnessConfig, HarnessEvent,
+    HarnessKindSpec, HarnessLaunchOptions, HarnessSpawnError,
 };
+use crate::keyring::Keyring;
 use crate::mcp::McpServerSpec;
 use crate::version::LEVER_VERSION;
+use crate::watcher::WatchSpec;
 use agent_client_protocol_schema::ProtocolVersion;
 use agent_client_protocol_schema::v1::{
     AGENT_METHOD_NAMES, CLIENT_METHOD_NAMES, CancelNotification, ClientCapabilities, CloseSessionRequest,
@@ -55,7 +58,77 @@ use serde_json::{Value, json};
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::os::fd::RawFd;
 use std::path::PathBuf;
+use std::sync::Arc;
 use transport::AcpTransport;
+
+const DEFAULT_ACCENT: &str = "#6D8191";
+
+fn detect_acp_signin(_env: &[(String, String)], _sensitive_env_set: &[String]) -> Option<Option<String>> {
+    None
+}
+
+fn spawn_acp(config: &HarnessConfig, options: HarnessLaunchOptions) -> Result<Box<dyn Harness>, HarnessSpawnError> {
+    Ok(Box::new(AcpHarness::spawn_with_dialect(
+        config,
+        options,
+        Box::new(GenericAcpDialect),
+    )?))
+}
+
+/// Description of the generic Agent Client Protocol harness kind.
+pub(crate) const HARNESS_SPEC: HarnessKindSpec = HarnessKindSpec {
+    default_accent: DEFAULT_ACCENT,
+    default_args: &[],
+    builtin_id: None,
+    builtin_instance: None,
+    isolates_added_config_dir: false,
+    supports_free_hosted_models: false,
+    tracks_signin: false,
+    live_models_imply_signin: false,
+    min_version: None,
+    probe_version_with_args: false,
+    version_probe_scrub_inherited_env: &[],
+    version_probe_keep_configured_env: &[],
+    signin_env_vars: &[],
+    detect_local_signin: detect_acp_signin,
+    probe_account: None,
+    small_title_model: None,
+    first_title_timing: FirstTitleTiming::OnFirstTurnDoneIfUntitled,
+    spawn: spawn_acp,
+};
+
+pub(crate) fn make_discoverer(
+    config: &HarnessConfig,
+    specs: Vec<WatchSpec>,
+    dialect: Box<dyn AcpDialect>,
+    keyring: Option<&Arc<dyn Keyring>>,
+    sensitive_env: &[String],
+) -> AcpSessionDiscoverer {
+    match keyring {
+        Some(kr) if !sensitive_env.is_empty() => {
+            AcpSessionDiscoverer::with_keyring(config.clone(), specs, dialect, Arc::clone(kr), sensitive_env.to_vec())
+        }
+        _ => AcpSessionDiscoverer::new(config.clone(), specs, dialect),
+    }
+}
+
+pub(crate) fn discoverer(
+    config: &HarnessConfig,
+    keyring: Option<Arc<dyn Keyring>>,
+    sensitive_env: Vec<String>,
+) -> Option<Box<dyn SessionDiscoverer>> {
+    let explicit_watch = watch_specs_from_paths(&config.watch_paths);
+    if !explicit_watch.is_empty() {
+        return Some(Box::new(make_discoverer(
+            config,
+            explicit_watch,
+            Box::new(GenericAcpDialect),
+            keyring.as_ref(),
+            &sensitive_env,
+        )));
+    }
+    None
+}
 
 pub(super) struct LoadSessionContext {
     pub(super) thread_id: String,

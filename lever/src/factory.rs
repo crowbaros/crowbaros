@@ -2,18 +2,61 @@
 //! one place that hands the ACP adapter what a specific harness needs: its
 //! dialect and its session discoverer.
 
-use crate::acp::{AcpDialect, AcpHarness, AcpSessionDiscoverer, GenericAcpDialect};
-use crate::claude::ClaudeHarness;
-use crate::discovery::{SessionDiscoverer, watch_specs_from_paths};
-use crate::harness::{Harness, HarnessConfig, HarnessFactory, HarnessLaunchOptions, HarnessSpawnError};
+use crate::acp;
+#[cfg(test)]
+use crate::acp::{AcpDialect, GenericAcpDialect};
+use crate::claude;
+use crate::discovery::SessionDiscoverer;
+use crate::harness::{
+    Harness, HarnessConfig, HarnessFactory, HarnessKindSpec, HarnessLaunchOptions, HarnessSpawnError,
+};
 use crate::keyring::Keyring;
-use crate::opencode::{self, OpenCodeAcpDialect, OpenCodeSessionDiscoverer};
-use crate::watcher::WatchSpec;
+use crate::opencode;
+#[cfg(test)]
+use crate::opencode::OpenCodeAcpDialect;
 use crowbar_protocol::lever::HarnessKind;
 use std::sync::Arc;
 
-/// Production [`HarnessFactory`] routing Claude Code instances to
-/// [`ClaudeHarness`] and ACP instances to [`AcpHarness`].
+type DiscovererBuilder =
+    fn(&HarnessConfig, Option<Arc<dyn Keyring>>, Vec<String>) -> Option<Box<dyn SessionDiscoverer>>;
+
+struct KindRegistration {
+    spec: &'static HarnessKindSpec,
+    discoverer: DiscovererBuilder,
+}
+
+static OPENCODE_KIND: KindRegistration = KindRegistration {
+    spec: &opencode::HARNESS_SPEC,
+    discoverer: opencode::discoverer,
+};
+static CLAUDE_CODE_KIND: KindRegistration = KindRegistration {
+    spec: &claude::HARNESS_SPEC,
+    discoverer: claude::discoverer,
+};
+static ACP_KIND: KindRegistration = KindRegistration {
+    spec: &acp::HARNESS_SPEC,
+    discoverer: acp::discoverer,
+};
+
+/// Every harness kind Lever recognizes, in built-in display order.
+pub const ALL_HARNESS_SPECS: &[&HarnessKindSpec] =
+    &[&opencode::HARNESS_SPEC, &claude::HARNESS_SPEC, &acp::HARNESS_SPEC];
+
+fn registration(kind: HarnessKind) -> &'static KindRegistration {
+    match kind {
+        HarnessKind::OpenCode => &OPENCODE_KIND,
+        HarnessKind::ClaudeCode => &CLAUDE_CODE_KIND,
+        HarnessKind::Acp => &ACP_KIND,
+    }
+}
+
+/// Static description of `kind`, owned by its adapter module.
+pub fn describe(kind: HarnessKind) -> &'static HarnessKindSpec {
+    registration(kind).spec
+}
+
+/// Production [`HarnessFactory`] routing each configured instance to its
+/// adapter through [`describe`].
 #[derive(Debug, Default, Clone, Copy)]
 pub struct ProductionHarnessFactory;
 
@@ -23,18 +66,12 @@ impl HarnessFactory for ProductionHarnessFactory {
         config: &HarnessConfig,
         options: HarnessLaunchOptions,
     ) -> Result<Box<dyn Harness>, HarnessSpawnError> {
-        match config.kind {
-            HarnessKind::ClaudeCode => Ok(Box::new(ClaudeHarness::spawn_with_options(config, options)?)),
-            HarnessKind::OpenCode | HarnessKind::Acp => Ok(Box::new(AcpHarness::spawn_with_dialect(
-                config,
-                options,
-                acp_dialect_for_config(config),
-            )?)),
-        }
+        (describe(config.kind).spawn)(config, options)
     }
 }
 
 /// Selects the ACP dialect from `config.kind`.
+#[cfg(test)]
 fn acp_dialect_for_config(config: &HarnessConfig) -> Box<dyn AcpDialect> {
     match config.kind {
         HarnessKind::OpenCode => Box::new(OpenCodeAcpDialect::default()),
@@ -69,27 +106,11 @@ fn discoverer_for_harness_inner(
     keyring: Option<Arc<dyn Keyring>>,
     sensitive_env: Vec<String>,
 ) -> Option<Box<dyn SessionDiscoverer>> {
-    let make_acp = |specs: Vec<WatchSpec>| -> AcpSessionDiscoverer {
-        let dialect = acp_dialect_for_config(config);
-        match keyring.as_ref() {
-            Some(kr) if !sensitive_env.is_empty() => AcpSessionDiscoverer::with_keyring(
-                config.clone(),
-                specs,
-                dialect,
-                Arc::clone(kr),
-                sensitive_env.clone(),
-            ),
-            _ => AcpSessionDiscoverer::new(config.clone(), specs, dialect),
-        }
-    };
-    let explicit_watch = watch_specs_from_paths(&config.watch_paths);
-    if !explicit_watch.is_empty() {
-        return Some(Box::new(make_acp(explicit_watch)));
+    if let Some(d) = (registration(config.kind).discoverer)(config, keyring.clone(), sensitive_env.clone()) {
+        return Some(d);
     }
-    if config.kind == HarnessKind::OpenCode {
-        let specs = opencode::watch_specs_for(config);
-        let lister = Box::new(make_acp(specs.clone()));
-        return Some(Box::new(OpenCodeSessionDiscoverer::new(config.clone(), specs, lister)));
+    if !config.watch_paths.is_empty() {
+        return acp::discoverer(config, keyring, sensitive_env);
     }
     None
 }

@@ -12,13 +12,18 @@ pub(crate) mod transport;
 mod tests;
 
 use crate::actions::ActionPermission;
+use crate::discovery::SessionDiscoverer;
 use crate::harness::{
-    EffortOption, EffortSelector, Harness, HarnessCapabilities, HarnessCommand, HarnessConfig, HarnessEvent,
-    HarnessLaunchOptions, HarnessSpawnError, ModelCatalog, PromptImage, TurnOutcome,
+    EffortOption, EffortSelector, FirstTitleTiming, Harness, HarnessCapabilities, HarnessCommand, HarnessConfig,
+    HarnessEvent, HarnessKindSpec, HarnessLaunchOptions, HarnessSpawnError, ModelCatalog, PromptImage, TurnOutcome,
 };
+use crate::keyring::Keyring;
 use crate::mcp::McpServerSpec;
 use crate::sys::normalize_lexical;
-use crowbar_protocol::lever::{CLAUDE_CONFIG_DIR_ENV, RequestQuestion};
+use crowbar_protocol::lever::{
+    CLAUDE_CONFIG_DIR_ENV, DEFAULT_CLAUDE_CODE_PROGRAM, HarnessInstanceConfig, HarnessKind, InstanceModelsConfig,
+    RequestQuestion,
+};
 use format::{
     crowbar_mcp_tool_name, format_exit_plan_mode, format_permission_request, format_tool_call,
     format_tool_result_detail, from_claude_mode, parse_account_auth, parse_ask_user_question, parse_initialize_catalog,
@@ -35,6 +40,7 @@ use serde_json::{Value, json};
 use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
 use std::os::fd::RawFd;
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 pub use transport::sweep_stale_mcp_configs;
 use transport::{ClaudeTransport, prepare_spawn_env, probe_args};
 
@@ -43,6 +49,63 @@ use transport::{ClaudeTransport, prepare_spawn_env, probe_args};
 /// `2.1.211` `forwardSubagentText`, `2.1.285` background subagent `can_use_tool`
 /// stdio routing).
 pub const MIN_CLAUDE_CODE_VERSION: (u64, u64, u64) = (2, 1, 285);
+
+const BUILTIN_INSTANCE_ID: &str = "claude-code";
+const DEFAULT_ACCENT: &str = "#D97757";
+const SMALL_TITLE_MODEL: &str = "haiku";
+const KEEP_CONFIGURED_VERSION_ENV: &[&str] = &[CLAUDE_CONFIG_DIR_ENV];
+
+fn builtin_instance() -> HarnessInstanceConfig {
+    HarnessInstanceConfig {
+        id: BUILTIN_INSTANCE_ID.to_string(),
+        kind: HarnessKind::ClaudeCode,
+        name: "Claude Code".to_string(),
+        accent: DEFAULT_ACCENT.to_string(),
+        enabled: false,
+        program: DEFAULT_CLAUDE_CODE_PROGRAM.to_string(),
+        config_dir: None,
+        args: Vec::new(),
+        env: BTreeMap::new(),
+        sensitive_env: Vec::new(),
+        free_hosted_models: false,
+        models: InstanceModelsConfig::default(),
+        watch_paths: Vec::new(),
+    }
+}
+
+fn spawn_claude(config: &HarnessConfig, options: HarnessLaunchOptions) -> Result<Box<dyn Harness>, HarnessSpawnError> {
+    Ok(Box::new(ClaudeHarness::spawn_with_options(config, options)?))
+}
+
+/// Description of the Claude Code harness kind.
+pub(crate) const HARNESS_SPEC: HarnessKindSpec = HarnessKindSpec {
+    default_accent: DEFAULT_ACCENT,
+    default_args: &[],
+    builtin_id: Some(BUILTIN_INSTANCE_ID),
+    builtin_instance: Some(builtin_instance),
+    isolates_added_config_dir: true,
+    supports_free_hosted_models: false,
+    tracks_signin: true,
+    live_models_imply_signin: false,
+    min_version: Some(MIN_CLAUDE_CODE_VERSION),
+    probe_version_with_args: true,
+    version_probe_scrub_inherited_env: transport::SCRUBBED_CLAUDE_ENV,
+    version_probe_keep_configured_env: KEEP_CONFIGURED_VERSION_ENV,
+    signin_env_vars: probe::CLAUDE_CODE_SIGNIN_VARS,
+    detect_local_signin: probe::detect_claude_code_signin,
+    probe_account: Some(probe::probe_claude_account),
+    small_title_model: Some(SMALL_TITLE_MODEL),
+    first_title_timing: FirstTitleTiming::OnFirstMessage,
+    spawn: spawn_claude,
+};
+
+pub(crate) fn discoverer(
+    _config: &HarnessConfig,
+    _keyring: Option<Arc<dyn Keyring>>,
+    _sensitive_env: Vec<String>,
+) -> Option<Box<dyn SessionDiscoverer>> {
+    None
+}
 
 enum PendingControl {
     InitializeProbe,

@@ -6,9 +6,10 @@
 //! names, or internal IDs cross this boundary into Lever's service or store.
 
 use crate::mcp::McpServerSpec;
-use crowbar_protocol::lever::{HarnessKind, TurnOrigin};
+use crowbar_protocol::lever::{HarnessInstanceConfig, HarnessKind, InstanceState, TurnOrigin};
 use std::os::fd::RawFd;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
+use std::time::Duration;
 
 /// The mode a thread starts in when the person has chosen none.
 pub const STARTING_MODE: &str = "ask-first";
@@ -593,6 +594,83 @@ pub trait Harness {
     fn remember_tool_ids(&mut self, thread_id: &str, ids: Vec<String>);
     /// Seeds previously recorded subagent session IDs for redaction after restart.
     fn remember_subagent_ids(&mut self, thread_id: &str, ids: Vec<String>);
+}
+
+/// When Lever asks a Model to write a new thread's first title (ADR 0065).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum FirstTitleTiming {
+    /// The harness writes its own session titles; Lever does not ask.
+    HarnessOwned,
+    /// Ask as soon as the thread's first message is sent.
+    OnFirstMessage,
+    /// Ask when the first turn ends done if the harness did not set a title.
+    OnFirstTurnDoneIfUntitled,
+}
+
+/// Outcome of a live account and version probe run by a harness adapter.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct AccountProbe {
+    pub authenticated: bool,
+    pub signed_in_as: Option<String>,
+    pub version: Option<String>,
+}
+
+/// Zero-subprocess local sign-in detector for a harness kind.
+pub type LocalSignInDetector = fn(&[(String, String)], &[String]) -> Option<Option<String>>;
+/// Live subprocess account and version prober for a harness kind.
+pub type AccountProber = fn(&Path, &[String], &[(String, String)], Duration) -> Option<AccountProbe>;
+/// Spawns a live [`Harness`] process for a configured instance of a kind.
+pub type HarnessSpawner = fn(&HarnessConfig, HarnessLaunchOptions) -> Result<Box<dyn Harness>, HarnessSpawnError>;
+
+/// Static description of one harness kind, owned by its adapter module.
+pub struct HarnessKindSpec {
+    /// Default accent colour (`#RRGGBB`) for instances of this kind.
+    pub default_accent: &'static str,
+    /// Default launch arguments used when an instance's `args` list is empty.
+    pub default_args: &'static [&'static str],
+    /// Fixed built-in instance ID, if this kind ships a built-in instance.
+    pub builtin_id: Option<&'static str>,
+    /// Builder for the built-in instance configuration, if any.
+    pub builtin_instance: Option<fn() -> HarnessInstanceConfig>,
+    /// Whether added (non-built-in) instances get an isolated default config folder.
+    pub isolates_added_config_dir: bool,
+    /// Whether instances of this kind offer free hosted Models.
+    pub supports_free_hosted_models: bool,
+    /// Whether instances of this kind track sign-in state rather than starting `Ready`.
+    pub tracks_signin: bool,
+    /// Whether seeing non-empty provider Models from a live session implies sign-in.
+    pub live_models_imply_signin: bool,
+    /// Minimum supported `(major, minor, patch)` version, if enforced.
+    pub min_version: Option<(u64, u64, u64)>,
+    /// Whether `<program> --version` runs even when custom `args` are configured.
+    pub probe_version_with_args: bool,
+    /// Environment variables removed from the inherited environment during `--version` probes.
+    pub version_probe_scrub_inherited_env: &'static [&'static str],
+    /// Subset of `version_probe_scrub_inherited_env` kept when explicitly set in instance config.
+    pub version_probe_keep_configured_env: &'static [&'static str],
+    /// Environment variables whose presence in the keyring implies sign-in.
+    pub signin_env_vars: &'static [&'static str],
+    /// Zero-subprocess local sign-in check reading disk state and env vars.
+    pub detect_local_signin: LocalSignInDetector,
+    /// Optional live subprocess probe for sign-in identity and version.
+    pub probe_account: Option<AccountProber>,
+    /// Small Model ID preferred by this kind when writing thread titles, if known.
+    pub small_title_model: Option<&'static str>,
+    /// When Lever asks a Model for a new thread's first title.
+    pub first_title_timing: FirstTitleTiming,
+    /// Spawns a live [`Harness`] process for a configured instance of this kind.
+    pub spawn: HarnessSpawner,
+}
+
+impl HarnessKindSpec {
+    /// Readiness state shown for an enabled instance before its first probe finishes.
+    pub const fn pre_probe_state(&self) -> InstanceState {
+        if self.tracks_signin {
+            InstanceState::NotSignedIn
+        } else {
+            InstanceState::Ready
+        }
+    }
 }
 
 /// Factory port that spawns a [`Harness`] instance on demand.
