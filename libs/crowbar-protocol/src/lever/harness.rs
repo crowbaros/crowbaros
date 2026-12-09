@@ -47,6 +47,11 @@ pub fn steer_offset(whole: &str, from: usize, at: usize) -> usize {
 /// harness instances and what a new thread starts with.
 pub const SETTINGS_FILE_NAME: &str = "lever.json";
 
+/// Fixed instance ID for the built-in OpenCode harness (ADR 0062).
+pub const OPENCODE_INSTANCE_ID: &str = "opencode";
+/// Fixed instance ID for the built-in Claude Code harness (ADR 0062).
+pub const CLAUDE_CODE_INSTANCE_ID: &str = "claude-code";
+
 /// The program an OpenCode instance starts unless the person names another:
 /// where Base installs the OpenCode it ships.
 pub const DEFAULT_OPENCODE_PROGRAM: &str = "/usr/local/bin/opencode";

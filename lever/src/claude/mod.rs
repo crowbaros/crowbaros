@@ -50,7 +50,7 @@ use transport::{ClaudeTransport, prepare_spawn_env, probe_args};
 /// stdio routing).
 pub const MIN_CLAUDE_CODE_VERSION: (u64, u64, u64) = (2, 1, 285);
 
-const BUILTIN_INSTANCE_ID: &str = "claude-code";
+const BUILTIN_INSTANCE_ID: &str = crowbar_protocol::lever::CLAUDE_CODE_INSTANCE_ID;
 const DEFAULT_ACCENT: &str = "#D97757";
 const SMALL_TITLE_MODEL: &str = "haiku";
 const KEEP_CONFIGURED_VERSION_ENV: &[&str] = &[CLAUDE_CONFIG_DIR_ENV];

@@ -21,10 +21,7 @@ use std::collections::HashSet;
 use std::os::fd::RawFd;
 use std::path::{Path, PathBuf};
 
-/// Fixed instance ID for the built-in OpenCode harness (ADR 0062).
-pub const OPENCODE_INSTANCE_ID: &str = "opencode";
-/// Fixed instance ID for the built-in Claude Code harness (ADR 0062).
-pub const CLAUDE_CODE_INSTANCE_ID: &str = "claude-code";
+pub use crowbar_protocol::lever::{CLAUDE_CODE_INSTANCE_ID, OPENCODE_INSTANCE_ID};
 /// Current schema version of `lever.json`.
 pub const SETTINGS_VERSION: u32 = 1;
 /// Hard ceiling on settings file size so a malformed file cannot exhaust memory.

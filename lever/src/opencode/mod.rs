@@ -35,7 +35,7 @@ use permissions::{
     build_harness_env, matches_wildcard, opencode_config_content, opencode_config_content_with_mcp,
 };
 
-const BUILTIN_INSTANCE_ID: &str = "opencode";
+const BUILTIN_INSTANCE_ID: &str = crowbar_protocol::lever::OPENCODE_INSTANCE_ID;
 const DEFAULT_ACCENT: &str = "#49D7E8";
 
 pub(crate) fn builtin_instance() -> HarnessInstanceConfig {
