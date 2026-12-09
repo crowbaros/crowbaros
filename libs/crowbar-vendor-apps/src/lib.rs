@@ -122,13 +122,8 @@ pub fn install_at(
     install::install_app(&cx, root_helper_socket, name, &mut out)
 }
 
-/// Removes an installed vendor app using the default root helper socket,
-/// streaming live output to `on_output`.
-pub fn remove(name: &str, on_output: impl FnMut(OutputStream, &str)) -> Result<VendorAppRemoveResult, ActionError> {
-    remove_at(&root_helper::default_socket_path(), name, on_output)
-}
-
-/// Same as [`remove`] targeting an explicit root helper socket path.
+/// Removes an installed vendor app through the root helper at
+/// `root_helper_socket`, streaming live output to `on_output`.
 pub fn remove_at(
     root_helper_socket: &Path,
     name: &str,
@@ -139,16 +134,8 @@ pub fn remove_at(
     install::remove_app(&cx, root_helper_socket, name, &mut out)
 }
 
-/// Updates installed vendor apps (or the named subset) using the default root
-/// helper socket, streaming live output to `on_output`.
-pub fn update(
-    names: &[String],
-    on_output: impl FnMut(OutputStream, &str),
-) -> Result<VendorAppUpdateResult, ActionError> {
-    update_at(&root_helper::default_socket_path(), names, on_output)
-}
-
-/// Same as [`update`] targeting an explicit root helper socket path.
+/// Updates installed vendor apps (or the named subset) through the root
+/// helper at `root_helper_socket`, streaming live output to `on_output`.
 pub fn update_at(
     root_helper_socket: &Path,
     names: &[String],
