@@ -110,8 +110,9 @@ Pass an optional path or `file://` URI to open directly at that location:
 
 ## Licensing
 
-Files' source is MIT ([LICENSE](LICENSE)). `src/input.rs` adapts GPUI 0.2.2's
-input example and keeps its Apache-2.0 terms
+Files' source is MIT ([LICENSE](LICENSE)). Its text field is `crowbar-ui`'s
+`TextInput` ([`libs/crowbar-ui/src/text_input/`](../../libs/crowbar-ui/src/text_input/mod.rs)),
+which adapts GPUI 0.2.2's input example and keeps its Apache-2.0 terms
 ([licenses/GPUI-APACHE-2.0](licenses/GPUI-APACHE-2.0)). Files uses the
 Manrope and IBM Plex Mono fonts `crowbar-ui` embeds, which keep their OFL notices in
 [`libs/crowbar-ui/fonts/`](../../libs/crowbar-ui/fonts/). Its icons are original
