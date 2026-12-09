@@ -113,6 +113,106 @@ pub(crate) fn module_folder(path: &Path) -> PathBuf {
     }
 }
 
+/// For each file, the path its module's name gives it: its own, or, for a
+/// module declared with `#[path]`, where a module of the declared name is
+/// kept, as that directory's `mod.rs`. What is inside such a module moves
+/// with it: the files of the directory a `mod.rs` so named is in, and the
+/// modules any other file so named declares, which are kept beside it. A
+/// check that reads a module's name from its path reads it from these, so
+/// it names the module as the code does.
+pub(crate) fn declared_places<P: AsRef<Path>>(files: &[SourceFile<'_, P>]) -> Vec<PathBuf> {
+    let kept: Vec<&Path> = files.iter().map(|file| file.path.as_ref()).collect();
+    let mut places: Vec<PathBuf> = kept.iter().map(|path| path.to_path_buf()).collect();
+    for _ in 0..files.len() {
+        let mut moved_files: Vec<(PathBuf, PathBuf)> = Vec::new();
+        let mut moved_folders: Vec<(PathBuf, PathBuf)> = Vec::new();
+        for (file, place) in files.iter().zip(&places) {
+            let path = file.path.as_ref();
+            for module in &file.declares {
+                let Some(named) = &module.file else {
+                    continue;
+                };
+                let beside = if module.inside.is_empty() {
+                    path.parent().unwrap_or(Path::new("")).to_path_buf()
+                } else {
+                    module
+                        .inside
+                        .iter()
+                        .fold(module_folder(path), |folder, name| folder.join(name))
+                };
+                let named = without_dots(&beside.join(named));
+                let home = module
+                    .inside
+                    .iter()
+                    .fold(modules_home(place), |folder, name| folder.join(name))
+                    .join(&module.name);
+                let folder = named.parent().unwrap_or(Path::new("")).to_path_buf();
+                if named.file_stem().is_some_and(|stem| stem == "mod") {
+                    moved_folders.push((folder, home.clone()));
+                } else if let Some(at) = kept.iter().position(|path| *path == named) {
+                    for inner in files[at].declares.iter().filter(|inner| inner.file.is_none()) {
+                        let (from, to) = inner
+                            .inside
+                            .iter()
+                            .fold((folder.clone(), home.clone()), |(from, to), name| {
+                                (from.join(name), to.join(name))
+                            });
+                        let file_name = format!("{}.rs", inner.name);
+                        moved_files.push((from.join(&file_name), to.join(&file_name)));
+                        moved_folders.push((from.join(&inner.name), to.join(&inner.name)));
+                    }
+                }
+                moved_files.push((named, home.join("mod.rs")));
+            }
+        }
+        let placed: Vec<PathBuf> = kept
+            .iter()
+            .map(|path| {
+                if let Some((_, to)) = moved_files.iter().rev().find(|(from, _)| from == path) {
+                    return to.clone();
+                }
+                moved_folders
+                    .iter()
+                    .filter_map(|(from, to)| Some((from, to.join(path.strip_prefix(from).ok()?))))
+                    .max_by_key(|(from, _)| from.components().count())
+                    .map_or_else(|| path.to_path_buf(), |(_, to)| to)
+            })
+            .collect();
+        if placed == places {
+            break;
+        }
+        places = placed;
+    }
+    places
+}
+
+/// The directory the modules a file declares are named in: its
+/// [`module_folder`], or, for a binary's root file found by its place, the
+/// directory of the binary's name beside it.
+fn modules_home(path: &Path) -> PathBuf {
+    if is_binary_root(path) {
+        path.with_extension("")
+    } else {
+        module_folder(path)
+    }
+}
+
+/// `path` with each `.` left out and each `..` taken with the directory
+/// before it.
+fn without_dots(path: &Path) -> PathBuf {
+    let mut plain = PathBuf::new();
+    for part in path.components() {
+        match part {
+            std::path::Component::CurDir => {}
+            std::path::Component::ParentDir if plain.file_name().is_some_and(|name| name != "..") => {
+                plain.pop();
+            }
+            part => plain.push(part),
+        }
+    }
+    plain
+}
+
 /// Whether `path` is the root file of a binary Cargo finds by its place: a
 /// file directly inside the `bin` directory of a crate's sources.
 pub(crate) fn is_binary_root(path: &Path) -> bool {
@@ -462,6 +562,70 @@ mod tests {
             ("a/helpers.rs", ""),
         ];
         assert_eq!(test_only(&files), ["a/tests/helpers.rs", "a/live/checks.rs"]);
+    }
+
+    fn places(files: &[(&str, &str)]) -> Vec<String> {
+        let files: Vec<(PathBuf, String)> = files
+            .iter()
+            .map(|&(path, source)| (PathBuf::from(path), source.to_owned()))
+            .collect();
+        declared_places(&read_code(&files))
+            .iter()
+            .map(|place| place.to_string_lossy().into_owned())
+            .collect()
+    }
+
+    #[test]
+    fn a_module_declared_with_a_path_is_placed_by_its_name() {
+        assert_eq!(
+            places(&[
+                (
+                    "lib.rs",
+                    "#[path = \"first.rs\"]\nmod a;\n#[path = \"parts/mod.rs\"]\npub(crate) mod b;\nmod c;\n"
+                ),
+                ("first.rs", "mod x;\nmod wide {\n    mod y;\n}\n"),
+                ("x.rs", ""),
+                ("x/deep.rs", ""),
+                ("wide/y.rs", ""),
+                ("first/stray.rs", ""),
+                ("parts/mod.rs", "#[path = \"../far/third.rs\"]\nmod d;\n"),
+                ("parts/inner.rs", ""),
+                ("parts/inner/deep.rs", ""),
+                ("far/third.rs", ""),
+                ("c.rs", "mod inline {\n    #[path = \"fourth.rs\"]\n    mod e;\n}\n"),
+                ("c/inline/fourth.rs", ""),
+                ("c/plain.rs", ""),
+            ]),
+            [
+                "lib.rs",
+                "a/mod.rs",
+                "a/x.rs",
+                "a/x/deep.rs",
+                "a/wide/y.rs",
+                "first/stray.rs",
+                "b/mod.rs",
+                "b/inner.rs",
+                "b/inner/deep.rs",
+                "b/d/mod.rs",
+                "c.rs",
+                "c/inline/e/mod.rs",
+                "c/plain.rs",
+            ]
+        );
+        assert_eq!(
+            places(&[
+                ("bin/tool.rs", "#[path = \"tool/parts.rs\"]\nmod pieces;\n"),
+                ("bin/tool/parts.rs", ""),
+                ("bin/other/main.rs", "#[path = \"cli.rs\"]\nmod run;\n"),
+                ("bin/other/cli.rs", ""),
+            ]),
+            [
+                "bin/tool.rs",
+                "bin/tool/pieces/mod.rs",
+                "bin/other/main.rs",
+                "bin/other/run/mod.rs"
+            ]
+        );
     }
 
     #[test]

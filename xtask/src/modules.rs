@@ -6,7 +6,9 @@ use std::{
     path::{Path, PathBuf},
 };
 
-use crate::source::{SourceFile, Token, group_end, module_folder, read_code, read_rust_sources, spells};
+use crate::source::{
+    SourceFile, Token, declared_places, group_end, module_folder, read_code, read_rust_sources, spells,
+};
 
 /// Modules directly inside one module directory that are let depend on each
 /// other in cycles, and why. None is: in every crate of both workspaces, at
@@ -107,11 +109,14 @@ pub(crate) fn cycle_text(cycle: &[String]) -> String {
 /// first names something under the second. The key is the module's directory
 /// from the crate's `src`: for the library, or the one program of a crate
 /// with no library, its root is the empty key, and the root of any other
-/// program is the path of its root file.
+/// program is the path of its root file. A module is named as it is
+/// declared, so one declared with `#[path]` is the node its siblings name
+/// and not the one its file would be.
 fn module_graphs(files: &[(PathBuf, String)]) -> BTreeMap<Vec<String>, ModuleGraph> {
     let files = read_code(files);
+    let places = declared_places(&files);
     let mut graphs: BTreeMap<Vec<String>, ModuleGraph> = BTreeMap::new();
-    for root in target_roots(&files) {
+    for root in target_roots(&files, &places) {
         for (scope, graph) in root_module_graphs(&root.files) {
             let key = if scope.is_empty() {
                 root.root_file.clone()
@@ -145,8 +150,8 @@ struct ModuleFile<'a> {
 /// Sorts a crate's sources into its targets: the library, `src/main.rs`
 /// beside it with the modules that file declares, and each program under
 /// `src/bin`, a file there with the directory of its name or a directory
-/// with a `main.rs`.
-fn target_roots<'a>(files: &'a [SourceFile<'_, PathBuf>]) -> Vec<TargetRoot<'a>> {
+/// with a `main.rs`. Each file is where `places` puts it.
+fn target_roots<'a>(files: &'a [SourceFile<'_, PathBuf>], places: &[PathBuf]) -> Vec<TargetRoot<'a>> {
     let names = |path: &Path| -> Vec<String> {
         path.components()
             .filter_map(|part| part.as_os_str().to_str().map(str::to_owned))
@@ -156,7 +161,7 @@ fn target_roots<'a>(files: &'a [SourceFile<'_, PathBuf>]) -> Vec<TargetRoot<'a>>
     let declared_by = |file: Option<&'a SourceFile<'_, PathBuf>>| -> BTreeSet<&'a str> {
         file.into_iter()
             .flat_map(|file| &file.declares)
-            .filter(|module| module.inside.is_empty() && module.file.is_none())
+            .filter(|module| module.inside.is_empty())
             .map(|module| module.name.as_str())
             .collect()
     };
@@ -176,10 +181,9 @@ fn target_roots<'a>(files: &'a [SourceFile<'_, PathBuf>]) -> Vec<TargetRoot<'a>>
         }
         root.files.push(file);
     };
-    for file in files {
-        let parts = names(file.path);
-        let named_as_root = file
-            .path
+    for (file, place) in files.iter().zip(places) {
+        let parts = names(place);
+        let named_as_root = place
             .file_stem()
             .is_some_and(|stem| stem == "mod" || stem == "lib" || stem == "main");
         let module_file = |module: Vec<String>, is_module_file: bool| ModuleFile {
@@ -206,7 +210,7 @@ fn target_roots<'a>(files: &'a [SourceFile<'_, PathBuf>]) -> Vec<TargetRoot<'a>>
             );
             continue;
         }
-        let module = names(&module_folder(file.path));
+        let module = names(&module_folder(place));
         let is_program_root = program.is_some_and(|program| std::ptr::eq(program, file));
         let of_program = is_program_root || module.first().is_some_and(|first| in_program.contains(first.as_str()));
         let of_library = !is_program_root
@@ -818,6 +822,86 @@ mod tests {
         assert_eq!(cycles_at(&["bin", "tool.rs"], &files), ["a -> b -> a"]);
         assert_eq!(cycles_at(&["bin", "tool", "parts"], &files), ["x -> y -> x"]);
         assert_eq!(cycles_at(&["bin", "other", "main.rs"], &files), ["one -> two -> one"]);
+    }
+
+    #[test]
+    fn a_module_declared_with_a_path_is_the_node_its_siblings_name() {
+        let files = [
+            (
+                "lib.rs",
+                "#[path = \"first.rs\"]\nmod a;\n#[path = \"second.rs\"]\npub(crate) mod b;\nmod c;\n",
+            ),
+            ("first.rs", "use crate::b::Thing;\n"),
+            ("second.rs", "pub struct Thing;\nfn run() { super::a::start(); }\n"),
+            ("c.rs", "use crate::{a, b};\n"),
+        ];
+        assert_eq!(cycles_in(&files), ["a -> b -> a"]);
+
+        let by_their_files = [
+            (
+                "lib.rs",
+                "#[path = \"first.rs\"]\nmod a;\n#[path = \"second.rs\"]\nmod b;\n",
+            ),
+            ("first.rs", "use crate::second::Thing;\n"),
+            ("second.rs", "use crate::first::start;\n"),
+        ];
+        assert_eq!(cycles_in(&by_their_files), Vec::<String>::new());
+
+        let one_level_down = [
+            ("lib.rs", "mod service;\n"),
+            (
+                "service/mod.rs",
+                "#[path = \"impl_queue.rs\"]\nmod queue;\nmod turns;\npub use queue::Queue;\n",
+            ),
+            ("service/impl_queue.rs", "use super::turns::Turn;\npub struct Queue;\n"),
+            ("service/turns.rs", "use super::Queue;\npub struct Turn;\n"),
+        ];
+        assert_eq!(cycles_in(&one_level_down), Vec::<String>::new());
+        assert_eq!(cycles_at(&["service"], &one_level_down), ["queue -> turns -> queue"]);
+    }
+
+    #[test]
+    fn what_is_inside_a_module_declared_with_a_path_is_inside_the_node_of_its_name() {
+        let in_its_directory = [
+            ("lib.rs", "#[path = \"parts/mod.rs\"]\nmod a;\nmod b;\n"),
+            ("parts/mod.rs", "mod x;\nmod y;\n"),
+            ("parts/x.rs", "use super::y::Y;\nfn f() { crate::b::run(); }\n"),
+            ("parts/y.rs", "use crate::a::x::X;\n"),
+            ("b.rs", "use crate::a::x::X;\n"),
+        ];
+        assert_eq!(cycles_in(&in_its_directory), ["a -> b -> a"]);
+        assert_eq!(cycles_at(&["a"], &in_its_directory), ["x -> y -> x"]);
+        assert_eq!(cycles_at(&["parts"], &in_its_directory), Vec::<String>::new());
+
+        let beside_its_file = [
+            ("lib.rs", "#[path = \"first.rs\"]\nmod a;\nmod b;\n"),
+            ("first.rs", "mod x;\nmod y;\n"),
+            ("x.rs", "use super::y::Y;\n"),
+            ("y.rs", "use crate::a::x::X;\nfn f() { crate::b::run(); }\n"),
+            ("b.rs", "use crate::a::x::X;\n"),
+        ];
+        assert_eq!(cycles_in(&beside_its_file), ["a -> b -> a"]);
+        assert_eq!(cycles_at(&["a"], &beside_its_file), ["x -> y -> x"]);
+    }
+
+    #[test]
+    fn a_module_a_program_declares_with_a_path_is_in_the_programs_tree() {
+        let files = [
+            ("lib.rs", "pub mod a;\n"),
+            ("a.rs", "pub fn f() {}\n"),
+            ("main.rs", "#[path = \"cli.rs\"]\nmod run;\nmod show;\n"),
+            ("cli.rs", "use crate::show::draw;\n"),
+            ("show.rs", "use crate::run::start;\n"),
+            (
+                "bin/tool.rs",
+                "#[path = \"tool/first.rs\"]\nmod one;\n#[path = \"tool/second.rs\"]\nmod two;\n",
+            ),
+            ("bin/tool/first.rs", "use crate::two::Two;\n"),
+            ("bin/tool/second.rs", "use super::one::One;\n"),
+        ];
+        assert_eq!(cycles_in(&files), Vec::<String>::new());
+        assert_eq!(cycles_at(&["main.rs"], &files), ["run -> show -> run"]);
+        assert_eq!(cycles_at(&["bin", "tool.rs"], &files), ["one -> two -> one"]);
     }
 
     #[test]
