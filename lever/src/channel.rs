@@ -8,7 +8,7 @@ use crate::version::PROTOCOL_VERSION;
 use crowbar_ipc::frames::{self, DEFAULT_MAX_FRAME, FrameDecoder};
 use crowbar_protocol::lever as wire;
 use serde::Serialize;
-use serde_json::{Value, json};
+use serde_json::Value;
 use std::collections::{HashSet, VecDeque};
 use std::io::{self, Read, Write};
 use std::os::fd::{AsRawFd, RawFd};
@@ -259,9 +259,15 @@ impl Peer {
         if self.closing {
             return None;
         }
-        let frame = frames::encode_frame(msg);
+        self.queue_frame(&frames::encode_frame(msg))
+    }
+
+    fn queue_frame(&mut self, frame: &[u8]) -> Option<usize> {
+        if self.closing {
+            return None;
+        }
         self.queued += frame.len() as u64;
-        self.write_buf.extend_from_slice(&frame);
+        self.write_buf.extend_from_slice(frame);
         Some(frame.len())
     }
 
@@ -490,7 +496,7 @@ impl Peer {
                 Event::Connection,
                 &format!("{} stated version {PROTOCOL_VERSION}", self.channel.peer),
             );
-            self.queue(&json!({ "version": PROTOCOL_VERSION }));
+            self.queue_frame(&frames::version_frame(frames::VERSION_1));
             return;
         }
 
@@ -517,6 +523,7 @@ impl Peer {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use serde_json::json;
     use std::path::PathBuf;
 
     struct FakeDispatcher {
