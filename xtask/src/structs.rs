@@ -126,7 +126,9 @@ fn knots_source(rows: &KnotRows) -> String {
         "/// value is `self` in an `impl` block of the type, or a parameter or a\n",
         "/// `let` written with the type. A module not here may not join such a\n",
         "/// cycle, and one that has left every cycle must leave, which\n",
-        "/// `cargo run -p xtask -- knots --prune` does.\n",
+        "/// `cargo run -p xtask -- knots --prune` does. The directory's own file is\n",
+        "/// a module of its own, named as the file is: `mod`, `lib`, `main`, or, for\n",
+        "/// a file beside its directory, the name the two share.\n",
         "#[rustfmt::skip]\n",
         "pub(crate) const SHARED_STRUCT_KNOTS: &[(&str, &str, &str)] = ",
     )
@@ -155,7 +157,9 @@ fn fields_source(rows: &FieldRows) -> String {
         "/// `<name>.<field>` where the name is a parameter or a `let` written with\n",
         "/// the struct's type. A module not here for a field may not start naming\n",
         "/// it, and one that no longer names it must leave, which\n",
-        "/// `cargo run -p xtask -- fields --prune` does.\n",
+        "/// `cargo run -p xtask -- fields --prune` does. The directory's own file\n",
+        "/// is a module of its own, named as the file is: `mod`, `lib`, `main`, or,\n",
+        "/// for a file beside its directory, the name the two share.\n",
         "#[rustfmt::skip]\n",
         "pub(crate) const FIELD_USERS: &[(&str, &str, &str, &str)] = ",
     )
@@ -203,15 +207,15 @@ fn crate_sources(repo_root: &Path, member_manifests: &[PathBuf]) -> Result<Vec<(
     Ok(crates)
 }
 
-/// The module directly inside `dir` that the file at `path` is part of.
-/// The directory's own file is part of none.
+/// The module directly inside `dir` that the file at `path`, somewhere under
+/// `dir`, is part of. The directory's own file (`mod.rs`, or `lib.rs` or
+/// `main.rs` where the directory is a crate's sources) is a module of its
+/// own, named as its file is.
 fn module_inside<'a>(dir: &str, path: &'a str) -> Option<&'a str> {
     let inside = path.strip_prefix(dir)?.strip_prefix('/')?;
     match inside.split_once('/') {
         Some((module, _)) => Some(module),
-        None => inside
-            .strip_suffix(".rs")
-            .filter(|stem| !matches!(*stem, "mod" | "lib" | "main")),
+        None => inside.strip_suffix(".rs"),
     }
 }
 
@@ -226,6 +230,28 @@ fn directories_above<'a>(dir: &'a str, path: &'a str) -> Vec<&'a str> {
                 .match_indices('/')
                 .map(|(index, _)| &path[..dir.len() + 1 + index]),
         )
+        .collect()
+}
+
+/// The directory the file at `path` is the own file of from beside it: the
+/// one named as the file is, where `files` has a file inside it. The file
+/// is a module of that directory too, named as the file is.
+fn directory_beside<'a>(path: &'a str, files: &[(String, String)]) -> Option<(&'a str, &'a str)> {
+    let dir = path.strip_suffix(".rs")?;
+    let module = dir.rsplit('/').next()?;
+    files
+        .iter()
+        .any(|(other, _)| other.strip_prefix(dir).is_some_and(|rest| rest.starts_with('/')))
+        .then_some((dir, module))
+}
+
+/// Each directory from `src_dir` down that the file at `path` is part of a
+/// module directly inside, with the name of that module.
+fn modules_of<'a>(src_dir: &'a str, path: &'a str, files: &[(String, String)]) -> Vec<(&'a str, &'a str)> {
+    directories_above(src_dir, path)
+        .into_iter()
+        .filter_map(|dir| Some((dir, module_inside(dir, path)?)))
+        .chain(directory_beside(path, files))
         .collect()
 }
 
@@ -874,6 +900,7 @@ fn uses_by_directory(
     src_dir: &str,
     files: &[(String, String)],
 ) -> BTreeMap<TypeInDirectory, BTreeMap<String, ModuleUse>> {
+    let sources = files;
     let files = read_code(files);
     let mut declarations: BTreeMap<&str, Vec<Declaration<'_>>> = BTreeMap::new();
     for file in files.iter().filter(|file| !file.test_only) {
@@ -888,10 +915,7 @@ fn uses_by_directory(
     for file in files.iter().filter(|file| !file.test_only) {
         let used = FileReader::new(src_dir, file.path, &file.code, &declarations).read();
         for ((type_name, declared_in), used) in &used {
-            for dir in directories_above(src_dir, file.path) {
-                let Some(module) = module_inside(dir, file.path) else {
-                    continue;
-                };
+            for (dir, module) in modules_of(src_dir, file.path, sources) {
                 found
                     .entry((dir.to_owned(), (*type_name).to_owned(), (*declared_in).to_owned()))
                     .or_default()
@@ -1235,7 +1259,7 @@ mod tests {
                 "struct Queue;\nimpl Queue {\n    fn next(&self) {}\n}\n",
             ),
         ];
-        assert_eq!(shared(&files), ["lever/src/store Store: threads turns"]);
+        assert_eq!(shared(&files), ["lever/src/store Store: mod threads turns"]);
         assert_eq!(
             struct_knot_errors(&shared_types("lever/src", &sources(&files)), &[]),
             [
@@ -1496,8 +1520,8 @@ mod tests {
                 "pub(super) fn retitle(service: &mut Service) { service.enqueue(); service.next_turn(); }\n",
             ),
         ];
-        assert_eq!(shared(&files), ["lever/src/service Service: queue turns"]);
-        assert_eq!(shared(&[files[0], files[1], files[3]]), Vec::<String>::new());
+        assert_eq!(shared(&files), ["lever/src/service Service: mod queue turns"]);
+        assert_eq!(shared(&[files[0], files[3]]), Vec::<String>::new());
         assert_eq!(
             knots(&files, &[]),
             [
@@ -1552,7 +1576,7 @@ mod tests {
                 "impl Service {\n    fn next_turn<T>(&mut self, turn: T) { Self::enqueue::<T>(self); }\n}\n",
             ),
         ];
-        assert_eq!(named(&files), ["store in queue"]);
+        assert_eq!(named(&files), ["store in queue", "turns in mod"]);
         assert_eq!(
             knots(&files, &[]),
             [
@@ -1668,6 +1692,124 @@ mod tests {
         );
     }
 
+    #[test]
+    fn the_directorys_own_file_is_a_module_on_the_cycles_it_closes() {
+        let files = [
+            (
+                "lever/src/service/mod.rs",
+                concat!(
+                    "mod queue;\nmod turns;\nmod titles;\n",
+                    "pub struct Service {\n    store: Store,\n    turns: u8,\n}\n",
+                    "impl Service {\n",
+                    "    pub fn dispatch(&mut self) { self.enqueue(); }\n",
+                    "    pub(super) fn settle(&mut self) { self.next_turn(); }\n",
+                    "}\n",
+                ),
+            ),
+            (
+                "lever/src/service/queue.rs",
+                "impl Service {\n    pub(super) fn enqueue(&mut self) {}\n}\n",
+            ),
+            (
+                "lever/src/service/turns.rs",
+                "impl Service {\n    pub(super) fn next_turn(&mut self) { self.retitle(); }\n}\n",
+            ),
+            (
+                "lever/src/service/titles.rs",
+                "impl Service {\n    pub(super) fn retitle(&mut self) { self.settle(); }\n}\n",
+            ),
+        ];
+        assert_eq!(shared(&files), ["lever/src/service Service: mod queue titles turns"]);
+        assert_eq!(
+            knots(&files, &[]),
+            [
+                "lever/src/service: `mod` may not join a cycle of calls of `Service`'s methods: mod -> turns -> titles -> mod",
+                "lever/src/service: `titles` may not join a cycle of calls of `Service`'s methods: mod -> turns -> titles -> mod",
+                "lever/src/service: `turns` may not join a cycle of calls of `Service`'s methods: mod -> turns -> titles -> mod",
+            ]
+        );
+        assert_eq!(knots(&files, &["mod", "titles", "turns"]), Vec::<String>::new());
+
+        let one_way: Vec<(&str, &str)> = files[..3].to_vec();
+        assert_eq!(knots(&one_way, &[]), Vec::<String>::new());
+    }
+
+    #[test]
+    fn a_crates_root_file_is_a_module_of_its_sources() {
+        for root in ["lib", "main"] {
+            let root_file = format!("lever/src/{root}.rs");
+            let files = [
+                (
+                    root_file.as_str(),
+                    "mod queue;\npub struct Service {\n    turns: u8,\n}\nimpl Service {\n    fn run(&mut self) { self.enqueue(); self.turns += 1; }\n}\n",
+                ),
+                (
+                    "lever/src/queue.rs",
+                    "impl crate::Service {\n    pub(crate) fn enqueue(&mut self) { self.run(); }\n}\n",
+                ),
+            ];
+            assert_eq!(shared(&files), [format!("lever/src Service: {root} queue")]);
+            assert_eq!(
+                struct_knot_errors(&shared_types("lever/src", &sources(&files)), &[]),
+                [
+                    format!(
+                        "lever/src: `{root}` may not join a cycle of calls of `Service`'s methods: {root} -> queue -> {root}"
+                    ),
+                    format!(
+                        "lever/src: `queue` may not join a cycle of calls of `Service`'s methods: {root} -> queue -> {root}"
+                    ),
+                ]
+            );
+            let crates = [("lever/src".to_owned(), sources(&files))];
+            let (users, missing) = field_users(&crates, &[("lever/src", "Service")]);
+            assert_eq!(missing, Vec::<String>::new());
+            assert_eq!(
+                users.into_iter().collect::<Vec<_>>(),
+                [(
+                    "lever/src".to_owned(),
+                    "Service".to_owned(),
+                    "turns".to_owned(),
+                    root.to_owned()
+                )]
+            );
+        }
+    }
+
+    #[test]
+    fn a_file_beside_the_directory_it_declares_is_that_directorys_own_file() {
+        let files = [
+            ("lever/src/lib.rs", "mod service;\n"),
+            (
+                "lever/src/service.rs",
+                concat!(
+                    "mod queue;\nmod turns;\n",
+                    "pub struct Service {\n    turns: u8,\n}\n",
+                    "impl Service {\n    pub(super) fn settle(&mut self) { self.next_turn(); self.turns += 1; }\n}\n",
+                ),
+            ),
+            (
+                "lever/src/service/queue.rs",
+                "impl Service {\n    pub(super) fn enqueue(&mut self) { self.settle(); }\n}\n",
+            ),
+            (
+                "lever/src/service/turns.rs",
+                "impl Service {\n    pub(super) fn next_turn(&mut self) { self.enqueue(); }\n}\n",
+            ),
+            (
+                "lever/src/store.rs",
+                "pub struct Store;\nimpl Store {\n    fn open(&self) {}\n}\n",
+            ),
+        ];
+        assert_eq!(shared(&files), ["lever/src/service Service: queue service turns"]);
+        assert_eq!(
+            knots(&files, &["queue", "turns"]),
+            [
+                "lever/src/service: `service` may not join a cycle of calls of `Service`'s methods: queue -> service -> turns -> queue"
+            ]
+        );
+        assert_eq!(named(&files), ["turns in service"]);
+    }
+
     fn reach(files: &[(&str, &str)], listed: &[(&str, &str)]) -> Vec<String> {
         let listed: Vec<(&str, &str, &str, &str)> = listed
             .iter()
@@ -1705,11 +1847,16 @@ mod tests {
                 "impl Service {\n    fn check(&mut self) { self.store.close(); self.titles.clear(); }\n}\n",
             ),
         ];
-        let listed = [("store", "queue"), ("turns", "queue"), ("wake", "queue")];
+        let listed = [
+            ("turns", "mod"),
+            ("store", "queue"),
+            ("turns", "queue"),
+            ("wake", "queue"),
+        ];
         assert_eq!(reach(&files, &listed), Vec::<String>::new());
 
         assert_eq!(
-            reach(&files, &listed[..2]),
+            reach(&files, &listed[..3]),
             [
                 "lever/src/service/queue: names `wake` of `Service`, and FIELD_USERS has no `(\"lever/src/service\", \"Service\", \"wake\", \"queue\")`: a module may not start reaching into a field of `Service`; call a method of a module that keeps `wake`"
             ]
@@ -1803,6 +1950,7 @@ mod tests {
                 "store in titles",
                 "titles in shares",
                 "titles in turns",
+                "turns in mod",
                 "turns in queue",
                 "turns in titles",
                 "wake in turns",
@@ -1881,6 +2029,7 @@ mod tests {
                 "titles in shares",
                 "titles in slots",
                 "titles in turns",
+                "turns in mod",
                 "turns in queue",
                 "turns in slots",
                 "turns in titles",
@@ -1904,7 +2053,7 @@ mod tests {
             ),
         ];
         assert_eq!(
-            reach(&files, &[("store", "queue"), ("turns", "queue")]),
+            reach(&files, &[("store", "queue"), ("turns", "mod"), ("turns", "queue")]),
             [
                 "xtask/src/field_users.rs: remove `(\"lever/src/service\", \"Service\", \"store\", \"queue\"),`: `lever/src/service/queue` no longer names `store` of `Service`",
                 "xtask/src/field_users.rs: `cargo run -p xtask -- fields --prune` removes the row it no longer needs",
@@ -1914,6 +2063,7 @@ mod tests {
             &files,
             &[
                 ("store", "queue"),
+                ("turns", "mod"),
                 ("turns", "queue"),
                 ("turns", "titles"),
                 ("gone", "queue"),
@@ -1974,6 +2124,7 @@ mod tests {
             ("compositor/src", "State", "clients", "state"),
             ("compositor/src", "State", "turns", "seat"),
             ("lever/src/service", "Service", "turns", "queue"),
+            ("lever/src/service", "Service", "turns", "mod"),
         ];
         assert_eq!(field_reach_errors(&users, &rows), Vec::<String>::new());
 
@@ -1984,6 +2135,7 @@ mod tests {
                     rows[0],
                     rows[1],
                     rows[3],
+                    rows[4],
                     ("compositor/src", "State", "turns", "queue"),
                     ("lever/src/store", "Store", "turns", "store")
                 ]
@@ -2006,7 +2158,7 @@ mod tests {
                 "FIELD_REACH names `Output` in `compositor/src`, but no module directly inside it names a field of a struct of that name: remove the entry"
             ]
         );
-        assert_eq!(users.len(), 1, "{users:?}");
+        assert_eq!(users.len(), 2, "{users:?}");
     }
 
     #[test]
