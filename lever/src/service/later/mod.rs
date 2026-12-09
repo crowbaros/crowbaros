@@ -131,7 +131,7 @@ impl Service {
         );
         // Re-watch file waits on startup (changes while Lever was stopped are unknown).
         if let Some(path) = file
-            && !self.waits.machine.has_file_scope(&record.id)
+            && !self.waits.has_file_scope(&record.id)
             && self
                 .add_file_scope(&record.id, &record.thread_id, path.as_deref())
                 .is_err()
@@ -167,7 +167,7 @@ impl Service {
     /// Base and the projects say changed.
     fn watch_later_machine(&mut self) {
         // Retry lost scopes immediately and drop retry state for ended waits.
-        let lost = std::mem::take(&mut self.waits.machine.lost_scopes);
+        let lost = self.waits.take_lost_file_scopes();
         for owner in &lost {
             self.later.files_tried.remove(owner);
         }
@@ -178,7 +178,7 @@ impl Service {
             .live
             .iter()
             .filter_map(|(id, live)| match &live.on {
-                On::Event(EventMatcher::FileChanged { path }) if !self.waits.machine.has_file_scope(id) => {
+                On::Event(EventMatcher::FileChanged { path }) if !self.waits.has_file_scope(id) => {
                     Some((id.clone(), live.thread_id.clone(), path.clone()))
                 }
                 _ => None,
@@ -243,7 +243,7 @@ impl Service {
         }
         for (id, live) in &self.later.live {
             if let On::Event(EventMatcher::FileChanged { .. }) = live.on
-                && !self.waits.machine.has_file_scope(id)
+                && !self.waits.has_file_scope(id)
             {
                 let since = self.later.files_tried.get(id).map_or(FILES_RETRY, Instant::elapsed);
                 take(FILES_RETRY.saturating_sub(since));
@@ -338,8 +338,7 @@ impl Service {
                     && self.recorded().working_turn_number(&live.thread_id) == live.started_turn;
                 let events: Vec<(u64, Value)> = self
                     .waits
-                    .machine
-                    .events_after(&live.thread_id, live.seen_seq)
+                    .machine_events_after(&live.thread_id, live.seen_seq)
                     .into_iter()
                     .map(|ev| {
                         let payload = matcher
@@ -729,7 +728,7 @@ impl Service {
                 }
             }
             On::Event(m) if m.is_service() => {
-                if let Err(msg) = self.waits.machine.ensure_services_report() {
+                if let Err(msg) = self.waits.ensure_services_report() {
                     return fail(msg);
                 }
             }

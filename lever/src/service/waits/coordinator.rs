@@ -1,4 +1,4 @@
-use super::super::machine_events::{MachineEvent, MachineEvents};
+use super::super::machine_events::{MachineEvent, MachineEvents, Sequenced};
 use super::super::shares::{AnswerShareCtx, PendingInputOp};
 use super::spec::{
     EventMatcher, MAX_BUFFERED_EVENTS, MAX_PIDFDS_PER_WAIT, PROCESS_RESCAN_INTERVAL, SequencedProcessEvent,
@@ -9,6 +9,7 @@ use crate::sys::{self, PidFd, ProcEvent, ProcEvents, ProcessExitStatus};
 use crate::wayland::{ThreadContextWatcher, WindowEvent};
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::os::fd::RawFd;
+use std::path::PathBuf;
 use std::time::{Duration, Instant};
 
 pub(super) struct WatchedPid {
@@ -135,7 +136,7 @@ pub(in super::super) struct WaitCoordinator {
     /// Active in-turn `window_drawn` waits parked awaiting Fulcrum or Stop.
     pub(super) active_draws: Vec<ActiveDrawWait>,
     /// Events from Base and the threads' projects (#591).
-    pub(in super::super) machine: MachineEvents,
+    pub(super) machine: MachineEvents,
 }
 
 impl WaitCoordinator {
@@ -238,13 +239,83 @@ impl WaitCoordinator {
         self.next_seq
     }
 
-    /// The events from Base and the projects, with what numbers each new one.
-    pub(in super::super) fn machine_with_seq(&mut self) -> (&mut MachineEvents, impl FnMut() -> u64 + '_) {
+    /// Reads what Base and the projects say changed, and numbers each new
+    /// event.
+    pub(in super::super) fn drain_machine_sources(&mut self, project_root: &dyn Fn(&str) -> Result<PathBuf, String>) {
         let next_seq = &mut self.next_seq;
-        (&mut self.machine, move || {
-            *next_seq += 1;
-            *next_seq
-        })
+        self.machine.drain_sources(
+            &mut || {
+                *next_seq += 1;
+                *next_seq
+            },
+            project_root,
+        );
+    }
+
+    /// Reads all that waits from Base and the projects, even past one
+    /// wake's bound, and numbers each new event.
+    pub(in super::super) fn drain_machine_sources_fully(
+        &mut self,
+        project_root: &dyn Fn(&str) -> Result<PathBuf, String>,
+    ) {
+        let next_seq = &mut self.next_seq;
+        self.machine.drain_sources_fully(
+            &mut || {
+                *next_seq += 1;
+                *next_seq
+            },
+            project_root,
+        );
+    }
+
+    /// Where Base's service report is.
+    pub(in super::super) fn set_services_report(&mut self, path: PathBuf) {
+        self.machine.set_report_path(path);
+    }
+
+    /// Starts reading Base's service report, when Lever was given one.
+    pub(in super::super) fn ensure_services_report(&mut self) -> Result<(), String> {
+        self.machine.ensure_services_report()
+    }
+
+    /// Keeps that the shell was given a notification by `app`, and says
+    /// whether it is the first since Lever started.
+    pub(in super::super) fn notified(&mut self, app: String, at: i64) -> bool {
+        let seq = self.alloc_seq();
+        self.machine.notified(seq, app, at)
+    }
+
+    /// Whether the project files a wait covers are watched for `owner`.
+    pub(in super::super) fn has_file_scope(&self, owner: &str) -> bool {
+        self.machine.has_file_scope(owner)
+    }
+
+    /// Watches what a wait on `rel` under `root`, the project folder of
+    /// `thread_id`, covers, for `owner`.
+    pub(in super::super) fn add_file_scope(
+        &mut self,
+        owner: &str,
+        thread_id: &str,
+        root: PathBuf,
+        rel: Option<&str>,
+    ) -> Result<(), String> {
+        self.machine.add_file_scope(owner, thread_id, root, rel)
+    }
+
+    /// Stops watching the files of `thread_id`'s waits.
+    pub(in super::super) fn forget_thread_file_scopes(&mut self, thread_id: &str) {
+        self.machine.forget_thread_file_scopes(thread_id);
+    }
+
+    /// Takes the scopes Lever stopped watching because their folder went.
+    pub(in super::super) fn take_lost_file_scopes(&mut self) -> HashSet<String> {
+        self.machine.take_lost_scopes()
+    }
+
+    /// The events from Base and the projects `thread_id` may hear after
+    /// `seq`, oldest first.
+    pub(in super::super) fn machine_events_after(&self, thread_id: &str, seq: u64) -> Vec<&Sequenced> {
+        self.machine.events_after(thread_id, seq)
     }
 
     pub(in super::super) fn has_work_for_thread(&self, thread_id: &str) -> bool {

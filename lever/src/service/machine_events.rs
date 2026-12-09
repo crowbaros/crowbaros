@@ -152,6 +152,29 @@ impl MachineEvents {
         self.scopes.contains_key(owner)
     }
 
+    /// Where Base's service report is.
+    pub(super) fn set_report_path(&mut self, path: PathBuf) {
+        self.report_path = Some(path);
+    }
+
+    /// Keeps that the shell was given a notification by `app`, numbered
+    /// `seq`, and says whether it is the first since Lever started.
+    pub(super) fn notified(&mut self, seq: u64, app: String, at: i64) -> bool {
+        push_bounded(
+            &mut self.notifications,
+            Sequenced {
+                seq,
+                event: MachineEvent::Notification { app, at },
+            },
+        );
+        !std::mem::replace(&mut self.heard_notification, true)
+    }
+
+    /// Takes the scopes Lever stopped watching because their folder went.
+    pub(super) fn take_lost_scopes(&mut self) -> HashSet<String> {
+        std::mem::take(&mut self.lost_scopes)
+    }
+
     /// Starts reading the report, when Lever was given one. It fails closed:
     /// a wait on a service is refused while Lever cannot read it.
     pub(super) fn ensure_services_report(&mut self) -> Result<(), String> {
@@ -609,7 +632,7 @@ fn scope_dir(root: &Path, rel: Option<&str>) -> (PathBuf, bool) {
 impl Service {
     /// Where Base's service report is (`--services-report`).
     pub fn set_services_report(&mut self, path: PathBuf) {
-        self.waits.machine.report_path = Some(path);
+        self.waits.set_services_report(path);
     }
 
     /// `notified`: the shell was given a notification by `app`.
@@ -619,16 +642,7 @@ impl Service {
         if app.is_empty() {
             return error_outcome(ErrorCode::InvalidRequest, "Expected the name of the app that sent it.");
         }
-        let seq = self.waits.alloc_seq();
-        push_bounded(
-            &mut self.waits.machine.notifications,
-            Sequenced {
-                seq,
-                event: MachineEvent::Notification { app, at: unix_now() },
-            },
-        );
-        if !self.waits.machine.heard_notification {
-            self.waits.machine.heard_notification = true;
+        if self.waits.notified(app, unix_now()) {
             let _ = log.write(
                 Event::Waits,
                 "the shell told of a notification, the first since Lever started",
@@ -650,28 +664,26 @@ impl Service {
     /// covers, for `owner`.
     pub(super) fn add_file_scope(&mut self, owner: &str, thread_id: &str, rel: Option<&str>) -> Result<(), String> {
         let root = self.thread_project_root(thread_id)?;
-        self.waits.machine.add_file_scope(owner, thread_id, root, rel)
+        self.waits.add_file_scope(owner, thread_id, root, rel)
     }
 
     /// Stops watching the files of `thread_id`'s waits: its project moved.
     /// The waits that outlast their turn watch the new folder again.
     pub(super) fn forget_thread_file_scopes(&mut self, thread_id: &str) {
-        self.waits.machine.forget_thread_file_scopes(thread_id);
+        self.waits.forget_thread_file_scopes(thread_id);
     }
 
     /// Reads what Base and the projects say changed.
     pub(super) fn drain_machine_sources(&mut self) {
         let (waits, recorded) = self.waits_beside_record();
-        let (machine, mut alloc_seq) = waits.machine_with_seq();
-        machine.drain_sources(&mut alloc_seq, &|thread_id| project_root_of(&recorded, thread_id));
+        waits.drain_machine_sources(&|thread_id| project_root_of(&recorded, thread_id));
     }
 
     /// Reads all that waits, even past one wake's bound, so what changed
     /// before now is told before now: as when a Stop's hold lifts.
     pub(super) fn drain_machine_sources_fully(&mut self) {
         let (waits, recorded) = self.waits_beside_record();
-        let (machine, mut alloc_seq) = waits.machine_with_seq();
-        machine.drain_sources_fully(&mut alloc_seq, &|thread_id| project_root_of(&recorded, thread_id));
+        waits.drain_machine_sources_fully(&|thread_id| project_root_of(&recorded, thread_id));
     }
 }
 
