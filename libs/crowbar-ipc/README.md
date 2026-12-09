@@ -26,7 +26,7 @@ both, [the layers](../../docs/architecture.md)).
   cgroup interface files or `.probe-<pid>`. Exposes `thread_cgroup_dir`,
   `cgroup_path_from_dir`, `thread_id_from_proc_cgroup_under`,
   `thread_id_from_proc_cgroup_bytes_under`, `thread_id_from_cgroup_path`,
-  `thread_id_for_pid`, `CgroupCaller`, `caller_from_proc_cgroup_under`,
+  `thread_id_for_pid_under`, `CgroupCaller`, `caller_from_proc_cgroup_under`,
   `caller_for_peer_under` (using `SO_PEERPIDFD` when
   supported to rule out PID reuse), and `*_under` variants for custom test
   subtrees: processes in `/crowbar-lever/threads/<thread_id>` (including nested

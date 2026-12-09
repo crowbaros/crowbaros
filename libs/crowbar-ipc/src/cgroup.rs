@@ -275,7 +275,7 @@ pub fn thread_id_from_cgroup_path(cgroup_path: &str, lever_subtree: &str) -> Opt
 }
 
 /// Reads `/proc/<pid>/cgroup` and returns the thread ID when `pid` lives in a
-/// Lever thread control group under [`DEFAULT_LEVER_CGROUP_PATH`].
+/// Lever thread control group under the cgroup v2 subtree `lever_subtree`.
 ///
 /// Returns `Ok(None)` when `pid` is live and outside Lever's thread groups
 /// (including Lever's own `lever` leaf, or a process whose cgroup name is not
@@ -287,12 +287,6 @@ pub fn thread_id_from_cgroup_path(cgroup_path: &str, lever_subtree: &str) -> Opt
 /// `/proc`. Per ADR 0054, thread attribution is for routing and display rather
 /// than a privilege wall; callers that want tighter lifetime binding can pair
 /// `SO_PEERPIDFD` or inspect an opened `/proc/<pid>` handle directly.
-pub fn thread_id_for_pid(pid: u32) -> io::Result<Option<String>> {
-    thread_id_for_pid_under(pid, DEFAULT_LEVER_CGROUP_PATH)
-}
-
-/// Same as [`thread_id_for_pid`], matching against a caller-specified cgroup v2
-/// subtree path instead of [`DEFAULT_LEVER_CGROUP_PATH`].
 ///
 /// Returns `Err(ErrorKind::InvalidInput)` if `pid` is `0` or `lever_subtree` is
 /// not a valid canonical cgroup v2 subtree path.
@@ -669,20 +663,30 @@ mod tests {
     fn thread_id_for_pid_handles_live_process_invalid_inputs_and_missing_pid() {
         let pid = std::process::id();
         // May return Ok(Some(_)) inside a CrowbarOS thread or Ok(None) on host, so only assert is_ok().
-        assert!(thread_id_for_pid(pid).is_ok());
+        assert!(thread_id_for_pid_under(pid, DEFAULT_LEVER_CGROUP_PATH).is_ok());
 
         assert_eq!(
             thread_id_for_pid_under(pid, "/crowbar-lever-unit-test-nonexistent").unwrap(),
             None
         );
 
-        assert_eq!(thread_id_for_pid(0).unwrap_err().kind(), io::ErrorKind::InvalidInput);
+        assert_eq!(
+            thread_id_for_pid_under(0, DEFAULT_LEVER_CGROUP_PATH)
+                .unwrap_err()
+                .kind(),
+            io::ErrorKind::InvalidInput
+        );
         assert_eq!(
             thread_id_for_pid_under(pid, "/crowbar-lever/").unwrap_err().kind(),
             io::ErrorKind::InvalidInput
         );
 
-        assert_eq!(thread_id_for_pid(u32::MAX).unwrap_err().kind(), io::ErrorKind::NotFound);
+        assert_eq!(
+            thread_id_for_pid_under(u32::MAX, DEFAULT_LEVER_CGROUP_PATH)
+                .unwrap_err()
+                .kind(),
+            io::ErrorKind::NotFound
+        );
     }
 
     #[test]

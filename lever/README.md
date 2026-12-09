@@ -210,8 +210,8 @@ share one pinned control group layout in [`libs/crowbar-ipc`](../libs/crowbar-ip
   `/proc/<pid>/cgroup`.
 - **Shared parser**: callers outside Lever (such as the root helper) use
   `crowbar_ipc::cgroup::thread_id_from_proc_cgroup_under` or
-  `crowbar_ipc::cgroup::thread_id_for_pid` (and their `*_under` variants for
-  tests running under a custom delegated subtree). The parser reads only the
+  `crowbar_ipc::cgroup::thread_id_for_pid_under`, each given the cgroup
+  subtree to look under (Lever's own, or a test's delegated one). The parser reads only the
   unified cgroup v2 (`0::`) line, returns `Some(thread_id)` for a process in
   `/crowbar-lever/threads/<thread_id>` or any safe nested subgroup under it, and
   returns `None` for `/crowbar-lever/lever`, any process outside Lever's
