@@ -47,7 +47,7 @@ use transport::{ClaudeTransport, prepare_spawn_env, probe_args};
 /// `auto` mode without opt-in flag & `xhigh`, `<=2.1.144` `apply_flag_settings`,
 /// `2.1.211` `forwardSubagentText`, `2.1.285` background subagent `can_use_tool`
 /// stdio routing).
-pub const MIN_CLAUDE_CODE_VERSION: (u64, u64, u64) = (2, 1, 285);
+pub(crate) const MIN_CLAUDE_CODE_VERSION: (u64, u64, u64) = (2, 1, 285);
 
 const BUILTIN_INSTANCE_ID: &str = crowbar_protocol::lever::CLAUDE_CODE_INSTANCE_ID;
 const SMALL_TITLE_MODEL: &str = "haiku";

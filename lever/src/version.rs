@@ -4,7 +4,7 @@
 pub(crate) const PROTOCOL_VERSION: u64 = crowbar_ipc::frames::VERSION_1 as u64;
 
 /// Lever's package version reported in `status` replies and client handshakes.
-pub const LEVER_VERSION: &str = env!("CARGO_PKG_VERSION");
+pub(crate) const LEVER_VERSION: &str = env!("CARGO_PKG_VERSION");
 
 /// Parses a `MAJOR.MINOR[.PATCH]` prefix from a version string.
 pub fn parse_semver(s: &str) -> Option<(u64, u64, u64)> {

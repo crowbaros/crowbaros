@@ -351,14 +351,12 @@ fn collect_cgroup_pids(dir: &Path, out: &mut Vec<u32>) {
     }
 }
 
-/// Validates that `name` is a safe single cgroup directory component under the
-/// shared contract in [`crowbar_ipc::cgroup`].
-#[cfg(any(test, feature = "test-support"))]
-pub use ipc_cgroup::is_valid_thread_cgroup_name as is_safe_cgroup_name;
+#[cfg(test)]
+use ipc_cgroup::is_valid_thread_cgroup_name as is_safe_cgroup_name;
 
 /// Opens `<cgroup_dir>/cgroup.procs` for writing with `O_CLOEXEC`, ready for a
 /// forked child to write `"0\n"` before `exec`.
-pub fn open_procs_for_exec(cgroup_dir: &Path) -> io::Result<File> {
+pub(crate) fn open_procs_for_exec(cgroup_dir: &Path) -> io::Result<File> {
     OpenOptions::new()
         .write(true)
         .custom_flags(libc::O_CLOEXEC)

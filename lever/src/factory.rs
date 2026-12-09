@@ -39,7 +39,7 @@ static ACP_KIND: KindRegistration = KindRegistration {
 };
 
 /// Every harness kind Lever recognizes, in built-in display order.
-pub const ALL_HARNESS_SPECS: &[&HarnessKindSpec] =
+pub(crate) const ALL_HARNESS_SPECS: &[&HarnessKindSpec] =
     &[&opencode::HARNESS_SPEC, &claude::HARNESS_SPEC, &acp::HARNESS_SPEC];
 
 fn registration(kind: HarnessKind) -> &'static KindRegistration {
@@ -51,7 +51,7 @@ fn registration(kind: HarnessKind) -> &'static KindRegistration {
 }
 
 /// Static description of `kind`, owned by its adapter module.
-pub fn describe(kind: HarnessKind) -> &'static HarnessKindSpec {
+pub(crate) fn describe(kind: HarnessKind) -> &'static HarnessKindSpec {
     registration(kind).spec
 }
 
@@ -68,7 +68,7 @@ pub fn builtin_claude_code() -> HarnessInstanceConfig {
 /// Production [`HarnessFactory`] routing each configured instance to its
 /// adapter through [`describe`].
 #[derive(Debug, Default, Clone, Copy)]
-pub struct ProductionHarnessFactory;
+pub(crate) struct ProductionHarnessFactory;
 
 impl HarnessFactory for ProductionHarnessFactory {
     fn spawn(
