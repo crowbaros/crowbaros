@@ -1079,14 +1079,7 @@ impl Service {
             .chain(self.turns.working_subagents().map(|s| s.thread_id.clone()))
             .chain(self.turns.waiting_requests().map(|w| w.thread_id.clone()))
             .chain(self.turns.shares().waiting_shares().map(|w| w.thread_id.clone()))
-            .chain(
-                self.terminal_reads
-                    .active
-                    .iter()
-                    .filter(|a| !a.abandoned)
-                    .map(|a| a.req.thread_id.clone()),
-            )
-            .chain(self.terminal_reads.queued.iter().map(|q| q.thread_id.clone()))
+            .chain(self.terminal_reads.thread_ids())
             .chain(self.captures.pending_thread_ids())
             .chain(self.waits.active_thread_ids())
             .chain(self.turns.threads_wanting_drain().cloned())

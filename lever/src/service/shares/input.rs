@@ -584,7 +584,7 @@ impl Service {
         let alias = self.share_cards().alias(thread_id);
         let coords = self.share_cards().last_capture(thread_id, op.window_id());
         if let PendingInputOp::Key { key, .. } = op
-            && self.terminal_reads.active.is_some()
+            && self.terminal_reads.chord_in_flight()
             && is_foot_pipe_chord(key)
         {
             return Err(FulcrumError::InvalidRequest(

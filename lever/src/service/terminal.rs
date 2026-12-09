@@ -70,9 +70,9 @@ pub(super) struct ActiveTerminalRead {
 
 /// Tracks the serialized in-flight `foot` pipe read and bounded wait queue.
 pub(super) struct TerminalReadTracker {
-    pub(super) active: Option<ActiveTerminalRead>,
-    pub(super) queued: VecDeque<TerminalReadRequest>,
-    pub(super) timeout: Duration,
+    active: Option<ActiveTerminalRead>,
+    queued: VecDeque<TerminalReadRequest>,
+    timeout: Duration,
 }
 
 impl Default for TerminalReadTracker {
@@ -104,6 +104,22 @@ impl TerminalReadTracker {
         self.active
             .as_ref()
             .map(|a| a.deadline.saturating_sub(a.started_at.elapsed()))
+    }
+
+    /// Whether `foot`'s pipe chord was pressed for a read whose text, or
+    /// whose time to come, Lever still waits for.
+    pub(super) fn chord_in_flight(&self) -> bool {
+        self.active.is_some()
+    }
+
+    /// The thread of the read in flight, unless its caller went, and of
+    /// each read that waits its turn.
+    pub(super) fn thread_ids(&self) -> impl Iterator<Item = String> + '_ {
+        self.active
+            .iter()
+            .filter(|a| !a.abandoned)
+            .map(|a| a.req.thread_id.clone())
+            .chain(self.queued.iter().map(|q| q.thread_id.clone()))
     }
 
     pub(super) fn active_is_overdue(&self) -> bool {
