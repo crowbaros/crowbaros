@@ -41,7 +41,7 @@ fn write_sessions_file(path: &Path, sessions: &Value) {
 }
 
 fn count_lines(path: &Path) -> usize {
-    std::fs::read_to_string(path).map(|t| t.lines().count()).unwrap_or(0)
+    std::fs::read_to_string(path).map_or(0, |t| t.lines().count())
 }
 
 #[test]

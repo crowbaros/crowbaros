@@ -39,11 +39,11 @@ impl Shares {
     pub(in crate::agent::controller) fn lever_refused(
         &mut self,
         state: &AgentState,
-        error_request: &Option<String>,
+        error_request: Option<&str>,
         error_code: Option<&ErrorCode>,
         effects: &mut Vec<AgentEffect>,
     ) {
-        if let Some(req_id) = error_request.as_deref() {
+        if let Some(req_id) = error_request {
             // Correlate request-scoped errors to their share card rather than revoking unsent composer shares.
             if let Some((key, is_allowance)) = self.pending_share_answers.remove(req_id) {
                 let should_cleanup = !matches!(error_code, Some(ErrorCode::NotShared));

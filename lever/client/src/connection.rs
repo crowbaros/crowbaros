@@ -506,7 +506,7 @@ mod tests {
                 Happening::Server(msg) => match *msg {
                     ServerMessage::Event(Event::Request { request, .. }) => given.push(request.id),
                     ServerMessage::Reply(_) => given.push("reply".to_string()),
-                    _ => panic!("unexpected server message"),
+                    ServerMessage::Event(_) => panic!("unexpected server message"),
                 },
                 _ => panic!("only Lever speaks here"),
             }
@@ -621,7 +621,7 @@ mod tests {
                         given.push(format!("{}:{}", request.id, request.state));
                     }
                     ServerMessage::Reply(_) => given.push("reply".to_string()),
-                    _ => panic!("unexpected server message"),
+                    ServerMessage::Event(_) => panic!("unexpected server message"),
                 },
                 _ => panic!("only Lever speaks here"),
             }

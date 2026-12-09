@@ -122,8 +122,7 @@ pub(crate) fn waits(lever: &mut Connection) -> Result<Ended> {
     }
     let now = SystemTime::now()
         .duration_since(UNIX_EPOCH)
-        .map(|d| d.as_secs() as i64)
-        .unwrap_or(0);
+        .map_or(0, |d| d.as_secs() as i64);
     for wait in &waits {
         let mut how = Vec::new();
         match wait.held.as_deref() {
@@ -490,8 +489,7 @@ pub(crate) fn list(lever: &mut Connection) -> Result<Ended> {
     }
     let now = SystemTime::now()
         .duration_since(UNIX_EPOCH)
-        .map(|now| now.as_secs())
-        .unwrap_or(0);
+        .map_or(0, |now| now.as_secs());
     for thread in &threads {
         let updated = u64::try_from(if thread.updated > 0 {
             thread.updated
@@ -696,22 +694,22 @@ pub(crate) fn harnesses_set(lever: &mut Connection, opts: &SetHarnessArgs) -> Re
     };
     let mut cfg = existing.config.clone();
     if let Some(ref name) = opts.name {
-        cfg.name = name.clone();
+        cfg.name.clone_from(name);
     }
     if let Some(ref accent) = opts.accent {
-        cfg.accent = accent.clone();
+        cfg.accent.clone_from(accent);
     }
     if let Some(enabled) = opts.enabled {
         cfg.enabled = enabled;
     }
     if let Some(ref program) = opts.program {
-        cfg.program = program.clone();
+        cfg.program.clone_from(program);
     }
     if let Some(ref dir) = opts.config_dir {
-        cfg.config_dir = dir.clone();
+        cfg.config_dir.clone_from(dir);
     }
     if let Some(ref args) = opts.args {
-        cfg.args = args.clone();
+        cfg.args.clone_from(args);
     }
     for (k, v) in &opts.env_set {
         cfg.env.insert(k.clone(), v.clone());

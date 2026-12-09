@@ -222,7 +222,7 @@ fn parse_cli(args: &[String]) -> Cli {
             cli.permission_mode = val.to_string();
         } else if a == "--permission-mode" && i + 1 < args.len() {
             i += 1;
-            cli.permission_mode = args[i].clone();
+            cli.permission_mode.clone_from(&args[i]);
         } else if let Some(val) = a.strip_prefix("--mcp-config=") {
             cli.mcp_config_raw = Some(val.to_string());
         } else if a == "--mcp-config" && i + 1 < args.len() {
@@ -989,9 +989,7 @@ fn main() -> ExitCode {
     }
 
     let (mcp_config_path, mcp_config_mode, mcp_servers) = read_mcp_config(cli.mcp_config_raw.as_deref());
-    let cwd = std::env::current_dir()
-        .map(|p| p.display().to_string())
-        .unwrap_or_default();
+    let cwd = std::env::current_dir().map_or_default(|p| p.display().to_string());
     let session_id = cli
         .resume
         .clone()
@@ -1041,8 +1039,7 @@ fn main() -> ExitCode {
     let init_model = script
         .models
         .first()
-        .map(|m| m.value.clone())
-        .unwrap_or_else(|| "default".to_string());
+        .map_or_else(|| "default".to_string(), |m| m.value.clone());
 
     let shared = Arc::new((
         Mutex::new(SharedState {
@@ -1206,7 +1203,7 @@ fn main() -> ExitCode {
                             .and_then(Value::as_str)
                             .unwrap_or("")
                             .to_string();
-                        guard.effort = effort.clone();
+                        guard.effort.clone_from(&effort);
                         append_log(
                             guard.log_path.as_deref(),
                             &json!({ "event": "apply_flag_settings", "effortLevel": effort }),

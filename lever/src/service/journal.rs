@@ -172,14 +172,14 @@ impl WriteBehindJournal {
         for ending in self.unsaved_endings.iter().filter(|e| e.thread_id == thread_id) {
             if let Some(turn) = record.turns.iter_mut().find(|turn| turn.turn == ending.turn) {
                 turn.state = ending.state.clone();
-                turn.error = ending.error.clone();
+                turn.error.clone_from(&ending.error);
             }
         }
         for end in self.unsaved_request_ends.iter().filter(|e| e.thread_id == thread_id) {
             for turn in &mut record.turns {
                 if let Some(request) = turn.requests.iter_mut().find(|r| r.id == end.request_id) {
                     request.state = end.state.clone();
-                    request.answer = end.answer.clone();
+                    request.answer.clone_from(&end.answer);
                 }
             }
         }
@@ -191,7 +191,7 @@ impl WriteBehindJournal {
             for turn in &mut record.turns {
                 if let Some(sub) = turn.subagents.iter_mut().find(|s| s.id == end.subagent_id) {
                     sub.state = end.state.clone();
-                    sub.error = end.error.clone();
+                    sub.error.clone_from(&end.error);
                 }
             }
         }

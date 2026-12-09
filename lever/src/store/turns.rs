@@ -371,7 +371,7 @@ impl Store {
         let (recorded_turn, record) = if let Some((id, orig_turn, cur_kind, cur_title, cur_state, cur_detail, at)) =
             existing
         {
-            let new_kind = patch.kind.map(str::to_string).unwrap_or(cur_kind);
+            let new_kind = patch.kind.map_or(cur_kind, str::to_string);
             let new_title = safe_title.unwrap_or(cur_title);
             let new_state = patch.state.cloned().unwrap_or(cur_state);
             let new_detail = if patch.replace_detail || redact_existing {

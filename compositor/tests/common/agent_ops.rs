@@ -21,6 +21,7 @@ use fulcrum_wire::{
 };
 
 use super::capture::{LeverWayland, RawWayland, ThreadSocket, WireFailure};
+use std::fmt::Write as _;
 
 const DISPLAY_ID: u32 = 1;
 const DEFAULT_TIMEOUT: Duration = Duration::from_secs(5);
@@ -314,7 +315,7 @@ pub(crate) fn read_all_fd(fd: OwnedFd, timeout: Duration) -> Vec<u8> {
                 let mut fds = [rustix::event::PollFd::new(&file, rustix::event::PollFlags::IN)];
                 let ts = rustix::event::Timespec {
                     tv_sec: wait.as_secs() as i64,
-                    tv_nsec: wait.subsec_nanos() as i64,
+                    tv_nsec: i64::from(wait.subsec_nanos()),
                 };
                 let _ = rustix::event::poll(&mut fds, Some(&ts));
             }
@@ -1205,7 +1206,9 @@ fn quote_json(s: &str) -> String {
             '\n' => out.push_str(r"\n"),
             '\r' => out.push_str(r"\r"),
             '\t' => out.push_str(r"\t"),
-            c if (c as u32) < 0x20 => out.push_str(&format!(r"\u{:04x}", c as u32)),
+            c if (c as u32) < 0x20 => {
+                let _ = write!(out, r"\u{:04x}", c as u32);
+            }
             c => out.push(c),
         }
     }

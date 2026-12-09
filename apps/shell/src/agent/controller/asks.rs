@@ -106,11 +106,11 @@ impl Asks {
         let idx = pq.question_index.min(req.questions.len().saturating_sub(1));
         let active_q = req.questions.get(idx)?.clone();
         let active_draft = pq.drafts.get(&active_q.id);
-        let custom_answer = active_draft.map(|d| d.custom.clone()).unwrap_or_default();
+        let custom_answer = active_draft.map_or_default(|d| d.custom.clone());
         let selected_options = if !custom_answer.trim().is_empty() {
             Vec::new()
         } else {
-            active_draft.map(|d| d.selected.clone()).unwrap_or_default()
+            active_draft.map_or_default(|d| d.selected.clone())
         };
         let can_advance = Self::resolved_question_answer(&active_q, active_draft).is_some();
         let is_complete = req
@@ -177,7 +177,7 @@ impl Asks {
     pub(super) fn sync_composer_placeholder(&mut self, state: &AgentState, effects: &mut Vec<AgentEffect>) {
         let desired = self.composer_placeholder(state);
         if desired != self.last_composer_placeholder {
-            self.last_composer_placeholder = desired.clone();
+            self.last_composer_placeholder.clone_from(&desired);
             if let Some(prev) = effects
                 .iter_mut()
                 .rev()

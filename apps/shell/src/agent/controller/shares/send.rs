@@ -83,9 +83,9 @@ impl Shares {
         &self,
         state: &AgentState,
         desktop: &Desktop,
-        thread: &Option<String>,
+        thread: Option<&str>,
     ) -> Option<VisualShareTarget> {
-        match thread.as_deref() {
+        match thread {
             None => self
                 .new_thread_visual
                 .target()
@@ -113,9 +113,9 @@ impl Shares {
         &self,
         state: &AgentState,
         desktop: &Desktop,
-        thread: &Option<String>,
+        thread: Option<&str>,
     ) -> Option<VisualShareTarget> {
-        match thread.as_deref() {
+        match thread {
             None => self
                 .new_thread_use
                 .target()
@@ -147,13 +147,13 @@ impl Shares {
         &mut self,
         state: &AgentState,
         desktop: &Desktop,
-        thread: &Option<String>,
+        thread: Option<&str>,
     ) -> (Vec<SendShare>, Vec<ShareGrant>, bool) {
         let mut shares = Vec::new();
         let mut grants_before_send: Vec<ShareGrant> = Vec::new();
         let mut route_via_share_worker = false;
         self.unsent_attach = None;
-        match thread.as_deref() {
+        match thread {
             None => {
                 let clip_mode = self.new_thread_clipboard;
                 let vis_mode = self.new_thread_visual.clone();

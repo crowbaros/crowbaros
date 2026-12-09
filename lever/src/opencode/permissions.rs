@@ -401,7 +401,7 @@ pub(crate) fn opencode_config_content_with_mcp(
     };
     map.insert("update".to_string(), json!("disable"));
     map.insert("default_agent".to_string(), json!(ASK_FIRST_AGENT));
-    let action_permissions = mcp_server.map(|s| s.action_permissions.as_slice()).unwrap_or(&[]);
+    let action_permissions = mcp_server.map_or_default(|s| s.action_permissions.as_slice());
     let mut agents = map.get("agent").and_then(Value::as_object).cloned().unwrap_or_default();
     agents.insert(
         ASK_FIRST_AGENT.to_string(),

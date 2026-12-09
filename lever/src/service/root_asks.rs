@@ -28,6 +28,7 @@ use crowbar_ipc::root_helper::{
 };
 use serde_json::{Value, json};
 use std::collections::HashMap;
+use std::fmt::Write as _;
 use std::io::{Read, Write};
 use std::net::Shutdown;
 use std::os::fd::{AsRawFd, RawFd};
@@ -333,7 +334,7 @@ pub(super) fn outcome_text(title: &str, outcome: &RootOutcome) -> (bool, String)
         RootOutcome::Ran { result, output } => {
             let mut text = format!("The person said yes, and it ran: {title}.\nResult: {result}");
             if !output.trim().is_empty() {
-                text.push_str(&format!("\nOutput (its end):\n{}", output.trim_end()));
+                let _ = write!(text, "\nOutput (its end):\n{}", output.trim_end());
             }
             (true, text)
         }
@@ -348,7 +349,7 @@ pub(super) fn outcome_text(title: &str, outcome: &RootOutcome) -> (bool, String)
         RootOutcome::Failed { message, output } => {
             let mut text = format!("The act as root did not finish: {title}.\n{message}");
             if !output.trim().is_empty() {
-                text.push_str(&format!("\nOutput (its end):\n{}", output.trim_end()));
+                let _ = write!(text, "\nOutput (its end):\n{}", output.trim_end());
             }
             (false, text)
         }

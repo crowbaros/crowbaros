@@ -330,7 +330,7 @@ impl Render for Calc {
                                 .min_w_0()
                                 .overflow_x_scroll()
                                 .font_family(FONT_MONO)
-                                .child(bases.as_ref().map(|b| b[i].clone()).unwrap_or_else(|| "—".into())),
+                                .child(bases.as_ref().map_or_else(|| "—".into(), |b| b[i].clone())),
                         )
                 }),
             ));

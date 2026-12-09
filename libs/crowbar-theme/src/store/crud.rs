@@ -68,8 +68,7 @@ impl ThemeStore {
 
         let generation = prev_current
             .as_ref()
-            .map(|p| p.generation.saturating_add(1))
-            .unwrap_or(1)
+            .map_or(1, |p| p.generation.saturating_add(1))
             .max(1);
 
         let active = ActiveTheme {

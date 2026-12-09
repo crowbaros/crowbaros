@@ -47,8 +47,7 @@ impl Tab {
         self.path
             .as_deref()
             .and_then(Path::file_name)
-            .map(|name| name.to_string_lossy().into_owned())
-            .unwrap_or_else(|| "Untitled".into())
+            .map_or_else(|| "Untitled".into(), |name| name.to_string_lossy().into_owned())
     }
 
     fn dirty(&self, cx: &App) -> bool {
@@ -343,11 +342,7 @@ impl Render for Editor {
             .on_action(cx.listener(|s, _: &SaveAs, w, cx| {
                 s.ask(
                     Prompt::SaveAs,
-                    s.tab()
-                        .path
-                        .as_deref()
-                        .map(|p| p.display().to_string())
-                        .unwrap_or_default(),
+                    s.tab().path.as_deref().map_or_default(|p| p.display().to_string()),
                     w,
                     cx,
                 );
@@ -484,10 +479,10 @@ impl Render for Editor {
         } else if t.preview {
             "Markdown preview · Ctrl+Shift+P to edit".into()
         } else {
-            t.path
-                .as_ref()
-                .map(|p| p.display().to_string())
-                .unwrap_or_else(|| "Ctrl+O  Open file     Ctrl+S  Save".into())
+            t.path.as_ref().map_or_else(
+                || "Ctrl+O  Open file     Ctrl+S  Save".into(),
+                |p| p.display().to_string(),
+            )
         };
         view.child(
             div()

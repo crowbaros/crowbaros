@@ -482,8 +482,9 @@ impl AgentSurface {
             .controls
             .iter()
             .find(|(control, _, _)| control == &id)
-            .map(|(_, bounds, _)| point(bounds.origin.x + px(24.), bounds.origin.y + bounds.size.height - px(6.)))
-            .unwrap_or_default()
+            .map_or_default(|(_, bounds, _)| {
+                point(bounds.origin.x + px(24.), bounds.origin.y + bounds.size.height - px(6.))
+            })
     }
 
     /// Brings up the menu of `thread`'s row at `at`.
@@ -797,7 +798,7 @@ impl AgentSurface {
         }
         self.finish_rename(true, window, cx);
         let all = 0..title.len();
-        self.rename_was = title.clone();
+        self.rename_was.clone_from(&title);
         self.rename_input
             .update(cx, |input, cx| input.set_text_selected(title, all, cx));
         self.renaming = Some(thread);

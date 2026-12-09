@@ -117,7 +117,7 @@ impl AgentController {
                 self.project.browse_loading = false;
                 self.project.error = None;
                 self.state.clear_error();
-                self.project.folder = next.clone();
+                self.project.folder.clone_from(&next);
                 effects.push(AgentEffect::SetProjectFolderText(next));
                 if self.project.name.trim().is_empty() {
                     effects.push(AgentEffect::Focus(FocusTarget::ProjectName));
@@ -155,7 +155,7 @@ impl AgentController {
                 self.project.browse_loading = false;
                 self.project.error = None;
                 self.state.clear_error();
-                self.project.folder = folder.clone();
+                self.project.folder.clone_from(&folder);
                 effects.push(AgentEffect::SetProjectFolderText(folder));
                 effects.push(AgentEffect::Focus(FocusTarget::ProjectFolder));
             }

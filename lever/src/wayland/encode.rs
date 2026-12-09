@@ -48,15 +48,15 @@ pub(crate) fn encode_capture_frame_with_budget(
             || c.height <= 0
             || c.logical_width == 0
             || c.logical_height == 0
-            || (c.x as i64) + (c.width as i64) > c.logical_width as i64
-            || (c.y as i64) + (c.height as i64) > c.logical_height as i64
+            || i64::from(c.x) + i64::from(c.width) > i64::from(c.logical_width)
+            || i64::from(c.y) + i64::from(c.height) > i64::from(c.logical_height)
         {
             return Err("Requested zoom region is outside the window bounds.".to_string());
         }
-        let sx = frame.width as f64 / c.logical_width as f64;
-        let sy = frame.height as f64 / c.logical_height as f64;
-        let x0 = ((c.x as f64 * sx).floor() as u32).min(frame.width.saturating_sub(1));
-        let y0 = ((c.y as f64 * sy).floor() as u32).min(frame.height.saturating_sub(1));
+        let sx = f64::from(frame.width) / f64::from(c.logical_width);
+        let sy = f64::from(frame.height) / f64::from(c.logical_height);
+        let x0 = ((f64::from(c.x) * sx).floor() as u32).min(frame.width.saturating_sub(1));
+        let y0 = ((f64::from(c.y) * sy).floor() as u32).min(frame.height.saturating_sub(1));
         let x1 = (((i64::from(c.x) + i64::from(c.width)) as f64 * sx).ceil() as u32)
             .clamp(x0.saturating_add(1), frame.width);
         let y1 = (((i64::from(c.y) + i64::from(c.height)) as f64 * sy).ceil() as u32)

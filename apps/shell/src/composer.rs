@@ -600,8 +600,7 @@ impl Element for ComposerElement {
         let lines: Vec<WrappedLine> = window
             .text_system()
             .shape_text(display_text, px(TEXT_SIZE), &runs, Some(wrap), None)
-            .map(|lines| lines.into_iter().collect())
-            .unwrap_or_default();
+            .map_or_default(|lines| lines.into_iter().collect());
         let mut starts = Vec::with_capacity(lines.len());
         let mut at = 0;
         for line in &lines {

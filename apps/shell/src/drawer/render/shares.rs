@@ -24,7 +24,7 @@ pub(crate) fn initial_visual_share_row(controller: &AgentRenderSnapshot, targets
     let requested = AgentSurface::waiting_visual_request_targets(controller, use_mode);
     let matches_requested = |t: &VisualShareTarget| match t {
         VisualShareTarget::Window(id) => requested.contains(&VisualShareTarget::Window(normalize_window_id(id))),
-        other => requested.contains(other),
+        other @ VisualShareTarget::Display(_) => requested.contains(other),
     };
     targets
         .iter()
@@ -116,8 +116,7 @@ impl AgentSurface {
                 .shareable_windows
                 .iter()
                 .find(|w| w.id == *id)
-                .map(crate::agent::controller::ShareableWindow::short_label)
-                .unwrap_or_else(|| id.clone()),
+                .map_or_else(|| id.clone(), crate::agent::controller::ShareableWindow::short_label),
             VisualShareTarget::Display(name) => name.clone(),
         }
     }

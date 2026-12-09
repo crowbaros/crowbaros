@@ -657,8 +657,7 @@ pub(crate) fn request_view(turn_state: &TurnState, request: &Request) -> Request
             request
                 .answer
                 .as_deref()
-                .map(|a| request.answer_name(a))
-                .unwrap_or_else(|| "Answered".into()),
+                .map_or_else(|| "Answered".into(), |a| request.answer_name(a)),
         ),
         RequestState::Withdrawn => RequestView::Withdrawn,
         RequestState::Waiting if matches!(turn_state, TurnState::Interrupted) => RequestView::Withdrawn,
@@ -675,8 +674,7 @@ pub(crate) fn share_request_view(turn_state: &TurnState, request: &ShareRequest)
             request
                 .answer
                 .as_deref()
-                .map(|a| request.answer_label_for(a))
-                .unwrap_or("Answered")
+                .map_or("Answered", |a| request.answer_label_for(a))
                 .to_string(),
         ),
         RequestState::Withdrawn => RequestView::Withdrawn,

@@ -24,6 +24,7 @@ pub use crowbar_ipc::root_helper::{ServiceAct, ServiceActResult};
 use crowbar_protocol::service_report::{self, Line, StateWord, Status};
 use serde::{Deserialize, Serialize};
 use std::borrow::Cow;
+use std::fmt::Write as _;
 use std::io::Read;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
@@ -386,7 +387,7 @@ pub fn describe_state(service: &Service) -> String {
         _ => {}
     }
     if let Some(want) = &service.want {
-        text.push_str(&format!(", want {want}"));
+        let _ = write!(text, ", want {want}");
     }
     text
 }

@@ -549,8 +549,7 @@ pub(crate) fn deny_wrapper_errors(
         .and_then(toml::Value::as_table)
         .and_then(|bans| bans.get("deny"))
         .and_then(toml::Value::as_array)
-        .map(|entries| entries.iter().filter_map(toml::Value::as_table).collect())
-        .unwrap_or_default();
+        .map_or_default(|entries| entries.iter().filter_map(toml::Value::as_table).collect());
 
     let mut errors = Vec::new();
     for &wrapped in DENY_WRAPPED_CRATES {
@@ -566,8 +565,7 @@ pub(crate) fn deny_wrapper_errors(
         let listed: BTreeSet<&str> = ban
             .get("wrappers")
             .and_then(toml::Value::as_array)
-            .map(|wrappers| wrappers.iter().filter_map(toml::Value::as_str).collect())
-            .unwrap_or_default();
+            .map_or_default(|wrappers| wrappers.iter().filter_map(toml::Value::as_str).collect());
         let listed_members: BTreeSet<&str> = listed
             .iter()
             .copied()

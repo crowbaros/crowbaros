@@ -808,7 +808,7 @@ impl Service {
                     subscribe: None,
                 });
             } else if wait.is_overdue() {
-                let waited_ms = wait.started_at.elapsed().as_millis().min(u64::MAX as u128) as u64;
+                let waited_ms = wait.started_at.elapsed().as_millis().min(u128::from(u64::MAX)) as u64;
                 let payload = format_timeout_json(&wait.matcher, waited_ms, wait.baseline_incomplete);
                 let detail = format_event_act_detail(&payload);
                 effects.broadcasts.extend(self.record_wait_ended(&wait, true, &detail));

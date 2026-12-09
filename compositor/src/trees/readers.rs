@@ -117,8 +117,7 @@ impl State {
             .unwrap_or(0);
         let title = self
             .xdg_surface(surface)
-            .map(|xdg| cap(&xdg.toplevel.title, TREE_NAME_BYTES))
-            .unwrap_or_default();
+            .map_or_default(|xdg| cap(&xdg.toplevel.title, TREE_NAME_BYTES));
         let alike = if pid == 0 {
             1
         } else {

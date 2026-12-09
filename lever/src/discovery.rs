@@ -662,7 +662,7 @@ mod tests {
             passes += 1;
         }
         assert_eq!(passes, 2 + MAX_UNCHANGED_FOLLOWUPS);
-        assert!(!s.take_due(now + RECONCILE_AFTER - ms(600)));
+        assert!(!s.take_due((now + RECONCILE_AFTER).checked_sub(ms(600)).unwrap()));
         let later = now + RECONCILE_AFTER;
         assert!(s.take_due(later));
         s.store_changed(later + ms(10), true);

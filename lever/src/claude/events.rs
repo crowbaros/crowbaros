@@ -57,7 +57,7 @@ impl ClaudeHarness {
                     events.push(HarnessEvent::InitializeFailed { message: msg });
                     return;
                 }
-                let (_, who) = body.get("account").map(parse_account_auth).unwrap_or((false, None));
+                let (_, who) = body.get("account").map_or((false, None), parse_account_auth);
                 self.signed_in_as = who;
                 let parsed = parse_initialize_catalog(body);
                 self.cached_catalog = Some(parsed.catalog);
@@ -114,7 +114,7 @@ impl ClaudeHarness {
                 self.pending_session = None;
                 self.resuming_existing = false;
                 self.session_initialized = true;
-                let (_, who) = body.get("account").map(parse_account_auth).unwrap_or((false, None));
+                let (_, who) = body.get("account").map_or((false, None), parse_account_auth);
                 if who.is_some() {
                     self.signed_in_as = who;
                 }
@@ -741,7 +741,7 @@ impl ClaudeHarness {
                 continue;
             }
             let state = if is_error { "failed" } else { "done" };
-            let title = self.tool_titles.get(call_id).map(String::as_str).unwrap_or("");
+            let title = self.tool_titles.get(call_id).map_or("", String::as_str);
             let detail = format_tool_result_detail(title, block.get("content"), is_error)
                 .map(|d| self.redact_for_thread(Some(&thread_id), &d));
 

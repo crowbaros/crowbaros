@@ -109,7 +109,7 @@ impl Seat {
     }
 
     pub(crate) fn modifiers(&self) -> Modifiers {
-        self.keyboard.as_ref().map(Keyboard::modifiers).unwrap_or_default()
+        self.keyboard.as_ref().map_or_default(Keyboard::modifiers)
     }
 
     pub(crate) fn keys_array(&self) -> Vec<u8> {

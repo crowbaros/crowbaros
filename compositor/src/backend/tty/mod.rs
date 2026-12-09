@@ -104,17 +104,15 @@ pub struct Tty {
 
 /// Every `/dev/dri/card*`, in order.
 fn cards() -> Vec<PathBuf> {
-    let mut cards: Vec<PathBuf> = std::fs::read_dir("/dev/dri")
-        .map(|entries| {
-            entries
-                .filter_map(|entry| entry.ok().map(|entry| entry.path()))
-                .filter(|path| {
-                    path.file_name()
-                        .is_some_and(|name| name.to_string_lossy().starts_with("card"))
-                })
-                .collect()
-        })
-        .unwrap_or_default();
+    let mut cards: Vec<PathBuf> = std::fs::read_dir("/dev/dri").map_or_default(|entries| {
+        entries
+            .filter_map(|entry| entry.ok().map(|entry| entry.path()))
+            .filter(|path| {
+                path.file_name()
+                    .is_some_and(|name| name.to_string_lossy().starts_with("card"))
+            })
+            .collect()
+    });
     cards.sort();
     cards
 }

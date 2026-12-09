@@ -395,9 +395,7 @@ impl<'de, T: DeserializeOwned> Deserialize<'de> for Reply<T> {
     fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
         let mut reply = Value::deserialize(deserializer)?;
         if reply.get("ok") != Some(&Value::Bool(true)) {
-            return Ok(Reply::Refused(
-                reply.get_mut("error").map(Value::take).unwrap_or_default(),
-            ));
+            return Ok(Reply::Refused(reply.get_mut("error").map_or_default(Value::take)));
         }
         T::deserialize(reply)
             .map(Reply::Accepted)

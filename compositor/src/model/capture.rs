@@ -454,8 +454,7 @@ impl Captures {
     pub(crate) fn take_frame_buffer_damage(&mut self, id: CaptureFrameId) -> Vec<Rect> {
         self.frames
             .get_mut(&id)
-            .map(|f| std::mem::take(&mut f.buffer_damage))
-            .unwrap_or_default()
+            .map_or_default(|f| std::mem::take(&mut f.buffer_damage))
     }
 
     /// Clears a session's pace timer when it fires and returns any pending frame.
@@ -590,8 +589,7 @@ impl Captures {
     pub(crate) fn take_session_damage(&mut self, id: CaptureSessionId) -> DamageTracker {
         self.sessions
             .get_mut(&id)
-            .map(|s| std::mem::take(&mut s.damage))
-            .unwrap_or_default()
+            .map_or_default(|s| std::mem::take(&mut s.damage))
     }
 
     /// Stores a session's updated damage tracker.

@@ -100,7 +100,6 @@ pub fn cycle_background(paths: &AppearancePaths) -> Result<ActiveTheme, String> 
         .background
         .as_ref()
         .and_then(|bg| theme.backgrounds.iter().position(|b| b == bg))
-        .map(|i| (i + 1) % theme.backgrounds.len())
-        .unwrap_or(0);
+        .map_or(0, |i| (i + 1) % theme.backgrounds.len());
     apply_theme(paths, &theme.id, Some(&theme.backgrounds[next]))
 }

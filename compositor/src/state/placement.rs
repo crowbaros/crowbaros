@@ -193,8 +193,7 @@ impl State {
                 let (app_id, title) = self
                     .xdg
                     .get(&w.surface)
-                    .map(|xdg| (xdg.toplevel.app_id.clone(), xdg.toplevel.title.clone()))
-                    .unwrap_or_default();
+                    .map_or_default(|xdg| (xdg.toplevel.app_id.clone(), xdg.toplevel.title.clone()));
                 WindowVisMeta {
                     surface: w.surface,
                     disp_ws,

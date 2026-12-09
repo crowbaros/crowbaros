@@ -278,8 +278,7 @@ fn effort_levels(models: Option<&[StubModel]>, model: Option<&str>) -> Vec<Strin
     let model = model.or_else(|| models.and_then(|m| m.first()).map(|m| m.id.as_str()));
     let mut levels = models
         .and_then(|list| list.iter().find(|m| Some(m.id.as_str()) == model))
-        .map(|m| m.efforts.clone())
-        .unwrap_or_default();
+        .map_or_default(|m| m.efforts.clone());
     if !levels.is_empty() {
         levels.push(DEFAULT_EFFORT.to_string());
     }
@@ -647,11 +646,7 @@ fn run(options: Options) -> Result<(), String> {
             match serde_json::from_value::<SetSessionConfigOptionRequest>(params) {
                 Ok(set_req) => {
                     let sid = set_req.session_id.0.as_ref().to_string();
-                    let val = set_req
-                        .value
-                        .as_value_id()
-                        .map(|v| v.0.as_ref().to_string())
-                        .unwrap_or_default();
+                    let val = set_req.value.as_value_id().map_or_default(|v| v.0.as_ref().to_string());
                     if set_req.config_id.0.as_ref() == "mode" {
                         let refused = script.refuse_mode.as_deref() == Some(val.as_str());
                         if refused && let Some(child) = &script.refusal_rides_with {
@@ -871,7 +866,7 @@ fn run(options: Options) -> Result<(), String> {
                 continue;
             }
             if let (Some(fail_on), Some(starts)) = (script.fail_list_on_start, &script.touch_on_start)
-                && std::fs::read_to_string(starts).map(|t| t.lines().count()).unwrap_or(0) == fail_on
+                && std::fs::read_to_string(starts).map_or(0, |t| t.lines().count()) == fail_on
             {
                 writer.send_error(id, AcpError::new(-32000, "store is busy".to_string()));
                 continue;
@@ -1024,17 +1019,13 @@ fn run(options: Options) -> Result<(), String> {
                 .and_then(Value::as_str)
                 .unwrap_or_default()
                 .to_string();
-            let text: String = params
-                .get("prompt")
-                .and_then(Value::as_array)
-                .map(|blocks| {
-                    blocks
-                        .iter()
-                        .filter_map(|b| b.get("text").and_then(Value::as_str))
-                        .collect::<Vec<_>>()
-                        .join("\n")
-                })
-                .unwrap_or_default();
+            let text: String = params.get("prompt").and_then(Value::as_array).map_or_default(|blocks| {
+                blocks
+                    .iter()
+                    .filter_map(|b| b.get("text").and_then(Value::as_str))
+                    .collect::<Vec<_>>()
+                    .join("\n")
+            });
             if script.steer_exits {
                 #[expect(clippy::disallowed_methods, reason = "test stub simulates immediate harness exit")]
                 std::process::exit(1);

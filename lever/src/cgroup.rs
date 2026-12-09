@@ -119,8 +119,7 @@ impl CgroupManager {
     pub fn note_spawn_placement_failed(&mut self, thread_id: &str, err: &io::Error, log: &mut Log) {
         let path = self
             .thread_dir(thread_id)
-            .map(|p| p.display().to_string())
-            .unwrap_or_else(|| thread_id.to_string());
+            .map_or_else(|| thread_id.to_string(), |p| p.display().to_string());
         let _ = log.write(
             Event::Error,
             &format!(

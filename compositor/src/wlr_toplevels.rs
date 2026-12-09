@@ -221,8 +221,8 @@ impl State {
                 if !(title || app_id || state) {
                     continue;
                 }
-                h.title = m.title.clone();
-                h.app_id = m.app_id.clone();
+                h.title.clone_from(&m.title);
+                h.app_id.clone_from(&m.app_id);
                 h.activated = activated;
                 let (cid, obj) = (h.client, h.object);
                 if let Some(client) = self.client_mut(cid) {

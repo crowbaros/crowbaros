@@ -56,8 +56,10 @@ pub fn system_locale(path: &Path) -> String {
     text.lines()
         .filter_map(|line| line.split_once('='))
         .find(|(name, value)| name.trim() == "LANG" && !value.trim().is_empty())
-        .map(|(_, value)| value.trim().trim_matches('"').to_string())
-        .unwrap_or_else(|| "C.UTF-8".into())
+        .map_or_else(
+            || "C.UTF-8".into(),
+            |(_, value)| value.trim().trim_matches('"').to_string(),
+        )
 }
 
 /// The `PATH` an app gets: the person's own programs first.

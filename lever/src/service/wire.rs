@@ -396,10 +396,8 @@ pub(super) fn resumed_reply(r: &ThreadRecord, harness_name: Option<String>) -> R
     .into()
 }
 
-fn context_from_value(value: &Option<Value>) -> Option<DesktopContext> {
-    value
-        .as_ref()
-        .and_then(|v| serde_json::from_value::<DesktopContext>(v.clone()).ok())
+fn context_from_value(value: Option<&Value>) -> Option<DesktopContext> {
+    value.and_then(|v| serde_json::from_value::<DesktopContext>(v.clone()).ok())
 }
 
 fn turn_wire(t: &TurnRecord) -> TurnWire {
@@ -413,7 +411,7 @@ fn turn_wire(t: &TurnRecord) -> TurnWire {
         ended: t.ended,
         mode: t.mode.clone(),
         origin: t.origin.clone(),
-        context: context_from_value(&t.context),
+        context: context_from_value(t.context.as_ref()),
         shares: t.shares.clone(),
         acts: t.acts.iter().map(act_wire).collect(),
         requests: t.requests.iter().map(request_wire).collect(),
@@ -430,7 +428,7 @@ fn queued_wire(q: &QueuedRecord) -> QueuedWire {
         id: q.id.clone(),
         text: q.text.clone(),
         state: q.state.clone(),
-        context: context_from_value(&q.context),
+        context: context_from_value(q.context.as_ref()),
     }
 }
 
@@ -449,7 +447,7 @@ fn steer_wire(s: &SteerRecord) -> SteerWire {
     SteerWire {
         text: s.text.clone(),
         at: Some(s.at),
-        context: context_from_value(&s.context),
+        context: context_from_value(s.context.as_ref()),
         shares: s.shares.clone(),
     }
 }
@@ -603,6 +601,5 @@ pub(super) fn default_cwd() -> String {
 pub fn unix_now() -> i64 {
     SystemTime::now()
         .duration_since(UNIX_EPOCH)
-        .map(|d| d.as_secs() as i64)
-        .unwrap_or(0)
+        .map_or(0, |d| d.as_secs() as i64)
 }

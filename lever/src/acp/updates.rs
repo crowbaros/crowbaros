@@ -884,12 +884,12 @@ impl AcpHarness {
                     self.model_config_id = Some(cid);
                 }
                 if let Some(cat) = catalog.as_mut() {
-                    current_model = cat.default_model.clone();
+                    current_model.clone_from(&cat.default_model);
                     if let Some(ref m) = current_model {
                         self.session_models.insert(session_id.to_string(), m.clone());
                     }
                     if let Some(selector) = modes.as_ref() {
-                        cat.modes = selector.modes.clone();
+                        cat.modes.clone_from(&selector.modes);
                     }
                 }
                 let current_mode = modes.and_then(|m| m.current).filter(|now| before.as_ref() != Some(now));

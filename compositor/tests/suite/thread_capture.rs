@@ -1752,7 +1752,7 @@ fn dmabuf_capture_session_offers_device_and_formats_and_draws_without_cpu_readba
                 }
                 ClientDmabuf::Memfd { fd, stride } => {
                     let mut bytes = [0u8; 4];
-                    let off = (y as u64) * (*stride as u64) + (x as u64) * 4;
+                    let off = (y as u64) * u64::from(*stride) + (x as u64) * 4;
                     rustix::io::pread(fd, &mut bytes, off).unwrap();
                     u32::from_le_bytes(bytes) | 0xff00_0000
                 }

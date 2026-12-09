@@ -145,7 +145,7 @@ pub(super) fn start_with_stream_clone(
         for cmd in cmd_rx {
             if let AgentCommand::Select { thread } = &cmd {
                 if let Ok(mut active) = active_for_cmds.lock() {
-                    *active = thread.clone();
+                    (*active).clone_from(thread);
                 }
                 save_active_thread(path_for_cmds.as_deref(), thread.as_deref());
             }
@@ -384,7 +384,7 @@ pub(super) fn start_with_stream_clone(
                         .map(|r| r.thread.clone())
                         .or_else(|| preserved_thread.clone());
                     if let Ok(mut guard) = active_thread.lock() {
-                        *guard = current_tid.clone();
+                        (*guard).clone_from(&current_tid);
                     }
                     save_active_thread(state_path.as_deref(), current_tid.as_deref());
                     if let Ok(mut guard) = writer.lock() {

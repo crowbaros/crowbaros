@@ -219,7 +219,7 @@ fn parse_show_record(text: &str) -> Result<(SoftwarePackage, Option<String>), Ac
         match key {
             "pkgname" => pkgname = Some(val.to_owned()),
             "pkgver" => pkgver = Some(val.to_owned()),
-            "short_desc" => description = val.to_owned(),
+            "short_desc" => val.clone_into(&mut description),
             "installed_size" => installed_size = Some(val.to_owned()),
             "filename-size" => download_size = Some(val.to_owned()),
             "license" => license = Some(val.to_owned()),

@@ -539,7 +539,7 @@ impl AgentState {
                     && let Some(summary) = self.threads.iter_mut().find(|t| t.thread == thread)
                     && summary.cwd != *cwd_val
                 {
-                    summary.cwd = cwd_val.clone();
+                    summary.cwd.clone_from(cwd_val);
                     changed = true;
                 }
                 if self.thread.as_deref() != Some(thread.as_str()) {
@@ -582,7 +582,7 @@ impl AgentState {
                 self.loading = false;
                 self.error = None;
                 if let Some(summary) = self.threads.iter_mut().find(|t| t.thread == thread) {
-                    summary.cwd = cwd.clone();
+                    summary.cwd.clone_from(&cwd);
                 }
                 if self.thread.as_deref() == Some(thread.as_str()) {
                     self.cwd = Some(cwd);
@@ -895,7 +895,7 @@ impl AgentState {
                     }
                 }
                 self.harnesses = enabled_names;
-                self.enabled_instance_ids = enabled_ids.clone();
+                self.enabled_instance_ids.clone_from(&enabled_ids);
                 self.instances = snapshot.instances.clone();
                 if let Some(ref pending) = self.pending_instance
                     && !enabled_ids.iter().any(|id| id == pending)

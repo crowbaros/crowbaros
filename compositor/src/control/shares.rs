@@ -1,3 +1,4 @@
+use std::fmt::Write as _;
 use std::{collections::BTreeMap, time::Instant};
 
 use crate::{
@@ -227,13 +228,13 @@ impl State {
         let active_streams = self.active_streams_json();
         let mut out = format!(r#"{{"reply":"shares","allowances":{allowances}"#);
         if turn_uses != "[]" {
-            out.push_str(&format!(r#","turn_uses":{turn_uses}"#));
+            let _ = write!(out, r#","turn_uses":{turn_uses}"#);
         }
         if active_uses != "[]" {
-            out.push_str(&format!(r#","active_uses":{active_uses}"#));
+            let _ = write!(out, r#","active_uses":{active_uses}"#);
         }
         if active_streams != "[]" {
-            out.push_str(&format!(r#","active_streams":{active_streams}"#));
+            let _ = write!(out, r#","active_streams":{active_streams}"#);
         }
         if self.agent_input_stopped() {
             out.push_str(r#","stopped":true"#);

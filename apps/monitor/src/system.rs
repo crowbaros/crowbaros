@@ -239,7 +239,7 @@ impl Collector {
                     .and_then(|old| cpu_percent(*old, *time)),
             );
         }
-        out.processes = raw.processes.clone();
+        out.processes.clone_from(&raw.processes);
         if let Some(old) = &self.previous {
             let elapsed = now.duration_since(old.at).as_secs_f64();
             (out.disk_read, out.disk_write) = rates(&old.disks, &raw.disks, elapsed);
@@ -498,7 +498,7 @@ mod tests {
         let mut s = Snapshot::default();
         s.cpu.insert("cpu".into(), Some(50.));
         for n in [0, 1, 10, 11, 2, 3, 4, 5, 6, 7, 8, 9] {
-            s.cpu.insert(format!("cpu{n}"), Some(n as f64));
+            s.cpu.insert(format!("cpu{n}"), Some(f64::from(n)));
         }
         let names: Vec<_> = s.cores().map(|(name, _)| name).collect();
         assert_eq!(

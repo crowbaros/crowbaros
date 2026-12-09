@@ -646,8 +646,7 @@ pub(crate) fn check_root_excludes(repo_root: &Path, errors: &mut Vec<String>) {
         .and_then(toml::Value::as_table)
         .and_then(|ws| ws.get("exclude"))
         .and_then(toml::Value::as_array)
-        .map(|arr| arr.iter().filter_map(toml::Value::as_str).collect())
-        .unwrap_or_default();
+        .map_or_default(|arr| arr.iter().filter_map(toml::Value::as_str).collect());
     if !excludes.contains(&"compositor") {
         errors.push("root Cargo.toml `workspace.exclude` must contain `compositor`".to_owned());
     }

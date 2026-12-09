@@ -25,7 +25,7 @@ impl DefaultAppsState {
     }
 
     pub(crate) fn categories(&self) -> &[CategoryState] {
-        self.async_state.value().map(Vec::as_slice).unwrap_or(&[])
+        self.async_state.value().map_or_default(Vec::as_slice)
     }
 
     pub(crate) fn begin_refresh(&mut self) -> bool {

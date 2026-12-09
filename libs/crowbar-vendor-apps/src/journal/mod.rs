@@ -191,8 +191,7 @@ impl<'a, 'o> Journal<'a, 'o> {
         refuse_while_kept(home, app, "installed")?;
         let nanos = std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
-            .map(|d| d.as_nanos())
-            .unwrap_or(0);
+            .map_or(0, |d| d.as_nanos());
         let state = JournalState {
             home,
             app: app.to_string(),
@@ -284,7 +283,7 @@ impl<'a, 'o> Journal<'a, 'o> {
     /// is whole. What was set aside then goes; if any of it cannot, that is
     /// said, and the next run's lock tries again.
     pub(crate) fn commit(mut self, record: &mut Record) -> Result<(), String> {
-        record.install_id = self.state.id.clone();
+        record.install_id.clone_from(&self.state.id);
         #[cfg(feature = "test-support")]
         stop_point("before-record");
         self.state.home.write_record(&self.state.app, record)?;

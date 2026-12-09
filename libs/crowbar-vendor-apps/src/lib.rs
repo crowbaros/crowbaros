@@ -152,10 +152,7 @@ pub fn update_at(
 /// change nothing root owns. A mapping that cannot be read counts as root.
 pub(crate) fn is_systems_root() -> bool {
     let uid = crowbar_ipc::peer::current_euid();
-    uid == 0
-        && std::fs::read_to_string("/proc/self/uid_map")
-            .map(|map| outside_id(&map, uid) == Some(0))
-            .unwrap_or(true)
+    uid == 0 && std::fs::read_to_string("/proc/self/uid_map").map_or(true, |map| outside_id(&map, uid) == Some(0))
 }
 
 /// The user ID outside this namespace that `uid` inside it is, from the

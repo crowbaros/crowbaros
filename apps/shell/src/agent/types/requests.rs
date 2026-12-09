@@ -4,6 +4,7 @@ use crowbar_protocol::lever::{
     action_tool_name, bare_tool_name, share_kind_is_use,
 };
 use serde::Serialize;
+use std::fmt::Write as _;
 
 use super::{RequestAnswer, RequestQuestion, ShareAudit, answer_label};
 
@@ -340,9 +341,9 @@ pub(crate) fn format_share_audit_line(audit: &ShareAudit) -> String {
     };
     let mut line = prefix;
     if let (Some(w), Some(h)) = (audit.width, audit.height) {
-        line.push_str(&format!(" · {w}×{h}"));
+        let _ = write!(line, " · {w}×{h}");
     }
-    line.push_str(&format!(" · {} · {size}", audit.mime));
+    let _ = write!(line, " · {} · {size}", audit.mime);
     if audit.truncated {
         line.push_str(" · truncated");
     }
@@ -490,8 +491,7 @@ fn field_label(name: &str) -> String {
     let mut chars = words.trim().chars();
     chars
         .next()
-        .map(|first| first.to_uppercase().chain(chars).collect())
-        .unwrap_or_default()
+        .map_or_default(|first| first.to_uppercase().chain(chars).collect())
 }
 
 fn field_lines(value: &serde_json::Value) -> Vec<String> {

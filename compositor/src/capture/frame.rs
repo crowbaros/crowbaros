@@ -1,3 +1,4 @@
+use std::fmt::Write as _;
 use std::time::{Duration, Instant};
 
 use fulcrum_wire::protocol::{ext_image_copy_capture_v1::ext_image_copy_capture_frame_v1, wayland::wl_output};
@@ -25,8 +26,7 @@ impl State {
                 .outputs()
                 .iter()
                 .find(|o| o.number == number)
-                .map(|o| o.refresh)
-                .unwrap_or(0),
+                .map_or(0, |o| o.refresh),
             CaptureSourceKind::Window(surface) => self
                 .window_display_and_workspace_for_use(surface)
                 .and_then(|(name, _)| self.outputs().iter().find(|o| o.name == name).map(|o| o.refresh))
@@ -271,9 +271,7 @@ impl State {
             self.cancel_timer(timer);
         }
 
-        let frame_buffer_damage = active_frame
-            .map(|fid| self.captures.take_frame_buffer_damage(fid))
-            .unwrap_or_default();
+        let frame_buffer_damage = active_frame.map_or_default(|fid| self.captures.take_frame_buffer_damage(fid));
 
         let damage_rects = match buffer_kind {
             CaptureBufferKind::Shm => {
@@ -311,11 +309,7 @@ impl State {
                         return;
                     }
                 };
-                let mut next_tracker = self
-                    .captures
-                    .session(session_id)
-                    .map(|s| s.damage.clone())
-                    .unwrap_or_default();
+                let mut next_tracker = self.captures.session(session_id).map_or_default(|s| s.damage.clone());
                 let rects = next_tracker.damage(self, &scene, 1);
                 let whole = Rect::new(0, 0, scene.size.0, scene.size.1);
                 let draw_damage = if !has_captured_first
@@ -483,12 +477,13 @@ impl State {
             if idx > 0 {
                 out.push(',');
             }
-            out.push_str(&format!(
+            let _ = write!(
+                out,
                 r#"{{"thread":{},"kind":{},"target":{}}}"#,
                 quote(thread),
                 quote(kind),
                 quote(target)
-            ));
+            );
         }
         out.push(']');
         out

@@ -213,9 +213,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     static CONNECTION: OnceLock<Connection> = OnceLock::new();
     let (closed, waiting) = sync_channel(SIGNALS);
     send_closed(&CONNECTION, waiting);
-    let socket = std::env::var_os(SOCKET_ENV)
-        .map(PathBuf::from)
-        .unwrap_or_else(|| PathBuf::from(SHELL_SOCKET));
+    let socket = std::env::var_os(SOCKET_ENV).map_or_else(|| PathBuf::from(SHELL_SOCKET), PathBuf::from);
     let closed: link::OnClosed = Arc::new(move |id, reason| {
         let _ = closed.try_send((id, reason, Instant::now() + SIGNAL_DELAY));
     });

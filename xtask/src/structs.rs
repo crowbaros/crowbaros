@@ -6,6 +6,7 @@
 use std::{
     cmp::Ordering,
     collections::{BTreeMap, BTreeSet},
+    fmt::Write as _,
     path::{Path, PathBuf},
 };
 
@@ -169,7 +170,7 @@ fn knots_source(rows: &KnotRows) -> String {
     }
     source.push_str("&[\n");
     for (dir, type_name, module) in rows {
-        source.push_str(&format!("    (\"{dir}\", \"{type_name}\", \"{module}\"),\n"));
+        let _ = writeln!(source, "    (\"{dir}\", \"{type_name}\", \"{module}\"),");
     }
     source.push_str("];\n");
     source
@@ -200,9 +201,7 @@ fn fields_source(rows: &FieldRows) -> String {
     }
     source.push_str("&[\n");
     for (dir, type_name, field, module) in rows {
-        source.push_str(&format!(
-            "    (\"{dir}\", \"{type_name}\", \"{field}\", \"{module}\"),\n"
-        ));
+        let _ = writeln!(source, "    (\"{dir}\", \"{type_name}\", \"{field}\", \"{module}\"),");
     }
     source.push_str("];\n");
     source

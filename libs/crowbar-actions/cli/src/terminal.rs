@@ -26,6 +26,7 @@ use crowbar_ipc::secret::{Secret, wipe};
 use rustix::event::{PollFd, PollFlags, poll};
 use rustix::io::Errno;
 use rustix::termios::{self, LocalModes, OptionalActions, QueueSelector, SpecialCodeIndex, Termios};
+use std::fmt::Write as _;
 use std::fs::{File, OpenOptions};
 use std::io::{self, Read, Write};
 use std::os::fd::{AsFd, AsRawFd, BorrowedFd, OwnedFd};
@@ -172,7 +173,7 @@ fn prompt_text(act: &str, account: &str, wrong: bool) -> String {
             text.push('\n');
         }
     }
-    text.push_str(&format!("Password for {account}: "));
+    let _ = write!(text, "Password for {account}: ");
     text
 }
 

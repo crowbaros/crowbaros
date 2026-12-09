@@ -1028,8 +1028,7 @@ impl AgentSurface {
         let levels = current
             .as_deref()
             .and_then(|model| state.efforts_for(model))
-            .map(<[_]>::to_vec)
-            .unwrap_or_default();
+            .map_or_default(<[_]>::to_vec);
         let wide = column >= 600.;
         let mut efforts = div().flex().gap(px(2.));
         efforts = if wide {

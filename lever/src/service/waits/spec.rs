@@ -190,12 +190,18 @@ impl EventMatcher {
 
     pub(super) fn act_title(&self) -> String {
         match self {
-            Self::WindowOpened { id, app_id, title } => {
-                format_window_wait_title("Waited for window to open", id, app_id, title)
-            }
-            Self::WindowClosed { id, app_id, title } => {
-                format_window_wait_title("Waited for window to close", id, app_id, title)
-            }
+            Self::WindowOpened { id, app_id, title } => format_window_wait_title(
+                "Waited for window to open",
+                id.as_deref(),
+                app_id.as_deref(),
+                title.as_deref(),
+            ),
+            Self::WindowClosed { id, app_id, title } => format_window_wait_title(
+                "Waited for window to close",
+                id.as_deref(),
+                app_id.as_deref(),
+                title.as_deref(),
+            ),
             Self::ProcessExited {
                 pid: Some(pid),
                 command: _,
@@ -220,18 +226,13 @@ impl EventMatcher {
     }
 }
 
-fn format_window_wait_title(
-    prefix: &str,
-    id: &Option<String>,
-    app_id: &Option<String>,
-    title: &Option<String>,
-) -> String {
+fn format_window_wait_title(prefix: &str, id: Option<&str>, app_id: Option<&str>, title: Option<&str>) -> String {
     let mut parts = Vec::new();
     if let Some(id) = id {
-        parts.push(id.clone());
+        parts.push(id.to_owned());
     }
     if let Some(app) = app_id {
-        parts.push(app.clone());
+        parts.push(app.to_owned());
     }
     if let Some(t) = title {
         parts.push(format!("\"{t}\""));

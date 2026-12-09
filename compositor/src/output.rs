@@ -157,7 +157,7 @@ impl State {
         let Some(output) = self.outputs.iter_mut().find(|output| output.number == number) else {
             return;
         };
-        output.identity = identity.to_owned();
+        identity.clone_into(&mut output.identity);
         if !modes.is_empty() {
             output.modes = modes;
         }

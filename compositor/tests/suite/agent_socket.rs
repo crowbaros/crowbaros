@@ -733,7 +733,9 @@ fn clipboard_and_selection_enforcement_caps_images_lock_and_lifecycle() {
             assert_eq!(read_all_fd(clip_fd, Duration::from_secs(2)), b"copied text");
             assert_eq!(read_all_fd(sel_fd, Duration::from_secs(2)), b"highlighted text");
         }
-        other => panic!("expected clipboard+selection descriptors, got {other:?}"),
+        other @ ClipboardReadOutcome::Refused { .. } => {
+            panic!("expected clipboard+selection descriptors, got {other:?}")
+        }
     }
     j1.join().unwrap();
     j2.join().unwrap();
@@ -791,7 +793,7 @@ fn clipboard_and_selection_enforcement_caps_images_lock_and_lifecycle() {
             let (_, fd) = fds.clipboard.flatten().expect("clipboard fd");
             assert_eq!(read_all_fd(fd, Duration::from_secs(2)).len(), 70 * 1024);
         }
-        other => panic!("expected large raw descriptor, got {other:?}"),
+        other @ ClipboardReadOutcome::Refused { .. } => panic!("expected large raw descriptor, got {other:?}"),
     }
     j_big.join().unwrap();
 
@@ -808,7 +810,7 @@ fn clipboard_and_selection_enforcement_caps_images_lock_and_lifecycle() {
             let (_, fd) = fds.selection.flatten().expect("selection fd");
             assert_eq!(read_all_fd(fd, Duration::from_secs(2)), b"sel-1");
         }
-        other => panic!("expected primary selection descriptor, got {other:?}"),
+        other @ ClipboardReadOutcome::Refused { .. } => panic!("expected primary selection descriptor, got {other:?}"),
     }
     j_sel.join().unwrap();
 
@@ -841,7 +843,7 @@ fn clipboard_and_selection_enforcement_caps_images_lock_and_lifecycle() {
             assert_eq!(mime, "image/png");
             assert_eq!(read_all_fd(fd, Duration::from_secs(2)), valid_png);
         }
-        other => panic!("expected raw PNG descriptor, got {other:?}"),
+        other @ ClipboardReadOutcome::Refused { .. } => panic!("expected raw PNG descriptor, got {other:?}"),
     }
     j_png.join().unwrap();
 

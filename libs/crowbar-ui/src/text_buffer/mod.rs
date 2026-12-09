@@ -283,8 +283,7 @@ impl TextBuffer {
         self.content
             .char_indices()
             .nth(target_chars)
-            .map(|(idx, _)| idx)
-            .unwrap_or(self.content.len())
+            .map_or(self.content.len(), |(idx, _)| idx)
     }
 
     pub fn selected_display_range(&self) -> Range<usize> {
@@ -514,8 +513,10 @@ impl TextBuffer {
         self.selected_range = new_selected_range_utf16
             .as_ref()
             .map(|r| Self::range_from_utf16_in(&clean, r))
-            .map(|r| start + r.start..start + r.end)
-            .unwrap_or_else(|| start + clean.len()..start + clean.len());
+            .map_or_else(
+                || start + clean.len()..start + clean.len(),
+                |r| start + r.start..start + r.end,
+            );
         self.selection_reversed = false;
         true
     }

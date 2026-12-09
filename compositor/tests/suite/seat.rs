@@ -71,7 +71,7 @@ fn the_pointer_enters_moves_in_and_leaves_a_window_in_its_own_coordinates() {
     assert!(matches!(
         events[0].args.as_slice(),
         [_, Arg::Object(Some(ObjectId(surface))), Arg::Fixed(x), Arg::Fixed(y)]
-            if *surface == window.surface && x.to_f64() == 10.0 && y.to_f64() == 20.0
+            if *surface == window.surface && *x == fulcrum_wire::Fixed::from_int(10) && *y == fulcrum_wire::Fixed::from_int(20)
     ));
 }
 

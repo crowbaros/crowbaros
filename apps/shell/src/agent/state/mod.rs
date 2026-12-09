@@ -333,8 +333,7 @@ impl AgentState {
     pub(crate) fn opencode_free_hosted_models(&self) -> bool {
         self.opencode_instance_id()
             .and_then(|id| self.instances.iter().find(|i| i.config.id == id))
-            .map(|i| i.config.free_hosted_models)
-            .unwrap_or(self.free_hosted_models)
+            .map_or(self.free_hosted_models, |i| i.config.free_hosted_models)
     }
 
     /// Whether an OpenCode instance is switched on (or instances have not

@@ -24,8 +24,7 @@ impl ClaudeHarness {
             .mcp_servers
             .iter()
             .find(|m| m.name == mcp::MCP_SERVER_NAME)
-            .map(|m| m.action_permissions.clone())
-            .unwrap_or_default();
+            .map_or_default(|m| m.action_permissions.clone());
 
         // Unsaved runs omit thread ID and start with probe-mode env.
         let unsaved = self.options.unsaved;

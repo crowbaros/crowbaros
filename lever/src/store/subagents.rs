@@ -124,8 +124,7 @@ impl Store {
                 .title
                 .map(str::trim)
                 .filter(|s| !s.is_empty())
-                .map(|t| super::strip_base64_png_payloads(t).into_owned())
-                .unwrap_or(cur_title);
+                .map_or(cur_title, |t| super::strip_base64_png_payloads(t).into_owned());
             let new_state = patch.state.clone().unwrap_or(cur_state);
             let new_error = if new_state == SubagentState::Working {
                 None
@@ -171,12 +170,10 @@ impl Store {
                 )
                 .map_err(|e| format!("could not compute subagent sequence: {e}"))?;
             let id = format!("sub-{}", sys::random_hex(6));
-            let title = patch
-                .title
-                .map(str::trim)
-                .filter(|s| !s.is_empty())
-                .map(|t| super::strip_base64_png_payloads(t).into_owned())
-                .unwrap_or_else(|| "Subagent".to_string());
+            let title = patch.title.map(str::trim).filter(|s| !s.is_empty()).map_or_else(
+                || "Subagent".to_string(),
+                |t| super::strip_base64_png_payloads(t).into_owned(),
+            );
             let state = patch.state.clone().unwrap_or(SubagentState::Working);
             let error = patch.error.map(|e| super::strip_base64_png_payloads(e).into_owned());
             let ended = (state != SubagentState::Working).then_some(now);
@@ -385,7 +382,7 @@ impl Store {
         let safe_title = patch.title.map(|t| super::strip_base64_png_payloads(t).into_owned());
         let redact_existing = patch.detail.is_some_and(super::contains_base64_png_payload);
         let record = if let Some((id, cur_kind, cur_title, cur_state, cur_detail, at)) = existing {
-            let new_kind = patch.kind.map(str::to_string).unwrap_or(cur_kind);
+            let new_kind = patch.kind.map_or(cur_kind, str::to_string);
             let new_title = safe_title.unwrap_or(cur_title);
             let new_state = patch.state.cloned().unwrap_or(cur_state);
             let new_detail = if patch.replace_detail || redact_existing {

@@ -85,16 +85,14 @@ impl McpTools {
         let Some(auth) = self.harness_auth.get(&key).cloned() else {
             return Vec::new();
         };
-        let session_token = self
-            .sessions
-            .iter()
-            .find(|(_, tid)| tid.as_str() == thread_id)
-            .map(|(tok, _)| tok.clone())
-            .unwrap_or_else(|| {
+        let session_token = match self.sessions.iter().find(|(_, tid)| tid.as_str() == thread_id) {
+            Some((tok, _)) => tok.clone(),
+            None => {
                 let tok = sys::random_hex(16);
                 self.sessions.insert(tok.clone(), thread_id.to_string());
                 tok
-            });
+            }
+        };
         let exe = self.self_exe.clone();
         vec![
             McpServerSpec::crowbar(exe, &self.tool_socket, &auth, &session_token)

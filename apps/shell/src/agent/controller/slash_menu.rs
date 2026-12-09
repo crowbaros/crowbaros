@@ -69,10 +69,10 @@ impl SlashMenu {
         self.dismissed = Some(draft);
     }
 
-    pub(super) fn highlight_start_of(&mut self, menu: &Option<Menu>, draft: &str) {
-        let list_for = menu.as_ref().map(|menu| list_for_key(menu, draft)).unwrap_or_default();
+    pub(super) fn highlight_start_of(&mut self, menu: Option<&Menu>, draft: &str) {
+        let list_for = menu.map_or_default(|menu| list_for_key(menu, draft));
         if list_for != self.list_for {
-            self.highlight = menu.as_ref().map(Menu::start).unwrap_or(0);
+            self.highlight = menu.map_or(0, Menu::start);
             self.list_for = list_for;
         }
     }

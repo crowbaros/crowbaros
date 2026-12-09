@@ -72,10 +72,12 @@ impl Lock {
     }
 
     pub(crate) fn power_timeouts(&self) -> (u32, u32) {
-        let lock_secs = self.idle_after.map_or(0, |d| d.as_secs().min(u32::MAX as u64) as u32);
+        let lock_secs = self
+            .idle_after
+            .map_or(0, |d| d.as_secs().min(u64::from(u32::MAX)) as u32);
         let suspend_secs = self
             .suspend_after
-            .map_or(0, |d| d.as_secs().min(u32::MAX as u64) as u32);
+            .map_or(0, |d| d.as_secs().min(u64::from(u32::MAX)) as u32);
         (lock_secs, suspend_secs)
     }
 

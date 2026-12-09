@@ -3,6 +3,7 @@
 //! keeps it, and named for the icons the command writes beside it.
 
 use crowbar_actions::apps::{MAX_DESKTOP_ENTRY_BYTES, main_group_pairs};
+use std::fmt::Write as _;
 use std::path::Path;
 
 /// The largest entry the command takes from an app: the largest the
@@ -92,14 +93,14 @@ pub(crate) fn rewrite(text: &str, kept: &Path, icon: Option<&str>) -> Result<Str
         match key.trim() {
             "Exec" => {
                 let arguments = arguments_after_program(rest.trim())?;
-                out.push_str(&format!("Exec={program}{arguments}\n"));
+                let _ = writeln!(out, "Exec={program}{arguments}");
             }
             "TryExec" => {
-                out.push_str(&format!("TryExec={try_exec}\n"));
+                let _ = writeln!(out, "TryExec={try_exec}");
                 wrote_try_exec |= main;
             }
             "Icon" if icon.is_some() => {
-                out.push_str(&format!("Icon={}\n", icon.unwrap_or_default()));
+                let _ = writeln!(out, "Icon={}", icon.unwrap_or_default());
                 wrote_icon |= main;
             }
             // A translated icon names the vendor's, which is not written.
@@ -120,10 +121,10 @@ pub(crate) fn rewrite(text: &str, kept: &Path, icon: Option<&str>) -> Result<Str
 /// What the main group must hold that the vendor's did not.
 fn finish_main(out: &mut String, try_exec: &str, icon: Option<&str>, wrote_try_exec: bool, wrote_icon: bool) {
     if !wrote_try_exec {
-        out.push_str(&format!("TryExec={try_exec}\n"));
+        let _ = writeln!(out, "TryExec={try_exec}");
     }
     if let (Some(icon), false) = (icon, wrote_icon) {
-        out.push_str(&format!("Icon={icon}\n"));
+        let _ = writeln!(out, "Icon={icon}");
     }
 }
 

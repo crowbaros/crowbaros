@@ -62,7 +62,7 @@ impl AgentState {
                     .and_then(|offer| named(&offer.models))
             })
             .or_else(|| self.model_names.get(id).cloned())
-            .unwrap_or_else(|| id.split_once('/').map(|(_, rest)| rest).unwrap_or(id).to_string())
+            .unwrap_or_else(|| id.split_once('/').map_or(id, |(_, rest)| rest).to_string())
     }
 
     pub(super) fn remember_model_names(&mut self, offer: &Offer) {
@@ -400,13 +400,13 @@ impl AgentState {
                 changed = true;
             }
             self.last_model = Some(model.clone());
-            self.last_effort = new_thread.effort.clone();
+            self.last_effort.clone_from(&new_thread.effort);
         } else if last_pick_matches_start && let Some(ref model) = last_pick.model {
             if self.last_model.as_deref() != Some(model.as_str()) || self.last_effort != last_pick.effort {
                 changed = true;
             }
             self.last_model = Some(model.clone());
-            self.last_effort = last_pick.effort.clone();
+            self.last_effort.clone_from(&last_pick.effort);
         } else if (prev_server_model.is_some() || !last_pick_matches_start)
             && (self.last_model.is_some() || self.last_effort.is_some())
         {

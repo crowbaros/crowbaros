@@ -27,8 +27,7 @@ pub(crate) fn render_general(
     let width_label = WIDTH_PRESETS
         .iter()
         .find(|(_, preset)| preset_matches(place, *preset))
-        .map(|(label, _)| (*label).to_string())
-        .unwrap_or_else(|| format!("Custom ({width_pct}%)"));
+        .map_or_else(|| format!("Custom ({width_pct}%)"), |(label, _)| (*label).to_string());
 
     let open_as_label = if place.popped {
         "Popped-out window"

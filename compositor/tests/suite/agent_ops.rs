@@ -509,7 +509,7 @@ fn clipboard_passes_raw_descriptors_without_png_decoding_and_emits_share_takes()
         .unwrap()
     {
         ClipboardReadOutcome::Refused { reason, .. } => assert_eq!(reason, clip_reason::NOT_SHARED),
-        other => panic!("expected not_shared, got {other:?}"),
+        other @ ClipboardReadOutcome::Ok(_) => panic!("expected not_shared, got {other:?}"),
     }
 
     let _drawer = setup_drawer(&compositor, &mut shell_control);
@@ -526,7 +526,7 @@ fn clipboard_passes_raw_descriptors_without_png_decoding_and_emits_share_takes()
         .unwrap()
     {
         ClipboardReadOutcome::Refused { reason, .. } => assert_eq!(reason, clip_reason::NOT_SHARED),
-        other => panic!("expected not_shared for wrong token, got {other:?}"),
+        other @ ClipboardReadOutcome::Ok(_) => panic!("expected not_shared for wrong token, got {other:?}"),
     }
 
     client.events.clear();
@@ -539,7 +539,7 @@ fn clipboard_passes_raw_descriptors_without_png_decoding_and_emits_share_takes()
         .unwrap()
     {
         ClipboardReadOutcome::Ok(fds) => fds,
-        other => panic!("expected ok, got {other:?}"),
+        other @ ClipboardReadOutcome::Refused { .. } => panic!("expected ok, got {other:?}"),
     };
     let (clip_mime, clip_fd) = both.clipboard.unwrap().expect("clipboard fd");
     let (sel_mime, sel_fd) = both.selection.unwrap().expect("selection fd");
@@ -573,7 +573,7 @@ fn clipboard_passes_raw_descriptors_without_png_decoding_and_emits_share_takes()
         .unwrap()
     {
         ClipboardReadOutcome::Refused { reason, .. } => assert_eq!(reason, clip_reason::NOT_SHARED),
-        other => panic!("expected consumed once share to fail, got {other:?}"),
+        other @ ClipboardReadOutcome::Ok(_) => panic!("expected consumed once share to fail, got {other:?}"),
     }
 
     human_press_on_agent(&compositor);
@@ -591,7 +591,7 @@ fn clipboard_passes_raw_descriptors_without_png_decoding_and_emits_share_takes()
         .unwrap()
     {
         ClipboardReadOutcome::Ok(fds) => fds,
-        other => panic!("expected ok, got {other:?}"),
+        other @ ClipboardReadOutcome::Refused { .. } => panic!("expected ok, got {other:?}"),
     };
     let (img_mime, img_fd) = img_res.clipboard.unwrap().expect("image fd");
     assert_eq!(img_mime, "image/png");
@@ -604,7 +604,7 @@ fn clipboard_passes_raw_descriptors_without_png_decoding_and_emits_share_takes()
         .unwrap()
     {
         ClipboardReadOutcome::Ok(fds) => fds,
-        other => panic!("expected empty agent clipboard, got {other:?}"),
+        other @ ClipboardReadOutcome::Refused { .. } => panic!("expected empty agent clipboard, got {other:?}"),
     };
     assert!(agent_clip.clipboard.unwrap().is_none());
 
@@ -614,7 +614,7 @@ fn clipboard_passes_raw_descriptors_without_png_decoding_and_emits_share_takes()
         .unwrap()
     {
         ClipboardReadOutcome::Refused { reason, .. } => assert_eq!(reason, clip_reason::LOCKED),
-        other => panic!("expected locked, got {other:?}"),
+        other @ ClipboardReadOutcome::Ok(_) => panic!("expected locked, got {other:?}"),
     }
 }
 
@@ -770,7 +770,7 @@ fn clipboard_reads_are_capped_per_client_and_respect_shell_reserve() {
         .unwrap();
     match busy_outcome {
         ClipboardReadOutcome::Refused { reason, .. } => assert_eq!(reason, clip_reason::BUSY),
-        other => panic!("expected BUSY above cap, got {other:?}"),
+        other @ ClipboardReadOutcome::Ok(_) => panic!("expected BUSY above cap, got {other:?}"),
     }
     client.destroy_clipboard_read(busy_id).unwrap();
     client.destroy_clipboard_read(held_ids.pop().unwrap()).unwrap();
@@ -795,7 +795,7 @@ fn clipboard_reads_are_capped_per_client_and_respect_shell_reserve() {
         .unwrap()
     {
         ClipboardReadOutcome::Refused { reason, .. } => assert_eq!(reason, clip_reason::READ_FAILED),
-        other => panic!("expected READ_FAILED at RESERVE + 1, got {other:?}"),
+        other @ ClipboardReadOutcome::Ok(_) => panic!("expected READ_FAILED at RESERVE + 1, got {other:?}"),
     }
     compositor.with(|state| {
         let held = state.descriptors_held();
@@ -806,7 +806,9 @@ fn clipboard_reads_are_capped_per_client_and_respect_shell_reserve() {
         .unwrap()
     {
         ClipboardReadOutcome::Refused { reason, .. } => assert_eq!(reason, clip_reason::READ_FAILED),
-        other => panic!("expected READ_FAILED for dual pipe at RESERVE + 3, got {other:?}"),
+        other @ ClipboardReadOutcome::Ok(_) => {
+            panic!("expected READ_FAILED for dual pipe at RESERVE + 3, got {other:?}")
+        }
     }
     app.roundtrip().unwrap();
     assert!(

@@ -525,10 +525,7 @@ impl LeverBackend for LiveLeverBackend {
     }
 
     fn read_drawer_place(&self) -> DrawerPlace {
-        self.drawer_path
-            .as_deref()
-            .map(read_drawer_place_at)
-            .unwrap_or_default()
+        self.drawer_path.as_deref().map_or_default(read_drawer_place_at)
     }
 
     fn write_drawer_place(&self, place: DrawerPlace) -> Result<(), BackendError> {

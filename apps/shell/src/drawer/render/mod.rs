@@ -86,7 +86,7 @@ impl Render for AgentSurface {
         let mark = || ImageSource::Resource(Resource::Embedded(mark_asset.into()));
         let state = &controller.state;
         self.reachable = state.configured() && state.connected();
-        self.home = controller.project.browse_home.clone();
+        self.home.clone_from(&controller.project.browse_home);
         self.act_outcomes = act_outcomes(state.turns());
         self.app_names = {
             let apps = &self.model.read(cx).apps;

@@ -184,7 +184,7 @@ pub(crate) fn program_starts(files: &[(String, String)]) -> Programs {
                 Value::Unnamed => {
                     programs.unnamed.insert((
                         read.files[file].path.to_owned(),
-                        function.map(|function| function.name.clone()).unwrap_or_default(),
+                        function.map_or_default(|function| function.name.clone()),
                     ));
                 }
                 Value::Parameter(_) | Value::Own => {}

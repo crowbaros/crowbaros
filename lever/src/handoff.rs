@@ -11,6 +11,7 @@
 
 use crate::store::{ActRecord, ThreadRecord, TurnRecord};
 use crowbar_protocol::lever::{TurnOrigin, TurnState};
+use std::fmt::Write as _;
 
 /// Maximum UTF-8 byte length of the rendered `<thread-history>` context block
 /// handed to a fresh harness session when a thread moves to a project folder.
@@ -160,19 +161,21 @@ pub(crate) fn render_thread_handoff(
     for (idx, maybe) in entries.into_iter().enumerate() {
         let Some(entry) = maybe else {
             if !emitted_omission && omitted > 0 && (first_written || !selected[0]) {
-                out.push_str(&format!(
+                let _ = write!(
+                    out,
                     "\n... ({omitted} earlier {} omitted to stay within the handoff size limit.)\n",
                     if omitted == 1 { "turn" } else { "turns" }
-                ));
+                );
                 emitted_omission = true;
             }
             continue;
         };
         if !emitted_omission && omitted > 0 && idx > 0 && !selected[idx - 1] {
-            out.push_str(&format!(
+            let _ = write!(
+                out,
                 "\n... ({omitted} earlier {} omitted to stay within the handoff size limit.)\n",
                 if omitted == 1 { "turn" } else { "turns" }
-            ));
+            );
             emitted_omission = true;
         }
         if first_written {

@@ -270,8 +270,10 @@ impl ClaudeHarness {
             .find(|(k, _)| k == CLAUDE_CONFIG_DIR_ENV)
             .map(|(_, v)| v.trim())
             .filter(|s| !s.is_empty())
-            .map(|dir| crowbar_protocol::lever::expand_tilde(dir).join("plans"))
-            .unwrap_or_else(|| home.join(".claude").join("plans"));
+            .map_or_else(
+                || home.join(".claude").join("plans"),
+                |dir| crowbar_protocol::lever::expand_tilde(dir).join("plans"),
+            );
 
         let is_probe_slot = options.thread_id.is_none();
         let in_cgroup = options.cgroup_dir.is_some();
@@ -307,8 +309,7 @@ impl ClaudeHarness {
             action_permissions: options
                 .mcp_server
                 .as_ref()
-                .map(|m| m.action_permissions.clone())
-                .unwrap_or_default(),
+                .map_or_default(|m| m.action_permissions.clone()),
             active_turn: None,
             deferred_turn_finish: None,
             stop_requested: false,

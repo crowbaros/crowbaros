@@ -290,8 +290,7 @@ impl Backend for SystemBackend {
         let caller = event
             .caller
             .as_ref()
-            .map(CallerIdentity::audit_label)
-            .unwrap_or_else(|| "none".to_string());
+            .map_or_else(|| "none".to_string(), CallerIdentity::audit_label);
         println!(
             "ROOT_HELPER caller={} uid={} pid={} op={} outcome={}",
             caller, event.uid, event.pid, event.op, event.outcome

@@ -26,7 +26,7 @@ impl Composer {
 
     pub(super) fn set_composer_text_only(&mut self, text: impl Into<String>, effects: &mut Vec<AgentEffect>) {
         let text = text.into();
-        self.current_draft = text.clone();
+        self.current_draft.clone_from(&text);
         if let Some(prev) = effects
             .iter_mut()
             .rev()
@@ -42,7 +42,7 @@ impl Composer {
 /// The key a thread's unsent words are kept under: its ID, or nothing for
 /// the thread that has not begun.
 pub(super) fn draft_key(state: &AgentState) -> String {
-    state.thread().map(str::to_string).unwrap_or_default()
+    state.thread().map_or_default(str::to_string)
 }
 
 /// Reconciles `drafts` when Lever acknowledges `Sent` for

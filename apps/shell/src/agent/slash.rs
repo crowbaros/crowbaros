@@ -565,8 +565,7 @@ fn modes(query: &str, state: &AgentState, starting: bool) -> Menu {
             menu.note = Some(
                 state
                     .modes_error()
-                    .map(str::to_string)
-                    .unwrap_or_else(|| "Reading the modes…".into()),
+                    .map_or_else(|| "Reading the modes…".into(), str::to_string),
             );
             return menu;
         }

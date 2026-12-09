@@ -221,7 +221,7 @@ impl Render for Launcher {
                             .gap(px(2.))
                             .when_some(calculation, |d, result| {
                                 let valid = result.is_ok();
-                                let text = result.map(|v| v.to_string()).unwrap_or_else(|e| e.to_string());
+                                let text = result.map_or_else(|e| e.to_string(), |v| v.to_string());
                                 d.child(
                                     div()
                                         .id("math-result")

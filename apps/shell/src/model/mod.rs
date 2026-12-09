@@ -244,10 +244,10 @@ impl Model {
     }
 
     pub(crate) fn palette(&self) -> theme::Palette {
-        self.themes
-            .as_ref()
-            .map(|t| theme::Palette::from_colors(&t.active.colors))
-            .unwrap_or_else(|| theme::Palette::for_preferences(&self.preferences))
+        self.themes.as_ref().map_or_else(
+            || theme::Palette::for_preferences(&self.preferences),
+            |t| theme::Palette::from_colors(&t.active.colors),
+        )
     }
 
     /// The open popover's window, if the popover is a `V`.

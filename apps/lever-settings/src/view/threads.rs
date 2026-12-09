@@ -37,57 +37,51 @@ pub(crate) fn render_threads(
         .or_else(|| chosen_instance.clone())
         .unwrap_or_else(|| "Last picked".into());
 
-    let models: Vec<_> = chosen_instance
-        .as_deref()
-        .map(|id| {
-            state
-                .resolved_models_for(id)
-                .into_iter()
-                .filter(|m| !m.hidden)
-                .collect()
-        })
-        .unwrap_or_default();
+    let models: Vec<_> = chosen_instance.as_deref().map_or_default(|id| {
+        state
+            .resolved_models_for(id)
+            .into_iter()
+            .filter(|m| !m.hidden)
+            .collect()
+    });
 
-    let model_label = chosen_model
-        .as_deref()
-        .map(|id| {
-            models
-                .iter()
-                .find(|m| m.id == id)
-                .map(|m| {
+    let model_label = chosen_model.as_deref().map_or_else(
+        || "Last picked".into(),
+        |id| {
+            models.iter().find(|m| m.id == id).map_or_else(
+                || id.to_string(),
+                |m| {
                     if m.starred {
                         format!("★ {}", m.name)
                     } else {
                         m.name.clone()
                     }
-                })
-                .unwrap_or_else(|| id.to_string())
-        })
-        .unwrap_or_else(|| "Last picked".into());
+                },
+            )
+        },
+    );
 
     let efforts = chosen_instance
         .as_ref()
         .zip(chosen_model.as_ref())
         .and_then(|(inst, model)| state.efforts.get(&(inst.clone(), model.clone())))
-        .map(Vec::as_slice)
-        .unwrap_or(&[]);
+        .map_or_default(Vec::as_slice);
 
-    let effort_label = chosen_effort
-        .as_deref()
-        .map(|id| {
+    let effort_label = chosen_effort.as_deref().map_or_else(
+        || "Default".into(),
+        |id| {
             efforts
                 .iter()
                 .find(|e| e.id == id)
-                .map(|e| e.name.clone())
-                .unwrap_or_else(|| id.to_string())
-        })
-        .unwrap_or_else(|| "Default".into());
+                .map_or_else(|| id.to_string(), |e| e.name.clone())
+        },
+    );
 
     let last_pick_inst_name = state
         .last_pick
         .instance
         .as_deref()
-        .map(|id| state.instance(id).map(|i| i.config.name.as_str()).unwrap_or(id));
+        .map(|id| state.instance(id).map_or(id, |i| i.config.name.as_str()));
     let last_pick_note = match (last_pick_inst_name, state.last_pick.model.as_deref()) {
         (Some(inst), Some(model)) => {
             format!("When left on Last picked, new threads currently start on {inst} · {model}.")
@@ -299,8 +293,7 @@ pub(crate) fn render_threads(
     let mode_label = STARTING_MODES
         .iter()
         .find(|(id, _)| *id == effective_mode)
-        .map(|(_, label)| *label)
-        .unwrap_or("Ask first");
+        .map_or("Ask first", |(_, label)| *label);
 
     let mode_focus = view.focus_for("threads-mode-select", cx);
     let mode_focused = mode_focus.is_focused(window);
@@ -350,9 +343,7 @@ pub(crate) fn render_threads(
     let title_instance_id = titles.instance.clone();
     let title_model = titles.model.clone();
 
-    let title_harness_label = title_instance
-        .map(|i| i.config.name.clone())
-        .unwrap_or_else(|| TITLES_OWN_HARNESS.into());
+    let title_harness_label = title_instance.map_or_else(|| TITLES_OWN_HARNESS.into(), |i| i.config.name.clone());
 
     let title_default_model_label = if title_instance.is_some_and(|i| i.config.kind.has_small_title_model()) {
         "Its small Model"
@@ -360,33 +351,29 @@ pub(crate) fn render_threads(
         "Its default Model"
     };
 
-    let title_models: Vec<_> = title_instance_id
-        .as_deref()
-        .map(|id| {
-            state
-                .resolved_models_for(id)
-                .into_iter()
-                .filter(|m| !m.hidden)
-                .collect()
-        })
-        .unwrap_or_default();
+    let title_models: Vec<_> = title_instance_id.as_deref().map_or_default(|id| {
+        state
+            .resolved_models_for(id)
+            .into_iter()
+            .filter(|m| !m.hidden)
+            .collect()
+    });
 
-    let title_model_label = title_model
-        .as_deref()
-        .map(|id| {
-            title_models
-                .iter()
-                .find(|m| m.id == id)
-                .map(|m| {
+    let title_model_label = title_model.as_deref().map_or_else(
+        || title_default_model_label.into(),
+        |id| {
+            title_models.iter().find(|m| m.id == id).map_or_else(
+                || id.to_string(),
+                |m| {
                     if m.starred {
                         format!("★ {}", m.name)
                     } else {
                         m.name.clone()
                     }
-                })
-                .unwrap_or_else(|| id.to_string())
-        })
-        .unwrap_or_else(|| title_default_model_label.into());
+                },
+            )
+        },
+    );
 
     let title_fallback_note = title_instance
         .filter(|i| !i.config.enabled || matches!(i.state, InstanceState::NotInstalled | InstanceState::Off))

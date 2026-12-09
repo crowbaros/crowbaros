@@ -242,7 +242,7 @@ impl TreeReader {
             }
         }
         self.roundtrip()?;
-        Ok(self.reads.get_mut(&read).map(std::mem::take).unwrap_or_default())
+        Ok(self.reads.get_mut(&read).map_or_default(std::mem::take))
     }
 }
 

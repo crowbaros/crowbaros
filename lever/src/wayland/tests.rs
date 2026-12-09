@@ -963,7 +963,7 @@ fn capture_worker_reuses_session_and_reports_unchanged_until_source_damages() {
                                     ext_image_copy_capture_frame_v1::Request::Destroy => {
                                         frames.remove(&obj);
                                     }
-                                    _ => {}
+                                    ext_image_copy_capture_frame_v1::Request::DamageBuffer { .. } => {}
                                 }
                             }
                         }

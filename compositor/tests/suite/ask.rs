@@ -1,6 +1,7 @@
 //! Fulcrum's self-rendered asks and root-helper socket (ADR 0054, ADR 0055).
 
 use crate::common;
+use std::fmt::Write as _;
 
 use std::{
     io::{Read, Write},
@@ -406,7 +407,7 @@ fn long_scrolling_ask_needs_end_in_view_before_wait_starts() {
     let mut rh = RootHelperClient::connect(&socket);
     let mut act = String::from("batch (45 acts):\n");
     for i in 1..=45 {
-        act.push_str(&format!("{i}. action: software install pkg-{i:02}\n"));
+        let _ = writeln!(act, "{i}. action: software install pkg-{i:02}");
     }
     rh.send(&format!(
         r#"{{"op":"ask","id":"ask-long","caller":"person","act":{}}}"#,

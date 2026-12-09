@@ -61,8 +61,7 @@ impl ThemeStore {
         let xdg_config_dir = if config_dir.file_name() == Some(OsStr::new("crowbaros")) {
             config_dir
                 .parent()
-                .map(Path::to_path_buf)
-                .unwrap_or_else(|| config_dir.clone())
+                .map_or_else(|| config_dir.clone(), Path::to_path_buf)
         } else {
             config_dir.clone()
         };
@@ -180,7 +179,7 @@ impl ThemeStore {
         };
 
         if !legacy_is_newer && let Some(mut active) = self.read_current_theme() {
-            let needs_resolve = active.background_path.as_ref().map(|p| !p.is_file()).unwrap_or(true);
+            let needs_resolve = active.background_path.as_ref().is_none_or(|p| !p.is_file());
             if needs_resolve
                 && let Some(bg) = active.background.as_deref()
                 && let Some(theme) = self.get_theme(&active.theme_id)
@@ -213,7 +212,7 @@ impl ThemeStore {
         }
 
         if let Some(mut active) = self.read_current_theme() {
-            let needs_resolve = active.background_path.as_ref().map(|p| !p.is_file()).unwrap_or(true);
+            let needs_resolve = active.background_path.as_ref().is_none_or(|p| !p.is_file());
             if needs_resolve
                 && let Some(bg) = active.background.as_deref()
                 && let Some(theme) = self.get_theme(&active.theme_id)
@@ -251,7 +250,7 @@ impl ThemeStore {
         let nanos = dur
             .as_secs()
             .saturating_mul(1_000_000_000)
-            .saturating_add(dur.subsec_nanos() as u64);
+            .saturating_add(u64::from(dur.subsec_nanos()));
         Some((nanos, meta.len()))
     }
 

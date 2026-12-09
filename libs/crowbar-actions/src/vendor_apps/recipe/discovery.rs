@@ -52,9 +52,8 @@ impl Places {
     /// The person's folder, `person`, and the folder CrowbarOS ships its
     /// recipes in.
     pub fn new(person: PathBuf) -> Places {
-        let shipped = std::env::var_os(SHIPPED_OVERRIDE)
-            .map(PathBuf::from)
-            .unwrap_or_else(|| PathBuf::from(SHIPPED_RECIPES_DIR));
+        let shipped =
+            std::env::var_os(SHIPPED_OVERRIDE).map_or_else(|| PathBuf::from(SHIPPED_RECIPES_DIR), PathBuf::from);
         Places { person, shipped }
     }
 

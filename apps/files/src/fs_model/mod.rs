@@ -63,7 +63,7 @@ pub(super) mod test_support {
     }
 
     pub(super) fn count_entries(dir: &Path) -> usize {
-        fs::read_dir(dir).map(Iterator::count).unwrap_or(0)
+        fs::read_dir(dir).map_or(0, Iterator::count)
     }
 
     /// Two tmpfs mounts are two filesystems, so a rename between them fails with EXDEV.

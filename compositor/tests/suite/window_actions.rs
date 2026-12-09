@@ -42,7 +42,7 @@ fn person(compositor: &Compositor) -> WindowsClient {
 fn listed(client: &mut WindowsClient) -> (u32, Vec<ListedWindow>) {
     match client.list().unwrap() {
         Listed::Windows { workspace, windows } => (workspace, windows),
-        refused => panic!("the list was refused: {refused:?}"),
+        refused @ Listed::Refused { .. } => panic!("the list was refused: {refused:?}"),
     }
 }
 
@@ -287,7 +287,7 @@ fn a_locked_desktop_refuses_every_window_action() {
     for client in [&mut person, &mut thread] {
         match client.list().unwrap() {
             Listed::Refused { reason: r, .. } => assert_eq!(r, reason::LOCKED),
-            listed => panic!("a locked desktop listed its windows: {listed:?}"),
+            listed @ Listed::Windows { .. } => panic!("a locked desktop listed its windows: {listed:?}"),
         }
         for answer in [
             client.show_workspace(2).unwrap(),

@@ -151,8 +151,7 @@ fn unpack_tar_with_limits(
                 other => {
                     let shown = entry
                         .path()
-                        .map(|p| p.display().to_string())
-                        .unwrap_or_else(|_| "<invalid>".into());
+                        .map_or_else(|_| "<invalid>".into(), |p| p.display().to_string());
                     return Err(format!(
                         "the tarball's entry {shown} is a {other:?}, which is not unpacked"
                     ));

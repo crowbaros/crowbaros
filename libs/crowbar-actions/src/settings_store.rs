@@ -5,6 +5,7 @@
 use crate::error::ActionError;
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Deserializer, Serialize};
+use std::fmt::Write as _;
 use std::fs::{self, File, OpenOptions};
 use std::io::Write;
 use std::os::unix::fs::OpenOptionsExt;
@@ -43,7 +44,7 @@ pub(crate) fn write_error(spec: &StoreSpec, config_dir: &Path, error: std::io::E
             msg.push_str(". ");
             msg.push_str(hint);
         } else {
-            msg.push_str(&format!(": {error}"));
+            let _ = write!(msg, ": {error}");
         }
         ActionError::permission_denied(msg)
     } else {

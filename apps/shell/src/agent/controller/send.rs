@@ -304,14 +304,18 @@ impl AgentController {
         }
         let thread = self.state.thread().map(str::to_string);
         // Validate staged visual targets before consuming them so workspace switches preserve them for retry.
-        let staged_visual_to_attach = self.shares.staged_visual_to_attach(&self.state, &self.desktop, &thread);
+        let staged_visual_to_attach =
+            self.shares
+                .staged_visual_to_attach(&self.state, &self.desktop, thread.as_deref());
         if let Some(target) = staged_visual_to_attach.as_ref()
             && let Err(msg) = self.desktop.check_visual_target_capturable(target)
         {
             self.refuse(msg, effects);
             return;
         }
-        let staged_use_to_attach = self.shares.staged_use_to_attach(&self.state, &self.desktop, &thread);
+        let staged_use_to_attach = self
+            .shares
+            .staged_use_to_attach(&self.state, &self.desktop, thread.as_deref());
         if let Some(target) = staged_use_to_attach.as_ref()
             && let Err(msg) = self.desktop.check_visual_target_capturable_for(target, true)
         {
@@ -350,7 +354,7 @@ impl AgentController {
         self.shares.close_share_menu();
 
         let (shares, grants_before_send, route_via_share_worker) =
-            self.shares.take_for_send(&self.state, &self.desktop, &thread);
+            self.shares.take_for_send(&self.state, &self.desktop, thread.as_deref());
 
         self.composer.submitted = Some((key, query));
         self.reconcile_ui(effects);

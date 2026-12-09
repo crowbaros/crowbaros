@@ -61,17 +61,15 @@ fn say_ctrl_alt_del(socket: &Path) {
 
 /// Every `/dev/input/event*`, in order.
 fn input_devices() -> Vec<PathBuf> {
-    let mut devices: Vec<PathBuf> = std::fs::read_dir("/dev/input")
-        .map(|entries| {
-            entries
-                .filter_map(|entry| entry.ok().map(|entry| entry.path()))
-                .filter(|path| {
-                    path.file_name()
-                        .is_some_and(|name| name.to_string_lossy().starts_with("event"))
-                })
-                .collect()
-        })
-        .unwrap_or_default();
+    let mut devices: Vec<PathBuf> = std::fs::read_dir("/dev/input").map_or_default(|entries| {
+        entries
+            .filter_map(|entry| entry.ok().map(|entry| entry.path()))
+            .filter(|path| {
+                path.file_name()
+                    .is_some_and(|name| name.to_string_lossy().starts_with("event"))
+            })
+            .collect()
+    });
     devices.sort();
     devices
 }

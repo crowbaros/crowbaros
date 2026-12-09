@@ -75,12 +75,10 @@ pub(crate) fn detect_opencode_signin(env: &[(String, String)], sensitive_env_set
         if sensitive_env_set.iter().any(|k| k == key) {
             return Some(None);
         }
-        let found = env
-            .iter()
-            .rev()
-            .find(|(k, _)| k == key)
-            .map(|(_, v)| !v.trim().is_empty())
-            .unwrap_or_else(|| std::env::var(key).is_ok_and(|v| !v.trim().is_empty()));
+        let found = env.iter().rev().find(|(k, _)| k == key).map_or_else(
+            || std::env::var(key).is_ok_and(|v| !v.trim().is_empty()),
+            |(_, v)| !v.trim().is_empty(),
+        );
         if found {
             return Some(None);
         }

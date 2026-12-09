@@ -239,7 +239,7 @@ impl ArchiveWriter {
                 let options = zip::write::SimpleFileOptions::default()
                     .compression_method(zip::CompressionMethod::Deflated)
                     .unix_permissions(meta.permissions().mode())
-                    .large_file(meta.len() >= u32::MAX as u64);
+                    .large_file(meta.len() >= u64::from(u32::MAX));
                 if meta.is_dir() {
                     zip.add_directory(name, options)?;
                 } else {
