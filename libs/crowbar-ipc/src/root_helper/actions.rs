@@ -47,6 +47,15 @@ impl PowerAct {
             Self::Sleep => "sleep",
         }
     }
+
+    /// The program the root helper runs for the act, with no arguments.
+    pub const fn program(self) -> &'static str {
+        match self {
+            Self::Restart => "/usr/bin/reboot",
+            Self::Off => "/usr/bin/poweroff",
+            Self::Sleep => "/usr/bin/zzz",
+        }
+    }
 }
 
 /// One of the three acts on a service, each carried out as root behind the ask.

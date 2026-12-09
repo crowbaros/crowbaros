@@ -107,9 +107,7 @@ impl ResolvedAct {
                 ("/usr/bin/xbps-remove", args)
             }
             Self::Software(SoftwareAct::Update) => ("/usr/bin/xbps-install", vec!["-Suy".into()]),
-            Self::Power(PowerAct::Restart) => ("/usr/bin/reboot", Vec::new()),
-            Self::Power(PowerAct::Off) => ("/usr/bin/poweroff", Vec::new()),
-            Self::Power(PowerAct::Sleep) => ("/usr/bin/zzz", Vec::new()),
+            Self::Power(act) => (act.program(), Vec::new()),
             // sv waits up to 7s for the service to reach its target state and exits nonzero otherwise.
             Self::Service { verb, name } => ("/usr/bin/sv", vec![verb.name().into(), format!("{SERVICE_DIR}/{name}")]),
             Self::Snapshots(_) => return None,

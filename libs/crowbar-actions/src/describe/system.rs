@@ -1,5 +1,6 @@
 use super::{ActionDescriptor, ActionId, empty_input_schema};
 use crate::software::{MAX_QUERY_CHARS, MAX_SEARCH_LIMIT};
+use crowbar_ipc::root_helper::PowerAct;
 use serde_json::{Value, json};
 
 #[derive(PartialEq, Eq)]
@@ -154,22 +155,31 @@ pub(super) fn describe(id: ActionId, action: Action) -> ActionDescriptor {
             let (summary, description) = match action {
                 Action::PowerRestart => (
                     "Restart the machine.",
-                    "Restart the machine now (/usr/bin/reboot) via Base's root helper behind Fulcrum's ask. Apps close without saving.",
+                    format!(
+                        "Restart the machine now ({}) via Base's root helper behind Fulcrum's ask. Apps close without saving.",
+                        PowerAct::Restart.program()
+                    ),
                 ),
                 Action::PowerOff => (
                     "Power off the machine.",
-                    "Power off the machine now (/usr/bin/poweroff) via Base's root helper behind Fulcrum's ask. Apps close without saving.",
+                    format!(
+                        "Power off the machine now ({}) via Base's root helper behind Fulcrum's ask. Apps close without saving.",
+                        PowerAct::Off.program()
+                    ),
                 ),
                 _ => (
                     "Lock the desktop and sleep the machine.",
-                    "Lock the desktop and suspend the machine (/usr/bin/zzz) via Base's root helper behind Fulcrum's ask. Returns when the machine wakes.",
+                    format!(
+                        "Lock the desktop and suspend the machine ({}) via Base's root helper behind Fulcrum's ask. Returns when the machine wakes.",
+                        PowerAct::Sleep.program()
+                    ),
                 ),
             };
             ActionDescriptor {
                 thing: id.thing().to_string(),
                 act: id.act().to_string(),
                 summary: summary.to_string(),
-                description: description.to_string(),
+                description,
                 mutates: true,
                 needs_root: true,
                 input_schema: json!({
