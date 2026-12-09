@@ -76,5 +76,5 @@ how to build and run the GPUI apps.
 - [`docs/archive/`](docs/archive/) is history. Where it disagrees with the
   vision, the vision is right.
 - CrowbarOS is [MIT](LICENSE). Third-party parts keep their own terms: the GPUI
-  patches and the adapted GPUI text input in `apps/shell` are
-  Apache-2.0, and the bundled fonts are OFL-1.1.
+  patches and the adapted GPUI text input in `apps/shell` and
+  `libs/crowbar-ui` are Apache-2.0, and the bundled fonts are OFL-1.1.

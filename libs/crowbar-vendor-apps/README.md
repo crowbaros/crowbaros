@@ -24,7 +24,7 @@ that is stopped partway.
 | Module | What it does |
 | --- | --- |
 | `origin/` | Finds the release to take: on GitHub, on a vendor's own site, in a vendor's apt repository, or from a vendor's release manifests |
-| `fetch.rs` | Downloads over HTTPS with `ureq`, and takes the SHA-256 and SHA-512 of what it downloads |
+| `fetch.rs`, `digest.rs` | Downloads over HTTPS with `ureq`, takes the SHA-256 and SHA-512 of what it downloads, and holds them beside the checksum a file must have |
 | `checksum/` | Finds the checksum the release publishes and compares it |
 | `format/` | Makes the app's folder from the download: a tarball, one bare program, a Debian package's files, or an AppImage kept whole |
 | `step.rs`, `exec.rs` | Runs a recipe's install step as a process group of its own, and stops what it leaves running |

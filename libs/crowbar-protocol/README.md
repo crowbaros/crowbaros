@@ -7,7 +7,8 @@ another, defined once so both ends share one definition.
 
 It depends on [`crowbar-ipc`](../crowbar-ipc/README.md) for the transport
 these contracts travel over and the items they take from it: the request
-limits in `line` and `request`, `peer::current_euid`, and `secret::wipe`.
+limits in `line`, `root_helper::PowerAct`, `peer::current_euid`, and
+`secret::wipe`.
 `crowbar-ipc` never depends on this crate, and neither do `crowbar-helpers`,
 which holds the root helper, or `crowbar-person`: the root helper's own
 contract is `crowbar_ipc::root_helper`, so the process that acts as root

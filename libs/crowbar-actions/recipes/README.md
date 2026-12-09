@@ -103,7 +103,7 @@ the place of a shipped one of the same name, and the command says so. A
 key the command does not know, or one a recipe must have and lacks, is
 refused, and the message names it.
 
-CrowbarOS ships five. [`recipes/codex.toml`](recipes/codex.toml) takes the
+CrowbarOS ships five. [`recipes/codex.toml`](codex.toml) takes the
 package Codex's own installer takes, from its release on GitHub, not the
 bare program beside it: the program looks for what it needs, such as its
 `rg` and its sandbox, around itself, and without them only `--version` and
@@ -130,7 +130,7 @@ source = "github-digest"
 codex = "bin/codex"
 ```
 
-[`recipes/claude-code.toml`](recipes/claude-code.toml) takes one program,
+[`recipes/claude-code.toml`](claude-code.toml) takes one program,
 compressed with zstd, from Anthropic's own site, checks it against a field
 of the manifest beside it, and hands over to the program's own install
 step, which places it and from then on updates it:
@@ -175,13 +175,13 @@ CrowbarOS ships only this recipe, and the recipe downloads Claude Code from
 Anthropic, on the person's machine, when the person runs
 `crowbar vendor-apps install claude-code`.
 
-[`recipes/t3-code.toml`](recipes/t3-code.toml) takes an AppImage from a
+[`recipes/t3-code.toml`](t3-code.toml) takes an AppImage from a
 release on GitHub and puts it in the launcher; see
 [An AppImage](#an-appimage).
-[`recipes/google-chrome.toml`](recipes/google-chrome.toml) takes a Debian
+[`recipes/google-chrome.toml`](google-chrome.toml) takes a Debian
 package from Google's apt repository; see
 [A Debian package](#a-debian-package).
-[`recipes/antigravity-cli.toml`](recipes/antigravity-cli.toml) takes the
+[`recipes/antigravity-cli.toml`](antigravity-cli.toml) takes the
 Antigravity CLI, `agy`, from the tarball Google's release manifest names;
 see [Release manifests](#release-manifests).
 
@@ -370,7 +370,7 @@ small JSON file, a release manifest, that names the latest release:
 `origin.manifests` names the folder that holds them, and `assets` names
 each machine's manifest in it. The file's address comes from the manifest,
 not from the recipe, because it holds a build number the version does not
-give. [`recipes/antigravity-cli.toml`](recipes/antigravity-cli.toml):
+give. [`recipes/antigravity-cli.toml`](antigravity-cli.toml):
 
 ```toml
 description = "Antigravity CLI, Google's coding agent for the terminal"

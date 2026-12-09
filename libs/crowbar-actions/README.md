@@ -340,7 +340,7 @@ sees the rule before it calls.
 
 ## Software
 
-`software search` and `software show` ([`src/software.rs`](src/software.rs))
+`software search` and `software show` ([`src/software/`](src/software/mod.rs))
 spawn `/usr/bin/xbps-query` (`CROWBAR_XBPS_QUERY` for tests) as a child process
 of the caller as the person, with no root and no ask:
 
@@ -371,7 +371,7 @@ of the caller as the person, with no root and no ask:
 
 ## Apps
 
-`apps start` ([`src/apps.rs`](src/apps.rs), #612) starts a desktop entry for
+`apps start` ([`src/apps/`](src/apps/mod.rs), #612) starts a desktop entry for
 whoever calls it, and its `for` input says whose app it is:
 
 - **A thread's own app, by default.** When `CROWBAR_THREAD_ID` is non-empty,
@@ -418,7 +418,7 @@ own for this reason ([ADR 0061](../../docs/adr/0061-a-threads-chromium-has-a-pro
 ## Windows and workspaces
 
 `windows list`, `workspaces show`, `windows move`, `windows focus`, and
-`windows close` ([`src/windows.rs`](src/windows.rs)) each make one request on
+`windows close` ([`src/windows/`](src/windows/mod.rs)) each make one request on
 Fulcrum's private Wayland protocol
 [`crowbar_windows_v1`](../../compositor/protocols/crowbar-windows-v1.xml),
 with a small blocking client on `fulcrum-wire` that connects, reads the
