@@ -3,7 +3,10 @@
 //! from the sources of the programs that send it. Lever's service, its
 //! socket loop, a peer's connection, and the terminal's helper make no
 //! reply, event, or request from a `json!` literal, and the socket loop and
-//! a peer's connection read no frame by its `reply` or `event` key.
+//! a peer's connection read no frame by its `reply` or `event` key. Every
+//! request the shell sends over its control channel is a `ControlRequest`:
+//! no code of that channel builds one from a `json!` literal with an `op`
+//! key.
 
 use std::{collections::BTreeMap, path::Path};
 
@@ -41,11 +44,74 @@ const NOT_FRAMES: [(&str, &str, usize); 5] = [
     ("service/later/mod.rs", "later_wait_came", 2),
 ];
 
+/// The shell's sources, from the repository root.
+const SHELL_SOURCE: &str = "apps/shell/src";
+
+/// The directory of the shell's sources that holds its control channel.
+const CONTROL_CHANNEL: &str = "compositor";
+
+/// The files of the control channel that send its requests and name them.
+const CHANNEL_FILES: [&str; 2] = ["fulcrum.rs", "protocol.rs"];
+
+/// The name the shell's sources give the key that says what a request is.
+const OP_KEY_NAME: &str = "OP_KEY";
+
 pub(crate) fn check_wire_literals(repo_root: &Path, errors: &mut Vec<String>) {
     match read_sources(repo_root, &repo_root.join(LEVER_SOURCE)) {
         Ok(files) => errors.extend(lever_frame_errors(LEVER_SOURCE, &files, &NOT_FRAMES)),
         Err(err) => errors.push(err),
     }
+    match read_sources(repo_root, &repo_root.join(SHELL_SOURCE)) {
+        Ok(files) => errors.extend(shell_request_errors(SHELL_SOURCE, &files)),
+        Err(err) => errors.push(err),
+    }
+}
+
+/// What is wrong with the shell's sources, `files` under `src`: each
+/// function of its control channel that has a `json!` literal with an `op`
+/// key, and each of the channel's own files that was not read. Test code is
+/// not read.
+fn shell_request_errors(src: &str, files: &[(String, String)]) -> Vec<String> {
+    let channel = format!("{src}/{CONTROL_CHANNEL}/");
+    let mut errors = Vec::new();
+    let mut read_files = Vec::new();
+    for file in read_code(files) {
+        let Some(name) = file.path.strip_prefix(&channel) else {
+            continue;
+        };
+        if file.test_only {
+            continue;
+        }
+        read_files.push(name);
+        for (function, literal) in json_literals(&file.code) {
+            if has_an_op_key(literal) {
+                errors.push(format!(
+                    "{}: {} has a json! literal with an \"op\" key: a request of the control channel is built as a ControlRequest, not from a JSON literal",
+                    file.path,
+                    named(function)
+                ));
+            }
+        }
+    }
+    for name in CHANNEL_FILES {
+        if !read_files.contains(&name) {
+            errors.push(format!(
+                "{channel}{name} is not among the files read for the shell's control channel: CHANNEL_FILES names a file that is not there, or is test code"
+            ));
+        }
+    }
+    errors
+}
+
+/// Whether `literal` has an `op` key, as the string or by the name the
+/// shell gives it, wherever in the literal it stands.
+fn has_an_op_key(literal: &[Token]) -> bool {
+    let named_op = |token: &Token| matches!(token, Token::Ident(name) if name == OP_KEY_NAME);
+    (0..literal.len()).any(|at| match &literal[at..] {
+        [Token::Text(text), Token::Punct(':'), ..] if text == "op" => true,
+        [name, Token::Punct(':'), ..] | [name, Token::Punct(')'), Token::Punct(':'), ..] => named_op(name),
+        _ => false,
+    })
 }
 
 /// What is wrong with Lever's sources, `files` under `src`: each frame a
@@ -438,6 +504,163 @@ mod tests {
         assert_eq!(
             lever_frame_errors("lever/src", &no_service, &[]),
             ["no Rust source under `lever/src/service`"]
+        );
+    }
+
+    const SHELL_SAMPLE: &str = r###"
+fn first() -> Value {
+    json!({ "op": ")" })
+}
+
+#[cfg(test)]
+mod tests;
+
+fn second<'a>(open: char) -> &'a str {
+    let quote = '"';
+    let brace = '{';
+    // json!({ "op": "in a comment" })
+    /* json!({ "op": "in a /* nested */ comment" }) */
+    let named_in_text = r#"json!({ "op": "in text" })"#;
+    let v = serde_json::json! { "a": (1, 2), "reply": "op", "ops": [] };
+    let w = json!({ "reply": { "event": [1, 2] } });
+}
+
+#[cfg(test)]
+pub(crate) mod more {
+    fn third() { json!({ "op": "}" }); }
+}
+
+#[cfg(test)]
+use support::{framed, read_frame};
+
+fn fourth(name: &str) {
+    send(json!([{ (OP_KEY): name }]));
+    send(serde_json::json!({ "thread": "t-1", "op" : name }));
+}
+
+#[cfg(any(test, feature = "gallery"))]
+fn fifth() -> Value {
+    json!({ "request": { "op": "nested" } })
+}
+"###;
+
+    fn shell(files: &[(&str, &str)]) -> Vec<(String, String)> {
+        let mut files: Vec<(String, String)> = files
+            .iter()
+            .map(|(path, source)| (format!("apps/shell/src/{path}"), (*source).to_owned()))
+            .collect();
+        files.sort();
+        files
+    }
+
+    #[test]
+    fn the_shell_builds_no_control_request_from_a_json_literal() {
+        let sample = shell(&[("compositor/mod.rs", SHELL_SAMPLE)]);
+        let read = read_code(&sample);
+        let test_modules: Vec<&str> = read[0]
+            .declares
+            .iter()
+            .filter(|module| module.test_only)
+            .map(|module| module.name.as_str())
+            .collect();
+        assert_eq!(test_modules, ["tests"], "a module declared for its tests alone");
+        let literals = json_literals(&read[0].code);
+        assert_eq!(
+            literals.iter().map(|(function, _)| *function).collect::<Vec<_>>(),
+            ["first", "second", "second", "fourth", "fourth", "fifth"],
+            "tests, comments, and text hold no literal, and a delimiter in a string or a character closes nothing"
+        );
+        assert_eq!(
+            literals
+                .iter()
+                .filter(|(_, literal)| has_an_op_key(literal))
+                .map(|(function, _)| *function)
+                .collect::<Vec<_>>(),
+            ["first", "fourth", "fourth", "fifth"],
+            "an op key is a request's, wherever it stands and however it is named, and an op that is a value is not"
+        );
+
+        let kept = shell(&[
+            ("main.rs", "mod agent;\nmod compositor;\n#[cfg(test)]\nmod checks;\n"),
+            (
+                "compositor/mod.rs",
+                "mod client;\nmod fulcrum;\nmod protocol;\n#[cfg(test)]\nmod contract;\n#[cfg(test)]\nmod tests;\n",
+            ),
+            (
+                "compositor/client.rs",
+                "mod parts;\nfn send(request: &ControlRequest) -> Value { json!({ \"reply\": \"op\", \"ops\": [] }) }\n",
+            ),
+            (
+                "compositor/client/parts.rs",
+                "#[cfg(test)]\nmod canned;\nfn part() {}\n#[cfg(test)]\nmod tests { fn t() -> Value { json!({ \"op\": \"focus\" }) } }\n",
+            ),
+            (
+                "compositor/client/parts/canned.rs",
+                "fn canned() -> Value { json!({ \"op\": \"focus\" }) }\n",
+            ),
+            (
+                "compositor/fulcrum.rs",
+                "fn focus() -> ControlRequest { ControlRequest::Focus }\n",
+            ),
+            ("compositor/protocol.rs", "pub(crate) const OP_KEY: &str = \"op\";\n"),
+            (
+                "compositor/contract.rs",
+                "mod wire;\nfn canned() -> Value { json!({ \"op\": \"focus\" }) }\n",
+            ),
+            (
+                "compositor/contract/wire.rs",
+                "fn canned() -> Value { json!({ (OP_KEY): \"focus\" }) }\n",
+            ),
+            (
+                "compositor/tests.rs",
+                "fn canned() -> Value { json!({ \"op\": \"focus\" }) }\n",
+            ),
+            ("agent/mod.rs", "fn ask() -> Value { json!({ \"op\": \"send\" }) }\n"),
+            ("checks.rs", "fn canned() -> Value { json!({ \"op\": \"focus\" }) }\n"),
+        ]);
+        assert_eq!(shell_request_errors("apps/shell/src", &kept), Vec::<String>::new());
+
+        let mut built = kept.clone();
+        for (path, source) in &mut built {
+            match path.as_str() {
+                "apps/shell/src/compositor/fulcrum.rs" => {
+                    source.push_str(
+                        "fn close(id: u64) -> Value { serde_json::json!({ \"thread\": id, \"op\" : \"close\" }) }\n",
+                    );
+                }
+                "apps/shell/src/compositor/client/parts.rs" => {
+                    source.push_str("fn named(name: &str) -> Value { json!([{ (OP_KEY): name }]) }\n");
+                }
+                "apps/shell/src/compositor/mod.rs" => {
+                    *source = source.replacen("#[cfg(test)]\nmod tests;", "mod tests;", 1);
+                    source.push_str("fn nested() -> Value { json! { \"request\": { \"op\": \"nested\" } } }\n");
+                }
+                _ => {}
+            }
+        }
+        assert_eq!(
+            shell_request_errors("apps/shell/src", &built),
+            [
+                "apps/shell/src/compositor/client/parts.rs: `named` has a json! literal with an \"op\" key: a request of the control channel is built as a ControlRequest, not from a JSON literal",
+                "apps/shell/src/compositor/fulcrum.rs: `close` has a json! literal with an \"op\" key: a request of the control channel is built as a ControlRequest, not from a JSON literal",
+                "apps/shell/src/compositor/mod.rs: `nested` has a json! literal with an \"op\" key: a request of the control channel is built as a ControlRequest, not from a JSON literal",
+                "apps/shell/src/compositor/tests.rs: `canned` has a json! literal with an \"op\" key: a request of the control channel is built as a ControlRequest, not from a JSON literal",
+            ]
+        );
+
+        let mut unread = kept.clone();
+        unread.retain(|(path, _)| path != "apps/shell/src/compositor/protocol.rs");
+        for (path, source) in &mut unread {
+            if path == "apps/shell/src/compositor/mod.rs" {
+                *source = source.replacen("mod fulcrum;", "#[cfg(test)]\nmod fulcrum;", 1);
+            }
+        }
+        assert_eq!(
+            shell_request_errors("apps/shell/src", &unread),
+            [
+                "apps/shell/src/compositor/fulcrum.rs is not among the files read for the shell's control channel: CHANNEL_FILES names a file that is not there, or is test code",
+                "apps/shell/src/compositor/protocol.rs is not among the files read for the shell's control channel: CHANNEL_FILES names a file that is not there, or is test code",
+            ]
         );
     }
 }
