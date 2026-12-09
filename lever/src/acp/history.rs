@@ -5,11 +5,9 @@ use super::format::{content_block_text, map_tool_kind, map_tool_status, tool_det
 use crate::harness::{ImportedAct, ImportedSubagent, ImportedTurn, SessionHistory};
 use agent_client_protocol_schema::MaybeUndefined;
 use agent_client_protocol_schema::v1::{IdleStopReason, SessionUpdate, StateUpdate, ToolCallStatus};
-use crowbar_protocol::lever::TurnOrigin;
+use crowbar_protocol::lever::{ANSWER_BREAK, TurnOrigin};
 use serde_json::Value;
 use std::collections::{HashMap, HashSet};
-
-const ANSWER_BREAK: &str = "\n\n";
 
 /// Accumulates replayed ACP `session/update` notifications during `session/load`
 /// for an externally-started session into Lever's harness-agnostic

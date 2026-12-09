@@ -256,6 +256,10 @@ pub struct SteerWire {
     pub shares: Vec<ShareAudit>,
 }
 
+/// What stands between the words before an act and the words after it in a
+/// turn's answer: the break of a paragraph.
+pub const ANSWER_BREAK: &str = "\n\n";
+
 /// One turn on the wire (inside a `resumed` reply).
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct TurnWire {

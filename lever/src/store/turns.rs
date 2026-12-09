@@ -6,9 +6,7 @@ use crate::sys;
 use crowbar_protocol::lever::{ActState, QueuedState, RequestState, TurnState};
 use rusqlite::{OptionalExtension, params};
 
-/// What stands between the words before an act and the words after it in a
-/// turn's answer: the break of a paragraph.
-pub const ANSWER_BREAK: &str = "\n\n";
+pub use crowbar_protocol::lever::ANSWER_BREAK;
 
 /// An act as the record has it: its ID, its turn, its kind, title, state,
 /// and detail, and where in the answer it falls.
