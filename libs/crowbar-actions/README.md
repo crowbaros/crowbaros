@@ -260,8 +260,10 @@ instead, as `sudo` does ([ADR 0054](../../docs/adr/0054-the-root-helper-acts-on-
 It sends a `password` reply with the exact act, and the caller answers with one
 password frame.
 
-- The `crowbar` command calls `root_helper::take_password_at_terminal()` as it
-  starts, and answers at its controlling terminal (`terminal.rs`): it opens
+- The `crowbar` command hands `root_helper::set_password_source` its terminal
+  as it starts, and answers at its controlling terminal (`cli/src/terminal.rs`;
+  with no source set, an act that needs a password is refused as needing a
+  terminal): it opens
   `/dev/tty`, so piped output still asks there, and holds it quiet (echo,
   line editing, and keyboard signals off) for the whole exchange. Before
   each prompt it drops what was typed ahead and shows the act, then reads

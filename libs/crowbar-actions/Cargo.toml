@@ -17,16 +17,13 @@ crowbar-protocol = { path = "../crowbar-protocol" }
 crowbar-theme = { path = "../crowbar-theme", features = ["images"] }
 fulcrum-wire = { path = "../../compositor/wire" }
 libc = { workspace = true }
-rustix = { workspace = true, features = ["event", "pipe", "termios"] }
+rustix = { workspace = true, features = ["event", "pipe"] }
 serde = { workspace = true }
 serde_json = { workspace = true }
 toml = { workspace = true }
 
 [dev-dependencies]
-crowbar-ipc = { path = "../crowbar-ipc", features = ["test-support"] }
 crowbar-protocol = { path = "../crowbar-protocol", features = ["test-support"] }
-# A pseudo-terminal for the password prompt's tests.
-rustix = { workspace = true, features = ["pty"] }
 tempfile = { workspace = true }
 
 [lints]

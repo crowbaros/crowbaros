@@ -229,7 +229,8 @@ are settled here:
        instead. A no stays a no, and Fulcrum refusing to show the ask (as
        with no system font) is not Fulcrum away.
    - **The terminal:** the `crowbar` command answers the prompt
-     (`crowbar_actions::terminal`). It opens `/dev/tty`, so a command whose
+     (its `terminal` module, which it hands to
+     `crowbar_actions::root_helper::set_password_source`). It opens `/dev/tty`, so a command whose
      output is piped still asks there, and holds it quiet (echo, line
      editing, and keyboard signals off) from the first prompt until the root
      helper says anything else, so echo stays off while a password is
