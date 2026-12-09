@@ -6,8 +6,8 @@ use crate::connection::{Connection, plain};
 use crate::ended::Ended;
 use crate::render::{mode_name, refused};
 use crowbar_protocol::lever::{
-    ClientRequest, HarnessInstanceConfig, HarnessInstanceStatus, HarnessKind, InstanceModelsConfig, InstanceState,
-    InstancesSnapshot, NewThreadStart, Reply, ThreadState,
+    ClientRequest, HarnessInstanceConfig, HarnessInstanceStatus, HarnessKind, InstanceModelsConfig, InstancesSnapshot,
+    NewThreadStart, Reply, ThreadState,
 };
 use std::collections::BTreeMap;
 use std::io::Result;
@@ -554,26 +554,6 @@ pub(crate) fn lifecycle(lever: &mut Connection, op: &str, thread: &str) -> Resul
     Ok(Ended::Done)
 }
 
-fn kind_label(kind: HarnessKind) -> &'static str {
-    match kind {
-        HarnessKind::OpenCode => "opencode",
-        HarnessKind::ClaudeCode => "claude-code",
-        HarnessKind::Acp => "acp",
-    }
-}
-
-fn state_label(state: InstanceState) -> &'static str {
-    match state {
-        InstanceState::Off => "off",
-        InstanceState::NotInstalled => "not-installed",
-        InstanceState::NotSignedIn => "not-signed-in",
-        InstanceState::SignedIn => "signed-in",
-        InstanceState::Ready => "ready",
-        InstanceState::Locked => "locked",
-        InstanceState::UnsupportedVersion => "unsupported-version",
-    }
-}
-
 fn print_instance(inst: &HarnessInstanceStatus) {
     let mut notes = Vec::new();
     if let Some(ver) = inst.version.as_deref() {
@@ -594,8 +574,8 @@ fn print_instance(inst: &HarnessInstanceStatus) {
         "{}  {}  {}  {}{tail}",
         plain(&inst.config.id),
         plain(&inst.config.name),
-        kind_label(inst.config.kind),
-        state_label(inst.state),
+        inst.config.kind.as_str(),
+        inst.state.as_str(),
     );
 }
 

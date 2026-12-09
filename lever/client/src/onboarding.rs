@@ -7,7 +7,7 @@ use crate::connection::{Connection, Happening, Typing};
 use crate::ended::Ended;
 use crate::render::refused;
 use crowbar_protocol::lever::{
-    ClientRequest, HarnessInstanceConfig, HarnessKind, InstancesSnapshot, Reply, expand_tilde,
+    ClientRequest, HarnessInstanceConfig, HarnessKind, InstancesSnapshot, OPENCODE_INSTANCE_ID, Reply, expand_tilde,
 };
 use std::io::{Result, Write, stderr};
 use std::os::unix::process::ExitStatusExt;
@@ -45,14 +45,14 @@ fn resolve_opencode_instance<'a>(
             .instances
             .iter()
             .map(|s| &s.config)
-            .find(|c| c.id == id && c.kind == HarnessKind::OpenCode);
+            .find(|c| c.id == id && c.kind.supports_free_hosted_models());
     }
     let find_enabled_oc = |id: &str| {
         snapshot
             .instances
             .iter()
             .map(|s| &s.config)
-            .find(|c| c.id == id && c.enabled && c.kind == HarnessKind::OpenCode)
+            .find(|c| c.id == id && c.enabled && c.kind.supports_free_hosted_models())
     };
     if let Some(id) = snapshot.new_thread.instance.as_deref()
         && let Some(inst) = find_enabled_oc(id)
@@ -64,14 +64,14 @@ fn resolve_opencode_instance<'a>(
     {
         return Some(inst);
     }
-    if let Some(inst) = find_enabled_oc("opencode") {
+    if let Some(inst) = find_enabled_oc(OPENCODE_INSTANCE_ID) {
         return Some(inst);
     }
     snapshot
         .instances
         .iter()
         .map(|s| &s.config)
-        .find(|c| c.enabled && c.kind == HarnessKind::OpenCode)
+        .find(|c| c.enabled && c.kind.supports_free_hosted_models())
 }
 
 fn fetch_login_instance(lever: &mut Connection, requested: Option<&str>) -> Option<HarnessInstanceConfig> {
@@ -111,8 +111,9 @@ fn build_sign_in_command(instance: Option<&HarnessInstanceConfig>) -> std::resul
                 Ok(c)
             }
             HarnessKind::Acp => Err(format!(
-                "Harness '{}' (Agent Client Protocol) has no sign-in flow.",
-                inst.name
+                "Harness '{}' ({}) has no sign-in flow.",
+                inst.name,
+                inst.kind.label()
             )),
         },
         None => {

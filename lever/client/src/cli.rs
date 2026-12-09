@@ -143,14 +143,8 @@ pub(crate) enum Command {
 }
 
 fn parse_kind(raw: &str) -> Result<HarnessKind, String> {
-    match raw {
-        "opencode" => Ok(HarnessKind::OpenCode),
-        "claude-code" => Ok(HarnessKind::ClaudeCode),
-        "acp" => Ok(HarnessKind::Acp),
-        other => Err(format!(
-            "unknown harness kind `{other}` (use opencode, claude-code, or acp)"
-        )),
-    }
+    HarnessKind::from_word(raw)
+        .ok_or_else(|| format!("unknown harness kind `{raw}` (use opencode, claude-code, or acp)"))
 }
 
 fn parse_harnesses_subcommand(args: &[String]) -> Result<Command, String> {
