@@ -137,6 +137,92 @@ const PHRASE_OWNERS: &[(&str, &str)] = &[
 /// list, so it can only shrink.
 const STILL_SPELLED: &[(&str, &str)] = &[];
 
+/// Programs, folders, and bus names from outside CrowbarOS that the system
+/// drives, each with the crates that alone spell it, outside tests. Every
+/// other crate asks one of those to do the work, so what is known of each
+/// outside interface is kept in one place. A name is spelled wherever a
+/// string holds it as a whole word, with no letter, digit, or `_` on either
+/// side, so `xbps-query` is spelled by `"/usr/bin/xbps-query"` and
+/// `org.bluez` by `"org.bluez.Device1"`.
+const OUTSIDE_INTERFACE_OWNERS: &[(&str, &[&str])] = &[
+    ("xbps-query", &["libs/crowbar-actions", "base/helpers"]),
+    ("xbps-install", &["libs/crowbar-actions", "base/helpers"]),
+    ("xbps-remove", &["libs/crowbar-actions", "base/helpers"]),
+    ("/var/db/xbps", &["libs/crowbar-actions", "base/helpers"]),
+    ("wpctl", &["libs/crowbar-actions"]),
+    ("net.connman.iwd", &["libs/crowbar-actions"]),
+    ("org.bluez", &["libs/crowbar-actions"]),
+];
+
+/// Strings outside its owners' crates that still spell a name of
+/// [`OUTSIDE_INTERFACE_OWNERS`], each as its file and the string as the
+/// source has it. No other string may, and an entry its file no longer
+/// holds must leave the list, so it can only shrink.
+const STILL_DRIVEN: &[(&str, &str)] = &[
+    ("apps/shell/src/gallery/fixtures.rs", "xbps-query -f restic | grep sv"),
+    ("apps/software/src/lib.rs", "Could not run xbps-query {flag}: {e}"),
+    ("apps/software/src/lib.rs", "xbps-query"),
+    ("apps/software/src/lib.rs", "xbps-query {flag} failed ({}). {}"),
+    ("apps/software/src/lib.rs", "xbps-query {flag} returned invalid text"),
+    ("apps/studio-settings/src/bluetooth.rs", "org.bluez"),
+    ("apps/studio-settings/src/bluetooth.rs", "org.bluez.Adapter1"),
+    ("apps/studio-settings/src/bluetooth.rs", "org.bluez.Agent1"),
+    ("apps/studio-settings/src/bluetooth.rs", "org.bluez.AgentManager1"),
+    ("apps/studio-settings/src/bluetooth.rs", "org.bluez.Battery1"),
+    ("apps/studio-settings/src/bluetooth.rs", "org.bluez.Device1"),
+    ("apps/studio-settings/src/bluetooth.rs", "org.bluez.error.alreadyexists"),
+    (
+        "apps/studio-settings/src/bluetooth.rs",
+        "org.bluez.error.authenticationfailed",
+    ),
+    (
+        "apps/studio-settings/src/bluetooth.rs",
+        "org.bluez.error.authenticationrejected",
+    ),
+    ("apps/studio-settings/src/bluetooth.rs", "org.bluez.error.failed"),
+    ("apps/studio-settings/src/bluetooth.rs", "org.bluez.error.inprogress"),
+    ("apps/studio-settings/src/bluetooth.rs", "org.bluez.error.notready"),
+    ("apps/studio-settings/src/network.rs", "net.connman.iwd"),
+    ("apps/studio-settings/src/network.rs", "net.connman.iwd.Agent"),
+    ("apps/studio-settings/src/network.rs", "net.connman.iwd.AgentManager"),
+    ("apps/studio-settings/src/network.rs", "net.connman.iwd.Device"),
+    ("apps/studio-settings/src/network.rs", "net.connman.iwd.KnownNetwork"),
+    ("apps/studio-settings/src/network.rs", "net.connman.iwd.Network"),
+    ("apps/studio-settings/src/network.rs", "net.connman.iwd.Station"),
+    ("apps/studio-settings/src/network.rs", "net.connman.iwd.aborted"),
+    ("apps/studio-settings/src/network.rs", "net.connman.iwd.busy"),
+    ("apps/studio-settings/src/network.rs", "net.connman.iwd.canceled"),
+    ("apps/studio-settings/src/network.rs", "net.connman.iwd.failed"),
+    ("apps/studio-settings/src/network.rs", "net.connman.iwd.inprogress"),
+    (
+        "apps/studio-settings/src/network.rs",
+        "net.connman.iwd.invalidarguments",
+    ),
+    ("apps/studio-settings/src/network.rs", "net.connman.iwd.invalidformat"),
+    ("apps/studio-settings/src/sound.rs", "Could not invoke `wpctl`: {e}"),
+    ("apps/studio-settings/src/sound.rs", "Could not run `wpctl`: {err}"),
+    (
+        "apps/studio-settings/src/sound.rs",
+        "WirePlumber (`wpctl`) is not installed.",
+    ),
+    ("apps/studio-settings/src/sound.rs", "wpctl"),
+    ("base/launcher/src/quick_controls.rs", "--dest=net.connman.iwd"),
+    ("base/launcher/src/quick_controls.rs", "--dest=org.bluez"),
+    ("base/launcher/src/quick_controls.rs", "/usr/bin/wpctl"),
+    ("base/launcher/src/quick_controls.rs", "net.connman.iwd"),
+    ("base/launcher/src/quick_controls.rs", "net.connman.iwd.Device"),
+    ("base/launcher/src/quick_controls.rs", "net.connman.iwd.Network"),
+    ("base/launcher/src/quick_controls.rs", "org.bluez"),
+    ("base/launcher/src/quick_controls.rs", "org.bluez.Adapter1"),
+    (
+        "libs/crowbar-vendor-apps/src/install/mod.rs",
+        "Void's repositories carry {name}: install it with `sudo xbps-install {name}`. Or run `crowbar software install {name}`.",
+    ),
+    ("libs/crowbar-vendor-apps/src/void.rs", "cannot run xbps-query: {e}"),
+    ("libs/crowbar-vendor-apps/src/void.rs", "xbps-query"),
+    ("libs/crowbar-vendor-apps/src/void.rs", "xbps-query failed ({}): {}"),
+];
+
 /// Code that some crates alone write, outside tests: the code as it is
 /// spelled, the crates that write it, and what any other crate does
 /// instead. It is found among a file's tokens, so a comment or a string
@@ -187,6 +273,12 @@ pub(crate) fn check_names_with_one_owner(repo_root: &Path, member_manifests: &[P
     ));
     spelled.extend(phrases_spelled_outside_their_owner(&files, PHRASE_OWNERS));
     errors.extend(still_spelled_errors(&spelled, STILL_SPELLED));
+    errors.extend(still_listed_errors(
+        "STILL_DRIVEN",
+        "spells an outside interface there",
+        &outside_interfaces_spelled_outside_their_owners(&files, OUTSIDE_INTERFACE_OWNERS),
+        STILL_DRIVEN,
+    ));
     errors.extend(code_owner_errors(&files, CODE_OWNERS, STILL_WRITTEN));
     errors.extend(runtime_name_errors(&files, RUNTIME_NAMES_SPELLED_TWICE));
 }
@@ -250,6 +342,23 @@ struct Spelled {
 /// The errors for each string of `spelled` that `still` does not excuse, and
 /// for each entry of `still` that excuses none.
 fn still_spelled_errors(spelled: &BTreeSet<Spelled>, still: &[(&str, &str)]) -> Vec<String> {
+    still_listed_errors(
+        "STILL_SPELLED",
+        "spells a name or words with one owner there",
+        spelled,
+        still,
+    )
+}
+
+/// The errors for each string of `spelled` that `still`, the list called
+/// `list`, does not excuse, and for each entry of `still` that excuses
+/// none: its file no longer does what `no_longer` says.
+fn still_listed_errors(
+    list: &str,
+    no_longer: &str,
+    spelled: &BTreeSet<Spelled>,
+    still: &[(&str, &str)],
+) -> Vec<String> {
     let excused = |found: &Spelled| still.contains(&(found.path.as_str(), found.literal.as_str()));
     let mut errors: Vec<String> = spelled
         .iter()
@@ -262,7 +371,7 @@ fn still_spelled_errors(spelled: &BTreeSet<Spelled>, still: &[(&str, &str)]) -> 
             .any(|found| found.path == *path && found.literal == *literal)
         {
             errors.push(format!(
-                "STILL_SPELLED lists {literal:?} in `{path}`, but the file no longer spells a name or words with one owner there: remove the entry"
+                "{list} lists {literal:?} in `{path}`, but the file no longer {no_longer}: remove the entry"
             ));
         }
     }
@@ -348,6 +457,44 @@ fn environment_names_spelled_outside_their_owner(
     owners: &[(&str, &str)],
 ) -> BTreeSet<Spelled> {
     spelled_outside_their_owner(files, owners, names_as_a_whole_word, named_by)
+}
+
+/// Each string outside tests that holds a name of `owners` as a whole word,
+/// in a file outside every crate that may spell the name.
+fn outside_interfaces_spelled_outside_their_owners(
+    files: &[(String, String)],
+    owners: &[(&str, &[&str])],
+) -> BTreeSet<Spelled> {
+    let mut spelled = BTreeSet::new();
+    for file in read_code(files) {
+        if file.test_only {
+            continue;
+        }
+        for token in &file.code {
+            let Token::Text(text) = token else {
+                continue;
+            };
+            for &(name, crates) in owners {
+                if !names_as_a_whole_word(text, name)
+                    || crates
+                        .iter()
+                        .any(|owner| file.path.starts_with(&format!("{owner}/src/")))
+                {
+                    continue;
+                }
+                let crates: Vec<String> = crates.iter().map(|owner| format!("`{owner}`")).collect();
+                spelled.insert(Spelled {
+                    path: file.path.clone(),
+                    literal: text.clone(),
+                    error: format!(
+                        "`{name}` is driven by {} alone; ask for what it does there and do not spell it again",
+                        crates.join(" and ")
+                    ),
+                });
+            }
+        }
+    }
+    spelled
 }
 
 /// The errors for each file outside tests that writes code of `owners`
@@ -617,6 +764,88 @@ mod tests {
         let errors = still_spelled_errors(&spelled(&files[..1]), &elsewhere);
         assert_eq!(errors.len(), 3, "{errors:?}");
         assert!(errors[2].starts_with("STILL_SPELLED lists "), "{errors:?}");
+    }
+
+    #[test]
+    fn an_outside_interface_is_spelled_by_its_owners_and_nowhere_else() {
+        let owners: [(&str, &[&str]); 3] = [
+            ("xbps-query", &["libs/crowbar-actions", "base/helpers"]),
+            ("wpctl", &["libs/crowbar-actions"]),
+            ("org.bluez", &["libs/crowbar-actions"]),
+        ];
+        let files = [
+            (
+                "libs/crowbar-actions/src/software/xbps.rs".to_owned(),
+                "const QUERY: &str = \"/usr/bin/xbps-query\";\nconst VOLUME: &str = \"wpctl\";\nconst BLUEZ: &str = \"org.bluez\";\n".to_owned(),
+            ),
+            (
+                "base/helpers/src/root_helper/acts.rs".to_owned(),
+                "const QUERY: &str = \"xbps-query\";\nconst VOLUME: &str = \"/usr/bin/wpctl\";\n".to_owned(),
+            ),
+            (
+                "apps/software/src/main.rs".to_owned(),
+                concat!(
+                    "// runs xbps-query\n",
+                    "fn installed() -> Command { Command::new(\"xbps-query\") }\n",
+                    "fn rooted() -> Command { Command::new(\"/usr/bin/xbps-query\") }\n",
+                    "const SAID: &str = \"xbps-query -l failed: {err}\";\n",
+                    "const OTHERS: [&str; 3] = [\"xbps-queryd\", \"my_xbps-query\", \"xbps\"];\n",
+                    "#[cfg(test)]\nmod tests { const QUERY: &str = \"xbps-query\"; }\n",
+                )
+                .to_owned(),
+            ),
+            (
+                "base/launcher/src/quick_controls.rs".to_owned(),
+                concat!(
+                    "const ADAPTER: &str = \"org.bluez.Adapter1\";\n",
+                    "const PATH: &str = \"/org/bluez/hci0\";\n",
+                    "const MUTE: &str = \"wpctl set-mute @DEFAULT_AUDIO_SINK@ toggle\";\n",
+                )
+                .to_owned(),
+            ),
+            ("apps/software/src/checks.rs".to_owned(), "const QUERY: &str = \"xbps-query\";\n".to_owned()),
+            ("apps/software/src/lib.rs".to_owned(), "#[cfg(test)]\nmod checks;\n".to_owned()),
+        ];
+        let spelled = outside_interfaces_spelled_outside_their_owners(&files, &owners);
+        assert_eq!(
+            still_listed_errors("STILL_DRIVEN", "spells an outside interface there", &spelled, &[]),
+            [
+                "apps/software/src/main.rs: `xbps-query` is driven by `libs/crowbar-actions` and `base/helpers` alone; ask for what it does there and do not spell it again: \"/usr/bin/xbps-query\"",
+                "apps/software/src/main.rs: `xbps-query` is driven by `libs/crowbar-actions` and `base/helpers` alone; ask for what it does there and do not spell it again: \"xbps-query\"",
+                "apps/software/src/main.rs: `xbps-query` is driven by `libs/crowbar-actions` and `base/helpers` alone; ask for what it does there and do not spell it again: \"xbps-query -l failed: {err}\"",
+                "base/helpers/src/root_helper/acts.rs: `wpctl` is driven by `libs/crowbar-actions` alone; ask for what it does there and do not spell it again: \"/usr/bin/wpctl\"",
+                "base/launcher/src/quick_controls.rs: `org.bluez` is driven by `libs/crowbar-actions` alone; ask for what it does there and do not spell it again: \"org.bluez.Adapter1\"",
+                "base/launcher/src/quick_controls.rs: `wpctl` is driven by `libs/crowbar-actions` alone; ask for what it does there and do not spell it again: \"wpctl set-mute @DEFAULT_AUDIO_SINK@ toggle\"",
+            ]
+        );
+
+        let still = [
+            ("apps/software/src/main.rs", "/usr/bin/xbps-query"),
+            ("apps/software/src/main.rs", "xbps-query"),
+            ("apps/software/src/main.rs", "xbps-query -l failed: {err}"),
+            ("base/helpers/src/root_helper/acts.rs", "/usr/bin/wpctl"),
+            ("base/launcher/src/quick_controls.rs", "org.bluez.Adapter1"),
+            (
+                "base/launcher/src/quick_controls.rs",
+                "wpctl set-mute @DEFAULT_AUDIO_SINK@ toggle",
+            ),
+            ("base/launcher/src/quick_controls.rs", "wpctl"),
+        ];
+        assert_eq!(
+            still_listed_errors(
+                "STILL_DRIVEN",
+                "spells an outside interface there",
+                &spelled,
+                &still[..6]
+            ),
+            Vec::<String>::new()
+        );
+        assert_eq!(
+            still_listed_errors("STILL_DRIVEN", "spells an outside interface there", &spelled, &still),
+            [
+                "STILL_DRIVEN lists \"wpctl\" in `base/launcher/src/quick_controls.rs`, but the file no longer spells an outside interface there: remove the entry"
+            ]
+        );
     }
 
     #[test]
