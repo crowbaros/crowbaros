@@ -227,14 +227,25 @@ impl WindowsClient {
     /// Asks a window to close, and gives the object its answer comes on.
     pub(crate) fn ask_close(&mut self, window: &str) -> Result<u32, WireFailure> {
         let id = self.raw.alloc_id();
+        self.ask_close_on(id, window)?;
+        Ok(id)
+    }
+
+    /// Asks a window to close, with its answer to come on the object `id`,
+    /// which may be one destroyed before.
+    pub(crate) fn ask_close_on(&mut self, id: u32, window: &str) -> Result<(), WireFailure> {
         self.raw.send(
             self.windows,
             crowbar_windows_v1::Request::CloseWindow {
                 id: NewId(id),
                 window: window.to_string(),
             },
-        )?;
-        Ok(id)
+        )
+    }
+
+    /// Destroys the object an action's answer was to come on, unanswered.
+    pub(crate) fn destroy_op(&mut self, id: u32) -> Result<(), WireFailure> {
+        self.raw.send(id, crowbar_windows_op_v1::Request::Destroy)
     }
 
     /// Says a thread is about to start an app (version 2).

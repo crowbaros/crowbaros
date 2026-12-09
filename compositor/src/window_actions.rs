@@ -385,6 +385,15 @@ impl State {
         }
     }
 
+    /// A client destroyed an action's answer object: a close waiting to be
+    /// answered on it is dropped, so that no later object with its ID hears
+    /// the answer.
+    pub(crate) fn windows_op_destroyed(&mut self, client: ClientId, object: u32) {
+        for close in self.window_actions.take_closes_answered_on(client, object) {
+            self.cancel_timer(close.timer);
+        }
+    }
+
     /// A close's time ran out with its window still open and no dialog.
     pub(crate) fn close_wait_over(&mut self, number: u64) {
         let Some(close) = self.window_actions.take_close(number) else {

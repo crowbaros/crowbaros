@@ -749,3 +749,24 @@ fn a_close_on_version_two_is_answered_done_at_once() {
         "one was not asked to close"
     );
 }
+
+#[test]
+fn a_close_whose_answer_object_is_destroyed_answers_no_later_object_with_its_id() {
+    let compositor = Compositor::start();
+    compositor.with(|state| state.set_close_wait(QUIET));
+    let mut app = compositor.app();
+    let one = app.open_toplevel("one", "editor", (200, 120), 0xff20_4080).unwrap();
+    let _two = app.open_toplevel("two", "editor", (200, 120), 0xff40_2080).unwrap();
+    app.roundtrip().unwrap();
+    let mut person = person(&compositor);
+    let one_id = id_of(&mut person, "one");
+    let two_id = id_of(&mut person, "two");
+
+    let asked = person.ask_close(&one_id).unwrap();
+    person.destroy_op(asked).unwrap();
+    person.ask_close_on(asked, &two_id).unwrap();
+    app.roundtrip().unwrap();
+    close_app_window(&mut app, &one);
+
+    assert_eq!(person.answer(asked).unwrap(), Answer::StillOpen { dialog: None });
+}

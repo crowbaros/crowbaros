@@ -117,9 +117,18 @@ impl WindowActionsState {
 
     /// Takes every close waiting on `window`.
     pub(crate) fn take_closes_of(&mut self, window: SurfaceId) -> Vec<PendingClose> {
+        self.take_closes_where(|close| close.window == window)
+    }
+
+    /// Takes the closes whose answer was to come on `client`'s `object`.
+    pub(crate) fn take_closes_answered_on(&mut self, client: ClientId, object: u32) -> Vec<PendingClose> {
+        self.take_closes_where(|close| close.client == client && close.object == object)
+    }
+
+    fn take_closes_where(&mut self, taken: impl Fn(&PendingClose) -> bool) -> Vec<PendingClose> {
         let (taken, kept) = std::mem::take(&mut self.closes)
             .into_iter()
-            .partition(|(_, close)| close.window == window);
+            .partition(|(_, close)| taken(close));
         self.closes = kept;
         taken.into_iter().map(|(_, close)| close).collect()
     }
