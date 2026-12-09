@@ -1,8 +1,20 @@
 //! Shared subprocess and harness helpers for Lever integration tests.
 
 pub(crate) mod fake_fulcrum;
-pub(crate) mod fake_harness;
+#[expect(
+    dead_code,
+    reason = "the root helper these tests stand in says yes to every ask; the answers it can also give are for tests/in_process"
+)]
+#[path = "../../shared/fake_root_helper.rs"]
 pub(crate) mod fake_root_helper;
+#[path = "../../shared/four_kind_crowbar.rs"]
+pub(crate) mod four_kind_crowbar;
+#[path = "../../shared/sources.rs"]
+mod sources;
+#[path = "../../shared/temp_dir.rs"]
+mod temp_dir;
+
+pub(crate) use temp_dir::TempDir;
 
 use serde_json::{Value, json};
 use std::io::{self, Read, Write};
@@ -10,7 +22,6 @@ use std::os::unix::net::UnixStream;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 use std::sync::OnceLock;
-use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::{Duration, Instant, SystemTime};
 
 pub(crate) const BIN: &str = env!("CARGO_BIN_EXE_crowbar-lever");
@@ -64,31 +75,6 @@ fn newest_change(source: &Path) -> Option<SystemTime> {
 }
 
 pub(crate) const MAX_FRAME: usize = 4 * 1024 * 1024;
-
-pub(crate) struct TempDir(pub(crate) PathBuf);
-
-impl TempDir {
-    pub(crate) fn new() -> Self {
-        static NEXT: AtomicUsize = AtomicUsize::new(0);
-        let n = NEXT.fetch_add(1, Ordering::Relaxed);
-        let base = std::env::temp_dir();
-        let root = if base.as_os_str().len() > 48 {
-            PathBuf::from("/tmp")
-        } else {
-            base
-        };
-        let path = root.join(format!("cl-{}-{n}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&path);
-        std::fs::create_dir_all(&path).unwrap();
-        Self(path)
-    }
-}
-
-impl Drop for TempDir {
-    fn drop(&mut self) {
-        let _ = std::fs::remove_dir_all(&self.0);
-    }
-}
 
 pub(crate) struct RunningLever {
     pub child: Option<Child>,
@@ -852,4 +838,26 @@ fn lever_subprocesses_isolate_host_opencode_and_keyring_env() {
         }
     }
     assert!(checked >= 4, "expected at least 4 Lever spawn sites, found {checked}");
+}
+
+#[test]
+fn no_test_here_runs_code_of_levers_that_waits_for_this_programs_children() {
+    let library = concat!("crowbar_", "lever");
+    let waits_for_none = ["::keyring::", "::probe::", "::settings::", "::sys::ProcEvent"];
+    let sources = sources::rust_sources(&["tests/suite", "tests/shared"]);
+    assert!(sources.len() >= 4, "found {} source files", sources.len());
+    for (path, source) in sources {
+        for (at, _) in source.match_indices(library) {
+            let named = &source[at + library.len()..];
+            assert!(
+                waits_for_none.iter().any(|part| named.starts_with(part)),
+                "{} names {library}{}: Lever's service, run in a test program, waits for every ended child of that \
+                 program and so takes the Lever another test here started and is about to wait for. A test that runs \
+                 Lever's own code is one of tests/in_process; if what is named waits for no child but its own, add \
+                 it to this test's list.",
+                path.display(),
+                named.lines().next().unwrap_or_default(),
+            );
+        }
+    }
 }

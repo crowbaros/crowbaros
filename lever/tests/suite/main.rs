@@ -28,9 +28,6 @@ mod os_actions;
 mod os_seams;
 #[expect(unsafe_code, reason = "tests read the uid with libc::geteuid")]
 mod projects;
-mod root_asks;
-mod sensitive_env;
-mod service_in_process;
 mod steering_and_queue;
 mod subagents;
 #[expect(
@@ -38,6 +35,4 @@ mod subagents;
     reason = "tests set a child's process group and cgroup in pre_exec and kill a harness with libc::kill"
 )]
 mod thread_processes;
-mod thread_titles;
 mod turns_and_sessions;
-mod wire_requests;
