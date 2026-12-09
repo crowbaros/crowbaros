@@ -35,7 +35,7 @@ const TERMINAL_HELPER: &str = "terminal_pipe.rs";
 
 /// The files of Lever's sources that carry a frame from the service to a
 /// peer's socket.
-const CARRIERS: [&str; 2] = ["main.rs", "channel.rs"];
+const CARRIERS: [&str; 2] = ["server.rs", "channel.rs"];
 
 /// The `json!` literals that carry one of a frame's keys and are no frame:
 /// each is what a wait returns to the Agent as the text of a tool's result,
@@ -601,10 +601,7 @@ mod tests {
     }
 
     const QUIET_CARRIERS: [(&str, &str); 3] = [
-        (
-            "main.rs",
-            "mod channel;\nmod service;\nmod terminal_pipe;\nfn main() {}\n",
-        ),
+        ("server.rs", "use crate::channel;\npub fn run() {}\n"),
         ("channel.rs", "fn send(frame: &ServerMessage) {}\n"),
         ("service/mod.rs", "mod waits;\nfn run() {}\n"),
     ];
@@ -664,19 +661,19 @@ mod tests {
         assert_eq!(
             lever_frame_errors("lever/src", &files, &[]),
             [
-                "lever/src/main.rs: `pump` reads a frame by its \"event\" key: a frame is read as the wire contract's type, not by a key of its JSON",
+                "lever/src/server.rs: `pump` reads a frame by its \"event\" key: a frame is read as the wire contract's type, not by a key of its JSON",
                 "lever/src/channel.rs: `kind` reads a frame by its \"reply\" key: a frame is read as the wire contract's type, not by a key of its JSON",
             ]
         );
 
         let only_tests = lever(&[
-            ("main.rs", "#[cfg(test)]\nmod tests { fn t() {} }\n"),
+            ("server.rs", "#[cfg(test)]\nmod tests { fn t() {} }\n"),
             ("service/mod.rs", "fn run() {}\n"),
         ]);
         assert_eq!(
             lever_frame_errors("lever/src", &only_tests, &[]),
             [
-                "lever/src/main.rs has no source outside its tests: CARRIERS names a file that carries no frame",
+                "lever/src/server.rs has no source outside its tests: CARRIERS names a file that carries no frame",
                 "lever/src/channel.rs has no source outside its tests: CARRIERS names a file that carries no frame",
             ]
         );
@@ -992,7 +989,9 @@ mod tests {
                     source.push_str("fn ask() -> Value { json!({ \"op\": \"send\", \"text\": \"hi\" }) }\n");
                 }
                 "lever/src/channel.rs" => source.push_str("fn done() -> Value { json!({ \"event\": \"done\" }) }\n"),
-                "lever/src/main.rs" => source.push_str("const OK: fn() -> Value = || json!({ \"reply\": \"ok\" });\n"),
+                "lever/src/server.rs" => {
+                    source.push_str("const OK: fn() -> Value = || json!({ \"reply\": \"ok\" });\n");
+                }
                 _ => {}
             }
         }
@@ -1001,7 +1000,7 @@ mod tests {
             lever_frame_errors("lever/src", &built, &not_frames),
             [
                 "lever/src/channel.rs: `done` has a json! literal with a \"event\" key: a frame is built from the wire contract's types, not from a JSON literal",
-                "lever/src/main.rs: `main` has a json! literal with a \"reply\" key: a frame is built from the wire contract's types, not from a JSON literal",
+                "lever/src/server.rs: `run` has a json! literal with a \"reply\" key: a frame is built from the wire contract's types, not from a JSON literal",
                 "lever/src/service/shares/tests.rs: `ask` has a json! literal with a \"op\" key: a frame is built from the wire contract's types, not from a JSON literal",
                 "lever/src/service/socket.rs: `refuse` has a json! literal with a \"reply\" key: a frame is built from the wire contract's types, not from a JSON literal",
                 "lever/src/service/socket.rs: `tell` has a json! literal with a \"event\" key: a frame is built from the wire contract's types, not from a JSON literal",
