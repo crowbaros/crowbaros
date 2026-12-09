@@ -271,6 +271,15 @@ fn root_module_graphs(files: &[ModuleFile<'_>]) -> BTreeMap<Vec<String>, ModuleG
         }
     }
 
+    let mut exports = ModuleExports::default();
+    for (_, module, tokens, _, test_only) in &parsed {
+        if *test_only {
+            continue;
+        }
+        collect_module_exports(tokens, module, &mut exports);
+    }
+    let resolved_exports = resolve_exported_items(&modules, &exports);
+
     let mut reexports: BTreeMap<Vec<String>, BTreeMap<String, String>> = BTreeMap::new();
     for (is_module_file, module, tokens, ..) in &parsed {
         let own_file = *is_module_file
@@ -280,8 +289,33 @@ fn root_module_graphs(files: &[ModuleFile<'_>]) -> BTreeMap<Vec<String>, ModuleG
         if !own_file {
             continue;
         }
+        let scope_reexports = reexports.entry(module.clone()).or_default();
         for (target, name) in reexported_names(tokens, module, &|name| is_child(module, name)) {
-            reexports.entry(module.clone()).or_default().insert(name, target);
+            scope_reexports.insert(name, target);
+        }
+    }
+    for (module, globs) in &exports.all_globs {
+        let own_declared = exports.declared.get(module);
+        let scope_reexports = reexports.entry(module.clone()).or_default();
+        for raw_target in globs {
+            let Some(target) = resolve_module_path(module, raw_target, &modules) else {
+                continue;
+            };
+            if target.len() <= module.len() || !target.starts_with(module) {
+                continue;
+            }
+            let child = &target[module.len()];
+            if !is_child(module, child) {
+                continue;
+            }
+            if let Some(names) = resolved_exports.get(&target) {
+                for name in names {
+                    if own_declared.is_some_and(|declared| declared.contains(name)) {
+                        continue;
+                    }
+                    scope_reexports.entry(name.clone()).or_insert_with(|| child.clone());
+                }
+            }
         }
     }
 
@@ -451,8 +485,262 @@ fn reexported_names(tokens: &[Token], module: &[String], is_child: &dyn Fn(&str)
     reexports
 }
 
+/// Public items and glob `use` targets collected from one target's modules.
+#[derive(Default)]
+struct ModuleExports {
+    /// Items declared directly in a module (any visibility).
+    declared: BTreeMap<ModulePath, BTreeSet<String>>,
+    /// Items declared with `pub` (any `pub` visibility) or explicitly re-exported
+    /// with `pub use` in a module.
+    exported: BTreeMap<ModulePath, BTreeSet<String>>,
+    /// Raw paths of `pub use <path>::*;` in a module.
+    pub_globs: BTreeMap<ModulePath, Vec<ModulePath>>,
+    /// Raw paths of all `use <path>::*;` in a module.
+    all_globs: BTreeMap<ModulePath, Vec<ModulePath>>,
+}
+
+/// Collects top-level declared items, `pub` exports, and glob `use` targets
+/// from `tokens` belonging to `module` (recursing into inline `mod name { ... }`).
+fn collect_module_exports(tokens: &[Token], module: &[String], exports: &mut ModuleExports) {
+    let mut i = 0;
+    while i < tokens.len() {
+        if spells(&tokens[i..], &["#", "["]) {
+            i = group_end(tokens, i + 1);
+            continue;
+        }
+        if spells(&tokens[i..], &["#", "!", "["]) {
+            i = group_end(tokens, i + 2);
+            continue;
+        }
+        let is_pub = if spells(&tokens[i..], &["pub", "("]) {
+            i = group_end(tokens, i + 1);
+            true
+        } else if spells(&tokens[i..], &["pub"]) {
+            i += 1;
+            true
+        } else {
+            false
+        };
+        let mut cursor = i;
+        loop {
+            match tokens.get(cursor) {
+                Some(Token::Ident(word)) if matches!(word.as_str(), "default" | "async" | "unsafe") => {
+                    cursor += 1;
+                }
+                Some(Token::Ident(word)) if word == "extern" => {
+                    cursor += 1;
+                    if matches!(tokens.get(cursor), Some(Token::Text(_))) {
+                        cursor += 1;
+                    }
+                }
+                Some(Token::Ident(word))
+                    if word == "const"
+                        && matches!(
+                            tokens.get(cursor + 1),
+                            Some(Token::Ident(next)) if matches!(next.as_str(), "fn" | "unsafe" | "async" | "extern")
+                        ) =>
+                {
+                    cursor += 1;
+                }
+                _ => break,
+            }
+        }
+        match tokens.get(cursor) {
+            Some(Token::Ident(kw)) if matches!(kw.as_str(), "struct" | "enum" | "union" | "trait" | "type" | "fn") => {
+                if let Some(Token::Ident(name)) = tokens.get(cursor + 1) {
+                    exports
+                        .declared
+                        .entry(module.to_vec())
+                        .or_default()
+                        .insert(name.clone());
+                    if is_pub {
+                        exports
+                            .exported
+                            .entry(module.to_vec())
+                            .or_default()
+                            .insert(name.clone());
+                    }
+                }
+                i = skip_top_level_item(tokens, cursor);
+            }
+            Some(Token::Ident(kw)) if kw == "const" => {
+                if let Some(Token::Ident(name)) = tokens.get(cursor + 1)
+                    && tokens.get(cursor + 2) == Some(&Token::Punct(':'))
+                {
+                    exports
+                        .declared
+                        .entry(module.to_vec())
+                        .or_default()
+                        .insert(name.clone());
+                    if is_pub {
+                        exports
+                            .exported
+                            .entry(module.to_vec())
+                            .or_default()
+                            .insert(name.clone());
+                    }
+                }
+                i = skip_top_level_item(tokens, cursor);
+            }
+            Some(Token::Ident(kw)) if kw == "static" => {
+                let name_at = if spells(&tokens[cursor + 1..], &["mut"]) {
+                    cursor + 2
+                } else {
+                    cursor + 1
+                };
+                if let Some(Token::Ident(name)) = tokens.get(name_at) {
+                    exports
+                        .declared
+                        .entry(module.to_vec())
+                        .or_default()
+                        .insert(name.clone());
+                    if is_pub {
+                        exports
+                            .exported
+                            .entry(module.to_vec())
+                            .or_default()
+                            .insert(name.clone());
+                    }
+                }
+                i = skip_top_level_item(tokens, cursor);
+            }
+            Some(Token::Ident(kw)) if kw == "mod" => {
+                if let Some(Token::Ident(name)) = tokens.get(cursor + 1) {
+                    exports
+                        .declared
+                        .entry(module.to_vec())
+                        .or_default()
+                        .insert(name.clone());
+                    if is_pub {
+                        exports
+                            .exported
+                            .entry(module.to_vec())
+                            .or_default()
+                            .insert(name.clone());
+                    }
+                    if tokens.get(cursor + 2) == Some(&Token::Punct('{')) {
+                        let end = group_end(tokens, cursor + 2);
+                        let mut sub = module.to_vec();
+                        sub.push(name.clone());
+                        collect_module_exports(
+                            &tokens[cursor + 3..end.saturating_sub(1).max(cursor + 3)],
+                            &sub,
+                            exports,
+                        );
+                        i = end;
+                        continue;
+                    }
+                }
+                i = skip_top_level_item(tokens, cursor);
+            }
+            Some(Token::Ident(kw)) if kw == "use" => {
+                let end = tokens[cursor..]
+                    .iter()
+                    .position(|token| *token == Token::Punct(';'))
+                    .map_or(tokens.len(), |offset| cursor + offset);
+                let mut named = Vec::new();
+                let mut globs = Vec::new();
+                use_tree_items(&tokens[cursor + 1..end], &[], &mut named, &mut globs);
+                if is_pub {
+                    let exported = exports.exported.entry(module.to_vec()).or_default();
+                    for (_, name) in named {
+                        exported.insert(name);
+                    }
+                    if !globs.is_empty() {
+                        exports
+                            .pub_globs
+                            .entry(module.to_vec())
+                            .or_default()
+                            .extend(globs.clone());
+                    }
+                }
+                if !globs.is_empty() {
+                    exports.all_globs.entry(module.to_vec()).or_default().extend(globs);
+                }
+                i = (end + 1).min(tokens.len());
+            }
+            Some(Token::Punct('(' | '[' | '{')) => i = group_end(tokens, cursor),
+            _ => i = cursor + 1,
+        }
+    }
+}
+
+/// Advances past one top-level item starting at `start`: skips groups until
+/// the closing `}` of a block item or `;` of a semicolon-terminated item.
+fn skip_top_level_item(tokens: &[Token], start: usize) -> usize {
+    let mut i = start;
+    while let Some(token) = tokens.get(i) {
+        match token {
+            Token::Punct('(' | '[') => i = group_end(tokens, i),
+            Token::Punct('{') => return group_end(tokens, i),
+            Token::Punct(';') => return i + 1,
+            _ => i += 1,
+        }
+    }
+    tokens.len()
+}
+
+/// Resolves a `use` target path written inside `module` to an existing module
+/// path in the same crate.
+fn resolve_module_path(module: &[String], path: &[String], modules: &BTreeSet<ModulePath>) -> Option<ModulePath> {
+    let resolved = match path.first().map(String::as_str) {
+        Some("crate") => path[1..].to_vec(),
+        Some("self") => [module, &path[1..]].concat(),
+        Some("super") => {
+            let supers = path.iter().take_while(|part| *part == "super").count();
+            let base = module.get(..module.len().checked_sub(supers)?)?;
+            [base, &path[supers..]].concat()
+        }
+        Some(_) => [module, path].concat(),
+        None => return None,
+    };
+    (resolved.is_empty() || modules.contains(&resolved)).then_some(resolved)
+}
+
+/// Fixed-point resolution of all public items each module exports (its own
+/// public declarations, explicit `pub use` names, and transitive `pub use *`
+/// from same-crate modules).
+fn resolve_exported_items(
+    modules: &BTreeSet<ModulePath>,
+    exports: &ModuleExports,
+) -> BTreeMap<ModulePath, BTreeSet<String>> {
+    let mut resolved = exports.exported.clone();
+    loop {
+        let mut changed = false;
+        for (module, globs) in &exports.pub_globs {
+            for raw_target in globs {
+                let Some(target) = resolve_module_path(module, raw_target, modules) else {
+                    continue;
+                };
+                let Some(names) = resolved.get(&target).cloned() else {
+                    continue;
+                };
+                let entry = resolved.entry(module.clone()).or_default();
+                let before = entry.len();
+                entry.extend(names);
+                if entry.len() > before {
+                    changed = true;
+                }
+            }
+        }
+        if !changed {
+            break;
+        }
+    }
+    resolved
+}
+
 /// Every name a `use` tree brings into scope, each with the full path it stands for.
 pub(crate) fn use_tree_imports(tokens: &[Token], prefix: &[String], imports: &mut Vec<(Vec<String>, String)>) {
+    use_tree_items(tokens, prefix, imports, &mut Vec::new());
+}
+
+fn use_tree_items(
+    tokens: &[Token],
+    prefix: &[String],
+    imports: &mut Vec<(Vec<String>, String)>,
+    globs: &mut Vec<Vec<String>>,
+) {
     let mut start = 0;
     let mut depth = 0_usize;
     for index in 0..=tokens.len() {
@@ -460,7 +748,7 @@ pub(crate) fn use_tree_imports(tokens: &[Token], prefix: &[String], imports: &mu
             Some(Token::Punct('{')) => depth += 1,
             Some(Token::Punct('}')) => depth = depth.saturating_sub(1),
             Some(Token::Punct(',')) | None if depth == 0 => {
-                use_branch_imports(&tokens[start..index], prefix, imports);
+                use_branch_items(&tokens[start..index], prefix, imports, globs);
                 start = index + 1;
             }
             _ => {}
@@ -468,14 +756,25 @@ pub(crate) fn use_tree_imports(tokens: &[Token], prefix: &[String], imports: &mu
     }
 }
 
-fn use_branch_imports(tokens: &[Token], prefix: &[String], imports: &mut Vec<(Vec<String>, String)>) {
+fn use_branch_items(
+    tokens: &[Token],
+    prefix: &[String],
+    imports: &mut Vec<(Vec<String>, String)>,
+    globs: &mut Vec<Vec<String>>,
+) {
     let mut path = prefix.to_vec();
     let mut alias = None;
     for (index, token) in tokens.iter().enumerate() {
         match token {
             Token::Punct('{') => {
                 let end = group_end(tokens, index).saturating_sub(1).max(index + 1);
-                use_tree_imports(&tokens[index + 1..end], &path, imports);
+                use_tree_items(&tokens[index + 1..end], &path, imports, globs);
+                return;
+            }
+            Token::Punct('*') => {
+                if !path.is_empty() {
+                    globs.push(path);
+                }
                 return;
             }
             Token::Punct(_) | Token::Text(_) => return,
@@ -979,5 +1278,42 @@ mod tests {
         assert!(errors[0].contains("lists `c`"), "{errors:?}");
         assert!(errors[0].contains("the three share one state"), "{errors:?}");
         assert!(errors[0].contains("remove it from the list"), "{errors:?}");
+    }
+
+    #[test]
+    fn a_cycle_through_a_parents_glob_reexport_is_found() {
+        let files = [
+            ("lib.rs", "pub mod lever;\n"),
+            ("lever/mod.rs", "mod a;\nmod b;\npub use a::*;\npub use b::*;\n"),
+            ("lever/a.rs", "use super::FromB;\npub struct FromA;\n"),
+            (
+                "lever/b.rs",
+                "use super::FromA;\npub fn from_b() {}\npub type FromB = u32;\n",
+            ),
+        ];
+        assert_eq!(cycles_in(&files), Vec::<String>::new());
+        assert_eq!(cycles_at(&["lever"], &files), ["a -> b -> a"]);
+
+        let transitive = [
+            ("lib.rs", "pub mod a;\npub mod b;\npub use a::*;\n"),
+            ("a/mod.rs", "mod inner;\npub use inner::*;\n"),
+            ("a/inner.rs", "use crate::b::Helper;\npub const LIMIT: usize = 4;\n"),
+            ("b.rs", "use crate::LIMIT;\npub struct Helper;\n"),
+        ];
+        assert_eq!(cycles_in(&transitive), ["a -> b -> a"]);
+
+        let private_and_own = [
+            ("lib.rs", "mod a;\nmod b;\npub use a::*;\npub struct Own;\n"),
+            (
+                "a.rs",
+                "struct Hidden;\nstruct Own;\npub fn public_fn() { crate::b::step(); }\n",
+            ),
+            ("b.rs", "use crate::Own;\npub fn step() {}\n"),
+        ];
+        assert_eq!(
+            cycles_in(&private_and_own),
+            Vec::<String>::new(),
+            "a parent's own item or a child's private item does not create a cycle"
+        );
     }
 }
