@@ -471,14 +471,14 @@ impl Service {
                 effects
                     .broadcasts
                     .extend(self.fail_turn(thread_id, t, UNSAVED_MESSAGE, log));
-            } else if let Some(item) = self.catalog.take_set_model_on_session(thread_id) {
-                if let Some(peer_id) = item.peer_id {
-                    effects.replies.push(PeerReply {
-                        peer_id,
-                        message: error_reply(ErrorCode::StorageError, &err),
-                        subscribe: None,
-                    });
-                }
+            } else if let Some(item) = self.catalog.take_set_model_on_session(thread_id)
+                && let Some(peer_id) = item.peer_id
+            {
+                effects.replies.push(PeerReply {
+                    peer_id,
+                    message: error_reply(ErrorCode::StorageError, &err),
+                    subscribe: None,
+                });
             }
             return effects;
         }
@@ -523,14 +523,14 @@ impl Service {
             } else {
                 self.catalog.forget_unwatched_set_model(thread_id);
             }
-        } else if let Some(item) = self.catalog.take_set_model_on_session(thread_id) {
-            if let Some(peer_id) = item.peer_id {
-                effects.replies.push(PeerReply {
-                    peer_id,
-                    message: error_reply(ErrorCode::InvalidModel, message),
-                    subscribe: None,
-                });
-            }
+        } else if let Some(item) = self.catalog.take_set_model_on_session(thread_id)
+            && let Some(peer_id) = item.peer_id
+        {
+            effects.replies.push(PeerReply {
+                peer_id,
+                message: error_reply(ErrorCode::InvalidModel, message),
+                subscribe: None,
+            });
         }
         effects
     }

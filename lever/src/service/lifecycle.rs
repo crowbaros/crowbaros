@@ -354,7 +354,10 @@ impl Service {
     pub(super) fn dispatch_deletes_for(&mut self, key: &HarnessKey, log: &mut Log) -> Effects {
         let mut unsupported = Vec::new();
         let mut finished = Vec::new();
-        let ready = self.harnesses.harness(key).is_some_and(|h| h.is_initialized());
+        let ready = self
+            .harnesses
+            .harness(key)
+            .is_some_and(crate::harness::Harness::is_initialized);
         let slot_instance = self
             .harnesses
             .instance_of(key)
