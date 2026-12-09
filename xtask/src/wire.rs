@@ -4,12 +4,12 @@
 //! socket loop, a peer's connection, and the terminal's helper make no
 //! reply, event, or request from a `json!` literal, and the socket loop, a
 //! peer's connection, and the terminal's helper read no frame by its
-//! `reply` or `event` key. The unlock helper, at its end of the channel to
-//! Fulcrum's unlock authority, is held to both. Every request the shell
-//! sends over its control channel is a `ControlRequest`: no code of that
-//! channel builds one from a `json!` literal with an `op` key. The frame
-//! that states a version, the first on each of these channels, is written
-//! by `crowbar-ipc` alone.
+//! `reply` or `event` key. Other ends of the workspace's framed channels
+//! ([`OTHER_ENDS`]) are held to both. Every request the shell sends over its
+//! control channel is a `ControlRequest`: no code of that channel builds one
+//! from a `json!` literal with an `op` key, and the channel's files read no
+//! frame by its `reply` or `event` key. The frame that states a version, the
+//! first on each of these channels, is written by `crowbar-ipc` alone.
 
 use std::{
     collections::{BTreeMap, BTreeSet},
@@ -53,7 +53,14 @@ const NOT_FRAMES: [(&str, &str, usize); 5] = [
 /// The files outside Lever's sources that are one end of a channel of
 /// frames, from the repository root: each is held, as Lever's carriers are,
 /// to build no frame from a `json!` literal and to read none by its key.
-const OTHER_ENDS: [&str; 1] = ["base/helpers/src/unlock.rs"];
+const OTHER_ENDS: [&str; 6] = [
+    "apps/lever-settings/src/backend.rs",
+    "apps/shell/src/launcher_client.rs",
+    "apps/shell/src/notifications/link.rs",
+    "base/helpers/src/unlock.rs",
+    "base/notify/src/link.rs",
+    "lever/client/src/connection.rs",
+];
 
 /// The crate that alone writes the frame that states a version.
 const VERSION_FRAME_OWNER: &str = "libs/crowbar-ipc";
@@ -109,16 +116,26 @@ pub(crate) fn check_wire_literals(repo_root: &Path, member_manifests: &[PathBuf]
         }
         Err(err) => errors.push(err),
     }
+    let mut crate_files: BTreeMap<&str, Vec<(String, String)>> = BTreeMap::new();
     for end in OTHER_ENDS {
         let src = end.split_once("/src/").map_or(end, |(krate, _)| krate);
-        match read_sources(repo_root, &repo_root.join(src).join("src")) {
-            Ok(files) => match other_end_findings(end, &files) {
-                Some(of_end) => found.extend(of_end),
-                None => errors.push(format!(
-                    "{end} has no source outside its tests: OTHER_ENDS names a file that is no end of a channel"
-                )),
-            },
-            Err(err) => errors.push(err),
+        let files = match crate_files.entry(src) {
+            std::collections::btree_map::Entry::Occupied(entry) => entry.into_mut(),
+            std::collections::btree_map::Entry::Vacant(entry) => {
+                match read_sources(repo_root, &repo_root.join(src).join("src")) {
+                    Ok(read) => entry.insert(read),
+                    Err(err) => {
+                        errors.push(err);
+                        continue;
+                    }
+                }
+            }
+        };
+        match other_end_findings(end, files) {
+            Some(of_end) => found.extend(of_end),
+            None => errors.push(format!(
+                "{end} has no source outside its tests: OTHER_ENDS names a file that is no end of a channel"
+            )),
         }
     }
     let mut every_crate = Vec::new();
@@ -134,11 +151,18 @@ pub(crate) fn check_wire_literals(repo_root: &Path, member_manifests: &[PathBuf]
         }
     }
     found.extend(version_frame_findings(&every_crate, VERSION_FRAME_OWNER));
-    errors.extend(finding_errors(&found, READS_KEPT, STILL_FROM_JSON));
-    match read_sources(repo_root, &repo_root.join(SHELL_SOURCE)) {
-        Ok(files) => errors.extend(shell_request_errors(SHELL_SOURCE, &files)),
+    let shell_files = match crate_files.get("apps/shell") {
+        Some(files) => Ok(files.clone()),
+        None => read_sources(repo_root, &repo_root.join(SHELL_SOURCE)),
+    };
+    match shell_files {
+        Ok(files) => {
+            found.extend(shell_read_findings(SHELL_SOURCE, &files));
+            errors.extend(shell_request_errors(SHELL_SOURCE, &files));
+        }
         Err(err) => errors.push(err),
     }
+    errors.extend(finding_errors(&found, READS_KEPT, STILL_FROM_JSON));
 }
 
 /// How code goes around the wire contract's types.
@@ -316,6 +340,33 @@ fn states_a_version(literal: &[Token]) -> bool {
     entries.push(&object[start.min(object.len())..]);
     entries.retain(|entry| !entry.is_empty());
     matches!(entries.as_slice(), [[Token::Text(key), Token::Punct(':'), ..]] if key == VERSION_KEY)
+}
+
+/// Each frame the shell's control-channel files ([`CHANNEL_FILES`]) read by
+/// its key outside tests.
+fn shell_read_findings(src: &str, files: &[(String, String)]) -> Vec<Finding> {
+    let channel = format!("{src}/{CONTROL_CHANNEL}/");
+    let mut found = Vec::new();
+    for file in read_code(files) {
+        if file.test_only {
+            continue;
+        }
+        let Some(name) = file.path.strip_prefix(&channel) else {
+            continue;
+        };
+        if !CHANNEL_FILES.contains(&name) {
+            continue;
+        }
+        for (function, key) in reads_by_frame_key(&file.code) {
+            found.push(Finding {
+                path: file.path.clone(),
+                function: function.to_owned(),
+                key,
+                around: Around::Read,
+            });
+        }
+    }
+    found
 }
 
 /// What is wrong with the shell's sources, `files` under `src`: each
@@ -1145,6 +1196,62 @@ fn fifth() -> Value {
             [
                 "apps/shell/src/compositor/fulcrum.rs is not among the files read for the shell's control channel: CHANNEL_FILES names a file that is not there, or is test code",
                 "apps/shell/src/compositor/protocol.rs is not among the files read for the shell's control channel: CHANNEL_FILES names a file that is not there, or is test code",
+            ]
+        );
+    }
+
+    #[test]
+    fn the_shell_reads_no_control_channel_frame_by_its_key() {
+        let typed = shell(&[
+            ("compositor/mod.rs", "mod fulcrum;\nmod protocol;\n"),
+            (
+                "compositor/fulcrum.rs",
+                "fn exchange(text: &str) -> IncomingMessage { serde_json::from_str(text).unwrap() }\n#[cfg(test)]\nmod tests { fn t(m: &Value) { let _ = m[\"reply\"]; } }\n",
+            ),
+            (
+                "compositor/protocol.rs",
+                "pub(super) enum IncomingMessage { Event, Reply }\n",
+            ),
+        ]);
+        assert_eq!(
+            errors_of(&shell_read_findings("apps/shell/src", &typed)),
+            Vec::<String>::new()
+        );
+
+        let by_key = shell(&[
+            ("compositor/mod.rs", "mod fulcrum;\nmod protocol;\n"),
+            (
+                "compositor/fulcrum.rs",
+                concat!(
+                    "fn exchange(message: &Value) -> bool {\n",
+                    "    message.get(\"event\").is_some() || message[\"reply\"].is_string()\n",
+                    "}\n",
+                ),
+            ),
+            (
+                "compositor/protocol.rs",
+                "fn shell_event(message: &Value) -> Option<&str> { message.get(\"event\")?.as_str() }\n",
+            ),
+        ]);
+        let found = shell_read_findings("apps/shell/src", &by_key);
+        assert_eq!(
+            errors_of(&found),
+            [
+                "apps/shell/src/compositor/fulcrum.rs: `exchange` reads a frame by its \"event\" key: a frame is read as the wire contract's type, not by a key of its JSON",
+                "apps/shell/src/compositor/fulcrum.rs: `exchange` reads a frame by its \"reply\" key: a frame is read as the wire contract's type, not by a key of its JSON",
+                "apps/shell/src/compositor/protocol.rs: `shell_event` reads a frame by its \"event\" key: a frame is read as the wire contract's type, not by a key of its JSON",
+            ]
+        );
+        let still = [
+            ("apps/shell/src/compositor/fulcrum.rs", "exchange", "event"),
+            ("apps/shell/src/compositor/fulcrum.rs", "exchange", "reply"),
+            ("apps/shell/src/compositor/protocol.rs", "shell_event", "event"),
+        ];
+        assert_eq!(finding_errors(&found, &[], &still), Vec::<String>::new());
+        assert_eq!(
+            finding_errors(&shell_read_findings("apps/shell/src", &typed), &[], &still[..1]),
+            [
+                "STILL_FROM_JSON lists `exchange` of `apps/shell/src/compositor/fulcrum.rs` for the \"event\" key, but it builds no frame from a JSON literal with that key and reads none by it now: remove the entry"
             ]
         );
     }
