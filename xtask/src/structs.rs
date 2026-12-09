@@ -4,6 +4,7 @@
 //! many modules reach into each field of a struct built that way.
 
 use std::{
+    cmp::Ordering,
     collections::{BTreeMap, BTreeSet},
     path::{Path, PathBuf},
 };
@@ -42,6 +43,13 @@ const FIELD_REACH: &[(&str, &str)] = &[
     ("lever/src/store", "Store"),
 ];
 
+/// The row ceiling in [`FIELD_USERS`] for each large shared struct tracked
+/// by a stated count: more rows than the ceiling fails, and fewer rows fails
+/// too until the ceiling is lowered to the new count, so the number here is
+/// always the true one.
+const FIELD_REACH_CEILINGS: &[(&str, &str, usize)] =
+    &[("compositor/src", "State", 216), ("lever/src/service", "Service", 118)];
+
 /// How many of the modules directly inside one directory hold `impl` blocks
 /// of a struct before [`FIELD_REACH`] must name it.
 const WIDELY_EXTENDED: usize = 4;
@@ -69,6 +77,7 @@ pub(crate) fn check_shared_structs(repo_root: &Path, member_manifests: &[PathBuf
             let (users, missing) = field_users(&crates, FIELD_REACH);
             errors.extend(missing);
             errors.extend(field_reach_errors(&users, FIELD_USERS));
+            errors.extend(field_ceiling_errors(FIELD_USERS, FIELD_REACH_CEILINGS));
         }
         Err(err) => errors.push(err),
     }
@@ -1236,6 +1245,26 @@ fn field_reach_errors(users: &FieldRows, listed: &[(&str, &str, &str, &str)]) ->
             "{FIELDS_FILE}: `cargo run -p xtask -- fields --prune` removes the {} it no longer needs",
             rows_text(gone.len())
         ));
+    }
+    errors
+}
+
+fn field_ceiling_errors(listed: &[(&str, &str, &str, &str)], ceilings: &[(&str, &str, usize)]) -> Vec<String> {
+    let mut errors = Vec::new();
+    for &(dir, type_name, ceiling) in ceilings {
+        let count = listed
+            .iter()
+            .filter(|&&(row_dir, row_type, _, _)| row_dir == dir && row_type == type_name)
+            .count();
+        match count.cmp(&ceiling) {
+            Ordering::Greater => errors.push(format!(
+                "{FIELDS_FILE}: `{type_name}` in `{dir}` has {count} rows, above its FIELD_REACH_CEILINGS ceiling of {ceiling}"
+            )),
+            Ordering::Less => errors.push(format!(
+                "FIELD_REACH_CEILINGS sets `{type_name}` in `{dir}` to {ceiling}, but {FIELDS_FILE} has only {count} rows now: lower the ceiling in xtask/src/structs.rs to {count}"
+            )),
+            Ordering::Equal => {}
+        }
     }
     errors
 }
@@ -2571,6 +2600,34 @@ mod tests {
             ),
             "{}",
             knots_source(&knots)
+        );
+    }
+
+    #[test]
+    fn a_stated_field_user_ceiling_holds_at_the_exact_row_count() {
+        let rows = [
+            ("compositor/src", "State", "clients", "queue"),
+            ("compositor/src", "State", "clients", "state"),
+            ("compositor/src", "State", "turns", "seat"),
+            ("lever/src/service", "Service", "turns", "mod"),
+            ("lever/src/service", "Service", "turns", "queue"),
+        ];
+        assert_eq!(
+            field_ceiling_errors(
+                &rows,
+                &[("compositor/src", "State", 3), ("lever/src/service", "Service", 2)]
+            ),
+            Vec::<String>::new()
+        );
+        assert_eq!(
+            field_ceiling_errors(
+                &rows,
+                &[("compositor/src", "State", 2), ("lever/src/service", "Service", 4)]
+            ),
+            [
+                "xtask/src/field_users.rs: `State` in `compositor/src` has 3 rows, above its FIELD_REACH_CEILINGS ceiling of 2",
+                "FIELD_REACH_CEILINGS sets `Service` in `lever/src/service` to 4, but xtask/src/field_users.rs has only 2 rows now: lower the ceiling in xtask/src/structs.rs to 2",
+            ]
         );
     }
 }
