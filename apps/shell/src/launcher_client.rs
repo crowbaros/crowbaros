@@ -6,12 +6,13 @@
 //! module defines, which the launcher service writes.
 
 use anyhow::{Context, Result, bail};
+use crowbar_actions::power::PowerAct;
 use crowbar_ipc::line::{LineError, line_exchange_with_timeouts};
 pub(crate) use crowbar_protocol::launcher::PersonEntry;
 use crowbar_protocol::launcher::{
     self as wire, AGENT_SIGN_IN_DESKTOP, AudioReply, BluetoothReply, BrightnessReply, Done, LauncherEntries,
-    MAX_ENTRIES_REPLY_BYTES, MAX_REPLY_BYTES, MAX_THEMES_REPLY_BYTES, PowerAction, Reply, Request, SOCKET_ENV,
-    SavedDockPins, SavedDrawerPlace, SavedPreferences, ScreenshotSaved, WallpaperData, WallpaperInfo, WifiReply,
+    MAX_ENTRIES_REPLY_BYTES, MAX_REPLY_BYTES, MAX_THEMES_REPLY_BYTES, Reply, Request, SOCKET_ENV, SavedDockPins,
+    SavedDrawerPlace, SavedPreferences, ScreenshotSaved, WallpaperData, WallpaperInfo, WifiReply,
 };
 use serde::de::DeserializeOwned;
 use serde_json::Value;
@@ -315,7 +316,7 @@ impl LauncherClient {
         Ok(parse_bluetooth(&reply.bluetooth))
     }
 
-    pub(crate) fn power_action(&self, action: PowerAction) -> Result<(), String> {
+    pub(crate) fn power_action(&self, action: PowerAct) -> Result<(), String> {
         self.done(&Request::Power { action }).map_err(|e| e.to_string())
     }
 
@@ -452,7 +453,7 @@ mod tests {
         let audio = client.set_volume(140).unwrap();
         assert_eq!(audio.volume, 100);
         assert_eq!(audio.sink_name, "Speakers");
-        client.power_action(PowerAction::Suspend).unwrap();
+        client.power_action(PowerAct::Sleep).unwrap();
 
         peer.join().unwrap();
     }
@@ -511,7 +512,7 @@ mod tests {
         assert!(err.to_string().contains("theme not found"), "{err}");
 
         assert!(client.cycle_background().is_err());
-        let err = client.power_action(PowerAction::Reboot).unwrap_err();
+        let err = client.power_action(PowerAct::Restart).unwrap_err();
         assert!(err.contains("Invalid launcher service response"), "{err}");
 
         peer.join().unwrap();
@@ -933,11 +934,11 @@ mod tests {
         );
         assert_eq!(client.toggle_mute(), Err("Launcher service: {\"code\":5}".to_string()));
         assert_eq!(
-            client.power_action(PowerAction::Reboot),
+            client.power_action(PowerAct::Restart),
             Err("Launcher service: null".to_string())
         );
         assert_eq!(
-            client.power_action(PowerAction::Poweroff),
+            client.power_action(PowerAct::Off),
             Err("Launcher service: null".to_string())
         );
         assert_eq!(client.step_brightness(5), Err("Launcher service: 5".to_string()));
@@ -950,7 +951,7 @@ mod tests {
             Err("Launcher service: null".to_string())
         );
         assert_eq!(
-            client.power_action(PowerAction::Suspend),
+            client.power_action(PowerAct::Sleep),
             Err("Invalid launcher service response".to_string())
         );
         let asked: Vec<Value> = asked.join().unwrap().into_iter().map(|(request, _)| request).collect();

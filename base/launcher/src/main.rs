@@ -32,13 +32,12 @@ mod session_bus;
 mod sys;
 
 use crowbar_actions::input::INPUT_FILE_NAME;
-use crowbar_actions::power::POWER_FILE_NAME;
+use crowbar_actions::power::{POWER_FILE_NAME, PowerAct};
 use crowbar_ipc::line;
 use crowbar_person::account::PERSON_UID;
 use crowbar_protocol::launcher::{
-    BrightnessReply, Done, MAX_PERSON_REQUEST_BYTES, MAX_SHELL_REQUEST_BYTES, PersonRequest, PowerAction, Reply,
-    Request, SHELL_SOCKET, SavedDockPins, SavedDrawerPlace, SavedPreferences, ScreenshotSaved, WallpaperInfo,
-    person_socket,
+    BrightnessReply, Done, MAX_PERSON_REQUEST_BYTES, MAX_SHELL_REQUEST_BYTES, PersonRequest, Reply, Request,
+    SHELL_SOCKET, SavedDockPins, SavedDrawerPlace, SavedPreferences, ScreenshotSaved, WallpaperInfo, person_socket,
 };
 use serde_json::Value;
 use std::io::{self, Read, Write};
@@ -85,7 +84,7 @@ trait CommandRunner {
     fn output(&mut self, command: &mut Command) -> Result<CommandOutput, String>;
     /// Asks Base's root helper for a power act without waiting for the
     /// person's answer at Fulcrum's ask.
-    fn power(&mut self, action: PowerAction) -> Result<(), String>;
+    fn power(&mut self, act: PowerAct) -> Result<(), String>;
 }
 
 struct SystemRunner;
@@ -104,8 +103,8 @@ impl CommandRunner for SystemRunner {
         })
     }
 
-    fn power(&mut self, action: PowerAction) -> Result<(), String> {
-        quick_controls::ask_root_helper(action)
+    fn power(&mut self, act: PowerAct) -> Result<(), String> {
+        quick_controls::ask_root_helper(act)
     }
 }
 
@@ -405,7 +404,6 @@ fn main() -> ExitCode {
 mod tests {
     use super::*;
     use base64::Engine;
-    use crowbar_actions::power::PowerAct;
     use crowbar_theme::wallpaper;
     use serde_json::json;
     use std::collections::VecDeque;
@@ -455,7 +453,7 @@ mod tests {
 
     struct FakeRunner {
         launched: Vec<RecordedCommand>,
-        powered: Vec<PowerAction>,
+        powered: Vec<PowerAct>,
         outputs_ran: Vec<RecordedCommand>,
         launch_result: Result<(), String>,
         output_handler: OutputHandler,
@@ -510,8 +508,8 @@ mod tests {
             Ok(res)
         }
 
-        fn power(&mut self, action: PowerAction) -> Result<(), String> {
-            self.powered.push(action);
+        fn power(&mut self, act: PowerAct) -> Result<(), String> {
+            self.powered.push(act);
             Ok(())
         }
     }
@@ -1386,10 +1384,10 @@ mod tests {
     fn power_op_only_accepts_bounded_actions_from_the_shell() {
         let home = Home::new();
         let backlight = TempDir::new().unwrap();
-        for (action, expected, act) in [
-            ("suspend", PowerAction::Suspend, PowerAct::Sleep),
-            ("reboot", PowerAction::Reboot, PowerAct::Restart),
-            ("poweroff", PowerAction::Poweroff, PowerAct::Off),
+        for (action, act) in [
+            ("suspend", PowerAct::Sleep),
+            ("reboot", PowerAct::Restart),
+            ("poweroff", PowerAct::Off),
         ] {
             let line = format!("{{\"op\":\"power\",\"action\":\"{action}\"}}\n");
             let mut runner = FakeRunner::new();
@@ -1402,8 +1400,7 @@ mod tests {
                 &mut runner,
             );
             assert_eq!(reply, json!({"ok": true}), "{action}");
-            assert_eq!(runner.powered, [expected], "{action}");
-            assert_eq!(quick_controls::power_act(expected), act, "{action}");
+            assert_eq!(runner.powered, [act], "{action}");
             assert!(runner.launched.is_empty() && runner.outputs_ran.is_empty(), "{action}");
         }
 

@@ -2,7 +2,8 @@
 //! Quick Settings popover, transient volume/brightness OSD pill, and media key
 //! handler.
 
-use crowbar_protocol::launcher::PowerAction;
+use crowbar_actions::power::PowerAct;
+use crowbar_protocol::launcher::power_word;
 use gpui::{layer_shell::Anchor, layer_shell::*, prelude::*, *};
 use std::time::Instant;
 
@@ -575,7 +576,7 @@ impl Render for QuickSettingsPopover {
         }
 
         // No local confirm: launcher invokes the root helper and Fulcrum prompts the person (#567).
-        let power_btn = |id: &'static str, label: &'static str, action: PowerAction| {
+        let power_btn = |id: &'static str, label: &'static str, action: PowerAct| {
             div()
                 .id(id)
                 .flex_1()
@@ -597,7 +598,7 @@ impl Render for QuickSettingsPopover {
                     this.close(w, cx);
                     std::thread::spawn(move || {
                         if let Err(e) = launcher.power_action(action) {
-                            log::warn!("SHELL power action={} failed: {e}", action.word());
+                            log::warn!("SHELL power action={} failed: {e}", power_word(action));
                         }
                     });
                 }))
@@ -629,9 +630,9 @@ impl Render for QuickSettingsPopover {
                             compositor.lock(true);
                         })),
                 )
-                .child(power_btn("qs-suspend", "Suspend", PowerAction::Suspend))
-                .child(power_btn("qs-reboot", "Reboot", PowerAction::Reboot))
-                .child(power_btn("qs-poweroff", "Power Off", PowerAction::Poweroff)),
+                .child(power_btn("qs-suspend", "Suspend", PowerAct::Sleep))
+                .child(power_btn("qs-reboot", "Reboot", PowerAct::Restart))
+                .child(power_btn("qs-poweroff", "Power Off", PowerAct::Off)),
         );
 
         div()

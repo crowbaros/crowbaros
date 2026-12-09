@@ -22,6 +22,7 @@
 //! presence on the wire carries meaning, its type keeps left out, null, and
 //! a value apart.
 
+use crowbar_ipc::root_helper::PowerAct;
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
 use serde_json::Value;
@@ -123,27 +124,50 @@ where
     String::deserialize(deserializer).map(Some)
 }
 
-/// What the shell asks the launcher service to do with the machine's power.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+/// The word that names one of the machine's power acts in
+/// [`Request::Power`]: `suspend` for sleep, `reboot` for a restart, and
+/// `poweroff` for off.
+pub const fn power_word(act: PowerAct) -> &'static str {
+    match PowerWord::of(act) {
+        PowerWord::Suspend => "suspend",
+        PowerWord::Reboot => "reboot",
+        PowerWord::Poweroff => "poweroff",
+    }
+}
+
+/// A power act as [`Request::Power`] writes and reads it.
+#[derive(Clone, Copy, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
-pub enum PowerAction {
-    /// Put the machine to sleep.
+enum PowerWord {
     Suspend,
-    /// Restart the machine.
     Reboot,
-    /// Turn the machine off.
     Poweroff,
 }
 
-impl PowerAction {
-    /// The word that names this action on the wire.
-    pub const fn word(self) -> &'static str {
-        match self {
-            PowerAction::Suspend => "suspend",
-            PowerAction::Reboot => "reboot",
-            PowerAction::Poweroff => "poweroff",
+impl PowerWord {
+    const fn of(act: PowerAct) -> Self {
+        match act {
+            PowerAct::Sleep => Self::Suspend,
+            PowerAct::Restart => Self::Reboot,
+            PowerAct::Off => Self::Poweroff,
         }
     }
+
+    const fn act(self) -> PowerAct {
+        match self {
+            Self::Suspend => PowerAct::Sleep,
+            Self::Reboot => PowerAct::Restart,
+            Self::Poweroff => PowerAct::Off,
+        }
+    }
+}
+
+fn serialize_power_act<S: Serializer>(act: &PowerAct, serializer: S) -> Result<S::Ok, S::Error> {
+    PowerWord::of(*act).serialize(serializer)
+}
+
+fn deserialize_power_act<'de, D: Deserializer<'de>>(deserializer: D) -> Result<PowerAct, D::Error> {
+    PowerWord::deserialize(deserializer).map(PowerWord::act)
 }
 
 /// One request on the shell's socket. `op` names it, and a field it does not
@@ -274,8 +298,9 @@ pub enum Request {
     /// [`Done`] once the act is asked for, before the person answers the
     /// ask.
     Power {
-        /// Which of the three.
-        action: PowerAction,
+        /// Which of the three, written as its [`power_word`].
+        #[serde(serialize_with = "serialize_power_act", deserialize_with = "deserialize_power_act")]
+        action: PowerAct,
     },
 }
 
@@ -956,20 +981,18 @@ mod tests {
             ),
             (
                 Request::Power {
-                    action: PowerAction::Suspend,
+                    action: PowerAct::Sleep,
                 },
                 json!({"op": "power", "action": "suspend"}),
             ),
             (
                 Request::Power {
-                    action: PowerAction::Reboot,
+                    action: PowerAct::Restart,
                 },
                 json!({"op": "power", "action": "reboot"}),
             ),
             (
-                Request::Power {
-                    action: PowerAction::Poweroff,
-                },
+                Request::Power { action: PowerAct::Off },
                 json!({"op": "power", "action": "poweroff"}),
             ),
         ]
@@ -1195,12 +1218,52 @@ mod tests {
     }
 
     #[test]
-    fn a_power_action_is_written_as_its_word() {
-        for action in [PowerAction::Suspend, PowerAction::Reboot, PowerAction::Poweroff] {
-            assert_eq!(serde_json::to_value(action).unwrap(), json!(action.word()));
+    fn a_power_act_is_written_as_its_word() {
+        for (action, word, line) in [
+            (PowerAct::Sleep, "suspend", r#"{"op":"power","action":"suspend"}"#),
+            (PowerAct::Restart, "reboot", r#"{"op":"power","action":"reboot"}"#),
+            (PowerAct::Off, "poweroff", r#"{"op":"power","action":"poweroff"}"#),
+        ] {
+            assert_eq!(power_word(action), word);
+            let request = Request::Power { action };
+            assert_eq!(serde_json::to_string(&request).unwrap(), line);
             assert_eq!(
-                serde_json::from_value::<PowerAction>(json!(action.word())).unwrap(),
-                action
+                serde_json::to_value(&request).unwrap(),
+                json!({"op": "power", "action": word})
+            );
+            assert_eq!(serde_json::from_str::<Request>(line).unwrap(), request);
+            assert_eq!(
+                serde_json::from_value::<Request>(json!({"op": "power", "action": word})).unwrap(),
+                request
+            );
+            assert_eq!(
+                serde_json::from_value::<Request>(json!({"op": "power", "action": {word: null}})).unwrap(),
+                request
+            );
+            let name = action.name();
+            assert_ne!(name, word);
+            assert_eq!(
+                serde_json::from_value::<Request>(json!({"op": "power", "action": name}))
+                    .unwrap_err()
+                    .to_string(),
+                format!("unknown variant `{name}`, expected one of `suspend`, `reboot`, `poweroff`")
+            );
+        }
+        for (action, refusal) in [
+            (json!(0), "invalid type: integer `0`, expected string or map"),
+            (json!(null), "invalid type: null, expected string or map"),
+            (json!({"suspend": 1}), "invalid type: integer `1`, expected unit"),
+            (json!({}), "invalid value: map, expected map with a single key"),
+            (
+                json!("Suspend"),
+                "unknown variant `Suspend`, expected one of `suspend`, `reboot`, `poweroff`",
+            ),
+        ] {
+            assert_eq!(
+                serde_json::from_value::<Request>(json!({"op": "power", "action": action}))
+                    .unwrap_err()
+                    .to_string(),
+                refusal
             );
         }
     }

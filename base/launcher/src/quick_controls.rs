@@ -14,8 +14,8 @@ use crowbar_actions::wpctl::status::{self as wpctl_status, StatusList, StatusTre
 use crowbar_actions::wpctl::{self, Node};
 use crowbar_actions::{bluez, iwd};
 use crowbar_protocol::launcher::{
-    AudioReply, AudioStatus, BluetoothReply, BluetoothStatus, BrightnessStatus, PowerAction, QuickStatus, Reply,
-    WifiReply, WifiStatus,
+    AudioReply, AudioStatus, BluetoothReply, BluetoothStatus, BrightnessStatus, QuickStatus, Reply, WifiReply,
+    WifiStatus,
 };
 use serde_json::Value;
 use std::path::{Path, PathBuf};
@@ -29,15 +29,6 @@ const SINK_VOLUME_CEILING: f32 = 1.0;
 
 /// The highest percent the shell is told a volume is.
 const VOLUME_PERCENT_CEILING: f32 = 150.0;
-
-/// The OS action the shell's word names.
-pub(super) fn power_act(action: PowerAction) -> PowerAct {
-    match action {
-        PowerAction::Suspend => PowerAct::Sleep,
-        PowerAction::Reboot => PowerAct::Restart,
-        PowerAction::Poweroff => PowerAct::Off,
-    }
-}
 
 pub(super) fn parse_wpctl_volume(raw: &str) -> Option<(u32, bool)> {
     let volume = wpctl::read_volume(raw)?;
@@ -403,15 +394,14 @@ pub(super) fn quick_status(person: &Account, backlight_root: &Path, runner: &mut
 /// Hands the power act to the runner, which asks the root helper and waits
 /// for the person's answer apart from this request: the shell has closed
 /// Quick Settings, and Fulcrum's ask is what the person sees next.
-pub(super) fn run_power(action: PowerAction, runner: &mut dyn CommandRunner) -> Result<Value, String> {
-    runner.power(action)?;
+pub(super) fn run_power(act: PowerAct, runner: &mut dyn CommandRunner) -> Result<Value, String> {
+    runner.power(act)?;
     Ok(crate::done())
 }
 
 /// Asks Base's root helper for the power act, as the person, on a thread of
 /// its own, and logs how it ended: a no at the ask, or the act carried out.
-pub(super) fn ask_root_helper(action: PowerAction) -> Result<(), String> {
-    let act = power_act(action);
+pub(super) fn ask_root_helper(act: PowerAct) -> Result<(), String> {
     std::thread::Builder::new()
         .name("power-act".into())
         .spawn(move || match crowbar_actions::power::run_act(act) {
@@ -507,7 +497,7 @@ mod tests {
             })
         }
 
-        fn power(&mut self, _action: PowerAction) -> Result<(), String> {
+        fn power(&mut self, _act: PowerAct) -> Result<(), String> {
             Err("a quick control asks for no power act".into())
         }
     }
