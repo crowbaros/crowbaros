@@ -814,6 +814,7 @@ pub(super) fn answer_blocks_at(
                     .flex_col()
                     .text_size(px(style::UI))
                     .line_height(px(20.));
+                let mut first_cell = true;
                 for (row_ix, cells) in rows.into_iter().enumerate() {
                     let head = headed && row_ix == 0;
                     let mut row = div()
@@ -823,18 +824,25 @@ pub(super) fn answer_blocks_at(
                         .when(head, |r| r.bg(rgb(style::block_fill(p))));
                     for (cell_ix, cell) in cells.into_iter().enumerate() {
                         let weight = if head { FontWeight::SEMIBOLD } else { FontWeight::NORMAL };
-                        let (cell_join_plain, cell_join_md) = match (row_ix, cell_ix) {
-                            (0, 0) => (join, join),
-                            (_, 0) => ("\n", "\n"),
-                            _ => ("\t", " | "),
+                        let line = markdown::line(&cell);
+                        let (cell_join_plain, cell_join_md) = if first_cell {
+                            (join, join)
+                        } else if cell_ix == 0 {
+                            ("\n", "\n")
+                        } else {
+                            ("\t", " | ")
                         };
+                        if !line.text.is_empty() {
+                            first_cell = false;
+                        }
                         row = row.child(div().flex_1().min_w_0().px(px(12.)).py(px(6.)).child(styled_selectable(
                             StyledLineSpec {
                                 scope: prefix,
-                                line: &markdown::line(&cell),
+                                line: &line,
                                 palette: p,
                                 weight,
                                 block_kind: BlockKind::TableCell {
+                                    table_ix: block_ix,
                                     row_ix,
                                     col_ix: cell_ix,
                                     col_count,

@@ -709,7 +709,6 @@ impl Render for AgentSurface {
             .flex()
             .key_context("AgentSurface")
             .track_focus(&self.focus)
-            // Trap Tab navigation while a thread row menu or Quote popover is open.
             .on_action(cx.listener(|this, _: &Next, w, cx| {
                 if this.thread_menu.is_none() && !this.has_quote_popover() {
                     w.focus_next(cx);

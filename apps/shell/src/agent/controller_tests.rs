@@ -6275,7 +6275,7 @@ fn drawer_slash_command_preserves_existing_thread_draft_and_hides_draft_badge() 
 }
 
 #[test]
-fn share_grant_failure_clears_submitted_state() {
+fn share_grant_failure_does_not_break_in_flight_send_reconciliation() {
     let mut ctrl = controller_with_two_threads();
     let _ = ctrl.handle_intent(AgentIntent::AddQuote {
         preview: "quote".into(),
@@ -6289,10 +6289,85 @@ fn share_grant_failure_clears_submitted_state() {
     let _ = ctrl.handle_intent(AgentIntent::ShareGrantFailed {
         thread: Some("t-1".into()),
         request: None,
-        kind: Some(ShareKind::Clipboard),
+        kind: None,
         target: None,
-        message: "grant failed".into(),
+        message: "async bind failed".into(),
     });
     assert_eq!(ctrl.current_draft(), "look here");
     assert_eq!(ctrl.render_snapshot().staged_quotes.len(), 1);
+
+    let _ = ctrl.handle_event(AgentEvent::Sent {
+        thread: "t-1".into(),
+        turn: 2,
+    });
+    assert!(ctrl.current_draft().is_empty());
+    assert!(ctrl.render_snapshot().staged_quotes.is_empty());
+}
+
+#[test]
+fn new_and_open_draft_are_ignored_while_a_send_is_in_flight() {
+    let mut ctrl = controller_with_two_threads();
+    let _ = act(&mut ctrl, ThreadAction::New);
+    let _ = ctrl.handle_intent(AgentIntent::DraftChanged("saved draft".into()));
+    let draft_id = ctrl.render_snapshot().unsent_threads[0].id.clone();
+
+    let _ = act(&mut ctrl, ThreadAction::Open("t-1".into()));
+    let _ = ctrl.handle_event(AgentEvent::Resumed(super::types::ResumedThread {
+        thread: "t-1".into(),
+        title: "First".into(),
+        cwd: "/home/person".into(),
+        instance: None,
+        harness_name: None,
+        model: None,
+        effort: None,
+        mode: None,
+        working: false,
+        turns: Vec::new(),
+    }));
+    let _ = ctrl.handle_intent(AgentIntent::DraftChanged("in flight".into()));
+    let _ = ctrl.handle_intent(AgentIntent::Enter);
+    let _ = ctrl.handle_intent(AgentIntent::DraftChanged("in flight + more".into()));
+
+    let _ = act(&mut ctrl, ThreadAction::New);
+    assert_eq!(ctrl.state().thread(), Some("t-1"));
+    assert_eq!(ctrl.current_draft(), "in flight + more");
+    assert_eq!(ctrl.draft_for("t-1"), Some("in flight + more"));
+
+    let _ = act(&mut ctrl, ThreadAction::OpenDraft(draft_id));
+    assert_eq!(ctrl.state().thread(), Some("t-1"));
+    assert_eq!(ctrl.current_draft(), "in flight + more");
+}
+
+#[test]
+fn editing_a_staged_quote_comment_while_sending_preserves_the_updated_quote() {
+    let mut ctrl = controller_with_two_threads();
+    let _ = ctrl.handle_intent(AgentIntent::AddQuote {
+        preview: "excerpt".into(),
+        markdown: "excerpt".into(),
+        is_code: false,
+        code_language: None,
+        comment: "original".into(),
+    });
+    let quote_id = ctrl.render_snapshot().staged_quotes[0].id;
+    let _ = ctrl.handle_intent(AgentIntent::Enter);
+
+    let _ = ctrl.handle_intent(AgentIntent::UpdateQuote {
+        id: quote_id,
+        comment: "revised while sending".into(),
+    });
+    let _ = ctrl.handle_event(AgentEvent::Sent {
+        thread: "t-1".into(),
+        turn: 2,
+    });
+    let snap = ctrl.render_snapshot();
+    assert_eq!(snap.staged_quotes.len(), 1);
+    assert_eq!(snap.staged_quotes[0].comment, "revised while sending");
+}
+
+#[test]
+fn harness_slash_command_on_blank_new_thread_creates_no_draft_row() {
+    let mut ctrl = controller_with_two_threads();
+    let _ = act(&mut ctrl, ThreadAction::New);
+    let _ = ctrl.handle_intent(AgentIntent::DraftChanged("/compact".into()));
+    assert!(ctrl.render_snapshot().unsent_threads.is_empty());
 }

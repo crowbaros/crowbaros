@@ -53,7 +53,7 @@ impl AgentController {
                 effects.push(AgentEffect::Focus(FocusTarget::Surface));
             }
             ThreadAction::New => {
-                if !self.state.connected() {
+                if !self.state.connected() || self.state.is_busy() {
                     return false;
                 }
                 if self.state.thread().is_none()
@@ -120,7 +120,7 @@ impl AgentController {
                 effects.push(AgentEffect::Focus(FocusTarget::Composer));
             }
             ThreadAction::OpenDraft(draft_id) => {
-                if !self.state.connected() {
+                if !self.state.connected() || self.state.is_busy() {
                     return false;
                 }
                 let Some(saved) = self.composer.unsent_threads.iter().find(|d| d.id == draft_id).cloned() else {

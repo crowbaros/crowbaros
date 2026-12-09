@@ -512,8 +512,6 @@ impl AgentController {
                 );
                 self.state.share_grant_failed(request.as_deref(), message);
                 if request.is_none() {
-                    self.composer.submitted = None;
-                    self.composer.submitted_quotes = None;
                     self.project.on_agent_error();
                 }
                 if self.drawer_up {

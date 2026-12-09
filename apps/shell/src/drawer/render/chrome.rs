@@ -1353,7 +1353,8 @@ impl AgentSurface {
             stop_btn.into_any_element()
         } else {
             let quote_count = controller.staged_quotes.len();
-            let show_quote_pill = can_send && quote_count > 0;
+            let sends_quotes = matches!(agent::slash::typed(controller.draft.trim()), agent::slash::Typed::Words);
+            let show_quote_pill = can_send && quote_count > 0 && sends_quotes;
             let send_btn = div()
                 .id("send-agent-message")
                 .relative()

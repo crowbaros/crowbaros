@@ -131,6 +131,8 @@ pub(crate) struct Composer {
     pub(crate) list_open: bool,
     /// The list has a rail beside it, which takes Left and Right.
     pub(crate) rail_open: bool,
+    /// When true, Tab does not move focus out of this composer (used in modal popovers).
+    pub(crate) trap_tab: bool,
     focus_handle: FocusHandle,
     state: TextBuffer,
     laid: Laid,
@@ -150,6 +152,7 @@ impl Composer {
             palette: crate::theme::Palette::default(),
             list_open: false,
             rail_open: false,
+            trap_tab: false,
             focus_handle: cx.focus_handle(),
             state: TextBuffer::new_multiline(placeholder, max_len),
             laid: Laid::default(),
@@ -331,7 +334,7 @@ impl Composer {
     fn take(&mut self, _: &Take, window: &mut Window, cx: &mut Context<Self>) {
         if self.list_open {
             cx.propagate();
-        } else {
+        } else if !self.trap_tab {
             window.focus_next(cx);
         }
     }

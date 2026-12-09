@@ -48,6 +48,7 @@ impl QuoteSelection {
         let comment_input = cx.new(|cx| {
             let mut composer = Composer::new("Add a comment…", 4096, cx);
             composer.palette = palette;
+            composer.trap_tab = true;
             composer
         });
         let comment_sub = cx.observe(&comment_input, |_, _, cx| cx.notify());
@@ -163,6 +164,7 @@ pub(crate) enum BlockKind {
         language: Option<String>,
     },
     TableCell {
+        table_ix: usize,
         row_ix: usize,
         col_ix: usize,
         col_count: usize,
@@ -914,7 +916,14 @@ pub(crate) fn extract_from_segments(
     for (idx, (seg, range)) in selected.iter().enumerate() {
         if idx > 0 {
             match (selected[idx - 1].0.block_kind, seg.block_kind) {
-                (BlockKind::TableCell { row_ix: prev_row, .. }, BlockKind::TableCell { row_ix, .. }) => {
+                (
+                    BlockKind::TableCell {
+                        table_ix: prev_table,
+                        row_ix: prev_row,
+                        ..
+                    },
+                    BlockKind::TableCell { table_ix, row_ix, .. },
+                ) if *prev_table == *table_ix => {
                     plain.push_str(if *prev_row == *row_ix { "\t" } else { "\n" });
                 }
                 _ => plain.push_str(seg.join_plain),
@@ -950,6 +959,7 @@ pub(crate) fn extract_from_segments(
     let mut has_markdown = false;
     let mut open_code: Option<(String, Option<String>, Vec<String>)> = None;
     struct PendingTable {
+        table_ix: usize,
         headed: bool,
         col_count: usize,
         join_before: String,
@@ -1019,7 +1029,11 @@ pub(crate) fn extract_from_segments(
                     .find(|(c, _)| *c == col)
                     .map_or("", |(_, text)| text.as_str());
                 md.push(' ');
-                md.push_str(cell);
+                if cell.contains('|') {
+                    md.push_str(&cell.replace('|', "\\|"));
+                } else {
+                    md.push_str(cell);
+                }
                 md.push_str(" |");
             }
             if emitted_ix == 0 && *row_ix == 0 && table.headed && multi_row {
@@ -1047,6 +1061,7 @@ pub(crate) fn extract_from_segments(
         }
 
         if let BlockKind::TableCell {
+            table_ix,
             row_ix,
             col_ix,
             col_count,
@@ -1059,12 +1074,14 @@ pub(crate) fn extract_from_segments(
                 has_markdown = true;
             }
             match &mut open_table {
-                Some(table) => {
+                Some(table) if table.table_ix == *table_ix => {
                     table.col_count = table.col_count.max(*col_count);
                     table.cells.push((*row_ix, *col_ix, inline_md));
                 }
-                None => {
+                _ => {
+                    flush_table(&mut open_table, &mut md, &mut has_markdown);
                     open_table = Some(PendingTable {
+                        table_ix: *table_ix,
                         headed: *headed,
                         col_count: *col_count,
                         join_before: seg.join_markdown.to_string(),
@@ -1334,18 +1351,21 @@ mod tests {
     #[test]
     fn extracts_headed_gfm_table_and_handles_empty_leading_cell() {
         let c00 = BlockKind::TableCell {
+            table_ix: 0,
             row_ix: 0,
             col_ix: 0,
             col_count: 2,
             headed: true,
         };
         let c01 = BlockKind::TableCell {
+            table_ix: 0,
             row_ix: 0,
             col_ix: 1,
             col_count: 2,
             headed: true,
         };
         let c11 = BlockKind::TableCell {
+            table_ix: 0,
             row_ix: 1,
             col_ix: 1,
             col_count: 2,
@@ -1412,6 +1432,96 @@ mod tests {
         assert_eq!(
             snippet_suffix("0123456789abcdefghijklmnopqrstuvwxyz"),
             "cdefghijklmnopqrstuvwxyz"
+        );
+    }
+
+    #[test]
+    fn prose_into_empty_origin_table_and_adjacent_tables_stay_separated_and_escape_pipes() {
+        let plain_block = BlockKind::Plain;
+        let t1_01 = BlockKind::TableCell {
+            table_ix: 1,
+            row_ix: 0,
+            col_ix: 1,
+            col_count: 2,
+            headed: true,
+        };
+        let t1_11 = BlockKind::TableCell {
+            table_ix: 1,
+            row_ix: 1,
+            col_ix: 1,
+            col_count: 2,
+            headed: true,
+        };
+        let t2_00 = BlockKind::TableCell {
+            table_ix: 3,
+            row_ix: 0,
+            col_ix: 0,
+            col_count: 2,
+            headed: false,
+        };
+        let t2_01 = BlockKind::TableCell {
+            table_ix: 3,
+            row_ix: 0,
+            col_ix: 1,
+            col_count: 2,
+            headed: false,
+        };
+        let segs = vec![
+            SegmentContent {
+                segment_ix: 0,
+                display_text: "Intro",
+                spans: &[],
+                block_kind: &plain_block,
+                join_plain: "",
+                join_markdown: "",
+            },
+            SegmentContent {
+                segment_ix: 1,
+                display_text: "Option A",
+                spans: &[],
+                block_kind: &t1_01,
+                join_plain: "\n\n",
+                join_markdown: "\n\n",
+            },
+            SegmentContent {
+                segment_ix: 2,
+                display_text: "a | b",
+                spans: &[],
+                block_kind: &t1_11,
+                join_plain: "\t",
+                join_markdown: " | ",
+            },
+            SegmentContent {
+                segment_ix: 3,
+                display_text: "X",
+                spans: &[],
+                block_kind: &t2_00,
+                join_plain: "\n\n",
+                join_markdown: "\n\n",
+            },
+            SegmentContent {
+                segment_ix: 4,
+                display_text: "Y",
+                spans: &[],
+                block_kind: &t2_01,
+                join_plain: "\t",
+                join_markdown: " | ",
+            },
+        ];
+        let sel = ThreadSelection {
+            scope: "t".into(),
+            anchor: SelectionPoint { segment: 0, offset: 0 },
+            head: SelectionPoint { segment: 4, offset: 1 },
+            granularity: SelectionGranularity::Char,
+            anchor_word: 0..0,
+            anchor_snippet: None,
+            tail_snippet: None,
+        };
+        let extracted = extract_from_segments(&segs, &sel).unwrap();
+        assert_eq!(extracted.plain, "Intro\n\nOption A\na | b\n\nX\tY");
+        assert_eq!(
+            extracted.markdown,
+            "Intro\n\n|  | Option A |\n| --- | --- |\n|  | a \\| b |\n\n| X | Y |"
         );
     }
 }

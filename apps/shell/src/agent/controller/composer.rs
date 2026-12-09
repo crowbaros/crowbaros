@@ -103,6 +103,8 @@ impl Composer {
         if quote.comment == comment {
             return false;
         }
+        quote.id = self.next_quote_id;
+        self.next_quote_id += 1;
         quote.comment = comment;
         true
     }
@@ -236,7 +238,8 @@ impl Composer {
 }
 
 pub(super) fn has_meaningful_draft_text(text: &str) -> bool {
-    !text.trim().is_empty() && !slash::is_drawer_command(text)
+    let trimmed = text.trim();
+    !trimmed.is_empty() && matches!(slash::typed(trimmed), slash::Typed::Words)
 }
 
 /// The key a thread's unsent words are kept under: its ID, or nothing for
