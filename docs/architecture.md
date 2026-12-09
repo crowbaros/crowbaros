@@ -428,8 +428,11 @@ CrowbarOS organizes its Rust crates into two Cargo workspaces:
   modules (such as `crowbar-ipc::{peer, secret, frames::connect_sys}`,
   `crowbar-fs::inotify`,
   `crowbar-person::account`, `crowbar-helpers::{crypt, sys}`,
-  `crowbar-launcher::sys`, `crowbar-agent::sys`, and `crowbar-lever::sys`).
-  `crowbar-protocol` has none and sets `#![forbid(unsafe_code)]`.
+  `crowbar-launcher::sys`, `crowbar-agent::sys`, `crowbar-lever::sys`, and
+  the `crowbar` command's `terminal`). `crowbar-protocol` has none and sets
+  `#![forbid(unsafe_code)]`. `crowbar-actions` has none either: the password
+  prompt at a terminal is the `crowbar` command's, which it registers as the
+  library's `PasswordSource`.
 - `UNSAFE_FILES` in [`xtask/src/hygiene.rs`](../xtask/src/hygiene.rs) names
   every file that holds any, with the reason each must
   ([`unsafe` code](#unsafe-code)).
@@ -443,7 +446,7 @@ they are built the same way.
 
 | | Fulcrum | Lever |
 | --- | --- | --- |
-| The loop | One thread waits on `epoll`, with its timers in the loop ([`event_loop.rs`](../compositor/src/event_loop.rs)). `State::turn` in [`dispatch/turn.rs`](../compositor/src/dispatch/turn.rs) is one turn: each descriptor that is ready and each timer that is due goes to the code that carries it out, and then what is queued is sent | One thread waits in `poll` on its listeners, its peers, each harness's standard input and output, and its watchers (`run_service` in [`main.rs`](../lever/src/main.rs)) |
+| The loop | One thread waits on `epoll`, with its timers in the loop ([`event_loop.rs`](../compositor/src/event_loop.rs)). `State::turn` in [`dispatch/turn.rs`](../compositor/src/dispatch/turn.rs) is one turn: each descriptor that is ready and each timer that is due goes to the code that carries it out, and then what is queued is sent | One thread waits in `poll` on its listeners, its peers, each harness's standard input and output, and its watchers (`run_service` in [`server.rs`](../lever/src/server.rs), which `main.rs` calls after it reads its options) |
 | The struct | `State` ([`state/mod.rs`](../compositor/src/state/mod.rs)) holds everything Fulcrum keeps, and the backend it draws through | `Service` ([`service/mod.rs`](../lever/src/service/mod.rs)) holds the record of every thread, the harness processes, the control groups, and one coordinator for each part |
 | Work that would block | Another thread does it and hands the result to the loop through `Remote`, which wakes it | A worker thread runs the `crowbar` command for an action and wakes the loop through a pipe ([`service/action_worker.rs`](../lever/src/service/action_worker.rs)) |
 
@@ -521,9 +524,13 @@ state kept inside its part.
   [`factory.rs`](../lever/src/factory.rs) maps a `HarnessKind` (carried on
   `HarnessConfig`) to its description and discoverer in one `match`
   (`describe`, `ALL_HARNESS_SPECS`), and Lever's core (`probe.rs`,
-  `settings.rs`, `service/`, `main.rs`) asks that description without naming
-  a kind or an adapter. No harness protocol's types, method names, or IDs
-  cross into Lever's service or its record.
+  `settings.rs`, `service/`, `server.rs`) asks that description without
+  naming a kind or an adapter. No harness protocol's types, method names, or
+  IDs cross into Lever's service or its record. What every program knows of a
+  kind (its word, monogram, accent, default arguments, isolated settings
+  folder, and install recipe) is a method on `HarnessKind` in
+  `crowbar_protocol::lever`, so the shell, Lever Settings, `crowbar-ui`, and
+  the terminal client ask the kind and do not branch on it.
 - **The actions' ports**, in [the action layer](#the-action-layer).
 
 Fulcrum's wire is `fulcrum-wire`: the codec, one end of a connection, and
@@ -612,9 +619,10 @@ it. Where no check does, a reviewer holds it.
    - Example: [`lever/src/claude/`](../lever/src/claude/).
    - Held by: the adapter rules
      ([`xtask/src/adapters.rs`](../xtask/src/adapters.rs)), which fail when
-     an adapter names another harness's module or when Lever's core outside
+     an adapter names another harness's module, when Lever's core outside
      the adapters and `factory.rs` names a `HarnessKind` variant or an
-     adapter module.
+     adapter module, and when any other crate names a variant outside the
+     uses `WORKSPACE_HARNESS_KIND_KEPT` lists with their reasons.
 9. **What only some programs may link goes behind a port.** Define the port
    in the crate everyone links, and implement it in a crate above, which only
    those programs depend on.
@@ -630,7 +638,9 @@ it. Where no check does, a reviewer holds it.
     module of `crowbar-actions` for each: its name and path, its command
     lines, the names it answers to, and the readers of what it prints. A
     caller runs the program or reaches the bus itself, and takes the rest
-    from that module. The root helper, which links no Domain crate, spells
+    from that module. The names of the Secret Service on the bus are
+    `crowbar_ipc::secret_service`, which Base and Lever share. The root
+    helper, which links no Domain crate, spells
     XBPS's tools, `/usr/bin/sv`, and the keyring daemon itself; the power
     programs (`/usr/bin/reboot`, `/usr/bin/poweroff`, `/usr/bin/zzz`) are
     named by `crowbar_ipc::root_helper::PowerAct::program`, which the root
@@ -643,8 +653,9 @@ it. Where no check does, a reviewer holds it.
       `crowbar_actions::pw_mon`.
     - Held by: [names with one owner](#names-with-one-owner), and for what
       the service scripts state too, [Base's tests](#bases-tests). No check
-      holds the person's launcher-entry folder
-      (`crowbar_actions::apps::PERSONAL_APPLICATIONS`) or their screenshots
+      holds the person's launcher-entry, program, and icon folders
+      (`PERSONAL_APPLICATIONS`, `PERSONAL_BIN`, and `PERSONAL_ICONS` in
+      `crowbar_actions::apps`) or their screenshots
       folder (`crowbar_fs::screenshot::dir`), which are named the same way.
 11. **`unsafe` code is in a file named for it.** Outside `compositor/`, put
     it in a small module behind a safe interface, declare it with
@@ -659,12 +670,14 @@ it. Where no check does, a reviewer holds it.
     Every other program Cargo builds is one Base installs. A function, a
     type, or a field that only tests use is declared in test code, or under
     a `cfg` that requires `test` or the crate's `test-support` feature,
-    which has that one name in every crate and is off by default.
+    which has that one name in every crate, is off by default, and is turned
+    on by no default feature and no dependency that ships.
     - Example: Lever's stub harnesses and the terminal client its tests
       start, in [`lever/examples/`](../lever/examples/), the lab's tree
       driver, in
-      [`lever/src/bin/tree_driver/`](../lever/src/bin/tree_driver/), and
-      `Secret::backing_for_tests` in `crowbar-ipc`.
+      [`lever/src/bin/tree_driver/`](../lever/src/bin/tree_driver/),
+      `Secret::backing_for_tests` in `crowbar-ipc`, and `crowbar-ui`'s
+      window-tree checks in `tree_check`.
     - Held by: [Base's tests](#bases-tests) and [test hooks](#test-hooks).
 13. **A new crate joins a layer.** Classify it in `classify_crate` in
     [`xtask/src/layers.rs`](../xtask/src/layers.rs), keep its dependencies
@@ -970,7 +983,10 @@ that way.
   the second. `crowbar-vendor-apps` has it for the points a test stops an
   install at, and the `crowbar` command's turns that on. No dev-dependency
   turns the command's on, so the tests that need it run with every feature
-  on, as CI runs them. `crowbar-ui`'s turns on GPUI's.
+  on, as CI runs them. `crowbar-ui`'s turns on GPUI's and its window-tree
+  checks. No crate's default features turn on `test-support`, its own or a
+  dependency's, and no dependency outside `[dev-dependencies]` does; the
+  manifest test fails when one does.
 - **CI lints what ships as well.** Every lint that takes the test targets
   turns the feature on, so the `Rust` and `Interface` jobs each also run
   `cargo clippy --locked -- -D warnings` over the libraries and programs
@@ -1069,8 +1085,10 @@ its one reader of Rust source ([`xtask/src/source.rs`](../xtask/src/source.rs)).
 - **A frame is built from and read through the contract's types**
   ([`xtask/src/wire.rs`](../xtask/src/wire.rs)): Lever builds no reply,
   event, or request from a JSON literal and reads no frame by its key. The
-  shell's control channel builds no request from a JSON literal and reads no
-  frame by its key: [`protocol.rs`](../apps/shell/src/compositor/protocol.rs)
+  shell's control channel, every file of
+  [`apps/shell/src/compositor/`](../apps/shell/src/compositor/) outside
+  tests, builds no request from a JSON literal and reads no frame by its key:
+  [`protocol.rs`](../apps/shell/src/compositor/protocol.rs)
   decodes Fulcrum's messages into `IncomingMessage`, `WireEvent`,
   `IncomingReply`, and their payload types, held to the `shell-control`
   fixtures, with hand-written readers where lenient decoding is required.
