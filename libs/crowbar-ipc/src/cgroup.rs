@@ -121,20 +121,14 @@ pub fn cgroup_path_from_dir(cgroup_dir: &Path) -> Option<String> {
 }
 
 /// Parses the contents of `/proc/<pid>/cgroup` (either a full file or a single
-/// `0::...` line) against [`DEFAULT_LEVER_CGROUP_PATH`].
+/// `0::...` line) against the cgroup v2 subtree path `lever_subtree`, which is
+/// [`DEFAULT_LEVER_CGROUP_PATH`] on Base or a temporary delegated test subtree.
 ///
 /// Returns `Some(thread_id)` when the cgroup v2 unified hierarchy (`0::`) entry
-/// places the process in `/crowbar-lever/threads/<thread_id>` or any safe
-/// nested subgroup beneath it, and `None` for Lever's own `/crowbar-lever/lever`
+/// places the process in `<lever_subtree>/threads/<thread_id>` or any safe
+/// nested subgroup beneath it, and `None` for Lever's own `<lever_subtree>/lever`
 /// leaf, any non-thread process, cgroup v1 lines, dead (` (deleted)`) cgroups,
 /// or malformed/spoofed paths.
-pub fn thread_id_from_proc_cgroup(content: &str) -> Option<String> {
-    thread_id_from_proc_cgroup_under(content, DEFAULT_LEVER_CGROUP_PATH)
-}
-
-/// Same as [`thread_id_from_proc_cgroup`], matching against a caller-specified
-/// cgroup v2 subtree path (such as a temporary delegated test subtree) instead
-/// of [`DEFAULT_LEVER_CGROUP_PATH`].
 pub fn thread_id_from_proc_cgroup_under(content: &str, lever_subtree: &str) -> Option<String> {
     thread_id_from_proc_cgroup_bytes_under(content.as_bytes(), lever_subtree)
 }
@@ -254,11 +248,6 @@ pub fn caller_from_proc_cgroup_bytes_under(content: &[u8], lever_subtree: &str) 
 /// Parses `/proc/<pid>/cgroup` text against `lever_subtree`.
 pub fn caller_from_proc_cgroup_under(content: &str, lever_subtree: &str) -> CgroupCaller {
     caller_from_proc_cgroup_bytes_under(content.as_bytes(), lever_subtree)
-}
-
-/// Parses `/proc/<pid>/cgroup` text against [`DEFAULT_LEVER_CGROUP_PATH`].
-pub fn caller_from_proc_cgroup(content: &str) -> CgroupCaller {
-    caller_from_proc_cgroup_under(content, DEFAULT_LEVER_CGROUP_PATH)
 }
 
 /// Parses a cgroup v2 hierarchy path (the portion after `0::`) under
@@ -453,7 +442,10 @@ mod tests {
             assert_eq!(path, format!("/crowbar-lever/threads/{tid}"));
 
             let proc_line = format!("0::{path}\n");
-            assert_eq!(thread_id_from_proc_cgroup(&proc_line).as_deref(), Some(tid));
+            assert_eq!(
+                thread_id_from_proc_cgroup_under(&proc_line, DEFAULT_LEVER_CGROUP_PATH).as_deref(),
+                Some(tid)
+            );
         }
     }
 
@@ -487,19 +479,29 @@ mod tests {
     #[test]
     fn parses_direct_thread_process_and_nested_subgroups() {
         assert_eq!(
-            thread_id_from_proc_cgroup("0::/crowbar-lever/threads/t-0123456789ab\n").as_deref(),
+            thread_id_from_proc_cgroup_under("0::/crowbar-lever/threads/t-0123456789ab\n", DEFAULT_LEVER_CGROUP_PATH)
+                .as_deref(),
             Some("t-0123456789ab")
         );
         assert_eq!(
-            thread_id_from_proc_cgroup("0::/crowbar-lever/threads/t-0123456789ab").as_deref(),
+            thread_id_from_proc_cgroup_under("0::/crowbar-lever/threads/t-0123456789ab", DEFAULT_LEVER_CGROUP_PATH)
+                .as_deref(),
             Some("t-0123456789ab")
         );
         assert_eq!(
-            thread_id_from_proc_cgroup("0::/crowbar-lever/threads/t-0123456789ab/worker\n").as_deref(),
+            thread_id_from_proc_cgroup_under(
+                "0::/crowbar-lever/threads/t-0123456789ab/worker\n",
+                DEFAULT_LEVER_CGROUP_PATH
+            )
+            .as_deref(),
             Some("t-0123456789ab")
         );
         assert_eq!(
-            thread_id_from_proc_cgroup("0::/crowbar-lever/threads/t-0123456789ab/a/b.scope/sub 1\n").as_deref(),
+            thread_id_from_proc_cgroup_under(
+                "0::/crowbar-lever/threads/t-0123456789ab/a/b.scope/sub 1\n",
+                DEFAULT_LEVER_CGROUP_PATH
+            )
+            .as_deref(),
             Some("t-0123456789ab")
         );
         let hybrid = "\
@@ -507,7 +509,10 @@ mod tests {
 1:name=systemd:/crowbar-lever/threads/t-ignored-v1
 0::/crowbar-lever/threads/t-real12345678/nested
 ";
-        assert_eq!(thread_id_from_proc_cgroup(hybrid).as_deref(), Some("t-real12345678"));
+        assert_eq!(
+            thread_id_from_proc_cgroup_under(hybrid, DEFAULT_LEVER_CGROUP_PATH).as_deref(),
+            Some("t-real12345678")
+        );
     }
 
     #[test]
@@ -550,7 +555,7 @@ mod tests {
             "0::/init.scope\n",
         ] {
             assert_eq!(
-                thread_id_from_proc_cgroup(content),
+                thread_id_from_proc_cgroup_under(content, DEFAULT_LEVER_CGROUP_PATH),
                 None,
                 "expected None for {content:?}"
             );
@@ -602,7 +607,7 @@ mod tests {
             "0::/crowbar-lever/threads/t-0123456789ab/sub\r\n",
         ] {
             assert_eq!(
-                thread_id_from_proc_cgroup(content),
+                thread_id_from_proc_cgroup_under(content, DEFAULT_LEVER_CGROUP_PATH),
                 None,
                 "expected None for spoofed/malformed {content:?}"
             );
@@ -620,7 +625,7 @@ mod tests {
             thread_id_from_proc_cgroup_under(&line, &subtree).as_deref(),
             Some("t-abcdef012345")
         );
-        assert_eq!(thread_id_from_proc_cgroup(&line), None);
+        assert_eq!(thread_id_from_proc_cgroup_under(&line, DEFAULT_LEVER_CGROUP_PATH), None);
 
         assert_eq!(
             cgroup_path_from_dir(Path::new("/sys/fs/cgroup/crowbar-lever/")).as_deref(),
@@ -683,19 +688,22 @@ mod tests {
     #[test]
     fn caller_classification_distinguishes_thread_lever_and_other() {
         assert_eq!(
-            caller_from_proc_cgroup("0::/crowbar-lever/threads/t-0123456789ab\n"),
+            caller_from_proc_cgroup_under("0::/crowbar-lever/threads/t-0123456789ab\n", DEFAULT_LEVER_CGROUP_PATH),
             CgroupCaller::Thread("t-0123456789ab".to_string())
         );
         assert_eq!(
-            caller_from_proc_cgroup("0::/crowbar-lever/threads/t-0123456789ab/worker\n"),
+            caller_from_proc_cgroup_under(
+                "0::/crowbar-lever/threads/t-0123456789ab/worker\n",
+                DEFAULT_LEVER_CGROUP_PATH
+            ),
             CgroupCaller::Thread("t-0123456789ab".to_string())
         );
         assert_eq!(
-            caller_from_proc_cgroup("0::/crowbar-lever/lever\n"),
+            caller_from_proc_cgroup_under("0::/crowbar-lever/lever\n", DEFAULT_LEVER_CGROUP_PATH),
             CgroupCaller::Lever
         );
         assert_eq!(
-            caller_from_proc_cgroup("0::/crowbar-lever/lever/child\n"),
+            caller_from_proc_cgroup_under("0::/crowbar-lever/lever/child\n", DEFAULT_LEVER_CGROUP_PATH),
             CgroupCaller::Lever
         );
         for under in [
@@ -714,13 +722,17 @@ mod tests {
             "0::/a\n0::/b\n",
         ] {
             assert_eq!(
-                caller_from_proc_cgroup(under),
+                caller_from_proc_cgroup_under(under, DEFAULT_LEVER_CGROUP_PATH),
                 CgroupCaller::UnderLever,
                 "for {under:?}"
             );
         }
         for other in ["0::/crowbar-lever-evil\n", "0::/user.slice/user-1003.slice\n", "0::/\n"] {
-            assert_eq!(caller_from_proc_cgroup(other), CgroupCaller::Other, "for {other:?}");
+            assert_eq!(
+                caller_from_proc_cgroup_under(other, DEFAULT_LEVER_CGROUP_PATH),
+                CgroupCaller::Other,
+                "for {other:?}"
+            );
         }
     }
 

@@ -591,7 +591,8 @@ mod tests {
             let cgroup_path = ipc_cgroup::cgroup_path_from_dir(&dir).unwrap();
             let proc_content = format!("0::{cgroup_path}\n");
             assert_eq!(
-                ipc_cgroup::thread_id_from_proc_cgroup(&proc_content).as_deref(),
+                ipc_cgroup::thread_id_from_proc_cgroup_under(&proc_content, ipc_cgroup::DEFAULT_LEVER_CGROUP_PATH)
+                    .as_deref(),
                 Some(tid.as_str())
             );
         }

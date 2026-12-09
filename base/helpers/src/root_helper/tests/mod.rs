@@ -9,7 +9,7 @@ mod results;
 use super::acts::ResolvedAct;
 use super::fulcrum::{AskOutcome, ask_fulcrum_on_socket};
 use super::{AuditEvent, Backend};
-use crowbar_ipc::cgroup::{CgroupCaller, caller_from_proc_cgroup};
+use crowbar_ipc::cgroup::{CgroupCaller, DEFAULT_LEVER_CGROUP_PATH, caller_from_proc_cgroup_under};
 use crowbar_ipc::frames::{self, FrameError, FramedStream};
 use crowbar_ipc::peer::PeerCred;
 use crowbar_ipc::root_helper::{
@@ -109,7 +109,10 @@ impl FakeBackend {
 impl Backend for FakeBackend {
     fn peer_cgroup(&self, _socket: &UnixStream, _pid: u32) -> io::Result<CgroupCaller> {
         // Exercise #555's real `/proc/<pid>/cgroup` parser on the simulated cgroup text.
-        Ok(caller_from_proc_cgroup(&self.cgroup_proc_text))
+        Ok(caller_from_proc_cgroup_under(
+            &self.cgroup_proc_text,
+            DEFAULT_LEVER_CGROUP_PATH,
+        ))
     }
 
     fn peer_logged_in(&self, _socket: &UnixStream, _pid: u32) -> io::Result<bool> {
