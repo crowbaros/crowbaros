@@ -38,7 +38,7 @@ const HARNESS_KIND_VARIANTS: &[&str] = &["Acp", "ClaudeCode", "OpenCode"];
 /// adapter module outside tests, each as its file and what it names. No
 /// other file may, and an entry whose file no longer names it must leave
 /// the list, so it can only shrink.
-const CORE_STILL_NAMES_HARNESS: &[(&str, &str)] = &[("lever/src/main.rs", "claude")];
+const CORE_STILL_NAMES_HARNESS: &[(&str, &str)] = &[];
 
 pub(crate) fn check_adapter_boundaries(repo_root: &Path, errors: &mut Vec<String>) {
     match read_sources(repo_root, &repo_root.join(LEVER_SOURCE)) {

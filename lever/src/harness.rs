@@ -660,6 +660,9 @@ pub struct HarnessKindSpec {
     pub first_title_timing: FirstTitleTiming,
     /// Spawns a live [`Harness`] process for a configured instance of this kind.
     pub spawn: HarnessSpawner,
+    /// Removes what an earlier Lever left behind for this kind, run once at
+    /// Lever's start, or `None` when the kind leaves nothing.
+    pub sweep_at_start: Option<fn()>,
 }
 
 impl HarnessKindSpec {

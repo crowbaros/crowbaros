@@ -133,7 +133,7 @@ fn parse_mcp_config_pid(name: &[u8]) -> Option<u32> {
 
 /// Startup orphan sweep: removes leftover `mcp-<pid>-<hex>.json` files from
 /// crashed prior `crowbar-lever` processes while leaving any owned by live PIDs.
-pub fn sweep_stale_mcp_configs() {
+pub(crate) fn sweep_stale_mcp_configs() {
     let runtime = std::env::var_os("XDG_RUNTIME_DIR");
     sweep_stale_mcp_configs_in(runtime.as_deref());
 }

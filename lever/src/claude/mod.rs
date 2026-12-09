@@ -41,7 +41,6 @@ use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
 use std::os::fd::RawFd;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
-pub use transport::sweep_stale_mcp_configs;
 use transport::{ClaudeTransport, prepare_spawn_env, probe_args};
 
 /// Oldest Claude Code version Lever supports (`2.1.49` effort levels, `2.1.111`
@@ -97,6 +96,7 @@ pub(crate) const HARNESS_SPEC: HarnessKindSpec = HarnessKindSpec {
     small_title_model: Some(SMALL_TITLE_MODEL),
     first_title_timing: FirstTitleTiming::OnFirstMessage,
     spawn: spawn_claude,
+    sweep_at_start: Some(transport::sweep_stale_mcp_configs),
 };
 
 pub(crate) fn discoverer(

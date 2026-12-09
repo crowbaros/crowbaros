@@ -87,6 +87,7 @@ pub(crate) const HARNESS_SPEC: HarnessKindSpec = HarnessKindSpec {
     small_title_model: None,
     first_title_timing: FirstTitleTiming::HarnessOwned,
     spawn: spawn_opencode,
+    sweep_at_start: None,
 };
 
 pub(crate) fn discoverer(
