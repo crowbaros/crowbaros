@@ -171,6 +171,7 @@ const OUTSIDE_INTERFACE_OWNERS: &[(&str, &[&str], Held)] = &[
     ("wpctl", &["libs/crowbar-actions"], Held::Spelled),
     ("net.connman.iwd", &["libs/crowbar-actions"], Held::Spelled),
     ("org.bluez", &["libs/crowbar-actions"], Held::Spelled),
+    ("org.a11y.Bus", &["libs/crowbar-protocol"], Held::Spelled),
     ("at-spi-bus-launcher", &["base/launcher"], Held::Started),
     ("btrfs", &["base/helpers"], Held::Started),
     ("claude", &["lever/client"], Held::Started),
@@ -1464,6 +1465,55 @@ mod tests {
             [
                 "PROGRAMS_NAMED_AS_THEY_RUN lists `stub` of `lever/src/acp/mod.rs` with no reason: say where the program's name comes from",
                 "PROGRAMS_NAMED_AS_THEY_RUN lists `stub` of `lever/src/acp/mod.rs`, but it starts no program that no string names now: remove the entry",
+            ]
+        );
+    }
+
+    #[test]
+    fn a_bus_name_on_its_way_to_its_owner_is_let_be_where_it_is_still_spelled() {
+        let owners: [(&str, &[&str]); 1] = [("org.a11y.Bus", &["libs/crowbar-protocol"])];
+        let files = [
+            (
+                "libs/crowbar-protocol/src/buses.rs".to_owned(),
+                "pub const ACCESSIBILITY_BUS: &str = \"org.a11y.Bus\";\n".to_owned(),
+            ),
+            (
+                "base/launcher/src/accessibility_bus.rs".to_owned(),
+                concat!(
+                    "//! Owns `org.a11y.Bus` on the session bus.\n",
+                    "fn owned() -> [&'static str; 2] { [\"org.a11y.Bus\", \"org.a11y.Status\"] }\n",
+                    "fn taken() -> &'static str { crowbar_protocol::buses::ACCESSIBILITY_BUS }\n",
+                    "const OTHERS: [&str; 3] = [\"org.a11y.Buses\", \"/org/a11y/bus\", \"org.a11y.atspi.Registry\"];\n",
+                    "#[cfg(test)]\nmod tests { const NOT_YET: &str = \"org.a11y.Bus not ready yet\"; }\n",
+                )
+                .to_owned(),
+            ),
+            (
+                "lever/src/tree/dbus.rs".to_owned(),
+                "fn address() -> &'static str { \"org.a11y.Bus.GetAddress\" }\n".to_owned(),
+            ),
+        ];
+        let spelled = || outside_interfaces_spelled_outside_their_owners(&files, &owners);
+        assert_eq!(
+            outside_name_errors(spelled(), &[], &[]),
+            [
+                "base/launcher/src/accessibility_bus.rs: `org.a11y.Bus` is driven by `libs/crowbar-protocol` alone; ask for what it does there and do not spell it again: \"org.a11y.Bus\"",
+                "lever/src/tree/dbus.rs: `org.a11y.Bus` is driven by `libs/crowbar-protocol` alone; ask for what it does there and do not spell it again: \"org.a11y.Bus.GetAddress\"",
+            ]
+        );
+
+        let still = [
+            ("base/launcher/src/accessibility_bus.rs", "org.a11y.Bus"),
+            ("lever/src/tree/dbus.rs", "org.a11y.Bus.GetAddress"),
+        ];
+        assert_eq!(outside_name_errors(spelled(), &[], &still), Vec::<String>::new());
+        assert_eq!(outside_name_errors(spelled(), &[], &still[..1]).len(), 1);
+
+        let moved = outside_interfaces_spelled_outside_their_owners(&files[..2], &owners);
+        assert_eq!(
+            outside_name_errors(moved, &[], &still),
+            [
+                "OUTSIDE_NAMES_STILL_SPELLED lists \"org.a11y.Bus.GetAddress\" in `lever/src/tree/dbus.rs`, but the file no longer names an outside interface there: remove the entry"
             ]
         );
     }
