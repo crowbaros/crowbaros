@@ -6,16 +6,12 @@ use super::super::shares::{
 };
 use super::super::wire::{Broadcast, PeerReply, RequestOutcome, error_outcome_for_request, mcp_result, ok_reply};
 use super::coordinator::{ActiveDrawWait, ActiveWait};
-use super::spec::{
-    DRAW_SOCKET_SETUP_TIMEOUT, DRAW_WAIT_BRIEF_POLL, EventMatcher, MAX_ACTIVE_WAITS_PER_THREAD, ParsedWait,
-    parse_wait_args,
-};
+use super::spec::{DRAW_SOCKET_SETUP_TIMEOUT, DRAW_WAIT_BRIEF_POLL, EventMatcher, MAX_ACTIVE_WAITS_PER_THREAD};
 use crate::agent_ops::PendingDrawWait;
 use crate::fulcrum::{FulcrumError, InputDonePayload};
 use crate::mcp;
 use crate::sys;
 use crowbar_protocol::lever::{ActState, ErrorCode};
-use serde_json::Value;
 use std::time::Duration;
 
 struct WaitActUpdate<'a> {
@@ -26,38 +22,6 @@ struct WaitActUpdate<'a> {
 }
 
 impl Service {
-    /// Handles a `wait` MCP tool call: routes `window_drawn` (including the
-    /// legacy `wait(id, wait_ms?, capture?)` form) through an asynchronous,
-    /// Stop-cancellable `crowbar_agent_ops_v1.wait`, and handles
-    /// `window_opened`, `window_closed`, and `process_exited` asynchronously
-    /// via [`super::WaitCoordinator`].
-    pub(in super::super) fn handle_mcp_wait_tool(
-        &mut self,
-        peer_id: u64,
-        thread_id: &str,
-        turn: u64,
-        subagent_id: Option<String>,
-        arguments: &Value,
-    ) -> RequestOutcome {
-        let parsed = match parse_wait_args(arguments) {
-            Ok(p) => p,
-            Err(msg) => {
-                let broadcasts =
-                    self.record_failed_input_parse_act(thread_id, turn, subagent_id.as_deref(), mcp::TOOL_WAIT, &msg);
-                return RequestOutcome {
-                    reply: Some(mcp_result(false, msg, None)),
-                    subscribe: None,
-                    broadcasts,
-                };
-            }
-        };
-
-        match parsed {
-            ParsedWait::WindowDrawn(op) => self.start_draw_wait(peer_id, thread_id, turn, subagent_id, op, None),
-            ParsedWait::Event(spec) => self.start_event_wait(peer_id, thread_id, turn, subagent_id, spec),
-        }
-    }
-
     pub(super) fn active_waits_for_thread(&self, thread_id: &str) -> usize {
         self.waits.active.iter().filter(|w| w.thread_id == thread_id).count()
             + self

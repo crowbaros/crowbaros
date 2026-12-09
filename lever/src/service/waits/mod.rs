@@ -33,13 +33,15 @@ use super::machine_events::format_machine_event_json;
 use super::shares::CaptureSite;
 use super::wire::{Broadcast, Effects, PeerReply, RequestOutcome, error_reply_for_request, mcp_result, ok_reply};
 use crate::fulcrum::{self, FulcrumError};
+use crate::mcp;
 use crate::sys::{self, PidFd, ProcEvents, ProcessExitStatus, ReapedOrphan};
 use crate::wayland::ThreadContextWatcher;
 use coordinator::{ActiveWait, WatchedPid, is_mcp_bridge_process};
 use crowbar_protocol::lever::ErrorCode;
+use serde_json::Value;
 use spec::{
     DRAW_WAIT_BRIEF_POLL, EventWaitSpec, MAX_ACTIVE_WAITS_PER_THREAD, MAX_PIDFDS_PER_WAIT, PROCESS_RESCAN_INTERVAL,
-    THREAD_CONTEXT_CONNECT_TIMEOUT, format_event_act_detail, format_timeout_json,
+    ParsedWait, THREAD_CONTEXT_CONNECT_TIMEOUT, format_event_act_detail, format_timeout_json, parse_wait_args,
 };
 use std::collections::HashSet;
 use std::os::fd::RawFd;
@@ -140,6 +142,38 @@ impl Service {
                 Ok(())
             }
             Err(err) => Err(format!("Window events are not available right now: {err}")),
+        }
+    }
+
+    /// Handles a `wait` MCP tool call: routes `window_drawn` (including the
+    /// legacy `wait(id, wait_ms?, capture?)` form) through an asynchronous,
+    /// Stop-cancellable `crowbar_agent_ops_v1.wait`, and handles
+    /// `window_opened`, `window_closed`, and `process_exited` asynchronously
+    /// via [`WaitCoordinator`].
+    pub(super) fn handle_mcp_wait_tool(
+        &mut self,
+        peer_id: u64,
+        thread_id: &str,
+        turn: u64,
+        subagent_id: Option<String>,
+        arguments: &Value,
+    ) -> RequestOutcome {
+        let parsed = match parse_wait_args(arguments) {
+            Ok(p) => p,
+            Err(msg) => {
+                let broadcasts =
+                    self.record_failed_input_parse_act(thread_id, turn, subagent_id.as_deref(), mcp::TOOL_WAIT, &msg);
+                return RequestOutcome {
+                    reply: Some(mcp_result(false, msg, None)),
+                    subscribe: None,
+                    broadcasts,
+                };
+            }
+        };
+
+        match parsed {
+            ParsedWait::WindowDrawn(op) => self.start_draw_wait(peer_id, thread_id, turn, subagent_id, op, None),
+            ParsedWait::Event(spec) => self.start_event_wait(peer_id, thread_id, turn, subagent_id, spec),
         }
     }
 
