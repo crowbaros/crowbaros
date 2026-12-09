@@ -461,7 +461,7 @@ impl AcpHarness {
                     .finish(current_model.clone(), effort);
                 if !tool_ids.is_empty() {
                     self.thread_tool_ids
-                        .entry(thread_id.to_string())
+                        .entry(thread_id.clone())
                         .or_default()
                         .extend(tool_ids);
                 }
