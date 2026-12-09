@@ -23,6 +23,7 @@ pub mod probe;
 pub(crate) mod project;
 pub(crate) mod project_files;
 pub(crate) mod runtime_dir;
+pub mod server;
 pub mod service;
 pub(crate) mod service_report;
 pub mod settings;
