@@ -53,18 +53,9 @@ impl Group {
     pub(crate) fn of(pid: u32) -> Option<Group> {
         Some(Group {
             id: pid as i32,
-            started: started(pid)?,
+            started: crowbar_ipc::process::start_time(pid)?,
         })
     }
-}
-
-/// When a process started, in clock ticks since boot, from `/proc/<pid>/stat`.
-fn started(pid: u32) -> Option<u64> {
-    let stat = std::fs::read_to_string(format!("/proc/{pid}/stat")).ok()?;
-    // Split at the last ')' because comm may contain spaces or parentheses.
-    let fields: Vec<&str> = stat.rsplit_once(')')?.1.split_whitespace().collect();
-    // `starttime` is field 22; these start at field 3.
-    fields.get(19)?.parse().ok()
 }
 
 /// Whether any process in the group still runs, not counting one that has
@@ -125,7 +116,8 @@ fn still_the_step_s(group: Group) -> bool {
     // Linux keeps the PGID reserved while any member runs; if the leader exists, verify its start time.
     group.id > 1
         && group_runs(group.id)
-        && !started(group.id as u32).is_some_and(|now| group.started == 0 || now != group.started)
+        && !crowbar_ipc::process::start_time(group.id as u32)
+            .is_some_and(|now| group.started == 0 || now != group.started)
 }
 
 /// How long stopping what is left of a step may take.

@@ -55,6 +55,11 @@ both, [the layers](../../docs/architecture.md)).
   (ADR 0054).
 - **`peer`**: Safe `SO_PEERCRED` (`peer_cred`, `peer_uid`), `SO_PEERPIDFD`
   (`peer_pidfd`), and `current_euid` identity lookups.
+- **`process`**: When a process started, in clock ticks since boot, read
+  from the 22nd field of `/proc/<pid>/stat` (`start_time`, and
+  `start_time_from` for the text), so a process ID kept with it is not taken
+  for a later process with the same ID. Lever and the vendor-app installer
+  read it here.
 - **`root_helper`**: Strongly typed version-1 framed wire contract for Base's
   root helper (`/run/crowbar-root-helper/socket`, ADR 0054): `RootRequest`
   (`status`, `act`, `batch`), `RootAct` (`action`, `command`), `CallerIdentity`,

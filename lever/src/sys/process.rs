@@ -570,8 +570,7 @@ pub fn process_group(pid: u32) -> Option<u32> {
 
 /// When a process started, in clock ticks since boot.
 pub fn start_time(pid: u32) -> Option<u64> {
-    // The 22nd field of the stat; the 3rd after the command name is the 1st.
-    stat_fields(pid)?.get(19)?.parse().ok()
+    crowbar_ipc::process::start_time(pid)
 }
 
 /// Builds the set of PIDs belonging to workers or other active harnesses

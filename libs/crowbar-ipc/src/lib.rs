@@ -10,6 +10,8 @@
 //!   helper and launcher share.
 //! - [`login`]: whether a peer came from a login, a text console or SSH.
 //! - [`peer`]: safe `SO_PEERCRED` and `SO_PEERPIDFD` peer lookups.
+//! - [`process`]: when a process started, from `/proc/<pid>/stat`, to tell it
+//!   from a later one with the same ID.
 //! - [`root_helper`]: typed framed wire protocol for Base's root helper (ADR 0054).
 //! - [`secret`]: a buffer for the person's password that never moves and is
 //!   zeroed when dropped.
@@ -36,6 +38,7 @@ pub mod line;
 pub mod login;
 #[expect(unsafe_code, reason = "peer identity ioctls/sockopts and geteuid use libc")]
 pub mod peer;
+pub mod process;
 pub mod root_helper;
 #[expect(unsafe_code, reason = "volatile secret zeroing uses ptr::write_volatile")]
 pub mod secret;
