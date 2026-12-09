@@ -179,7 +179,7 @@ impl ContextCache {
             .and_then(|name| self.displays.get(name))
             .filter(|d| d.scale > 0)
             .map_or(SCALE_ONE, |d| d.scale as u32);
-        if window.workspace == 0 {
+        if window.in_agent_workspace() {
             if window.display.is_some() {
                 return named_scale;
             }
