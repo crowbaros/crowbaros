@@ -256,10 +256,9 @@ impl State {
     /// The workspace an output shows: the Agent's workspace the person is
     /// looking at there, or else the person's.
     pub(crate) fn workspace_on_output(&self, output: u64) -> u32 {
-        match self.agent_workspaces.visit {
-            Some(visit) if visit.output == output => visit.workspace,
-            _ => self.workspace,
-        }
+        self.agent_workspaces
+            .visited_on_output(output)
+            .unwrap_or(self.workspace)
     }
 
     /// Whether a workspace shows on some display: the Agent's workspace the
@@ -267,7 +266,7 @@ impl State {
     /// With no display, the person's workspace counts as showing, as before
     /// there were Agent's workspaces.
     pub(crate) fn workspace_is_showing(&self, workspace: u32) -> bool {
-        match self.agent_workspaces.visit {
+        match self.agent_workspaces.visit() {
             Some(visit) if visit.workspace == workspace => true,
             Some(visit) if workspace == self.workspace => {
                 self.outputs.is_empty() || self.outputs.iter().any(|output| output.number != visit.output)

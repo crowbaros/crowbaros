@@ -243,10 +243,10 @@ impl State {
         match *action {
             Action::Show(workspace) => {
                 // Showing a workspace ends any agent-workspace visit and takes keyboard focus from windows there.
-                let ends_visit = self.agent_workspaces.visit.is_some_and(|visit| {
+                let ends_visit = self.agent_workspaces.visited_workspace().is_some_and(|visited| {
                     keyboard
                         .iter()
-                        .any(|window| self.workspace_of(*window) == Some(visit.workspace))
+                        .any(|window| self.workspace_of(*window) == Some(visited))
                 });
                 ends_visit
                     || (workspace != self.workspace()

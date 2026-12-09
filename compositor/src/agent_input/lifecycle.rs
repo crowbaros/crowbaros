@@ -573,7 +573,7 @@ impl State {
     pub(crate) fn agent_input_workspace_changed(&mut self) {
         self.agent_input_reconcile_owners();
         let showing: Vec<u32> = std::iter::once(self.workspace())
-            .chain(self.agent_workspaces.visit.map(|visit| visit.workspace))
+            .chain(self.agent_workspaces.visited_workspace())
             .filter(|&workspace| self.workspace_is_showing(workspace))
             .collect();
         for &workspace in &showing {

@@ -85,7 +85,7 @@ impl State {
         self.locked().hash(&mut h);
         self.workspace().hash(&mut h);
         self.agent_workspaces
-            .visit
+            .visit()
             .map(|visit| (visit.workspace, visit.output))
             .hash(&mut h);
         self.shares.state_fingerprint().hash(&mut h);

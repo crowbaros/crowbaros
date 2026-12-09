@@ -27,7 +27,7 @@ impl State {
             self.end_agent_workspace_visit();
             return;
         }
-        if let Some(visit) = self.agent_workspaces.visit.take() {
+        if let Some(visit) = self.agent_workspaces.end_visit() {
             self.reanchor_agent_workspace(visit.workspace);
             self.forget_agent_workspace_if_empty(visit.workspace);
         }
@@ -137,14 +137,14 @@ impl State {
             return Err("no display to show it on");
         };
         let visit = Visit { workspace: id, output };
-        if self.agent_workspaces.visit == Some(visit) {
+        if self.agent_workspaces.visit() == Some(visit) {
             return Ok(());
         }
-        let left = self.agent_workspaces.visit.take();
+        let left = self.agent_workspaces.end_visit();
         if let Some(left) = left {
             self.reanchor_agent_workspace(left.workspace);
         }
-        self.agent_workspaces.visit = Some(visit);
+        self.agent_workspaces.start_visit(visit);
         self.reanchor_agent_workspace(id);
         if let Some(left) = left {
             self.forget_agent_workspace_if_empty(left.workspace);
@@ -158,7 +158,7 @@ impl State {
     /// The person leaves the Agent's workspace they were looking at, if any.
     /// Returns whether they were looking at one.
     pub(crate) fn end_agent_workspace_visit(&mut self) -> bool {
-        let Some(visit) = self.agent_workspaces.visit.take() else {
+        let Some(visit) = self.agent_workspaces.end_visit() else {
             return false;
         };
         self.reanchor_agent_workspace(visit.workspace);
@@ -173,18 +173,12 @@ impl State {
     /// workspace goes where it belongs, and a visit to a display that went
     /// ends.
     pub(crate) fn agent_workspaces_outputs_changed(&mut self) {
-        if let Some(visit) = self.agent_workspaces.visit
+        if let Some(visit) = self.agent_workspaces.visit()
             && !self.outputs().iter().any(|output| output.number == visit.output)
         {
             self.end_agent_workspace_visit();
         }
-        let ids: Vec<u32> = self
-            .agent_workspaces
-            .list
-            .iter()
-            .map(|workspace| workspace.id)
-            .collect();
-        for id in ids {
+        for id in self.agent_workspaces.ids() {
             self.reanchor_agent_workspace(id);
         }
     }

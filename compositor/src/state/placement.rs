@@ -76,16 +76,12 @@ impl State {
     }
 
     pub(crate) fn agent_workspace(&self, id: u32) -> Option<&AgentWorkspace> {
-        self.agent_workspaces.list.iter().find(|workspace| workspace.id == id)
+        self.agent_workspaces.get(id)
     }
 
     /// The Agent's workspace of a thread, if it has one.
     pub(crate) fn agent_workspace_of(&self, thread: &str) -> Option<u32> {
-        self.agent_workspaces
-            .list
-            .iter()
-            .find(|workspace| workspace.thread == thread)
-            .map(|workspace| workspace.id)
+        self.agent_workspaces.id_of_thread(thread)
     }
 
     /// The rectangle an Agent's workspace covers on the desktop.
@@ -160,11 +156,7 @@ impl State {
     pub(crate) fn display_of_window(&self, surface: SurfaceId) -> Option<u64> {
         let workspace = self.workspace_of(surface)?;
         if is_agent_workspace(workspace) {
-            return self
-                .agent_workspaces
-                .visit
-                .filter(|visit| visit.workspace == workspace)
-                .map(|visit| visit.output);
+            return self.agent_workspaces.visited_output_of(workspace);
         }
         self.output_of_window(surface)
     }

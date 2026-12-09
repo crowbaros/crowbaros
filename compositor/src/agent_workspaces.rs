@@ -23,12 +23,7 @@
 //! Outside, a window in one is on workspace 0, with its thread named.
 
 pub(crate) use crate::model::agent_workspaces::{AGENT_WORKSPACE_SIZE, is_agent_workspace};
-use crate::{
-    State,
-    geometry::Rect,
-    log,
-    model::{agent_workspaces::AgentWorkspace, ids::SurfaceId},
-};
+use crate::{State, geometry::Rect, log, model::ids::SurfaceId};
 
 /// The number a window in an Agent's workspace is said to be on, outside
 /// Fulcrum.
@@ -46,9 +41,7 @@ pub(crate) fn wire_workspace(workspace: u32) -> u32 {
 impl State {
     /// The thread whose Agent's workspace the person is looking at.
     pub(crate) fn visiting_thread(&self) -> Option<&str> {
-        let visit = self.agent_workspaces.visit?;
-        self.agent_workspace(visit.workspace)
-            .map(|workspace| workspace.thread.as_str())
+        self.agent_workspaces.visiting_thread()
     }
 
     /// The Agent's workspace of `thread`, made if it has none.
@@ -56,16 +49,9 @@ impl State {
         if let Some(id) = self.agent_workspace_of(thread) {
             return id;
         }
-        let id = self.agent_workspaces.next;
-        self.agent_workspaces.next = self.agent_workspaces.next.saturating_add(1);
         let size = AGENT_WORKSPACE_SIZE;
         let origin = self.agent_workspace_anchor(None, size);
-        self.agent_workspaces.list.push(AgentWorkspace {
-            id,
-            thread: thread.to_string(),
-            size,
-            origin,
-        });
+        let id = self.agent_workspaces.create(thread, size, origin);
         log::debug!("agent workspace made thread={thread} workspace={id}");
         id
     }
@@ -76,20 +62,14 @@ impl State {
         let Some(workspace) = self.agent_workspace(id) else {
             return;
         };
-        let output = self
-            .agent_workspaces
-            .visit
-            .filter(|visit| visit.workspace == id)
-            .map(|visit| visit.output);
+        let output = self.agent_workspaces.visited_output_of(id);
         let to = self.agent_workspace_anchor(output, workspace.size);
         let from = workspace.origin;
         if to == from {
             return;
         }
         let (dx, dy) = (to.0 - from.0, to.1 - from.1);
-        if let Some(workspace) = self.agent_workspaces.list.iter_mut().find(|w| w.id == id) {
-            workspace.origin = to;
-        }
+        self.agent_workspaces.set_origin(id, to);
         let shift = |rect: Rect| Rect::new(rect.x + dx, rect.y + dy, rect.width, rect.height);
         for window in self.windows.iter_mut().filter(|window| window.workspace == id) {
             window.location = (window.location.0 + dx, window.location.1 + dy);
@@ -104,7 +84,7 @@ impl State {
         let Some(thread) = self.agent_workspace(id).map(|workspace| workspace.thread.clone()) else {
             return;
         };
-        let visited = self.agent_workspaces.visit.is_some_and(|visit| visit.workspace == id);
+        let visited = self.agent_workspaces.is_visited(id);
         let threads_windows = self
             .window_stack()
             .iter()
@@ -128,7 +108,7 @@ impl State {
             self.update_outputs_of_window_tree(surface);
             self.queue_redraw_for(surface);
         }
-        self.agent_workspaces.list.retain(|workspace| workspace.id != id);
+        self.agent_workspaces.remove(id);
         self.clear_offscreen_workspace(id);
         log::debug!("agent workspace gone thread={thread} workspace={id}");
     }
