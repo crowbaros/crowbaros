@@ -939,8 +939,9 @@ its one reader of Rust source ([`xtask/src/source.rs`](../xtask/src/source.rs)).
   the rules, and a stale one fails.
 - **An adapter keeps to its own harness**
   ([`xtask/src/adapters.rs`](../xtask/src/adapters.rs)): the ACP adapter
-  names neither OpenCode's module nor Claude Code's, and the Claude Code
-  adapter names neither of the other two.
+  names neither OpenCode's module nor Claude Code's, the Claude Code
+  adapter names neither of the other two, and OpenCode's dialect, which is
+  built on the ACP adapter, names no module of Claude Code's.
 - **A frame is built from the contract's types**
   ([`xtask/src/wire.rs`](../xtask/src/wire.rs)): Lever builds no reply,
   event, or request from a JSON literal and reads no frame by its key, and

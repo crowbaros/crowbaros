@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: MIT
 //! Lever's harness adapters, read from Lever's own source: the ACP adapter
-//! names no specific harness, and the Claude Code adapter names no other
-//! adapter.
+//! names no specific harness, the Claude Code adapter names no other
+//! adapter, and OpenCode's dialect of ACP names the ACP adapter alone.
 
 use std::path::Path;
 
@@ -12,7 +12,11 @@ const LEVER_SOURCE: &str = "lever/src";
 
 /// Each adapter's module, a directory of Lever's sources, with the modules
 /// of Lever that no file inside it may name, its tests included.
-const ADAPTER_RULES: &[(&str, &[&str])] = &[("acp", &["opencode", "claude"]), ("claude", &["acp", "opencode"])];
+const ADAPTER_RULES: &[(&str, &[&str])] = &[
+    ("acp", &["opencode", "claude"]),
+    ("claude", &["acp", "opencode"]),
+    ("opencode", &["claude"]),
+];
 
 pub(crate) fn check_adapter_boundaries(repo_root: &Path, errors: &mut Vec<String>) {
     match read_sources(repo_root, &repo_root.join(LEVER_SOURCE)) {
