@@ -85,7 +85,7 @@ impl ThemeStore {
     pub fn for_user() -> Result<Self, String> {
         let xdg_config_dir = crowbar_fs::xdg_config_dir().map_err(|e| e.to_string())?;
         Ok(Self {
-            config_dir: xdg_config_dir.join("crowbaros"),
+            config_dir: crowbar_fs::crowbar_config_dir().map_err(|e| e.to_string())?,
             system_dir: PathBuf::from(SYSTEM_THEMES_DIR),
             xdg_config_dir,
         })
