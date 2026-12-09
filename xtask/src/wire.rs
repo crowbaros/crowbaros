@@ -2,13 +2,19 @@
 //! What goes over a socket is built from the wire contract's types, read
 //! from the sources of the programs that send it. Lever's service, its
 //! socket loop, a peer's connection, and the terminal's helper make no
-//! reply, event, or request from a `json!` literal, and the socket loop and
-//! a peer's connection read no frame by its `reply` or `event` key. Every
-//! request the shell sends over its control channel is a `ControlRequest`:
-//! no code of that channel builds one from a `json!` literal with an `op`
-//! key.
+//! reply, event, or request from a `json!` literal, and the socket loop, a
+//! peer's connection, and the terminal's helper read no frame by its
+//! `reply` or `event` key. The unlock helper, at its end of the channel to
+//! Fulcrum's unlock authority, is held to both. Every request the shell
+//! sends over its control channel is a `ControlRequest`: no code of that
+//! channel builds one from a `json!` literal with an `op` key. The frame
+//! that states a version, the first on each of these channels, is written
+//! by `crowbar-ipc` alone.
 
-use std::{collections::BTreeMap, path::Path};
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    path::{Path, PathBuf},
+};
 
 use crate::source::{Token, group_end, read_code, read_sources};
 
@@ -44,6 +50,38 @@ const NOT_FRAMES: [(&str, &str, usize); 5] = [
     ("service/later/mod.rs", "later_wait_came", 2),
 ];
 
+/// The files outside Lever's sources that are one end of a channel of
+/// frames, from the repository root: each is held, as Lever's carriers are,
+/// to build no frame from a `json!` literal and to read none by its key.
+const OTHER_ENDS: [&str; 1] = ["base/helpers/src/unlock.rs"];
+
+/// The crate that alone writes the frame that states a version.
+const VERSION_FRAME_OWNER: &str = "libs/crowbar-ipc";
+
+/// The key of the frame that states a version.
+const VERSION_KEY: &str = "version";
+
+/// The reads of a frame by its key that stay: the file, the function, the
+/// key, and why the frame is not read there as the wire contract's type.
+/// An entry that gives no reason, or whose function no longer reads a frame
+/// by that key, fails the check.
+const READS_KEPT: &[(&str, &str, &str, &str)] = &[(
+    "lever/src/terminal_pipe.rs",
+    "send_terminal_text",
+    "reply",
+    "it takes the first frame after its request for the reply whatever that frame is; read as the wire contract's type, an event that came first would be told from the reply, and the helper would report otherwise than it does",
+)];
+
+/// What these rules still find, each as its file, the function, and the
+/// key: a frame built from a `json!` literal with that key, the frame that
+/// states a version built from one outside [`VERSION_FRAME_OWNER`], or a
+/// frame read by that key. Nothing else may be, and an entry whose function
+/// no longer does it must leave the list, so it can only shrink.
+const STILL_FROM_JSON: &[(&str, &str, &str)] = &[
+    ("base/helpers/src/unlock.rs", "deserialize", "reply"),
+    ("lever/src/channel.rs", "handle_frame", "version"),
+];
+
 /// The shell's sources, from the repository root.
 const SHELL_SOURCE: &str = "apps/shell/src";
 
@@ -56,15 +94,223 @@ const CHANNEL_FILES: [&str; 2] = ["fulcrum.rs", "protocol.rs"];
 /// The name the shell's sources give the key that says what a request is.
 const OP_KEY_NAME: &str = "OP_KEY";
 
-pub(crate) fn check_wire_literals(repo_root: &Path, errors: &mut Vec<String>) {
+pub(crate) fn check_wire_literals(repo_root: &Path, member_manifests: &[PathBuf], errors: &mut Vec<String>) {
+    let mut found = Vec::new();
     match read_sources(repo_root, &repo_root.join(LEVER_SOURCE)) {
-        Ok(files) => errors.extend(lever_frame_errors(LEVER_SOURCE, &files, &NOT_FRAMES)),
+        Ok(files) => {
+            let (lever, wrong) = lever_frame_findings(LEVER_SOURCE, &files, &NOT_FRAMES);
+            found.extend(lever);
+            errors.extend(wrong);
+        }
         Err(err) => errors.push(err),
     }
+    for end in OTHER_ENDS {
+        let src = end.split_once("/src/").map_or(end, |(krate, _)| krate);
+        match read_sources(repo_root, &repo_root.join(src).join("src")) {
+            Ok(files) => match other_end_findings(end, &files) {
+                Some(of_end) => found.extend(of_end),
+                None => errors.push(format!(
+                    "{end} has no source outside its tests: OTHER_ENDS names a file that is no end of a channel"
+                )),
+            },
+            Err(err) => errors.push(err),
+        }
+    }
+    let mut every_crate = Vec::new();
+    for manifest_path in member_manifests {
+        let Some(src) = manifest_path.parent().map(|dir| dir.join("src")) else {
+            continue;
+        };
+        if src.is_dir() {
+            match read_sources(repo_root, &src) {
+                Ok(files) => every_crate.extend(files),
+                Err(err) => errors.push(err),
+            }
+        }
+    }
+    found.extend(version_frame_findings(&every_crate, VERSION_FRAME_OWNER));
+    errors.extend(finding_errors(&found, READS_KEPT, STILL_FROM_JSON));
     match read_sources(repo_root, &repo_root.join(SHELL_SOURCE)) {
         Ok(files) => errors.extend(shell_request_errors(SHELL_SOURCE, &files)),
         Err(err) => errors.push(err),
     }
+}
+
+/// How code goes around the wire contract's types.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+enum Around {
+    /// A frame read by its key.
+    Read,
+    /// A frame built from a `json!` literal with its key.
+    Built,
+    /// The frame that states a version, built from a `json!` literal.
+    StatesVersion,
+}
+
+/// One place that goes around the wire contract's types: its file, the
+/// function it is in, and the key that says what the frame is.
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
+struct Finding {
+    path: String,
+    function: String,
+    key: &'static str,
+    around: Around,
+}
+
+impl std::fmt::Display for Finding {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let (path, function, key) = (&self.path, named(&self.function), self.key);
+        match self.around {
+            Around::Read => write!(
+                f,
+                "{path}: {function} reads a frame by its \"{key}\" key: a frame is read as the wire contract's type, not by a key of its JSON"
+            ),
+            Around::Built => write!(
+                f,
+                "{path}: {function} has a json! literal with a \"{key}\" key: a frame is built from the wire contract's types, not from a JSON literal"
+            ),
+            Around::StatesVersion => write!(
+                f,
+                "{path}: {function} has a json! literal that is the frame that states a version: `{VERSION_FRAME_OWNER}` alone writes that frame, so ask `crowbar_ipc::frames` for it"
+            ),
+        }
+    }
+}
+
+/// The errors for each of `found` that neither `kept` nor `still` excuses,
+/// for each entry of `kept` that gives no reason or excuses no read, and
+/// for each entry of `still` that excuses nothing.
+fn finding_errors(found: &[Finding], kept: &[(&str, &str, &str, &str)], still: &[(&str, &str, &str)]) -> Vec<String> {
+    let is_kept = |finding: &Finding, entry: &(&str, &str, &str, &str)| {
+        finding.around == Around::Read
+            && (finding.path.as_str(), finding.function.as_str(), finding.key) == (entry.0, entry.1, entry.2)
+    };
+    let is_still = |finding: &Finding, entry: &(&str, &str, &str)| {
+        (finding.path.as_str(), finding.function.as_str(), finding.key) == *entry
+    };
+    let mut reported = BTreeSet::new();
+    let mut errors: Vec<String> = found
+        .iter()
+        .filter(|finding| {
+            !kept.iter().any(|entry| is_kept(finding, entry)) && !still.iter().any(|entry| is_still(finding, entry))
+        })
+        .filter(|finding| reported.insert(*finding))
+        .map(ToString::to_string)
+        .collect();
+    for entry in kept {
+        let (path, function, key, reason) = entry;
+        if reason.trim().is_empty() {
+            errors.push(format!(
+                "READS_KEPT lists {} of `{path}` for the \"{key}\" key with no reason: say why the frame is not read there as the wire contract's type",
+                named(function)
+            ));
+        }
+        if !found.iter().any(|finding| is_kept(finding, entry)) {
+            errors.push(format!(
+                "READS_KEPT lists {} of `{path}`, kept because \"{reason}\", but it reads no frame by its \"{key}\" key now: remove the entry",
+                named(function)
+            ));
+        }
+    }
+    for entry in still {
+        if !found.iter().any(|finding| is_still(finding, entry)) {
+            let (path, function, key) = entry;
+            errors.push(format!(
+                "STILL_FROM_JSON lists {} of `{path}` for the \"{key}\" key, but it builds no frame from a JSON literal with that key and reads none by it now: remove the entry",
+                named(function)
+            ));
+        }
+    }
+    errors
+}
+
+/// What the file `end`, one end of a channel of frames, does around the
+/// wire contract's types, read among the sources of its crate, `files`:
+/// each frame it reads by its key, and each `json!` literal with a frame's
+/// key. None where the file has no source outside its tests.
+fn other_end_findings(end: &str, files: &[(String, String)]) -> Option<Vec<Finding>> {
+    let read = read_code(files);
+    let file = read
+        .iter()
+        .find(|file| !file.test_only && file.path == end && !file.code.is_empty())?;
+    let mut found: Vec<Finding> = reads_by_frame_key(&file.code)
+        .into_iter()
+        .map(|(function, key)| Finding {
+            path: end.to_owned(),
+            function: function.to_owned(),
+            key,
+            around: Around::Read,
+        })
+        .collect();
+    for (function, literal) in json_literals(&file.code) {
+        if let Some(key) = frame_key(literal) {
+            found.push(Finding {
+                path: end.to_owned(),
+                function: function.to_owned(),
+                key,
+                around: Around::Built,
+            });
+        }
+    }
+    Some(found)
+}
+
+/// Each `json!` literal outside tests, and outside the sources of the crate
+/// `owner`, that is the frame that states a version.
+fn version_frame_findings(files: &[(String, String)], owner: &str) -> Vec<Finding> {
+    let owned = format!("{owner}/src/");
+    let mut found = Vec::new();
+    for file in read_code(files) {
+        if file.test_only || file.path.starts_with(&owned) {
+            continue;
+        }
+        for (function, literal) in json_literals(&file.code) {
+            if states_a_version(literal) {
+                found.push(Finding {
+                    path: file.path.clone(),
+                    function: function.to_owned(),
+                    key: VERSION_KEY,
+                    around: Around::StatesVersion,
+                });
+            }
+        }
+    }
+    found
+}
+
+/// Whether `literal`, with the delimiters of its `json!`, is the frame that
+/// states a version: an object whose one key is `"version"`. An object
+/// that has a version among other keys, or inside another object, is some
+/// other JSON.
+fn states_a_version(literal: &[Token]) -> bool {
+    let Some(inside) = literal.get(1..literal.len().saturating_sub(1)) else {
+        return false;
+    };
+    let object = match inside {
+        [Token::Punct('{'), object @ .., Token::Punct('}')] if group_end(inside, 0) == inside.len() => object,
+        _ if literal.first() == Some(&Token::Punct('{')) => inside,
+        _ => return false,
+    };
+    let mut entries = Vec::new();
+    let mut start = 0;
+    let mut at = 0;
+    while at < object.len() {
+        match object[at] {
+            Token::Punct('(' | '[' | '{') => {
+                at = group_end(object, at).max(at + 1);
+                continue;
+            }
+            Token::Punct(',') => {
+                entries.push(&object[start..at]);
+                start = at + 1;
+            }
+            _ => {}
+        }
+        at += 1;
+    }
+    entries.push(&object[start.min(object.len())..]);
+    entries.retain(|entry| !entry.is_empty());
+    matches!(entries.as_slice(), [[Token::Text(key), Token::Punct(':'), ..]] if key == VERSION_KEY)
 }
 
 /// What is wrong with the shell's sources, `files` under `src`: each
@@ -114,34 +360,43 @@ fn has_an_op_key(literal: &[Token]) -> bool {
     })
 }
 
-/// What is wrong with Lever's sources, `files` under `src`: each frame a
-/// carrier reads by its key, each `json!` literal with a frame's key
-/// outside the functions `not_frames` names, and each entry of `not_frames`
-/// whose function no longer has the literals it counts. Test code is not
-/// read.
-fn lever_frame_errors(src: &str, files: &[(String, String)], not_frames: &[(&str, &str, usize)]) -> Vec<String> {
+/// What Lever's sources, `files` under `src`, do around the wire
+/// contract's types: each frame a carrier or the terminal's helper reads
+/// by its key, and each `json!` literal with a frame's key outside the
+/// functions `not_frames` names. With them, what is wrong with the lists:
+/// a carrier with no source, no source of the service, and each entry of
+/// `not_frames` whose function no longer has the literals it counts. Test
+/// code is not read.
+fn lever_frame_findings(
+    src: &str,
+    files: &[(String, String)],
+    not_frames: &[(&str, &str, usize)],
+) -> (Vec<Finding>, Vec<String>) {
     fn within<'a>(src: &str, path: &'a str) -> Option<&'a str> {
         path.strip_prefix(src)?.strip_prefix('/')
     }
+    let mut found = Vec::new();
     let mut errors = Vec::new();
     let read = read_code(files);
 
-    for carrier in CARRIERS {
+    for reader in CARRIERS.into_iter().chain([TERMINAL_HELPER]) {
         let code = read
             .iter()
-            .find(|file| !file.test_only && within(src, file.path) == Some(carrier))
+            .find(|file| !file.test_only && within(src, file.path) == Some(reader))
             .map(|file| file.code.as_slice())
             .unwrap_or_default();
-        if code.is_empty() {
+        if code.is_empty() && CARRIERS.contains(&reader) {
             errors.push(format!(
-                "{src}/{carrier} has no source outside its tests: CARRIERS names a file that carries no frame"
+                "{src}/{reader} has no source outside its tests: CARRIERS names a file that carries no frame"
             ));
         }
         for (function, key) in reads_by_frame_key(code) {
-            errors.push(format!(
-                "{src}/{carrier}: {} reads a frame by its \"{key}\" key: a frame is read as the wire contract's type, not by a key of its JSON",
-                named(function)
-            ));
+            found.push(Finding {
+                path: format!("{src}/{reader}"),
+                function: function.to_owned(),
+                key,
+                around: Around::Read,
+            });
         }
     }
 
@@ -167,11 +422,12 @@ fn lever_frame_errors(src: &str, files: &[(String, String)], not_frames: &[(&str
             {
                 *counted.entry((name, function)).or_default() += 1;
             } else {
-                errors.push(format!(
-                    "{}: {} has a json! literal with a \"{key}\" key: a frame is built from the wire contract's types, not from a JSON literal",
-                    file.path,
-                    named(function)
-                ));
+                found.push(Finding {
+                    path: file.path.clone(),
+                    function: function.to_owned(),
+                    key,
+                    around: Around::Built,
+                });
             }
         }
     }
@@ -186,7 +442,7 @@ fn lever_frame_errors(src: &str, files: &[(String, String)], not_frames: &[(&str
             ));
         }
     }
-    errors
+    (found, errors)
 }
 
 fn named(function: &str) -> String {
@@ -280,6 +536,13 @@ mod tests {
         frame_key(&code_tokens(literal))
     }
 
+    fn lever_frame_errors(src: &str, files: &[(String, String)], not_frames: &[(&str, &str, usize)]) -> Vec<String> {
+        let (found, wrong) = lever_frame_findings(src, files, not_frames);
+        let mut errors = finding_errors(&found, &[], &[]);
+        errors.extend(wrong);
+        errors
+    }
+
     fn lever(files: &[(&str, &str)]) -> Vec<(String, String)> {
         files
             .iter()
@@ -367,6 +630,223 @@ mod tests {
                 "lever/src/channel.rs has no source outside its tests: CARRIERS names a file that carries no frame",
             ]
         );
+    }
+
+    fn errors_of(found: &[Finding]) -> Vec<String> {
+        finding_errors(found, &[], &[])
+    }
+
+    #[test]
+    fn the_terminals_helper_reads_no_frame_by_its_key_but_where_a_reason_keeps_it() {
+        let mut files = lever(&QUIET_CARRIERS);
+        files.extend(lever(&[(
+            "terminal_pipe.rs",
+            concat!(
+                "fn send_terminal_text(stream: &mut UnixStream) -> Result<(), String> {\n",
+                "    let reply: Value = frames::read_frame(stream, MAX)?;\n",
+                "    if reply.get(\"reply\").and_then(Value::as_str) == Some(\"error\") {\n",
+                "        return Err(reply.get(\"message\").and_then(Value::as_str).unwrap_or(\"rejected\").to_owned());\n",
+                "    }\n",
+                "    Ok(())\n",
+                "}\n",
+                "#[cfg(test)]\nmod tests { fn t(m: &Value) { let _ = m[\"event\"]; } }\n",
+            ),
+        )]));
+        let (found, wrong) = lever_frame_findings("lever/src", &files, &[]);
+        assert_eq!(wrong, Vec::<String>::new());
+        assert_eq!(
+            errors_of(&found),
+            [
+                "lever/src/terminal_pipe.rs: `send_terminal_text` reads a frame by its \"reply\" key: a frame is read as the wire contract's type, not by a key of its JSON"
+            ]
+        );
+
+        let kept = [(
+            "lever/src/terminal_pipe.rs",
+            "send_terminal_text",
+            "reply",
+            "an event that came first would be told from the reply",
+        )];
+        assert_eq!(finding_errors(&found, &kept, &[]), Vec::<String>::new());
+
+        files.last_mut().unwrap().1.push_str(
+            "fn wait(stream: &mut UnixStream) -> bool { read(stream)[\"event\"] == \"done\" }\nfn ask() -> Value { json!({ \"reply\": \"ok\" }) }\n",
+        );
+        let (more, _) = lever_frame_findings("lever/src", &files, &[]);
+        assert_eq!(
+            finding_errors(&more, &kept, &[]),
+            [
+                "lever/src/terminal_pipe.rs: `wait` reads a frame by its \"event\" key: a frame is read as the wire contract's type, not by a key of its JSON",
+                "lever/src/terminal_pipe.rs: `ask` has a json! literal with a \"reply\" key: a frame is built from the wire contract's types, not from a JSON literal",
+            ]
+        );
+        let built = [("lever/src/terminal_pipe.rs", "ask", "reply", "a literal is no read")];
+        let errors = finding_errors(&more, &built, &[]);
+        assert_eq!(errors.len(), 4, "{errors:?}");
+        assert_eq!(
+            errors[3],
+            "READS_KEPT lists `ask` of `lever/src/terminal_pipe.rs`, kept because \"a literal is no read\", but it reads no frame by its \"reply\" key now: remove the entry"
+        );
+
+        let (typed, _) = lever_frame_findings("lever/src", &lever(&QUIET_CARRIERS), &[]);
+        let unexplained = [(kept[0].0, kept[0].1, kept[0].2, " ")];
+        assert_eq!(
+            finding_errors(&typed, &kept, &[]),
+            [
+                "READS_KEPT lists `send_terminal_text` of `lever/src/terminal_pipe.rs`, kept because \"an event that came first would be told from the reply\", but it reads no frame by its \"reply\" key now: remove the entry"
+            ]
+        );
+        assert_eq!(
+            finding_errors(&found, &unexplained, &[]),
+            [
+                "READS_KEPT lists `send_terminal_text` of `lever/src/terminal_pipe.rs` for the \"reply\" key with no reason: say why the frame is not read there as the wire contract's type"
+            ]
+        );
+    }
+
+    #[test]
+    fn the_frame_that_states_a_version_is_written_by_crowbar_ipc_alone() {
+        let states = |literal: &str| states_a_version(&code_tokens(literal));
+        for frame in [
+            r#"({ "version": 1 })"#,
+            r#"({"version": PROTOCOL_VERSION})"#,
+            "({\n    \"version\" : u64::from(version),\n})",
+            r#"[{ "version": frames::VERSION_1 }]"#,
+            r#"{ "version": 1 }"#,
+        ] {
+            assert!(states(frame), "{frame}");
+        }
+        for other in [
+            r#"({ "name": "crowbar", "version": LEVER_VERSION })"#,
+            r#"({ "version": 1, "instances": [] })"#,
+            r#"({ "clientInfo": { "version": "1.0" } })"#,
+            r#"({ "properties": { "version": { "type": "string" } }, "required": ["version"] })"#,
+            r#"({ "versions": [1] })"#,
+            r#"({ "kind": "version" })"#,
+            r#"(["version", 1])"#,
+            r#"("version")"#,
+            r#"({})"#,
+            r#"()"#,
+        ] {
+            assert!(!states(other), "{other}");
+        }
+
+        let files: Vec<(String, String)> = [
+            (
+                "libs/crowbar-ipc/src/frames/codec.rs",
+                "pub fn version_frame(version: u32) -> Vec<u8> { encode_frame(&json!({ \"version\": version })) }\n",
+            ),
+            (
+                "lever/client/src/connection.rs",
+                concat!(
+                    "fn exchange_versions(&mut self) { self.stream.write_all(&encode_frame(&json!({ \"version\": VERSION_1 }))); }\n",
+                    "fn typed(&mut self) { self.stream.write_all(&version_frame(VERSION_1)); }\n",
+                    "// json!({ \"version\": 1 })\n",
+                    "const STATED: &str = r#\"json!({ \"version\": 1 })\"#;\n",
+                    "#[cfg(test)]\nmod tests { fn peer() -> Value { json!({ \"version\": 1 }) } }\n",
+                ),
+            ),
+            (
+                "apps/shell/src/compositor/mod.rs",
+                "mod fulcrum;\n#[cfg(test)]\nmod contract;\n",
+            ),
+            (
+                "apps/shell/src/compositor/fulcrum.rs",
+                "fn connect(&mut self) { self.send(&serde_json::json!({ \"version\": CONTROL_VERSION })); }\n",
+            ),
+            (
+                "apps/shell/src/compositor/contract.rs",
+                "fn stated() -> Value { json!({ \"version\": 1 }) }\n",
+            ),
+            (
+                "lever/src/mcp.rs",
+                "fn server_info() -> Value { json!({ \"serverInfo\": { \"name\": \"crowbar\", \"version\": LEVER_VERSION } }) }\n",
+            ),
+        ]
+        .iter()
+        .map(|&(path, source)| (path.to_owned(), source.to_owned()))
+        .collect();
+        let found = version_frame_findings(&files, "libs/crowbar-ipc");
+        assert_eq!(
+            errors_of(&found),
+            [
+                "lever/client/src/connection.rs: `exchange_versions` has a json! literal that is the frame that states a version: `libs/crowbar-ipc` alone writes that frame, so ask `crowbar_ipc::frames` for it",
+                "apps/shell/src/compositor/fulcrum.rs: `connect` has a json! literal that is the frame that states a version: `libs/crowbar-ipc` alone writes that frame, so ask `crowbar_ipc::frames` for it",
+            ]
+        );
+        assert_eq!(
+            lever_frame_errors("lever/src", &lever(&QUIET_CARRIERS), &[]),
+            Vec::<String>::new(),
+            "the rules of a frame's own keys say nothing of the frame that states a version"
+        );
+
+        let still = [
+            ("lever/client/src/connection.rs", "exchange_versions", "version"),
+            ("apps/shell/src/compositor/fulcrum.rs", "connect", "version"),
+        ];
+        assert_eq!(finding_errors(&found, &[], &still), Vec::<String>::new());
+        assert_eq!(finding_errors(&found, &[], &still[..1]).len(), 1);
+        assert_eq!(
+            finding_errors(&found[..1], &[], &still),
+            [
+                "STILL_FROM_JSON lists `connect` of `apps/shell/src/compositor/fulcrum.rs` for the \"version\" key, but it builds no frame from a JSON literal with that key and reads none by it now: remove the entry"
+            ]
+        );
+    }
+
+    #[test]
+    fn the_unlock_helper_builds_no_request_from_a_json_literal_and_reads_no_reply_by_its_key() {
+        const END: &str = "base/helpers/src/unlock.rs";
+        let helpers = |unlock: &str| -> Vec<(String, String)> {
+            [
+                ("base/helpers/src/main.rs", "mod unlock;\nmod keyring;\n"),
+                (END, unlock),
+                (
+                    "base/helpers/src/keyring.rs",
+                    "fn ask() -> Value { json!({ \"op\": \"elsewhere\" }) }\n",
+                ),
+            ]
+            .iter()
+            .map(|&(path, source)| (path.to_owned(), source.to_owned()))
+            .collect()
+        };
+        let by_hand = helpers(concat!(
+            "fn tell_compositor(path: &Path, op: &str) -> Result<(), String> {\n",
+            "    frames::write_frame(&mut connection, &json!({ \"op\": op }))?;\n",
+            "    let reply: Value = frames::read_frame(&mut connection, MAX)?;\n",
+            "    if reply[\"reply\"] == \"ok\" { Ok(()) } else { Err(reply[\"message\"].to_string()) }\n",
+            "}\n",
+            "#[cfg(test)]\nmod tests { fn served() -> Value { json!({ \"op\": \"unlock\" }) } }\n",
+        ));
+        let found = other_end_findings(END, &by_hand).unwrap();
+        assert_eq!(
+            errors_of(&found),
+            [
+                "base/helpers/src/unlock.rs: `tell_compositor` reads a frame by its \"reply\" key: a frame is read as the wire contract's type, not by a key of its JSON",
+                "base/helpers/src/unlock.rs: `tell_compositor` has a json! literal with a \"op\" key: a frame is built from the wire contract's types, not from a JSON literal",
+            ]
+        );
+        let still = [(END, "tell_compositor", "reply"), (END, "tell_compositor", "op")];
+        assert_eq!(finding_errors(&found, &[], &still), Vec::<String>::new());
+
+        let typed = helpers(concat!(
+            "fn tell_compositor(path: &Path, op: &str) -> Result<(), String> {\n",
+            "    frames::write_frame(&mut connection, &AuthorityRequest { op })?;\n",
+            "    match frames::read_frame(&mut connection, MAX)? { AuthorityReply::Done => Ok(()), AuthorityReply::Refused(why) => Err(why) }\n",
+            "}\n",
+        ));
+        let found = other_end_findings(END, &typed).unwrap();
+        assert_eq!(errors_of(&found), Vec::<String>::new());
+        assert_eq!(
+            finding_errors(&found, &[], &still[..1]),
+            [
+                "STILL_FROM_JSON lists `tell_compositor` of `base/helpers/src/unlock.rs` for the \"reply\" key, but it builds no frame from a JSON literal with that key and reads none by it now: remove the entry"
+            ]
+        );
+
+        let only_tests = helpers("#[cfg(test)]\nmod tests { fn t() {} }\n");
+        assert!(other_end_findings(END, &only_tests).is_none());
+        assert!(other_end_findings(END, &helpers("")[..1]).is_none());
     }
 
     #[test]
