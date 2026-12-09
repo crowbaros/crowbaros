@@ -25,7 +25,7 @@
 
 use std::{collections::BTreeSet, path::Path};
 
-use crate::source::{Token, group_end, read_code, read_sources, spells};
+use crate::source::{Token, after_types, group_end, read_code, read_sources, spells};
 
 /// The types that hold a part's state, each as the directory its part is
 /// directly inside, its name, and why what it keeps is its own. Every field
@@ -314,35 +314,6 @@ fn reach_of(tokens: &[Token]) -> (String, Reach) {
         _ => Reach::Wide(written.clone()),
     };
     (written, reach)
-}
-
-/// The index after the list of types that opens at `at`, or `at` where none
-/// does.
-fn after_types(tokens: &[Token], at: usize) -> usize {
-    if tokens.get(at) != Some(&Token::Punct('<')) {
-        return at;
-    }
-    let mut depth = 0_usize;
-    let mut index = at;
-    while let Some(token) = tokens.get(index) {
-        match token {
-            Token::Punct('(' | '[' | '{') => {
-                index = group_end(tokens, index).max(index + 1);
-                continue;
-            }
-            Token::Punct('<') => depth += 1,
-            Token::Punct('>') if tokens[index - 1] == Token::Punct('-') => {}
-            Token::Punct('>') => {
-                depth = depth.saturating_sub(1);
-                if depth == 0 {
-                    return index + 1;
-                }
-            }
-            _ => {}
-        }
-        index += 1;
-    }
-    tokens.len()
 }
 
 /// The parts of `tokens` between the commas that are in no group and in no

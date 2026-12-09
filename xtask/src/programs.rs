@@ -40,7 +40,7 @@ use std::{
 
 use crate::{
     modules::use_tree_imports,
-    source::{Token, group_end, read_code, spells},
+    source::{Token, after_types, group_end, read_code, spells},
     test_hooks::kept_out_of_what_ships,
 };
 
@@ -703,35 +703,6 @@ fn arguments(tokens: &[Token], within: Range<usize>) -> Vec<Range<usize>> {
         parts.push(start..within.end);
     }
     parts
-}
-
-/// The index after the list of types that opens at `at`, or `at` where none
-/// does.
-fn after_types(tokens: &[Token], at: usize) -> usize {
-    if tokens.get(at) != Some(&Token::Punct('<')) {
-        return at;
-    }
-    let mut depth = 0_usize;
-    let mut index = at;
-    while let Some(token) = tokens.get(index) {
-        match token {
-            Token::Punct('(' | '[' | '{') => {
-                index = group_end(tokens, index).max(index + 1);
-                continue;
-            }
-            Token::Punct('<') => depth += 1,
-            Token::Punct('>') if tokens[index - 1] == Token::Punct('-') => {}
-            Token::Punct('>') => {
-                depth = depth.saturating_sub(1);
-                if depth == 0 {
-                    return index + 1;
-                }
-            }
-            _ => {}
-        }
-        index += 1;
-    }
-    tokens.len()
 }
 
 /// Every function among `tokens` that has a body.
