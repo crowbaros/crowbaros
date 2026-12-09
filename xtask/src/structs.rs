@@ -28,6 +28,7 @@ const FIELD_REACH: &[(&str, &str)] = &[
     ("apps/shell/src/agent/state", "AgentState"),
     ("apps/shell/src/drawer", "AgentSurface"),
     ("compositor/src", "State"),
+    ("lever/src/acp", "AcpHarness"),
     ("lever/src/service", "Service"),
     ("lever/src/store", "Store"),
 ];

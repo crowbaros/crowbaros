@@ -17,22 +17,7 @@ use crate::source::{Token, cfg_requires_tests, group_end, item_end, read_code, r
 /// around it, or on the `mod` that declares its file. No other hook may be
 /// declared outside those, and an entry that is no longer must leave the
 /// list, so it can only shrink.
-const TEST_HOOKS_STILL_SHIPPED: &[(&str, &str)] = &[
-    ("compositor/src/ask/lifecycle.rs", "ask_waiting_threads_for_tests"),
-    ("compositor/src/ask/mod.rs", "AskTestState"),
-    ("compositor/src/ask/render.rs", "ask_forget_fonts_for_tests"),
-    ("compositor/src/dmabuf.rs", "import_memfds_for_tests"),
-    ("compositor/src/state/mod.rs", "pointer_position_for_tests"),
-    ("compositor/src/trees/readers.rs", "set_tree_timeouts_for_test"),
-    ("compositor/src/xcursor.rs", "file_for_tests"),
-    ("lever/src/service/mod.rs", "set_capture_runtime_dir_for_test"),
-    ("lever/src/service/mod.rs", "set_crowbar_bin_for_test"),
-    ("lever/src/service/mod.rs", "set_share_timeouts_for_test"),
-    ("lever/src/service/root_asks.rs", "set_root_ask_in_turn_wait_for_test"),
-    ("lever/src/service/terminal.rs", "set_terminal_read_timeout_for_test"),
-    ("lever/src/service/titles.rs", "set_title_timeout_for_test"),
-    ("libs/crowbar-ipc/src/secret.rs", "backing_for_tests"),
-];
+const TEST_HOOKS_STILL_SHIPPED: &[(&str, &str)] = &[("libs/crowbar-ipc/src/secret.rs", "backing_for_tests")];
 
 pub(crate) fn check_test_hooks(repo_root: &Path, member_manifests: &[PathBuf], errors: &mut Vec<String>) {
     let mut files = Vec::new();
