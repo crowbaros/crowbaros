@@ -128,6 +128,12 @@ impl TitleCoordinator {
     pub(super) fn has_pending_events(&self) -> bool {
         self.runs.values().any(|run| run.harness.has_pending_events())
     }
+
+    /// The harness process of each title's run. Lever's reaper of orphans
+    /// leaves them alone, so that a run's own check sees its harness exit.
+    pub(super) fn run_pids(&self) -> Vec<u32> {
+        self.runs.values().filter_map(|run| run.harness.pid()).collect()
+    }
 }
 
 /// Words on one line, with no control character among them.
@@ -893,12 +899,6 @@ impl Service {
             });
         }
         broadcasts
-    }
-
-    /// The harness process of each title's run. Lever's reaper of orphans
-    /// leaves them alone, so that a run's own check sees its harness exit.
-    pub(super) fn title_run_pids(&self) -> Vec<u32> {
-        self.titles.runs.values().filter_map(|run| run.harness.pid()).collect()
     }
 
     /// Ends the runs and the asks for `thread`'s title, which is no longer

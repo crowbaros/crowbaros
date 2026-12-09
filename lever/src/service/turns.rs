@@ -1165,11 +1165,11 @@ impl Service {
         broadcasts
     }
 
-    /// The last part of a Stop of a thread, or of one of its turns: its
-    /// waits are held, its subagents and its turn are asked to stop, and a
-    /// turn whose prompt is not out ends.
+    /// The last part of a Stop of a thread, or of one of its turns, once
+    /// its waits are held: its subagents and its turn are asked to stop, and
+    /// a turn whose prompt is not out ends.
     pub(super) fn stop_turn(&mut self, thread_id: &str, requested_turn: Option<u64>, log: &mut Log) -> Vec<Broadcast> {
-        let mut broadcasts = self.hold_waits_for_stop(Some(thread_id), log);
+        let mut broadcasts = Vec::new();
         self.turns.stop_pending_steers(thread_id);
         self.discovery.mark_pending_sends_stopped(thread_id);
 

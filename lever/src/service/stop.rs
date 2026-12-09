@@ -49,6 +49,7 @@ impl Service {
     fn stop_thread(&mut self, thread_id: &str, requested_turn: Option<u64>, log: &mut Log) -> Vec<Broadcast> {
         let mut broadcasts = self.withdraw_stopped_work(thread_id, requested_turn, log);
         broadcasts.extend(self.drop_queued(thread_id, None, log));
+        broadcasts.extend(self.hold_waits_for_stop(Some(thread_id), log));
         broadcasts.extend(self.stop_turn(thread_id, requested_turn, log));
         broadcasts
     }

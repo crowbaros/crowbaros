@@ -597,7 +597,7 @@ impl Service {
             .iter()
             .filter(|(k, _)| exclude != Some(*k))
             .filter_map(|(_, s)| s.harness.pid())
-            .chain(self.title_run_pids())
+            .chain(self.titles.run_pids())
             .collect()
     }
 
@@ -671,13 +671,6 @@ impl Service {
                 detail: detail.as_deref(),
             },
         )
-    }
-
-    /// A Stop holds the waits of the thread it stops, or of every thread
-    /// (ADR 0058).
-    fn hold_waits_for_stop(&mut self, thread_id: Option<&str>, log: &mut Log) -> Vec<wire::Broadcast> {
-        self.load_later_waits(log);
-        self.later.hold_for_stop(&self.store, thread_id, log)
     }
 
     /// Keeps a reply for a peer other than the one whose request is in hand,
@@ -829,7 +822,7 @@ impl Service {
         if gen_now != self.fulcrum_wayland_gen {
             self.fulcrum_wayland_gen = gen_now;
             self.captures.clear_sessions();
-            self.clear_tree_bridge();
+            self.trees.on_fulcrum_reconnected();
             self.waits.on_fulcrum_reconnected();
             for (key, slot) in &mut self.harnesses {
                 if matches!(key, HarnessKey::Thread(_)) {

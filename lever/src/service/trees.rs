@@ -41,6 +41,16 @@ pub(super) struct TreeBridgeState {
     factory: Option<BusFactory>,
 }
 
+impl TreeBridgeState {
+    /// Fulcrum went or came back: it holds no trees now.
+    pub(super) fn on_fulcrum_reconnected(&self) {
+        if let Some(bridge) = self.handle.as_ref() {
+            bridge.send(Command::Clear);
+            bridge.drain();
+        }
+    }
+}
+
 impl Service {
     /// Sets what the tree bridge reads the accessibility bus through. With
     /// none, as in tests, every window is said to have no tree.
@@ -99,14 +109,6 @@ impl Service {
             for (window_id, now) in lost {
                 bridge.send(Command::Resync { window_id, now });
             }
-        }
-    }
-
-    /// Fulcrum went or came back: it holds no trees now.
-    pub(super) fn clear_tree_bridge(&mut self) {
-        if let Some(bridge) = self.trees.handle.as_ref() {
-            bridge.send(Command::Clear);
-            bridge.drain();
         }
     }
 
