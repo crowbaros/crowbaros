@@ -24,7 +24,7 @@ impl State {
         if self.locked() || !self.clipboard.has_owner() {
             return;
         }
-        let Some(source) = self.data.selection.and_then(|id| self.data.sources.get(&id)) else {
+        let Some(source) = self.data.selection_source() else {
             return;
         };
         let Some(mime) = ["text/plain;charset=utf-8", "UTF8_STRING", "text/plain"]

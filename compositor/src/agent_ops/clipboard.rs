@@ -29,7 +29,7 @@ impl State {
         &self,
         source_id: Option<crate::model::ids::SourceId>,
     ) -> Option<(ClientId, u32, String)> {
-        let source = source_id.and_then(|id| self.data.sources.get(&id))?;
+        let source = source_id.and_then(|id| self.data.source(id))?;
         let client = self.client(source.client)?;
         if client.doomed {
             return None;
@@ -130,7 +130,7 @@ impl State {
         }
 
         let clip_source_id = if is_person {
-            self.data.selection
+            self.data.selection()
         } else {
             self.agent_input.threads.get(&thread).and_then(|t| t.clipboard)
         };

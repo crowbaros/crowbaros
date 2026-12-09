@@ -46,8 +46,7 @@ impl State {
     ) -> Result<(), ProtocolError> {
         match request {
             wl_data_device_manager::Request::CreateDataSource { id } => {
-                self.data.next_source += 1;
-                let source = SourceId(self.data.next_source);
+                let source = self.data.allocate_source_id();
                 self.create_data_object(
                     client_id,
                     id,
@@ -55,7 +54,7 @@ impl State {
                     version,
                     ObjectKind::DataSource(source),
                 )?;
-                self.data.sources.insert(
+                self.data.insert_source(
                     source,
                     DataSource {
                         client: client_id,
@@ -108,13 +107,10 @@ impl State {
         match request {
             wl_data_source::Request::Offer { mime_type } => {
                 let held = self.mime_bytes_held(client_id) + self.primary_mime_bytes_held(client_id);
-                let Some(data) = self.data.sources.get_mut(&source) else {
-                    return Ok(());
-                };
-                if data.mime_types.contains(&mime_type) {
-                    return Ok(());
-                }
-                if data.mime_types.len() >= SOURCE_MIME_TYPES || held + mime_type.len() > CLIENT_MIME_BYTES {
+                if !self
+                    .data
+                    .offer_mime_type(source, mime_type, SOURCE_MIME_TYPES, held, CLIENT_MIME_BYTES)
+                {
                     return Err(ProtocolError {
                         object: 1,
                         code: fulcrum_wire::protocol::wayland::wl_display::error::NO_MEMORY,
@@ -124,11 +120,10 @@ impl State {
                         ),
                     });
                 }
-                data.mime_types.push(mime_type);
             }
             wl_data_source::Request::Destroy => self.forget_source(source),
             wl_data_source::Request::SetActions { dnd_actions } => {
-                let Some(data) = self.data.sources.get_mut(&source) else {
+                let Some(data) = self.data.source(source) else {
                     return Ok(());
                 };
                 if dnd_actions & !EVERY_ACTION != 0 {
@@ -149,7 +144,7 @@ impl State {
                         "the actions of a source are set before it is used".into(),
                     ));
                 }
-                data.actions = Some(dnd_actions);
+                self.data.set_source_actions(source, dnd_actions);
             }
         }
         Ok(())
@@ -166,8 +161,9 @@ impl State {
                 let new = match source {
                     Some(source) => {
                         let source = self.use_source(client_id, object, source)?;
-                        let data = &self.data.sources[&source];
-                        if data.actions.is_some() {
+                        if let Some(data) = self.data.source(source)
+                            && data.actions.is_some()
+                        {
                             return Err(ProtocolError {
                                 object: data.object,
                                 code: wl_data_source::error::INVALID_SOURCE,
@@ -188,7 +184,7 @@ impl State {
                     self.set_agent_clipboard(&thread, new);
                     return Ok(());
                 }
-                let old = std::mem::replace(&mut self.data.selection, new);
+                let old = self.data.replace_selection(new);
                 if let Some(old) = old.filter(|old| Some(*old) != new) {
                     self.cancel_source(old);
                 }
@@ -221,13 +217,12 @@ impl State {
     /// it was the selection there is none, and the client with the keyboard
     /// hears so.
     pub(crate) fn forget_source(&mut self, source: SourceId) {
-        if self.data.sources.remove(&source).is_none() {
+        if self.data.remove_source(source).is_none() {
             return;
         }
         self.drag_source_destroyed(source);
         self.forget_agent_clipboard_source(source);
-        if self.data.selection == Some(source) {
-            self.data.selection = None;
+        if self.data.clear_selection_if(source) {
             self.cancel_clipboard_capture();
             self.offer_selection_to_keyboard();
         }
@@ -253,7 +248,7 @@ impl State {
         match request {
             wl_data_offer::Request::Receive { mime_type, fd } => {
                 // Drop `fd` without error when the offer is gone so the reader sees EOF.
-                let Some(offer) = self.data.offers.get(&offer) else {
+                let Some(offer) = self.data.offer(offer) else {
                     return Ok(());
                 };
                 if offer.drag.as_ref().is_some_and(DragOffer::finished) {
@@ -266,7 +261,7 @@ impl State {
                 if offer.drag.as_ref().is_some_and(|drag| !drag.can_receive()) {
                     return Ok(());
                 }
-                let Some(data) = self.data.sources.get(&offer.source) else {
+                let Some(data) = self.data.source(offer.source) else {
                     return Ok(());
                 };
                 if !data.mime_types.contains(&mime_type) {
@@ -298,7 +293,7 @@ impl State {
 
     /// Lets go of an offer, when it is destroyed or its client is gone.
     pub(crate) fn forget_offer(&mut self, offer: OfferId) {
-        if let Some(removed) = self.data.offers.remove(&offer) {
+        if let Some(removed) = self.data.remove_offer(offer) {
             self.drag_offer_destroyed(removed);
         }
     }
@@ -321,7 +316,7 @@ impl State {
             .transpose()?;
         let starts_human = self.client(client).is_some()
             && !self.locked()
-            && self.data.drag.is_none()
+            && !self.data.is_dragging()
             && self.grab.is_none()
             && self.has_drag_press(origin, request.serial);
         if starts_human {
@@ -329,7 +324,7 @@ impl State {
                 self.assign_drag_icon(icon);
             }
             self.leave_pointer_focus();
-            self.data.drag = Some(Drag {
+            self.data.start_drag(Drag {
                 client,
                 origin,
                 source,
@@ -341,7 +336,7 @@ impl State {
             return Ok(());
         }
         let agent_match =
-            if self.client(client).is_some() && !self.locked() && self.data.drag.is_none() && self.grab.is_none() {
+            if self.client(client).is_some() && !self.locked() && !self.data.is_dragging() && self.grab.is_none() {
                 let root = self.root_of(origin);
                 let toplevel = self.toplevel_of(root).unwrap_or(root);
                 self.agent_input

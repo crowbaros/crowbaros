@@ -35,12 +35,7 @@ impl State {
 
     /// The bytes of MIME types a client's data sources hold.
     pub(crate) fn mime_bytes_held(&self, client_id: ClientId) -> usize {
-        self.data
-            .sources
-            .values()
-            .filter(|source| source.client == client_id)
-            .flat_map(|source| source.mime_types.iter().map(String::len))
-            .sum()
+        self.data.mime_bytes_held(client_id)
     }
 
     /// A new offer of a source, introduced on a data device with the MIME
@@ -52,20 +47,13 @@ impl State {
         source: SourceId,
         drag: Option<DragOffer>,
     ) -> Option<(OfferId, u32)> {
-        let held = self
-            .data
-            .offers
-            .values()
-            .filter(|offer| offer.client == client_id)
-            .count();
-        if held >= CLIENT_OFFERS {
+        if self.data.offer_count_for(client_id) >= CLIENT_OFFERS {
             return None;
         }
-        let mime_types = self.data.sources.get(&source)?.mime_types.clone();
+        let mime_types = self.data.source(source)?.mime_types.clone();
         let client = self.clients.get_mut(&client_id)?;
         let version = client.objects.get(&device)?.version;
-        self.data.next_offer += 1;
-        let offer = OfferId(self.data.next_offer);
+        let offer = self.data.allocate_offer_id();
         let id = client
             .create_server_object(
                 Cow::Borrowed(wl_data_offer::NAME),
@@ -78,7 +66,7 @@ impl State {
         for mime_type in mime_types {
             client.send(id, wl_data_offer::Event::Offer { mime_type });
         }
-        self.data.offers.insert(
+        self.data.insert_offer(
             offer,
             Offer {
                 client: client_id,
@@ -91,7 +79,7 @@ impl State {
     }
 
     pub(crate) fn send_source(&mut self, source: SourceId, since: u32, event: wl_data_source::Event) {
-        let Some(data) = self.data.sources.get(&source) else {
+        let Some(data) = self.data.source(source) else {
             return;
         };
         if data.version >= since
@@ -119,17 +107,16 @@ impl State {
             },
             None => unreachable!("the dispatch checked the argument exists"),
         };
-        let Some(data) = self.data.sources.get_mut(&source) else {
+        let Some(newly_used) = self.data.mark_source_used(source) else {
             unreachable!("a source object has its source");
         };
-        if data.used {
+        if !newly_used {
             return Err(ProtocolError {
                 object: device,
                 code: wl_data_device::error::USED_SOURCE,
                 message: format!("wl_data_source#{} was already used", object.0),
             });
         }
-        data.used = true;
         Ok(source)
     }
 
@@ -154,7 +141,7 @@ impl State {
     /// Offers `source` (or `None` to clear the selection offer) on each of
     /// `client_id`'s data devices.
     pub(crate) fn offer_source_to_client(&mut self, client_id: ClientId, source: Option<SourceId>) {
-        let source = source.filter(|source| self.data.sources.contains_key(source));
+        let source = source.filter(|source| self.data.has_source(*source));
         let devices: Vec<u32> = self.clients.get(&client_id).map_or(Vec::new(), |client| {
             client
                 .objects
@@ -172,18 +159,12 @@ impl State {
     /// devices: as it gains the keyboard, and when the selection changes
     /// while it holds it.
     pub(crate) fn offer_selection(&mut self, client_id: ClientId) {
-        let source = self
-            .data
-            .selection
-            .filter(|source| self.data.sources.contains_key(source));
+        let source = self.data.live_selection();
         self.offer_source_to_client(client_id, source);
     }
 
     pub(crate) fn offer_selection_on(&mut self, client_id: ClientId, device: u32) {
-        let source = self
-            .data
-            .selection
-            .filter(|source| self.data.sources.contains_key(source));
+        let source = self.data.live_selection();
         self.offer_specific_source_on(client_id, device, source);
     }
 

@@ -89,7 +89,7 @@ impl State {
 
     /// Whether a drag is under way.
     pub(crate) fn dragging(&self) -> bool {
-        self.data.drag.is_some()
+        self.data.is_dragging()
     }
 
     /// What the capture outlines there are highlight.
@@ -479,7 +479,7 @@ impl State {
     }
 
     pub(crate) fn drag_icon(&self) -> Option<SurfaceId> {
-        self.data.drag.as_ref()?.icon
+        self.data.drag_icon()
     }
 
     pub fn outputs(&self) -> &[Output] {

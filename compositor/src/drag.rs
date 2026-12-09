@@ -15,7 +15,7 @@ use crate::{
     State,
     client::{ObjectKind, ProtocolError},
     model::{
-        data_device::Offer,
+        data_device::{DragAcceptResult, DragFinishResult, Offer},
         drag::{DragOffer, Phase, Target},
         ids::{ClientId, OfferId, SourceId, SurfaceId},
         surface::Role,
@@ -35,11 +35,11 @@ pub(crate) struct DragStart {
 
 impl State {
     pub(crate) fn drag_client(&self) -> Option<ClientId> {
-        self.data.drag.as_ref().map(|drag| drag.client)
+        self.data.drag_client()
     }
 
     pub(crate) fn drag_motion(&mut self, time: u32) {
-        let Some(drag) = self.data.drag.as_ref() else {
+        let Some(drag) = self.data.drag() else {
             return;
         };
         let (x, y) = self.pointer_at();
@@ -52,9 +52,7 @@ impl State {
             .map(|(surface, (ox, oy))| (surface, (x - ox, y - oy)));
         let (old, source) = (drag.target, drag.source);
         let target = self.step_drag_target(old, hit, source, time);
-        if let Some(drag) = self.data.drag.as_mut() {
-            drag.target = target;
-        }
+        self.data.set_drag_target(target);
     }
 
     fn enter_drag_target(
@@ -127,8 +125,7 @@ impl State {
 
     fn source_actions(&self, source: SourceId) -> Option<u32> {
         self.data
-            .sources
-            .get(&source)
+            .source(source)
             .map(|data| data.actions.unwrap_or(dnd_action::COPY))
     }
 
@@ -136,11 +133,7 @@ impl State {
         if notify {
             self.send_drag_device(target, wl_data_device::Event::Leave);
         }
-        if let Some(offer) = target.offer.and_then(|id| self.data.offers.get_mut(&id))
-            && let Some(drag) = offer.drag.as_mut()
-        {
-            drag.phase = Phase::Left;
-            let (source, selected) = (offer.source, drag.action);
+        if let Some((source, selected)) = target.offer.and_then(|id| self.data.leave_drag_offer(id)) {
             self.send_source(source, 1, wl_data_source::Event::Target { mime_type: None });
             if selected != 0 {
                 self.send_source(source, 3, wl_data_source::Event::Action { dnd_action: 0 });
@@ -149,7 +142,7 @@ impl State {
     }
 
     pub(crate) fn drop_drag(&mut self) {
-        let Some(drag) = self.data.drag.take() else {
+        let Some(drag) = self.data.take_drag() else {
             return;
         };
         self.finish_taken_drag(drag.source, drag.target);
@@ -158,7 +151,7 @@ impl State {
     }
 
     pub(crate) fn cancel_drag(&mut self) {
-        if let Some(drag) = self.data.drag.take() {
+        if let Some(drag) = self.data.take_drag() {
             self.cancel_drag_parts(drag.source, drag.target);
             self.reset_cursor();
             self.queue_redraw_all();
@@ -170,21 +163,7 @@ impl State {
             if source.is_none() {
                 return true;
             }
-            let Some(offer) = target.offer.and_then(|id| self.data.offers.get_mut(&id)) else {
-                return false;
-            };
-            let Some(offer_drag) = offer.drag.as_mut() else {
-                return false;
-            };
-            if offer_drag.action == 0 || (offer.version >= 3 && !offer_drag.accepted) {
-                return false;
-            }
-            offer_drag.phase = if offer_drag.action == dnd_action::ASK {
-                Phase::Ask
-            } else {
-                Phase::Dropped
-            };
-            true
+            target.offer.is_some_and(|id| self.data.drop_drag_offer(id))
         });
         if let Some(target) = drop {
             self.send_drag_device(target, wl_data_device::Event::Drop);
@@ -232,7 +211,7 @@ impl State {
     }
 
     pub(crate) fn drag_source_destroyed(&mut self, source: SourceId) {
-        if self.data.drag.as_ref().is_some_and(|drag| drag.source == Some(source)) {
+        if self.data.drag_uses_source(source) {
             self.cancel_drag();
         }
         let agent_threads: Vec<String> = self
@@ -248,12 +227,7 @@ impl State {
     }
 
     pub(crate) fn drag_device_released(&mut self, client: ClientId, device: u32) {
-        if let Some(drag) = self.data.drag.as_mut()
-            && let Some(target) = drag
-                .target
-                .filter(|target| target.client == client && target.device == device)
-        {
-            drag.target = None;
+        if let Some(target) = self.data.take_drag_target_for_device(client, device) {
             self.leave_drag_target(target, false);
         }
         let agent_targets: Vec<Target> = self
@@ -331,7 +305,7 @@ impl State {
             }
             self.leave_drag_target(target, true);
         }
-        let Some(drag) = self.data.drag.as_ref() else {
+        let Some(drag) = self.data.drag() else {
             return;
         };
         if self.in_drag_subtree(drag.origin, surface) {
@@ -339,9 +313,7 @@ impl State {
         } else if let Some(target) = drag.target
             && self.in_drag_subtree(target.surface, surface)
         {
-            if let Some(drag) = self.data.drag.as_mut() {
-                drag.target = None;
-            }
+            self.data.set_drag_target(None);
             self.leave_drag_target(target, true);
         }
     }
@@ -361,10 +333,7 @@ impl State {
 
     pub(crate) fn drag_surface_destroyed(&mut self, surface: SurfaceId) {
         self.drag_surface_unmapped(surface);
-        if let Some(drag) = self.data.drag.as_mut()
-            && drag.icon == Some(surface)
-        {
-            drag.icon = None;
+        if self.data.clear_drag_icon_if(surface) {
             self.queue_redraw_all();
         }
         let icon_windows: Vec<SurfaceId> = self
@@ -470,30 +439,18 @@ impl State {
     }
 
     pub(crate) fn drag_accept(&mut self, object: u32, id: OfferId, mime: Option<String>) -> Result<(), ProtocolError> {
-        let Some(offer) = self.data.offers.get_mut(&id) else {
-            return Ok(());
-        };
-        let Some(drag) = offer.drag.as_mut() else {
-            return Ok(());
-        };
-        if drag.phase == Phase::Finished {
-            return Err(fail(
+        match self.data.accept_drag_offer(id, mime) {
+            DragAcceptResult::Ignored => Ok(()),
+            DragAcceptResult::Finished => Err(fail(
                 object,
                 wl_data_offer::error::INVALID_OFFER,
                 "the drop has finished",
-            ));
+            )),
+            DragAcceptResult::Accepted { source, mime_type } => {
+                self.send_source(source, 1, wl_data_source::Event::Target { mime_type });
+                Ok(())
+            }
         }
-        if !matches!(drag.phase, Phase::Hover | Phase::Ask) {
-            return Ok(());
-        }
-        let source = offer.source;
-        let Some(data) = self.data.sources.get(&source) else {
-            return Ok(());
-        };
-        let mime_type = mime.filter(|mime| data.mime_types.contains(mime));
-        drag.accepted = mime_type.is_some();
-        self.send_source(source, 1, wl_data_source::Event::Target { mime_type });
-        Ok(())
     }
 
     pub(crate) fn drag_actions(
@@ -503,7 +460,7 @@ impl State {
         actions: u32,
         preferred: u32,
     ) -> Result<(), ProtocolError> {
-        let Some(offer) = self.data.offers.get(&id) else {
+        let Some(offer) = self.data.offer(id) else {
             return Ok(());
         };
         let Some(drag) = offer.drag.as_ref() else {
@@ -557,11 +514,7 @@ impl State {
             }
             Phase::Left | Phase::Dropped => return Ok(()),
         };
-        if let Some(offer) = self.data.offers.get_mut(&id)
-            && let Some(drag) = offer.drag.as_mut()
-        {
-            drag.action = action;
-        }
+        self.data.set_drag_offer_action(id, action);
         if phase == Phase::Hover && action != previous {
             if let Some(client) = self.client_mut(client) {
                 client.send(object, wl_data_offer::Event::Action { dnd_action: action });
@@ -572,27 +525,25 @@ impl State {
     }
 
     pub(crate) fn drag_finish(&mut self, object: u32, id: OfferId) -> Result<(), ProtocolError> {
-        let Some(offer) = self.data.offers.get_mut(&id) else {
-            return Ok(());
-        };
-        let Some(drag) = offer.drag.as_mut().filter(|drag| {
-            matches!(drag.phase, Phase::Dropped | Phase::Ask)
-                && drag.accepted
-                && matches!(drag.action, dnd_action::COPY | dnd_action::MOVE)
-        }) else {
-            return Err(fail(
+        match self.data.finish_drag_offer(id) {
+            DragFinishResult::Missing => Ok(()),
+            DragFinishResult::Invalid => Err(fail(
                 object,
                 wl_data_offer::error::INVALID_FINISH,
                 "finish needs an accepted drop and a final action",
-            ));
-        };
-        let (resolved_ask, action, source) = (drag.phase == Phase::Ask, drag.action, offer.source);
-        drag.phase = Phase::Finished;
-        if resolved_ask {
-            self.send_source(source, 3, wl_data_source::Event::Action { dnd_action: action });
+            )),
+            DragFinishResult::Finished {
+                resolved_ask,
+                action,
+                source,
+            } => {
+                if resolved_ask {
+                    self.send_source(source, 3, wl_data_source::Event::Action { dnd_action: action });
+                }
+                self.send_source(source, 3, wl_data_source::Event::DndFinished);
+                Ok(())
+            }
         }
-        self.send_source(source, 3, wl_data_source::Event::DndFinished);
-        Ok(())
     }
 
     pub(crate) fn drag_offer_destroyed(&mut self, offer: Offer) {
