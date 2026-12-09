@@ -689,13 +689,14 @@ record.
 - **Some outside programs are driven by reading what they print.** XBPS's
   tools, `wpctl`, and `sv status` have no interface but their text, so one
   module reads each. `crowbar_actions::software` holds XBPS's programs and
-  paths and the readers of what its tools print, the inventory and the dry
-  runs among them. `crowbar_actions::wpctl` holds every command line of
+  paths, builds the two queries of the installed packages, and holds the
+  readers of what its tools print, the inventory and the dry runs among
+  them. `crowbar_actions::wpctl` holds every command line of
   `wpctl` and the readers of a volume and of its status, with the volume's
   ceiling a parameter each caller passes. `crowbar_protocol::service_report`
   reads the service report. `crowbar_actions::iwd` and
-  `crowbar_actions::bluez` hold names alone, and each caller keeps its own
-  transport. XBPS's package database is XML, and Packages reads it
+  `crowbar_actions::bluez` hold each service's names and tell which of its
+  known errors a message names, and each caller keeps its own transport. XBPS's package database is XML, and Packages reads it
   ([`apps/software/src/transactions.rs`](../apps/software/src/transactions.rs)),
   so `crowbar-actions` links no XML reader. The cost: a change in what one of
   them prints breaks its reader, and the reader's tests know only the text
