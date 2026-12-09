@@ -640,6 +640,18 @@ impl AgentState {
         self.error = None;
     }
 
+    pub(crate) fn begin_sending(&mut self) {
+        self.sending = true;
+        self.error = None;
+    }
+
+    pub(crate) fn report_no_models_available(&mut self) {
+        let harness = self.active_harness_name();
+        self.missing_model = Some(format!(
+            "No Model is available. Turn on {harness}'s free hosted Models or sign in to a provider."
+        ));
+    }
+
     pub(crate) fn begin_choosing_free_models(&mut self, enabled: bool) {
         self.error = None;
         if enabled {

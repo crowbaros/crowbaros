@@ -7,7 +7,7 @@ use crate::agent::slash::{self, Menu, Resolve, Run, Take};
 impl AgentController {
     pub(super) fn refuse(&mut self, why: String, effects: &mut Vec<AgentEffect>) {
         self.composer.said_of = Some(self.composer.current_draft.clone());
-        self.state.error = Some(why);
+        self.state.show_error(why);
         effects.push(AgentEffect::SyncAgentView);
         effects.push(AgentEffect::NotifyDrawer);
     }
@@ -21,7 +21,7 @@ impl AgentController {
         };
         match item.take.clone() {
             Take::Fill(text) => {
-                self.state.error = None;
+                self.state.clear_error();
                 self.set_composer_text(text, effects);
                 self.reconcile_ui(effects);
                 effects.push(AgentEffect::NotifyDrawer);
@@ -52,7 +52,7 @@ impl AgentController {
                 if typed {
                     self.set_composer_text("", effects);
                 }
-                self.state.error = None;
+                self.state.clear_error();
                 self.slash_menu.provider = None;
                 if self.state.configured {
                     if let SettingPick::SetThread { thread, value } = pick {
@@ -90,7 +90,7 @@ impl AgentController {
                 if typed {
                     self.set_composer_text("", effects);
                 }
-                self.state.error = None;
+                self.state.clear_error();
                 self.slash_menu.provider = None;
                 if self.state.configured {
                     if let SettingPick::SetThread { thread, value } = pick {
@@ -131,7 +131,7 @@ impl AgentController {
                 if typed {
                     self.set_composer_text("", effects);
                 }
-                self.state.error = None;
+                self.state.clear_error();
                 if self.state.configured {
                     if let SettingPick::SetThread { thread, value } = pick {
                         effects.push(AgentEffect::SendLeverCommand(AgentCommand::SetEffort {
@@ -162,7 +162,7 @@ impl AgentController {
                 if typed {
                     self.set_composer_text("", effects);
                 }
-                self.state.error = None;
+                self.state.clear_error();
                 if self.state.configured
                     && let ModePick::SetThread { thread, mode } = pick
                 {
@@ -173,7 +173,7 @@ impl AgentController {
                 if typed {
                     self.set_composer_text("", effects);
                 }
-                self.state.error = None;
+                self.state.clear_error();
                 if self.state.configured {
                     effects.push(AgentEffect::SendLeverCommand(AgentCommand::SetDefaultMode { mode }));
                 }
@@ -207,7 +207,7 @@ impl AgentController {
                 if typed {
                     self.set_composer_text("", effects);
                 }
-                self.state.error = None;
+                self.state.clear_error();
                 if self.apply_action(ThreadAction::New, effects) {
                     return;
                 }
@@ -216,7 +216,7 @@ impl AgentController {
                 if typed {
                     self.set_composer_text("", effects);
                 }
-                self.state.error = None;
+                self.state.clear_error();
                 if self.apply_action(ThreadAction::List, effects) {
                     return;
                 }
@@ -225,7 +225,7 @@ impl AgentController {
                 if typed {
                     self.set_composer_text("", effects);
                 }
-                self.state.error = None;
+                self.state.clear_error();
                 if self.apply_action(ThreadAction::AskMakeProject, effects) {
                     return;
                 }
@@ -234,14 +234,14 @@ impl AgentController {
                 if typed {
                     self.set_composer_text("", effects);
                 }
-                self.state.error = None;
+                self.state.clear_error();
                 self.stop_turn(effects);
             }
             Run::Archive => {
                 if typed {
                     self.set_composer_text("", effects);
                 }
-                self.state.error = None;
+                self.state.clear_error();
                 if self.apply_action(ThreadAction::Archive, effects) {
                     return;
                 }
@@ -250,7 +250,7 @@ impl AgentController {
                 if typed {
                     self.set_composer_text("", effects);
                 }
-                self.state.error = None;
+                self.state.clear_error();
                 if self.apply_action(ThreadAction::AskDelete, effects) {
                     return;
                 }
@@ -302,10 +302,7 @@ impl AgentController {
             return;
         }
         if self.state.no_models_available() {
-            let harness = self.state.active_harness_name();
-            self.state.missing_model = Some(format!(
-                "No Model is available. Turn on {harness}'s free hosted Models or sign in to a provider."
-            ));
+            self.state.report_no_models_available();
             effects.push(AgentEffect::SyncAgentView);
             effects.push(AgentEffect::NotifyDrawer);
             return;
@@ -346,8 +343,7 @@ impl AgentController {
             );
             return;
         }
-        self.state.sending = true;
-        self.state.error = None;
+        self.state.begin_sending();
         let (mode, model, effort) = if thread.is_none() {
             (
                 self.state.pending_mode.clone(),

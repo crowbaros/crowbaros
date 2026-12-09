@@ -10,7 +10,7 @@ impl Shares {
                 Some(ShareMenuKind::Clipboard)
             };
             self.visual_picker_target = None;
-            state.error = None;
+            state.clear_error();
         }
     }
 
@@ -21,7 +21,7 @@ impl Shares {
         effects: &mut Vec<AgentEffect>,
     ) {
         self.share_menu = None;
-        state.error = None;
+        state.clear_error();
         match (state.thread.clone(), mode) {
             (None, ClipboardShareMode::Off) => {
                 self.new_thread_clipboard = ClipboardShareMode::Off;
@@ -63,7 +63,7 @@ impl Shares {
         effects: &mut Vec<AgentEffect>,
     ) {
         self.share_menu = None;
-        state.error = None;
+        state.clear_error();
         match state.thread.clone() {
             None => {
                 self.new_thread_clipboard = ClipboardShareMode::Off;
@@ -104,7 +104,7 @@ impl Shares {
                 self.share_menu = Some(ShareMenuKind::Visual);
                 self.visual_picker_target = self.effective_visual_picker_target(state, desktop);
             }
-            state.error = None;
+            state.clear_error();
         }
     }
 
@@ -117,10 +117,10 @@ impl Shares {
         match desktop.check_visual_target_capturable(&target) {
             Ok(()) => {
                 self.visual_picker_target = Some(target);
-                state.error = None;
+                state.clear_error();
             }
             Err(msg) => {
-                state.error = Some(msg);
+                state.show_error(msg);
             }
         }
     }
@@ -135,9 +135,9 @@ impl Shares {
     ) {
         self.share_menu = None;
         self.visual_picker_target = None;
-        state.error = None;
+        state.clear_error();
         if let Err(msg) = desktop.check_visual_target_capturable(&target) {
-            state.error = Some(msg);
+            state.show_error(msg);
             effects.push(AgentEffect::Focus(FocusTarget::Composer));
         } else {
             match (state.thread.clone(), scope) {
@@ -180,7 +180,7 @@ impl Shares {
     ) {
         self.share_menu = None;
         self.visual_picker_target = None;
-        state.error = None;
+        state.clear_error();
         match state.thread.clone() {
             None => {
                 self.new_thread_visual = VisualShareMode::Off;
@@ -199,7 +199,7 @@ impl Shares {
         target: VisualShareTarget,
         effects: &mut Vec<AgentEffect>,
     ) {
-        state.error = None;
+        state.clear_error();
         match state.thread.clone() {
             None => {
                 if self.new_thread_visual.target() == Some(&target) {
@@ -279,7 +279,7 @@ impl Shares {
                 self.share_menu = Some(ShareMenuKind::Use);
                 self.visual_picker_target = self.effective_visual_picker_target(state, desktop);
             }
-            state.error = None;
+            state.clear_error();
         }
     }
 
@@ -293,9 +293,9 @@ impl Shares {
     ) {
         self.share_menu = None;
         self.visual_picker_target = None;
-        state.error = None;
+        state.clear_error();
         if let Err(msg) = desktop.check_visual_target_capturable_for(&target, true) {
-            state.error = Some(msg);
+            state.show_error(msg);
             effects.push(AgentEffect::Focus(FocusTarget::Composer));
         } else {
             match (state.thread.clone(), scope) {
@@ -338,7 +338,7 @@ impl Shares {
     ) {
         self.share_menu = None;
         self.visual_picker_target = None;
-        state.error = None;
+        state.clear_error();
         match state.thread.clone() {
             None => {
                 self.new_thread_use = VisualShareMode::Off;
@@ -357,7 +357,7 @@ impl Shares {
         target: VisualShareTarget,
         effects: &mut Vec<AgentEffect>,
     ) {
-        state.error = None;
+        state.clear_error();
         match state.thread.clone() {
             None => {
                 if self.new_thread_use.target() == Some(&target) {
