@@ -1,7 +1,9 @@
 // SPDX-License-Identifier: MIT
 use crowbar_protocol::lever::{HarnessInstanceStatus, HarnessKind, InstanceState};
 
-use super::super::types::{CommandInfo, EffortInfo, LastPick, Mark, ModelInfo, NewThreadStart, Offer, TurnState};
+use super::super::types::{
+    CommandInfo, EffortInfo, LastPick, Mark, ModeInfo, ModelInfo, NewThreadStart, Offer, TurnState,
+};
 use super::{AgentState, ModePick, SettingPick};
 
 impl AgentState {
@@ -85,6 +87,26 @@ impl AgentState {
             Some(first) => first.to_uppercase().collect::<String>() + chars.as_str(),
             None => String::new(),
         }
+    }
+
+    pub(crate) fn modes(&self) -> &[ModeInfo] {
+        &self.modes
+    }
+
+    pub(crate) fn modes_loading(&self) -> bool {
+        self.modes_loading
+    }
+
+    pub(crate) fn last_model(&self) -> Option<&str> {
+        self.last_model.as_deref()
+    }
+
+    pub(crate) fn last_effort(&self) -> Option<&str> {
+        self.last_effort.as_deref()
+    }
+
+    pub(crate) fn steering(&self) -> bool {
+        self.steering
     }
 
     /// Whether the harness's Model/mode offer failed or is still empty.

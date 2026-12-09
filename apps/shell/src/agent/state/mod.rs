@@ -713,24 +713,8 @@ impl AgentState {
         self.default_mode.as_deref()
     }
 
-    pub(crate) fn modes(&self) -> &[ModeInfo] {
-        &self.modes
-    }
-
-    pub(crate) fn modes_loading(&self) -> bool {
-        self.modes_loading
-    }
-
     pub(crate) fn modes_error(&self) -> Option<&str> {
         self.modes_error.as_deref()
-    }
-
-    pub(crate) fn last_model(&self) -> Option<&str> {
-        self.last_model.as_deref()
-    }
-
-    pub(crate) fn last_effort(&self) -> Option<&str> {
-        self.last_effort.as_deref()
     }
 
     pub(crate) fn models(&self) -> &[ModelInfo] {
@@ -741,36 +725,12 @@ impl AgentState {
         self.offer_known
     }
 
-    pub(crate) fn steering(&self) -> bool {
-        self.steering
-    }
-
-    pub(crate) fn sign_in_launched(&self) -> bool {
-        self.sign_in_launched
-    }
-
     pub(crate) fn catalog_epoch(&self) -> u64 {
         self.catalog_epoch
     }
 
     pub(crate) fn mark(&self) -> Mark {
         self.mark
-    }
-
-    pub(crate) fn mark_highlighted(&self) -> bool {
-        self.take_highlight || self.any_capture_stream_active()
-    }
-
-    pub(crate) fn effective_mark(&self) -> Mark {
-        if self.take_highlight && self.mark == Mark::Idle {
-            Mark::Looking
-        } else {
-            self.mark
-        }
-    }
-
-    pub(crate) fn yolo_mode(&self) -> bool {
-        self.yolo_mode
     }
 
     pub(crate) fn active_allowances(&self) -> &[ShareAllowance] {
@@ -784,10 +744,6 @@ impl AgentState {
     #[cfg(any(test, feature = "gallery"))]
     pub(crate) fn active_streams(&self) -> &[ActiveCaptureStream] {
         &self.active_streams
-    }
-
-    pub(crate) fn hands_stopped(&self) -> bool {
-        self.hands_stopped
     }
 
     pub(crate) fn enter_list_view(&mut self) {
@@ -817,22 +773,5 @@ impl AgentState {
         self.missing_model = Some(format!(
             "No Model is available. Turn on {harness}'s free hosted Models or sign in to a provider."
         ));
-    }
-
-    pub(crate) fn begin_choosing_free_models(&mut self, enabled: bool) {
-        self.error = None;
-        if enabled {
-            self.sign_in_launched = false;
-        }
-    }
-
-    pub(crate) fn begin_sign_in(&mut self) {
-        self.error = None;
-        self.sign_in_launched = true;
-    }
-
-    pub(crate) fn sign_in_launch_failed(&mut self, error: String) {
-        self.sign_in_launched = false;
-        self.error = Some(error);
     }
 }

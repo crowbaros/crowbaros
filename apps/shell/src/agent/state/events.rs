@@ -7,6 +7,27 @@ use super::AgentState;
 use crowbar_protocol::lever::InstanceState;
 
 impl AgentState {
+    pub(crate) fn sign_in_launched(&self) -> bool {
+        self.sign_in_launched
+    }
+
+    pub(crate) fn begin_choosing_free_models(&mut self, enabled: bool) {
+        self.error = None;
+        if enabled {
+            self.sign_in_launched = false;
+        }
+    }
+
+    pub(crate) fn begin_sign_in(&mut self) {
+        self.error = None;
+        self.sign_in_launched = true;
+    }
+
+    pub(crate) fn sign_in_launch_failed(&mut self, error: String) {
+        self.sign_in_launched = false;
+        self.error = Some(error);
+    }
+
     /// Says whose a refused archive or delete is. Asked of the thread in
     /// front, it is that thread's error, as it would be from the thread's
     /// own Archive or Delete. Asked of any other thread from its row, it

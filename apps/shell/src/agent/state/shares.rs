@@ -2,7 +2,7 @@
 use crowbar_protocol::lever::{share_kind_is_capture, share_kind_is_use};
 use std::collections::BTreeMap;
 
-use super::super::types::{RequestView, RootSign, request_view, share_request_view};
+use super::super::types::{Mark, RequestView, RootSign, request_view, share_request_view};
 use super::AgentState;
 use crate::compositor::{ActiveCaptureStream, ActiveWindowUse, ShareAllowance, ShareKind};
 
@@ -103,9 +103,29 @@ impl AgentState {
         changed || self.mark != before_mark
     }
 
+    pub(crate) fn hands_stopped(&self) -> bool {
+        self.hands_stopped
+    }
+
     /// Marks the Agent's hands as stopped until Fulcrum reports otherwise.
     pub(crate) fn mark_hands_stopped(&mut self) {
         self.hands_stopped = true;
+    }
+
+    pub(crate) fn yolo_mode(&self) -> bool {
+        self.yolo_mode
+    }
+
+    pub(crate) fn mark_highlighted(&self) -> bool {
+        self.take_highlight || !self.active_streams.is_empty()
+    }
+
+    pub(crate) fn effective_mark(&self) -> Mark {
+        if self.take_highlight && self.mark == Mark::Idle {
+            Mark::Looking
+        } else {
+            self.mark
+        }
     }
 
     /// Sets YOLO mode and the threads' root allowances as Fulcrum holds
