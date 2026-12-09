@@ -29,7 +29,7 @@ The socket helpers check their peers with `SO_PEERCRED`. Their runit services ar
 
 On its own socket, `crowbar-unlock` takes one line of JSON and answers with
 one, as the launcher does (`crowbar_ipc::line`). To the compositor,
-`crowbar-unlock` speaks the compositor's framing ([`crowbar-ipc`](../../libs/crowbar-ipc/src/frames.rs)):
+`crowbar-unlock` speaks the compositor's framing ([`crowbar-ipc`](../../libs/crowbar-ipc/src/frames/mod.rs)):
 a length and then JSON, with the version stated first, as
 [the control channel](../../compositor/README.md#the-control-channel) has it.
 `crowbar-root-helper` speaks the same version-1 framed JSON on its socket.
@@ -49,7 +49,7 @@ are settled here:
    binary, lockfile, or CI job.
 2. **Socket message schema (`crowbar_ipc::root_helper`).** Clients connect to
    `/run/crowbar-root-helper/socket` (`CROWBAR_ROOT_HELPER_SOCKET` for tests)
-   and speak [`crowbar_ipc::frames`](../../libs/crowbar-ipc/src/frames.rs):
+   and speak [`crowbar_ipc::frames`](../../libs/crowbar-ipc/src/frames/mod.rs):
    4-byte big-endian length-prefixed UTF-8 JSON with the exact version-1
    handshake `{"version":1}` in both directions (request limit 256 KiB; reply
    limit 4 MiB). Framed JSON (rather than one-line RPC) keeps protocol version
@@ -175,7 +175,7 @@ are settled here:
    left three things to this slice, settled so:
    - **How the password is checked: libcrypt against `/etc/shadow`.** The
      root helper checks it as `crowbar-unlock` checks the lock screen's
-     (`crypt.rs`, `unlock::shadow_hash`, `unlock::password_matches`), against
+     (`crypt.rs`: `crypt::shadow_hash`, `crypt::password_matches`), against
      the account with `--person-uid`, so the desktop and the console take the
      same password the same way. A locked or empty field (`!`, `*`, or
      nothing) matches nothing. Not PAM: Base's PAM stack is `pam_unix` alone,
