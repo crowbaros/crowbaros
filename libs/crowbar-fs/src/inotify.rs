@@ -1,11 +1,13 @@
 // SPDX-License-Identifier: MIT
-//! A non-blocking Linux `inotify` instance, and what every watcher of a
-//! directory that may not exist yet needs: the deepest ancestor that does
-//! exist, the events to ask of it, and what one event means for the watcher.
+//! A non-blocking Linux `inotify` instance, and the parts this crate's watcher
+//! of directories that may not exist yet is made of: the deepest ancestor
+//! that does exist, the events to ask of it, and what one event means for a
+//! watch.
 //!
-//! The instance holds watches by path and reads its events as [`Event`]s.
-//! Which directories to watch, when to place a watch again, and what to do
-//! when a watch cannot be placed stay with the caller.
+//! The instance holds watches by path and reads its events as [`Event`]s. A
+//! caller that knows its directories are there places its own watches on it.
+//! The parts for following a directory that may not exist yet are the
+//! crate's own, so its `DirWatcher` is the only watcher made of them.
 
 use std::{
     ffi::{CString, OsStr, OsString},
@@ -17,7 +19,7 @@ use std::{
 
 /// The events to ask of an ancestor that stands in for a directory which does
 /// not exist yet: an entry appeared in it, or it was deleted or moved itself.
-pub const ANCESTOR_MASK: u32 = libc::IN_CREATE | libc::IN_MOVED_TO | libc::IN_DELETE_SELF | libc::IN_MOVE_SELF;
+pub(crate) const ANCESTOR_MASK: u32 = libc::IN_CREATE | libc::IN_MOVED_TO | libc::IN_DELETE_SELF | libc::IN_MOVE_SELF;
 
 /// One event as the kernel gave it.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -33,11 +35,11 @@ pub struct Event {
 /// What one event asks of a watcher that follows a directory through its
 /// ancestors.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
-pub struct Reaction {
+pub(crate) struct Reaction {
     /// The directory, or an entry the watcher wants in it, changed.
-    pub changed: bool,
+    pub(crate) changed: bool,
     /// The watch must be placed again, on the deepest directory that exists now.
-    pub rearm: bool,
+    pub(crate) rearm: bool,
 }
 
 impl Event {
@@ -54,7 +56,7 @@ impl Event {
     /// the directory itself, an event is a change when it names one of
     /// `filenames`, when `filenames` is empty, or when it carries no name that
     /// is valid UTF-8. A lost watch is a change only on the directory itself.
-    pub fn reaction(&self, at_target: bool, filenames: &[String]) -> Reaction {
+    pub(crate) fn reaction(&self, at_target: bool, filenames: &[String]) -> Reaction {
         if self.watch_lost() {
             return Reaction {
                 changed: at_target,
@@ -201,7 +203,7 @@ impl Inotify {
 /// The directory to watch on behalf of `target`: `target` itself when it is a
 /// directory (`true`), or else its nearest ancestor that is one (`false`).
 /// `None` when no ancestor is a directory.
-pub fn deepest_existing_dir(target: &Path) -> Option<(PathBuf, bool)> {
+pub(crate) fn deepest_existing_dir(target: &Path) -> Option<(PathBuf, bool)> {
     let mut cur = target;
     let mut exact = true;
     loop {
