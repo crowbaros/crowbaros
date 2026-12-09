@@ -382,6 +382,23 @@ impl AgentState {
         })
     }
 
+    /// Whether any thread currently holds a live Allowance in Fulcrum
+    /// (excluding turn-scoped `once` use shares).
+    pub(crate) fn any_allowance_active(&self) -> bool {
+        self.active_allowances.iter().any(|a| !a.turn_only)
+    }
+
+    /// Whether any thread's Agent pointer is currently at work in a window.
+    pub(crate) fn any_window_in_use(&self) -> bool {
+        !self.active_uses.is_empty()
+    }
+
+    /// Whether any thread currently has an open capture stream watching a
+    /// window or display.
+    pub(crate) fn any_capture_stream_active(&self) -> bool {
+        !self.active_streams.is_empty()
+    }
+
     /// Whether `thread` holds an active Allowance in Fulcrum matching `(kind, target)`.
     fn base_mark(&self) -> Mark {
         // Fulcrum-held asks wait on the user regardless of Lever state (ADR 0054).

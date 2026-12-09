@@ -81,23 +81,6 @@ impl AgentState {
             .collect()
     }
 
-    /// Whether any thread currently holds a live Allowance in Fulcrum
-    /// (excluding turn-scoped `once` use shares).
-    pub(crate) fn any_allowance_active(&self) -> bool {
-        self.active_allowances.iter().any(|a| !a.turn_only)
-    }
-
-    /// Whether any thread's Agent pointer is currently at work in a window.
-    pub(crate) fn any_window_in_use(&self) -> bool {
-        !self.active_uses.is_empty()
-    }
-
-    /// Whether any thread currently has an open capture stream watching a
-    /// window or display.
-    pub(crate) fn any_capture_stream_active(&self) -> bool {
-        !self.active_streams.is_empty()
-    }
-
     /// Atomically updates active Fulcrum allowances, active window uses, active
     /// capture streams, and global stop state from `shares_changed` / `list_shares`.
     pub(crate) fn set_shares_state(
