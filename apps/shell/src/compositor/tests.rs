@@ -899,3 +899,754 @@ fn a_clipboard_history_reply_is_read_for_its_items() {
         peer.join().unwrap();
     }
 }
+
+fn assert_event_eq(actual: Option<Event>, expected: Option<Event>, context: &str) {
+    let matches = match (&actual, &expected) {
+        (None, None) => true,
+        (Some(Event::Toggle), Some(Event::Toggle))
+        | (Some(Event::Screenshot), Some(Event::Screenshot))
+        | (Some(Event::ClipboardChanged), Some(Event::ClipboardChanged))
+        | (Some(Event::StopAgent), Some(Event::StopAgent))
+        | (Some(Event::PutAgentAway), Some(Event::PutAgentAway)) => true,
+        (Some(Event::Picker(a)), Some(Event::Picker(b))) => a == b,
+        (Some(Event::Summon(a)), Some(Event::Summon(b))) => a == b,
+        (Some(Event::MediaKey(a)), Some(Event::MediaKey(b))) => a == b,
+        (Some(Event::Lock(a)), Some(Event::Lock(b))) => a == b,
+        (Some(Event::Snapshot(a)), Some(Event::Snapshot(b))) => a == b,
+        (Some(Event::Displays(a)), Some(Event::Displays(b))) => a == b,
+        (Some(Event::SharesChanged(a)), Some(Event::SharesChanged(b))) => a == b,
+        (Some(Event::AsksWaiting(a)), Some(Event::AsksWaiting(b))) => a == b,
+        (Some(Event::RootState(a)), Some(Event::RootState(b))) => a == b,
+        (Some(Event::ShareTake(a)), Some(Event::ShareTake(b))) => a == b,
+        _ => false,
+    };
+    assert!(matches, "{context}: got {actual:?}, expected {expected:?}");
+}
+
+fn fixture_dir() -> std::path::PathBuf {
+    std::path::PathBuf::from(concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../../compositor/tests/fixtures/shell-control"
+    ))
+}
+
+fn pump_frame(frame_text: &str) -> (Option<Event>, bool) {
+    let (tx, rx) = channel();
+    let (ours, mut theirs) = UnixStream::pair().unwrap();
+    let compositor = Compositor::new(ours, Some(tx)).unwrap();
+    exchange_versions(&mut theirs);
+    theirs.write_all(&framed(frame_text)).unwrap();
+    compositor.pump();
+    let event = rx.try_recv().ok();
+    assert!(rx.try_recv().is_err(), "unexpected second event for {frame_text}");
+    (event, compositor.closed())
+}
+
+fn pinned_desk() -> Snapshot {
+    let persons = Client {
+        address: "0x1".into(),
+        class: "org.example.Editor".into(),
+        title: "notes.md".into(),
+        workspace: Workspace { id: 1 },
+        output: "DP-1".into(),
+        ..Client::default()
+    };
+    let threads = Client {
+        address: "0x4".into(),
+        class: "org.example.Page".into(),
+        title: "Example Domain".into(),
+        workspace: Workspace { id: AGENT_WORKSPACE },
+        thread: Some("t-0123456789ab".into()),
+        ..Client::default()
+    };
+    Snapshot {
+        workspace: 1,
+        clients: vec![persons.clone(), threads],
+        active: persons,
+        connected: true,
+        locked: false,
+        visiting: None,
+    }
+}
+
+fn pinned_shares(with_active: bool, stopped: bool) -> SharesSnapshot {
+    SharesSnapshot {
+        allowances: vec![
+            ShareAllowance {
+                thread: "t-0123456789ab".into(),
+                kind: "use_window".into(),
+                target: Some("0x1".into()),
+                turn_only: false,
+            },
+            ShareAllowance {
+                thread: "t-0123456789ab".into(),
+                kind: "use_display".into(),
+                target: Some("DP-1".into()),
+                turn_only: true,
+            },
+        ],
+        active_uses: if with_active {
+            vec![ActiveWindowUse {
+                thread: "t-0123456789ab".into(),
+                window: "0x1".into(),
+            }]
+        } else {
+            Vec::new()
+        },
+        active_streams: if with_active {
+            vec![ActiveCaptureStream {
+                thread: "t-0123456789ab".into(),
+                kind: "window".into(),
+                target: "0x1".into(),
+            }]
+        } else {
+            Vec::new()
+        },
+        stopped,
+    }
+}
+
+#[test]
+fn every_event_fixture_and_its_extra_field_form_is_read_over_the_channel() {
+    let expected_events: Vec<(&str, Event)> = vec![
+        ("asks.event.json", Event::AsksWaiting(vec!["t-0123456789ab".into()])),
+        ("brightness_down.event.json", Event::MediaKey(MediaKey::BrightnessDown)),
+        ("brightness_up.event.json", Event::MediaKey(MediaKey::BrightnessUp)),
+        ("characters.event.json", Event::Picker(Kind::Characters)),
+        ("clipboard.event.json", Event::Picker(Kind::History)),
+        ("clipboard_changed.event.json", Event::ClipboardChanged),
+        ("launcher.event.json", Event::Toggle),
+        ("locked.event.json", Event::Lock(true)),
+        ("mic_mute.event.json", Event::MediaKey(MediaKey::MicMute)),
+        (
+            "outputs.event.json",
+            Event::Displays(vec!["DP-1".into(), "HDMI-A-1".into()]),
+        ),
+        ("put_agent_away.event.json", Event::PutAgentAway),
+        (
+            "root.event.json",
+            Event::RootState(RootState {
+                yolo: true,
+                allowances: vec!["t-0123456789ab".into()],
+            }),
+        ),
+        ("screenshot.event.json", Event::Screenshot),
+        (
+            "share_take.event.json",
+            Event::ShareTake(ShareTake {
+                thread: "t-0123456789ab".into(),
+                kind: "window".into(),
+                target: Some("0x1".into()),
+            }),
+        ),
+        (
+            "shares_changed.event.json",
+            Event::SharesChanged(pinned_shares(true, false)),
+        ),
+        ("snapshot.event.json", Event::Snapshot(pinned_desk())),
+        ("stop_agent.event.json", Event::StopAgent),
+        (
+            "summon.event.json",
+            Event::Summon(Summon {
+                output: "DP-1".into(),
+                width: 1280.0,
+                keyboard: false,
+            }),
+        ),
+        ("unlocked.event.json", Event::Lock(false)),
+        ("volume_down.event.json", Event::MediaKey(MediaKey::VolumeDown)),
+        ("volume_mute.event.json", Event::MediaKey(MediaKey::VolumeMute)),
+        ("volume_up.event.json", Event::MediaKey(MediaKey::VolumeUp)),
+    ];
+
+    let dir = fixture_dir();
+    let mut covered = std::collections::BTreeSet::new();
+    for (file, expected) in &expected_events {
+        covered.insert((*file).to_string());
+        let raw = std::fs::read_to_string(dir.join(file)).unwrap();
+        let (event, closed) = pump_frame(&raw);
+        assert!(!closed, "{file} closed the channel");
+        assert_event_eq(event, Some(expected.clone()), file);
+
+        let mut with_extra: serde_json::Value = serde_json::from_str(&raw).unwrap();
+        with_extra
+            .as_object_mut()
+            .unwrap()
+            .insert("extra_field".into(), serde_json::json!(1));
+        let extra_text = serde_json::to_string(&with_extra).unwrap();
+        let (event, closed) = pump_frame(&extra_text);
+        assert!(!closed, "{file} with extra field closed the channel");
+        assert_event_eq(event, Some(expected.clone()), &format!("{file} + extra_field"));
+    }
+
+    let actual_files: std::collections::BTreeSet<String> = std::fs::read_dir(&dir)
+        .unwrap()
+        .map(|entry| entry.unwrap().file_name().into_string().unwrap())
+        .filter(|name| name.ends_with(".event.json"))
+        .collect();
+    assert_eq!(covered, actual_files);
+}
+
+#[test]
+fn every_reply_fixture_is_read_with_its_exact_outcome() {
+    let dir = fixture_dir();
+    let reply_text = |name: &str| std::fs::read_to_string(dir.join(name)).unwrap();
+
+    type ReplyCall = fn(&Compositor) -> anyhow::Result<String>;
+    let run_reply = |file: &str, call: ReplyCall| {
+        let raw = reply_text(file);
+        let (ours, mut theirs) = UnixStream::pair().unwrap();
+        let peer = std::thread::spawn(move || {
+            exchange_versions(&mut theirs);
+            read_frame(&mut theirs);
+            theirs.write_all(&framed(&raw)).unwrap();
+        });
+        let compositor = Compositor::new(ours, None).unwrap();
+        let result = call(&compositor);
+        let closed = compositor.closed();
+        peer.join().unwrap();
+        (result, closed)
+    };
+
+    let mut covered = std::collections::BTreeSet::new();
+
+    let (snap, closed) = run_reply("snapshot.reply.json", |c| Ok(format!("{:?}", c.snapshot()?)));
+    assert!(!closed);
+    assert_eq!(snap.unwrap(), format!("{:?}", pinned_desk()));
+    covered.insert("snapshot.reply.json".to_string());
+
+    let (shot, closed) = run_reply("prepare_screenshot.reply.json", |c| {
+        Ok(format!("{:?}", c.prepare_screenshot()?))
+    });
+    assert!(!closed);
+    assert_eq!(
+        shot.unwrap(),
+        r#"Target { output: "DP-1", width: 1280, height: 800, scale_120: 120, windows: [[48, 48, 400, 300]] }"#
+    );
+    covered.insert("prepare_screenshot.reply.json".to_string());
+
+    let (history, closed) = run_reply("clipboard_history.reply.json", |c| {
+        Ok(format!("{:?}", c.clipboard_history(false)?))
+    });
+    assert!(!closed);
+    assert_eq!(
+        history.unwrap(),
+        format!("{:?}", vec!["copied text".to_string(), "earlier text".to_string()])
+    );
+    covered.insert("clipboard_history.reply.json".to_string());
+
+    let (shares, closed) = run_reply("list_shares.reply.json", |c| Ok(format!("{:?}", c.list_shares()?)));
+    assert!(!closed);
+    assert_eq!(shares.unwrap(), format!("{:?}", pinned_shares(false, true)));
+    covered.insert("list_shares.reply.json".to_string());
+
+    let (refused, closed) = run_reply("error.reply.json", |c| c.lock(false).map(|()| String::new()));
+    assert!(!closed);
+    assert_eq!(
+        refused.unwrap_err().to_string(),
+        r#"The compositor refused: "the shell's word is not enough: the unlock authority unlocks""#
+    );
+    covered.insert("error.reply.json".to_string());
+
+    let ack_cases: [(&str, ReplyCall); 24] = [
+        ("ask_root_allowance.reply.json", |c| {
+            c.ask_root_allowance("t-0123456789ab").map(|()| String::new())
+        }),
+        ("ask_yolo_mode.reply.json", |c| {
+            c.ask_yolo_mode().map(|()| String::new())
+        }),
+        ("bind_share.reply.json", |c| {
+            c.bind_share("pending:1", "t-1").map(|()| String::new())
+        }),
+        ("clipboard_clear.reply.json", |c| c.launching().map(|()| String::new())),
+        ("clipboard_start.reply.json", |c| {
+            c.clipboard_start().map(|()| String::new())
+        }),
+        ("close_window.reply.json", |c| {
+            c.close_window("0x1").map(|()| String::new())
+        }),
+        ("end_root_allowance.reply.json", |c| {
+            c.end_root_allowance("t-0123456789ab").map(|()| String::new())
+        }),
+        ("focus_agent.reply.json", |c| {
+            c.agent_keyboard(true).map(|()| String::new())
+        }),
+        ("focus_window.reply.json", |c| {
+            c.focus_window("0x1").map(|()| String::new())
+        }),
+        ("focus_workspace.reply.json", |c| {
+            c.focus_workspace(1).map(|()| String::new())
+        }),
+        ("grant_share.reply.json", |c| {
+            c.grant_share("t-1", ShareKind::Clipboard, None, ShareScope::Allowance, None)
+                .map(|()| String::new())
+        }),
+        ("grant_shares.reply.json", |c| {
+            c.grant_shares("t-1", &SharesGrantRequest::default())
+                .map(|()| String::new())
+        }),
+        ("launching.reply.json", |c| c.launching().map(|()| String::new())),
+        ("lock.reply.json", |c| c.lock(true).map(|()| String::new())),
+        ("move_window.reply.json", |c| {
+            c.move_window("0x1", 2).map(|()| String::new())
+        }),
+        ("resume_agent.reply.json", |c| c.resume_agent().map(|()| String::new())),
+        ("return_window.reply.json", |c| {
+            c.return_window("0x4").map(|()| String::new())
+        }),
+        ("revoke_share.reply.json", |c| {
+            c.revoke_share("t-1", None, None, None).map(|()| String::new())
+        }),
+        ("set_theme.reply.json", |c| {
+            c.set_theme(&crowbar_theme::ThemeColors::studio_neutral())
+                .map(|()| String::new())
+        }),
+        ("show_agent_workspace.reply.json", |c| {
+            c.show_agent_workspace("t-1").map(|()| String::new())
+        }),
+        ("stop_agent.reply.json", |c| c.stop_agent().map(|()| String::new())),
+        ("unfocus_agent.reply.json", |c| {
+            c.agent_keyboard(false).map(|()| String::new())
+        }),
+        ("unlock.reply.json", |c| c.lock(false).map(|()| String::new())),
+        ("yolo_mode_off.reply.json", |c| {
+            c.yolo_mode_off().map(|()| String::new())
+        }),
+    ];
+    for (file, call) in ack_cases {
+        let (result, closed) = run_reply(file, call);
+        assert!(!closed, "{file} closed the channel");
+        assert!(result.is_ok(), "{file}: {result:?}");
+        covered.insert(file.to_string());
+    }
+
+    let actual_files: std::collections::BTreeSet<String> = std::fs::read_dir(&dir)
+        .unwrap()
+        .map(|entry| entry.unwrap().file_name().into_string().unwrap())
+        .filter(|name| name.ends_with(".reply.json"))
+        .collect();
+    assert_eq!(covered, actual_files);
+}
+
+#[test]
+fn every_event_handles_missing_and_wrong_type_fields_with_its_exact_leniency() {
+    let ignored_cases: &[(&str, &str)] = &[
+        (
+            "summon missing output",
+            r#"{"event":"summon","width":1280,"keyboard":false}"#,
+        ),
+        (
+            "summon missing width",
+            r#"{"event":"summon","output":"DP-1","keyboard":false}"#,
+        ),
+        (
+            "summon missing keyboard",
+            r#"{"event":"summon","output":"DP-1","width":1280}"#,
+        ),
+        (
+            "summon wrong output",
+            r#"{"event":"summon","output":1,"width":1280,"keyboard":false}"#,
+        ),
+        (
+            "summon wrong width",
+            r#"{"event":"summon","output":"DP-1","width":"wide","keyboard":false}"#,
+        ),
+        (
+            "summon wrong keyboard",
+            r#"{"event":"summon","output":"DP-1","width":1280,"keyboard":"no"}"#,
+        ),
+        (
+            "snapshot missing workspace",
+            r#"{"event":"snapshot","active":null,"windows":[]}"#,
+        ),
+        (
+            "snapshot missing windows",
+            r#"{"event":"snapshot","workspace":1,"active":null}"#,
+        ),
+        (
+            "snapshot wrong workspace",
+            r#"{"event":"snapshot","workspace":"1","active":null,"windows":[]}"#,
+        ),
+        (
+            "snapshot wrong active",
+            r#"{"event":"snapshot","workspace":1,"active":1,"windows":[]}"#,
+        ),
+        (
+            "snapshot wrong locked",
+            r#"{"event":"snapshot","workspace":1,"active":null,"locked":"no","windows":[]}"#,
+        ),
+        (
+            "snapshot null locked",
+            r#"{"event":"snapshot","workspace":1,"active":null,"locked":null,"windows":[]}"#,
+        ),
+        (
+            "snapshot wrong visiting",
+            r#"{"event":"snapshot","workspace":1,"active":null,"visiting":1,"windows":[]}"#,
+        ),
+        (
+            "snapshot wrong windows",
+            r#"{"event":"snapshot","workspace":1,"active":null,"windows":{}}"#,
+        ),
+        (
+            "snapshot window missing id",
+            r#"{"event":"snapshot","workspace":1,"windows":[{"app_id":"a","title":"t","workspace":1}]}"#,
+        ),
+        (
+            "snapshot window missing app_id",
+            r#"{"event":"snapshot","workspace":1,"windows":[{"id":"0x1","title":"t","workspace":1}]}"#,
+        ),
+        (
+            "snapshot window missing title",
+            r#"{"event":"snapshot","workspace":1,"windows":[{"id":"0x1","app_id":"a","workspace":1}]}"#,
+        ),
+        (
+            "snapshot window missing workspace",
+            r#"{"event":"snapshot","workspace":1,"windows":[{"id":"0x1","app_id":"a","title":"t"}]}"#,
+        ),
+        ("shares_changed missing allowances", r#"{"event":"shares_changed"}"#),
+        (
+            "shares_changed null allowances",
+            r#"{"event":"shares_changed","allowances":null}"#,
+        ),
+        (
+            "shares_changed wrong allowances",
+            r#"{"event":"shares_changed","allowances":"bad"}"#,
+        ),
+        (
+            "shares_changed wrong turn_uses",
+            r#"{"event":"shares_changed","allowances":[],"turn_uses":"bad"}"#,
+        ),
+        (
+            "shares_changed wrong active_uses",
+            r#"{"event":"shares_changed","allowances":[],"active_uses":"bad"}"#,
+        ),
+        (
+            "shares_changed wrong active_streams",
+            r#"{"event":"shares_changed","allowances":[],"active_streams":"bad"}"#,
+        ),
+        ("root missing yolo", r#"{"event":"root","allowances":[]}"#),
+        ("root wrong yolo", r#"{"event":"root","yolo":"yes","allowances":[]}"#),
+        ("root null yolo", r#"{"event":"root","yolo":null,"allowances":[]}"#),
+        (
+            "root null allowances",
+            r#"{"event":"root","yolo":true,"allowances":null}"#,
+        ),
+        (
+            "root wrong allowances",
+            r#"{"event":"root","yolo":true,"allowances":"bad"}"#,
+        ),
+        ("asks missing threads", r#"{"event":"asks"}"#),
+        ("asks null threads", r#"{"event":"asks","threads":null}"#),
+        ("asks wrong threads string", r#"{"event":"asks","threads":"t-1"}"#),
+        ("asks wrong threads item", r#"{"event":"asks","threads":[1]}"#),
+        ("share_take missing thread", r#"{"event":"share_take","kind":"window"}"#),
+        ("share_take missing kind", r#"{"event":"share_take","thread":"t-1"}"#),
+        (
+            "share_take wrong thread",
+            r#"{"event":"share_take","thread":1,"kind":"window"}"#,
+        ),
+        (
+            "share_take wrong kind",
+            r#"{"event":"share_take","thread":"t-1","kind":1}"#,
+        ),
+        (
+            "share_take wrong target",
+            r#"{"event":"share_take","thread":"t-1","kind":"window","target":1}"#,
+        ),
+        ("outputs missing outputs", r#"{"event":"outputs"}"#),
+        ("outputs null outputs", r#"{"event":"outputs","outputs":null}"#),
+        (
+            "outputs wrong outputs string",
+            r#"{"event":"outputs","outputs":"DP-1"}"#,
+        ),
+        ("outputs wrong outputs item", r#"{"event":"outputs","outputs":[1]}"#),
+    ];
+
+    for (label, frame) in ignored_cases {
+        let (event, closed) = pump_frame(frame);
+        assert!(!closed, "{label} closed the channel");
+        assert_event_eq(event, None, label);
+    }
+
+    let minimal_snapshot = Snapshot {
+        workspace: 1,
+        clients: vec![Client {
+            address: "0x1".into(),
+            class: "a".into(),
+            title: "t".into(),
+            workspace: Workspace { id: 1 },
+            ..Client::default()
+        }],
+        active: Client::default(),
+        connected: true,
+        locked: false,
+        visiting: None,
+    };
+    let accepted_cases: Vec<(&str, &str, Event)> = vec![
+        (
+            "snapshot missing optional fields",
+            r#"{"event":"snapshot","workspace":1,"windows":[{"id":"0x1","app_id":"a","title":"t","workspace":1}]}"#,
+            Event::Snapshot(minimal_snapshot),
+        ),
+        (
+            "shares_changed minimal",
+            r#"{"event":"shares_changed","allowances":[]}"#,
+            Event::SharesChanged(SharesSnapshot::default()),
+        ),
+        (
+            "shares_changed null optionals",
+            r#"{"event":"shares_changed","allowances":[],"turn_uses":null,"active_uses":null,"active_streams":null,"stopped":null}"#,
+            Event::SharesChanged(SharesSnapshot::default()),
+        ),
+        (
+            "shares_changed stopped string ignored as false",
+            r#"{"event":"shares_changed","allowances":[],"stopped":"yes"}"#,
+            Event::SharesChanged(SharesSnapshot::default()),
+        ),
+        (
+            "shares_changed stopped number ignored as false",
+            r#"{"event":"shares_changed","allowances":[],"stopped":1}"#,
+            Event::SharesChanged(SharesSnapshot::default()),
+        ),
+        (
+            "shares_changed stopped array ignored as false",
+            r#"{"event":"shares_changed","allowances":[],"stopped":[true]}"#,
+            Event::SharesChanged(SharesSnapshot::default()),
+        ),
+        (
+            "shares_changed stopped object ignored as false",
+            r#"{"event":"shares_changed","allowances":[],"stopped":{"a":1}}"#,
+            Event::SharesChanged(SharesSnapshot::default()),
+        ),
+        (
+            "shares_changed overwrites turn_only from array origin",
+            r#"{"event":"shares_changed","allowances":[{"thread":"t-1","kind":"clipboard","turn_only":true}],"turn_uses":[{"thread":"t-2","kind":"use_window","target":"0x1","turn_only":false}]}"#,
+            Event::SharesChanged(SharesSnapshot {
+                allowances: vec![
+                    ShareAllowance {
+                        thread: "t-1".into(),
+                        kind: "clipboard".into(),
+                        target: None,
+                        turn_only: false,
+                    },
+                    ShareAllowance {
+                        thread: "t-2".into(),
+                        kind: "use_window".into(),
+                        target: Some("0x1".into()),
+                        turn_only: true,
+                    },
+                ],
+                active_uses: Vec::new(),
+                active_streams: Vec::new(),
+                stopped: false,
+            }),
+        ),
+        (
+            "root missing allowances defaults empty",
+            r#"{"event":"root","yolo":true}"#,
+            Event::RootState(RootState {
+                yolo: true,
+                allowances: Vec::new(),
+            }),
+        ),
+        (
+            "share_take missing target defaults none",
+            r#"{"event":"share_take","thread":"t-1","kind":"clipboard"}"#,
+            Event::ShareTake(ShareTake {
+                thread: "t-1".into(),
+                kind: "clipboard".into(),
+                target: None,
+            }),
+        ),
+        (
+            "share_take null target defaults none",
+            r#"{"event":"share_take","thread":"t-1","kind":"clipboard","target":null}"#,
+            Event::ShareTake(ShareTake {
+                thread: "t-1".into(),
+                kind: "clipboard".into(),
+                target: None,
+            }),
+        ),
+    ];
+
+    for (label, frame, expected) in accepted_cases {
+        let (event, closed) = pump_frame(frame);
+        assert!(!closed, "{label} closed the channel");
+        assert_event_eq(event, Some(expected), label);
+    }
+}
+
+#[test]
+fn awkward_frames_are_classified_and_handled_consistently_in_exchange_and_pump() {
+    let ignored_event_frames: &[(&str, &str)] = &[
+        ("unknown event name", r#"{"event":"unknown_event"}"#),
+        ("empty event name", r#"{"event":""}"#),
+        ("unknown event with extra", r#"{"event":"confirm","extra":1}"#),
+        ("null event tag", r#"{"event":null}"#),
+        ("number event tag", r#"{"event":123}"#),
+        ("bool event tag", r#"{"event":true}"#),
+        ("array event tag", r#"{"event":[]}"#),
+        ("object event tag", r#"{"event":{}}"#),
+        ("malformed known event", r#"{"event":"summon","output":1}"#),
+        ("both unknown event and reply", r#"{"event":"unknown","reply":"ok"}"#),
+        ("both null event and reply", r#"{"event":null,"reply":"ok"}"#),
+        (
+            "both malformed event and error reply",
+            r#"{"event":"summon","output":1,"reply":"error","message":"no"}"#,
+        ),
+    ];
+
+    for (label, frame) in ignored_event_frames {
+        let (event, closed) = pump_frame(frame);
+        assert!(!closed, "pump {label} closed the channel");
+        assert_event_eq(event, None, &format!("pump {label}"));
+
+        let (tx, rx) = channel();
+        let (ours, mut theirs) = UnixStream::pair().unwrap();
+        let frame_owned = (*frame).to_string();
+        let peer = std::thread::spawn(move || {
+            exchange_versions(&mut theirs);
+            read_frame(&mut theirs);
+            theirs.write_all(&framed(&frame_owned)).unwrap();
+            theirs.write_all(&framed(r#"{"reply":"ok"}"#)).unwrap();
+        });
+        let compositor = Compositor::new(ours, Some(tx)).unwrap();
+        compositor
+            .launching()
+            .unwrap_or_else(|e| panic!("exchange {label}: {e}"));
+        assert!(!compositor.closed(), "exchange {label} closed the channel");
+        assert_event_eq(rx.try_recv().ok(), None, &format!("exchange {label}"));
+        peer.join().unwrap();
+    }
+
+    let both_valid = r#"{"event":"launcher","reply":"ok"}"#;
+    let (event, closed) = pump_frame(both_valid);
+    assert!(!closed);
+    assert_event_eq(event, Some(Event::Toggle), "pump both event and reply");
+
+    let (tx, rx) = channel();
+    let (ours, mut theirs) = UnixStream::pair().unwrap();
+    let peer = std::thread::spawn(move || {
+        exchange_versions(&mut theirs);
+        read_frame(&mut theirs);
+        theirs.write_all(&framed(both_valid)).unwrap();
+        theirs.write_all(&framed(r#"{"reply":"ok"}"#)).unwrap();
+    });
+    let compositor = Compositor::new(ours, Some(tx)).unwrap();
+    compositor.launching().unwrap();
+    assert!(!compositor.closed());
+    assert_event_eq(rx.try_recv().ok(), Some(Event::Toggle), "exchange both event and reply");
+    peer.join().unwrap();
+
+    let unexpected_frames: &[(&str, &str)] = &[
+        ("empty object", r#"{}"#),
+        ("neither event nor reply", r#"{"op":"snapshot"}"#),
+        ("number reply", r#"{"reply":1}"#),
+        ("null reply", r#"{"reply":null}"#),
+        ("bool reply", r#"{"reply":true}"#),
+        ("array reply", r#"{"reply":[]}"#),
+        ("object reply", r#"{"reply":{}}"#),
+        ("json null", "null"),
+        ("json true", "true"),
+        ("json false", "false"),
+        ("json positive int", "42"),
+        ("json negative int", "-7"),
+        ("json float", "1.5"),
+        ("json string", r#""ok""#),
+        ("json empty array", "[]"),
+        ("json non-empty array", r#"["reply","ok"]"#),
+    ];
+
+    for (label, frame) in unexpected_frames {
+        let (event, closed) = pump_frame(frame);
+        assert!(!closed, "pump {label} closed the channel");
+        assert_event_eq(event, None, &format!("pump {label}"));
+
+        let (compositor, peer) = answered(frame);
+        let err = compositor.launching().unwrap_err();
+        assert_eq!(err.to_string(), "Unexpected message from the compositor", "{label}");
+        assert!(compositor.closed(), "exchange {label} should close the channel");
+        peer.join().unwrap();
+    }
+
+    let (event, closed) = pump_frame("{not json");
+    assert!(!closed, "pump invalid json closed the channel");
+    assert_event_eq(event, None, "pump invalid json");
+
+    let (compositor, peer) = answered("{not json");
+    assert!(compositor.launching().is_err());
+    assert!(compositor.closed());
+    peer.join().unwrap();
+}
+
+#[test]
+fn outputs_and_list_shares_replies_keep_their_lenient_reading() {
+    let (compositor, peer) = answered(
+        r#"{"reply":"shares","allowances":[{"thread":"t-1","kind":"clipboard","turn_only":true}],"turn_uses":null,"active_uses":null,"active_streams":null,"stopped":"yes"}"#,
+    );
+    assert_eq!(
+        compositor.list_shares().unwrap(),
+        SharesSnapshot {
+            allowances: vec![ShareAllowance {
+                thread: "t-1".into(),
+                kind: "clipboard".into(),
+                target: None,
+                turn_only: false,
+            }],
+            active_uses: Vec::new(),
+            active_streams: Vec::new(),
+            stopped: false,
+        }
+    );
+    assert!(!compositor.closed());
+    peer.join().unwrap();
+
+    let (compositor, peer) = answered(r#"{"reply":"shares"}"#);
+    assert!(compositor.list_shares().is_err());
+    assert!(!compositor.closed());
+    peer.join().unwrap();
+
+    const OUTPUTS_FIXTURE: &str =
+        include_str!("../../../../compositor/tests/fixtures/settings-bridge/outputs.reply.json");
+    let (compositor, peer) = answered(OUTPUTS_FIXTURE);
+    let client = CompositorClient::from_adapter(Arc::new(compositor));
+    assert_eq!(
+        client.display_names(),
+        Some(vec!["DP-1".to_string(), "HDMI-A-1".to_string()])
+    );
+    peer.join().unwrap();
+
+    let (compositor, peer) = answered(
+        r#"{"reply":"outputs","outputs":[{"name":"DP-1"},{"name":"DP-1"},{"name":"  "},{"name":123},{},42,{"name":"HDMI-A-1"}]}"#,
+    );
+    let client = CompositorClient::from_adapter(Arc::new(compositor));
+    assert_eq!(
+        client.display_names(),
+        Some(vec!["DP-1".to_string(), "HDMI-A-1".to_string()])
+    );
+    peer.join().unwrap();
+
+    for malformed in [
+        r#"{"reply":"outputs"}"#,
+        r#"{"reply":"outputs","outputs":null}"#,
+        r#"{"reply":"outputs","outputs":"DP-1"}"#,
+    ] {
+        let (compositor, peer) = answered(malformed);
+        let client = CompositorClient::from_adapter(Arc::new(compositor));
+        assert_eq!(client.display_names(), None, "{malformed}");
+        peer.join().unwrap();
+    }
+
+    const ASK: &str = r#"{"op":"outputs"}"#;
+    let (compositor, peer) = scripted(vec![
+        (ASK, &[r#"{"reply":"outputs"}"#]),
+        (ASK, &[r#"{"reply":"outputs","outputs":null}"#]),
+        (ASK, &[r#"{"reply":"outputs","outputs":"DP-1"}"#]),
+        (ASK, &[r#"{"reply":"outputs","outputs":[]}"#]),
+        (ASK, &[r#"{"reply":"outputs","outputs":[42]}"#]),
+    ]);
+    let mut pauses = 0;
+    wait_for_a_display_on(&compositor, || pauses += 1).unwrap();
+    assert_eq!(pauses, 4);
+    peer.join().unwrap();
+}
