@@ -14,9 +14,9 @@ pub use preview::{
     is_valid_preview_package_name, split_preview_package_identifier, summarize_dry_run,
 };
 pub use xbps::{
-    has_xbps_stderr_error, install, install_at, needs_index, needs_index_with, parse_installed, parse_repos_need_index,
-    parse_search, parse_show, remove, remove_at, search, search_with, show, show_with, split_package_identifier,
-    update, update_at, validate_search_limit, xbps_query_path,
+    Carried, has_xbps_stderr_error, install, install_at, needs_index, needs_index_with, parse_installed,
+    parse_repos_need_index, parse_search, parse_show, remove, remove_at, repositories_carry, search, search_with, show,
+    show_with, split_package_identifier, update, update_at, validate_search_limit, xbps_query_path,
 };
 
 use crate::error::ActionError;

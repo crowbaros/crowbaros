@@ -167,7 +167,7 @@ const OUTSIDE_INTERFACE_OWNERS: &[OutsideInterface] = &[
     OutsideInterface {
         name: "xbps-query",
         spelled_by: &["libs/crowbar-actions", "base/helpers"],
-        started_by: &["base/helpers", "libs/crowbar-actions", "libs/crowbar-vendor-apps"],
+        started_by: &["base/helpers", "libs/crowbar-actions"],
     },
     OutsideInterface {
         name: "xbps-install",

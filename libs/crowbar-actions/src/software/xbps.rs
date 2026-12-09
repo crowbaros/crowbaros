@@ -414,3 +414,110 @@ pub fn update_at(socket: &Path, on_output: impl FnMut(OutputStream, &str)) -> Re
     serde_json::from_value(value)
         .map_err(|e| ActionError::corrupt_state(format!("Unreadable software update result from root helper: {e}")))
 }
+
+/// Whether Void's repositories carry a package name, as reported by `xbps-query -R`.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Carried {
+    Yes,
+    No,
+    Unknown(String),
+}
+
+fn repository_query(name: &str) -> Command {
+    let mut command = Command::new(XBPS_QUERY_NAME);
+    command
+        .arg("-R")
+        .arg(name)
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::piped());
+    command
+}
+
+fn cannot_run_repository_query(e: &io::Error) -> String {
+    format!("cannot run {XBPS_QUERY_NAME}: {e}")
+}
+
+fn repository_query_failed(out: &Output) -> String {
+    format!(
+        "{XBPS_QUERY_NAME} failed ({}): {}",
+        out.status,
+        String::from_utf8_lossy(&out.stderr).trim()
+    )
+}
+
+fn carried_from(result: io::Result<Output>) -> Carried {
+    match result {
+        Err(e) => Carried::Unknown(cannot_run_repository_query(&e)),
+        Ok(out) if out.status.success() => Carried::Yes,
+        Ok(out) if out.status.code() == Some(2) => Carried::No,
+        Ok(out) => Carried::Unknown(repository_query_failed(&out)),
+    }
+}
+
+/// Asks `xbps-query` from `PATH` whether Void's repositories carry `name`.
+pub fn repositories_carry(name: &str) -> Carried {
+    carried_from(repository_query(name).output())
+}
+
+#[cfg(test)]
+mod repository_carry_tests {
+    use super::*;
+    use std::os::unix::process::ExitStatusExt;
+    use std::process::ExitStatus;
+
+    fn ended(status: i32, stderr: &[u8]) -> Output {
+        Output {
+            status: ExitStatus::from_raw(status),
+            stdout: Vec::new(),
+            stderr: stderr.to_vec(),
+        }
+    }
+
+    #[test]
+    fn the_repositories_are_asked_with_xbps_query_from_the_path() {
+        let command = repository_query("restic");
+        assert_eq!(command.get_program(), "xbps-query");
+        assert_eq!(command.get_args().collect::<Vec<_>>(), ["-R", "restic"]);
+        assert_eq!(command.get_envs().count(), 0);
+    }
+
+    #[test]
+    fn a_query_that_fails_is_worded_with_the_programs_name() {
+        let missing = io::Error::from(io::ErrorKind::NotFound);
+        assert_eq!(
+            cannot_run_repository_query(&missing),
+            "cannot run xbps-query: entity not found"
+        );
+        assert_eq!(
+            cannot_run_repository_query(&io::Error::other("no room")),
+            "cannot run xbps-query: no room"
+        );
+        assert_eq!(
+            repository_query_failed(&ended(1 << 8, b"  ERROR: failed to fetch\n")),
+            "xbps-query failed (exit status: 1): ERROR: failed to fetch"
+        );
+        assert_eq!(
+            repository_query_failed(&ended(9, b"")),
+            "xbps-query failed (signal: 9 (SIGKILL)): "
+        );
+    }
+
+    #[test]
+    fn repository_query_results_classify_carried_absent_and_unknown() {
+        assert_eq!(carried_from(Ok(ended(0, b""))), Carried::Yes);
+        assert_eq!(carried_from(Ok(ended(2 << 8, b""))), Carried::No);
+        assert_eq!(
+            carried_from(Ok(ended(1 << 8, b"  ERROR: failed to fetch\n"))),
+            Carried::Unknown("xbps-query failed (exit status: 1): ERROR: failed to fetch".into())
+        );
+        assert_eq!(
+            carried_from(Ok(ended(9, b""))),
+            Carried::Unknown("xbps-query failed (signal: 9 (SIGKILL)): ".into())
+        );
+        assert_eq!(
+            carried_from(Err(io::Error::from(io::ErrorKind::NotFound))),
+            Carried::Unknown("cannot run xbps-query: entity not found".into())
+        );
+    }
+}
