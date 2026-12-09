@@ -136,6 +136,13 @@ pub struct SoftwareRemoveArgs {
 #[serde(deny_unknown_fields)]
 pub struct SoftwareUpdateArgs {}
 
+pub(super) fn split_inventory_row(line: &str) -> Option<(&str, &str, &str)> {
+    let (status, rest) = line.split_once(char::is_whitespace)?;
+    let rest = rest.trim_start();
+    let (id, description) = rest.split_once(char::is_whitespace).unwrap_or((rest, ""));
+    Some((status, id, description.trim_start()))
+}
+
 pub(super) fn validate_packages(packages: &[String], action: &str) -> Result<(), ActionError> {
     if packages.is_empty() || packages.len() > MAX_PACKAGES_PER_ACT {
         return Err(ActionError::invalid_input(format!(

@@ -1,6 +1,7 @@
 use super::{
     DEFAULT_XBPS_QUERY, ENV_XBPS_QUERY, MAX_QUERY_CHARS, MAX_SEARCH_LIMIT, SoftwarePackage, SoftwareResult,
-    SoftwareSearchHit, SoftwareSearchResult, XBPS_QUERY_NAME, is_valid_xbps_package_selector, validate_packages,
+    SoftwareSearchHit, SoftwareSearchResult, XBPS_QUERY_NAME, is_valid_xbps_package_selector, split_inventory_row,
+    validate_packages,
 };
 use crate::error::ActionError;
 use crate::root_helper;
@@ -140,16 +141,13 @@ pub fn needs_index_with(xbps_query: &Path) -> Result<bool, ActionError> {
 pub fn parse_installed(text: &str) -> Result<HashMap<String, String>, ActionError> {
     let mut installed = HashMap::new();
     for line in text.lines().map(str::trim).filter(|s| !s.is_empty()) {
-        let (status, rest) = line
-            .split_once(char::is_whitespace)
+        let (status, id, _) = split_inventory_row(line)
             .ok_or_else(|| ActionError::corrupt_state(format!("Incomplete XBPS inventory row: '{line}'.")))?;
         if !matches!(status, "ii" | "uu" | "hr" | "??") {
             return Err(ActionError::corrupt_state(format!(
                 "Unexpected XBPS package state '{status}'."
             )));
         }
-        let rest = rest.trim_start();
-        let (id, _) = rest.split_once(char::is_whitespace).unwrap_or((rest, ""));
         let (name, version) = split_pkgver(id)?;
         if status == "ii" {
             installed.insert(name.to_owned(), version.to_owned());

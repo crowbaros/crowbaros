@@ -9,7 +9,7 @@
 #[cfg(test)]
 mod tests;
 
-use super::XBPS_QUERY_NAME;
+use super::{XBPS_QUERY_NAME, split_inventory_row};
 use crate::error::ActionError;
 use std::collections::HashSet;
 use std::fmt;
@@ -97,16 +97,12 @@ pub fn parse_inventory(list: &str, manual: &str) -> Result<Vec<InventoryPackage>
     let manual: HashSet<_> = manual.split_whitespace().collect();
     let mut packages = Vec::new();
     for line in list.lines().map(str::trim).filter(|s| !s.is_empty()) {
-        let (status, rest) = line
-            .split_once(char::is_whitespace)
-            .ok_or_else(|| ActionError::corrupt_state("Missing XBPS package identifier"))?;
-        let rest = rest.trim_start();
-        let (id, description) = rest.split_once(char::is_whitespace).unwrap_or((rest, ""));
+        let (status, id, description) =
+            split_inventory_row(line).ok_or_else(|| ActionError::corrupt_state("Missing XBPS package identifier"))?;
         let (name, version) = id
             .rsplit_once('-')
             .filter(|(n, v)| !n.is_empty() && !v.is_empty())
             .ok_or_else(|| ActionError::corrupt_state("Invalid XBPS package identifier"))?;
-        let description = description.trim_start();
         let state = PackageState::from_code(status)
             .ok_or_else(|| ActionError::corrupt_state(format!("Unexpected XBPS package state {status}")))?;
         packages.push(InventoryPackage {
