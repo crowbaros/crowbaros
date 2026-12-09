@@ -16,6 +16,7 @@
 
 use super::{BusTiming, app, session_bus};
 use crate::sys::{self, Account};
+use crowbar_protocol::buses::{ACCESSIBILITY_BUS, ACCESSIBILITY_BUS_PATH};
 use std::io;
 use std::os::unix::net::UnixStream;
 use std::path::{Path, PathBuf};
@@ -59,9 +60,9 @@ fn enable_command(person: &Account, locale: &str) -> Command {
             "--timeout",
             "5",
             "--dest",
-            "org.a11y.Bus",
+            ACCESSIBILITY_BUS,
             "--object-path",
-            "/org/a11y/bus",
+            ACCESSIBILITY_BUS_PATH,
             "--method",
             "org.freedesktop.DBus.Properties.Set",
             "org.a11y.Status",

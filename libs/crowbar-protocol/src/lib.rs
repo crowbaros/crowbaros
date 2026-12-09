@@ -2,6 +2,8 @@
 //! The desktop's wire contracts for CrowbarOS: what each service and its
 //! clients say to one another, defined once so both ends share it.
 //!
+//! - [`buses`]: the names on the person's buses that more than one program
+//!   spells.
 //! - [`describe`]: the action catalog `crowbar describe` prints and Lever
 //!   reads, and its schema version (ADR 0049).
 //! - [`launcher`]: the wire contract of Base's launcher service: its sockets,
@@ -21,6 +23,7 @@
 
 #![forbid(unsafe_code)]
 
+pub mod buses;
 pub mod describe;
 pub mod launcher;
 pub mod lever;
