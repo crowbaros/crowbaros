@@ -6,7 +6,7 @@ use crate::agent::slash;
 impl AgentController {
     pub(super) fn answer_request(&mut self, request: String, answer: String, effects: &mut Vec<AgentEffect>) {
         if let Some(thread) = self.state.begin_answer(&request, &answer)
-            && self.state.configured
+            && self.state.configured()
         {
             effects.push(AgentEffect::LogRequestAnswer(answer.clone()));
             effects.push(AgentEffect::SendLeverCommand(AgentCommand::Answer {
@@ -26,7 +26,7 @@ impl AgentController {
         effects: &mut Vec<AgentEffect>,
     ) {
         if let Some(thread) = self.state.begin_answer_question(&request, &responses)
-            && self.state.configured
+            && self.state.configured()
         {
             effects.push(AgentEffect::LogRequestAnswer("reply".into()));
             effects.push(AgentEffect::SendLeverCommand(AgentCommand::AnswerQuestion {

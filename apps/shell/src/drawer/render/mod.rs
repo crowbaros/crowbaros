@@ -85,7 +85,7 @@ impl Render for AgentSurface {
         };
         let mark = || ImageSource::Resource(Resource::Embedded(mark_asset.into()));
         let state = &controller.state;
-        self.reachable = state.configured && state.connected;
+        self.reachable = state.configured() && state.connected();
         self.home = controller.project.browse_home.clone();
         self.act_outcomes = act_outcomes(&state.turns);
         self.app_names = {
@@ -223,7 +223,7 @@ impl Render for AgentSurface {
                             "confirm-thread-delete",
                             "Delete thread",
                             ThreadAction::Delete,
-                            state.connected && !(in_front && show_stop),
+                            state.connected() && !(in_front && show_stop),
                             p,
                             cx,
                         )),
@@ -287,7 +287,7 @@ impl Render for AgentSurface {
             );
         } else if state.list_view {
             if split {
-                let free = state.connected && !state.loading && !state.sending;
+                let free = state.connected() && !state.loading && !state.sending;
                 body = body.child(
                     div()
                         .pt(px(12.))
@@ -335,7 +335,7 @@ impl Render for AgentSurface {
                 body = body.child(self.turn(&controller, turn, layout == Layout::Single, now, p, cx));
             }
         } else {
-            let (title, says): (&str, String) = if !state.configured || !state.connected {
+            let (title, says): (&str, String) = if !state.configured() || !state.connected() {
                 (
                     "Agent is not reachable",
                     "The Agent is not reachable right now. The drawer reconnects automatically once it is.".into(),
@@ -353,10 +353,11 @@ impl Render for AgentSurface {
                     "The Agent sees which windows are open when a thread starts or your desktop changes. It only reads your clipboard or captures a window or display when you share them.".into(),
                 )
             };
-            let hints = state.connected && !state.no_harness && state.missing_model.is_none();
+            let hints = state.connected() && !state.no_harness && state.missing_model.is_none();
 
-            let show_model_actions =
-                state.connected && !state.no_harness && (state.missing_model.is_some() || state.no_models_available());
+            let show_model_actions = state.connected()
+                && !state.no_harness
+                && (state.missing_model.is_some() || state.no_models_available());
             let hint = |key: &'static str, says: &'static str| {
                 div()
                     .flex()
@@ -463,7 +464,7 @@ impl Render for AgentSurface {
                                 )),
                         )
                     })
-                    .when(state.connected && state.no_harness, |d| {
+                    .when(state.connected() && state.no_harness, |d| {
                         d.child(div().pt(px(6.)).flex().child(self.primary_button(
                             "empty-open-settings",
                             "Open Lever Settings",
@@ -504,7 +505,7 @@ impl Render for AgentSurface {
             state.error.clone().or_else(|| {
                 if state.turns.is_empty() {
                     None
-                } else if !state.configured || !state.connected {
+                } else if !state.configured() || !state.connected() {
                     Some("The Agent is not reachable. Reconnecting automatically.".into())
                 } else if state.no_harness {
                     None

@@ -152,7 +152,7 @@ fn disconnect_clears_in_flight_submitted_so_later_draft_is_not_wiped() {
     let _ = ctrl.handle_intent(AgentIntent::Enter);
 
     let _ = ctrl.handle_event(AgentEvent::Disconnected);
-    assert!(!ctrl.state().connected);
+    assert!(!ctrl.state().connected());
     let effects = ctrl.handle_event(AgentEvent::Sent {
         thread: "t-1".into(),
         turn: 1,
@@ -3868,7 +3868,7 @@ fn multi_instance_picker_fetches_each_enabled_instance_and_sends_chosen_instance
         instance: "acp-1".into(),
         model: "local/coder".into(),
     }));
-    assert_eq!(ctrl.state().pending_instance.as_deref(), Some("acp-1"));
+    assert_eq!(ctrl.state().pending_instance(), Some("acp-1"));
     assert_eq!(ctrl.state().pending_model.as_deref(), Some("local/coder"));
 
     let _ = ctrl.handle_intent(AgentIntent::DraftChanged("hello".into()));
@@ -3947,22 +3947,22 @@ fn pending_instance_does_not_leak_to_later_threads_after_send_or_new_thread() {
         instance: "work".into(),
         model: "work/model".into(),
     }));
-    assert_eq!(ctrl.state().pending_instance.as_deref(), Some("work"));
+    assert_eq!(ctrl.state().pending_instance(), Some("work"));
     let _ = ctrl.handle_intent(AgentIntent::DraftChanged("first".into()));
     let _ = ctrl.handle_intent(AgentIntent::Enter);
     let _ = ctrl.handle_event(AgentEvent::Sent {
         thread: "t-1".into(),
         turn: 1,
     });
-    assert_eq!(ctrl.state().thread_instance.as_deref(), Some("work"));
-    assert_eq!(ctrl.state().pending_instance, None);
+    assert_eq!(ctrl.state().thread_instance(), Some("work"));
+    assert_eq!(ctrl.state().pending_instance(), None);
 
     let _ = ctrl.handle_event(AgentEvent::Done {
         thread: "t-1".into(),
         turn: 1,
     });
     let _ = ctrl.handle_intent(AgentIntent::Action(ThreadAction::New));
-    assert_eq!(ctrl.state().pending_instance, None);
+    assert_eq!(ctrl.state().pending_instance(), None);
     assert_eq!(ctrl.state().active_instance(), Some("opencode"));
 }
 
@@ -4030,7 +4030,7 @@ fn instances_update_invalidates_cached_offers_when_models_config_changes() {
         supported: true,
         steering: false,
     }));
-    assert!(ctrl.state().instance_offers.contains_key("second"));
+    assert!(ctrl.state().has_instance_offer("second"));
 
     let effects = ctrl.handle_event(AgentEvent::Instances(InstancesSnapshot {
         instances: vec![
@@ -4043,7 +4043,7 @@ fn instances_update_invalidates_cached_offers_when_models_config_changes() {
         settings_error: None,
         titles: Default::default(),
     }));
-    assert!(!ctrl.state().instance_offers.contains_key("second"));
+    assert!(!ctrl.state().has_instance_offer("second"));
     assert!(
         effects.contains(&AgentEffect::SendLeverCommand(AgentCommand::FetchModes {
             instance: Some("second".into()),
@@ -4441,7 +4441,7 @@ fn disabling_pending_instance_and_pinning_another_harness_do_not_leak_model_or_e
         model: "shared/model".into(),
     }));
     let _ = ctrl.handle_intent(AgentIntent::Pick(crate::agent::slash::Run::PickEffort("high".into())));
-    assert_eq!(ctrl.state().pending_instance.as_deref(), Some("b"));
+    assert_eq!(ctrl.state().pending_instance(), Some("b"));
     assert_eq!(ctrl.state().pending_model.as_deref(), Some("shared/model"));
     assert_eq!(ctrl.state().pending_effort.as_deref(), Some("high"));
 
@@ -4456,7 +4456,7 @@ fn disabling_pending_instance_and_pinning_another_harness_do_not_leak_model_or_e
         settings_error: None,
         titles: Default::default(),
     }));
-    assert_eq!(ctrl.state().pending_instance, None);
+    assert_eq!(ctrl.state().pending_instance(), None);
     assert_eq!(ctrl.state().pending_model, None);
     assert_eq!(ctrl.state().pending_effort, None);
 }
@@ -4620,7 +4620,7 @@ fn disabling_pinned_harness_clears_its_pinned_model_and_launch_edits_evict_offer
         supported: true,
         steering: false,
     }));
-    assert!(ctrl.state().instance_offers.contains_key("b"));
+    assert!(ctrl.state().has_instance_offer("b"));
 
     let _ = ctrl.handle_event(AgentEvent::Instances(InstancesSnapshot {
         instances: vec![make_inst("a", false, vec![]), make_inst("b", true, vec!["--new"])],
@@ -4630,7 +4630,7 @@ fn disabling_pinned_harness_clears_its_pinned_model_and_launch_edits_evict_offer
         settings_error: None,
         titles: Default::default(),
     }));
-    assert!(!ctrl.state().instance_offers.contains_key("b"));
+    assert!(!ctrl.state().has_instance_offer("b"));
     assert!(!ctrl.state().offer_known);
 }
 

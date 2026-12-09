@@ -266,7 +266,7 @@ impl AgentSurface {
         cx: &mut Context<Self>,
     ) -> Option<Div> {
         let state = &controller.state;
-        let live = match settings_line(state.configured, state.no_harness, state.connected) {
+        let live = match settings_line(state.configured(), state.no_harness, state.connected()) {
             SettingsLine::Controls { live } => live,
             SettingsLine::Nothing | SettingsLine::Status => return None,
         };
@@ -560,7 +560,7 @@ impl AgentSurface {
         cx: &mut Context<Self>,
     ) -> Option<Div> {
         let state = &controller.state;
-        let live = match settings_line(state.configured, state.no_harness, state.connected) {
+        let live = match settings_line(state.configured(), state.no_harness, state.connected()) {
             SettingsLine::Controls { live } => live,
             SettingsLine::Nothing | SettingsLine::Status => return None,
         };

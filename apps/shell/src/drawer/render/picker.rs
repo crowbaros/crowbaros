@@ -439,14 +439,14 @@ impl AgentSurface {
     pub(super) fn status_line(&self, state: &agent::AgentState, p: Palette) -> Div {
         let model = state.shown_model();
         let mut parts: Vec<String> = Vec::new();
-        if !state.configured || !state.connected {
+        if !state.configured() || !state.connected() {
             parts.push("Not reachable".into());
         } else if state.no_harness {
             parts.push("No harness".into());
         } else {
             match &model {
                 Some(model) => parts.push(state.model_label(model)),
-                None => parts.extend(state.harnesses.first().cloned()),
+                None => parts.extend(state.harnesses().first().cloned()),
             }
             if let Some(effort) = state.shown_effort().filter(|effort| effort != "default") {
                 parts.push(state.effort_label(model.as_deref(), &effort));
@@ -468,7 +468,7 @@ impl AgentSurface {
     /// and its mode, each a control that brings up the picker. Where the
     /// Agent cannot be reached there is nothing to pick, and it says so.
     pub(super) fn settings(&self, state: &agent::AgentState, compact: bool, p: Palette, cx: &mut Context<Self>) -> Div {
-        let live = match settings_line(state.configured, state.no_harness, state.connected) {
+        let live = match settings_line(state.configured(), state.no_harness, state.connected()) {
             SettingsLine::Nothing => return div().flex_1(),
             SettingsLine::Status => return self.status_line(state, p),
             SettingsLine::Controls { live } => live,
@@ -476,7 +476,7 @@ impl AgentSurface {
         let model = state.shown_model();
         let mut runs_on = match &model {
             Some(model) => state.model_label(model),
-            None => state.harnesses.first().cloned().unwrap_or_else(|| "Model".into()),
+            None => state.harnesses().first().cloned().unwrap_or_else(|| "Model".into()),
         };
         if let Some(effort) = state.shown_effort().filter(|effort| effort != "default") {
             let label = state.effort_label(model.as_deref(), &effort);
@@ -496,8 +496,8 @@ impl AgentSurface {
         let full_access = mode.as_deref() == Some("full-access");
         let harness = state
             .active_instance()
-            .and_then(|id| state.instances.iter().find(|inst| inst.config.id == id))
-            .map(|inst| rows::instance_mark(inst, &state.instances));
+            .and_then(|id| state.instances().iter().find(|inst| inst.config.id == id))
+            .map(|inst| rows::instance_mark(inst, state.instances()));
         // Lifted off the box's own fill, so each reads as a control; cool blue-tinted in light.
         let fill = if p.is_dark() {
             style::mix(field_fill(p), p.text, 0.08)
@@ -716,10 +716,10 @@ impl AgentSurface {
             // Level with the first row of the lists beside it.
             .child(div().h(px(PICKER_HEADING + 4.)));
         let stays_on = state
-            .thread_harness_name
-            .clone()
+            .thread_harness_name()
             .filter(|name| !name.trim().is_empty())
-            .unwrap_or_else(|| "another harness".to_string());
+            .unwrap_or("another harness")
+            .to_string();
         for inst in &harnesses {
             let id = inst.config.id.clone();
             let offers = state.picker_offers(&id);
@@ -757,7 +757,7 @@ impl AgentSurface {
                     // A harness the thread cannot move to is there to be seen.
                     .when(!offers, |r| r.opacity(0.38))
                     .child(thread_list::harness_icon(
-                        &rows::instance_mark(inst, &state.instances),
+                        &rows::instance_mark(inst, state.instances()),
                         18.,
                         if on { p.surface } else { p.elevated() },
                         p,
@@ -904,7 +904,7 @@ impl AgentSurface {
                             .items_center()
                             .gap(px(6.))
                             .child(thread_list::harness_icon(
-                                &rows::instance_mark(inst, &state.instances),
+                                &rows::instance_mark(inst, state.instances()),
                                 14.,
                                 p.elevated(),
                                 p,

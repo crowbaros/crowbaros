@@ -54,11 +54,10 @@ impl CatalogFetches {
         if state.modes_error.is_some() || state.models.is_empty() || state.modes.is_empty() {
             self.asked_offer = false;
         }
-        if state.instances.is_empty() {
+        if state.instances().is_empty() {
             self.asked_instances = false;
         }
-        self.asked_instance_offers
-            .retain(|id| state.instance_offers.contains_key(id));
+        self.asked_instance_offers.retain(|id| state.has_instance_offer(id));
         self.asked_efforts.retain(|m| state.efforts.contains_key(m));
     }
 
@@ -70,10 +69,10 @@ impl CatalogFetches {
     /// what the harness offers, and the effort levels of the thread's
     /// Model. Each is asked for once.
     pub(super) fn ask_for_picker(&mut self, state: &mut AgentState, effects: &mut Vec<AgentEffect>) {
-        if !(state.configured && state.connected && !state.no_harness) {
+        if !(state.configured() && state.connected() && !state.no_harness) {
             return;
         }
-        if !self.asked_instances && state.instances.is_empty() {
+        if !self.asked_instances && state.instances().is_empty() {
             self.asked_instances = true;
             effects.push(AgentEffect::SendLeverCommand(AgentCommand::FetchInstances));
         }
@@ -93,7 +92,7 @@ impl CatalogFetches {
             .map(|i| i.config.id.clone())
             .filter(|id| {
                 Some(id.as_str()) != active.as_deref()
-                    && !state.instance_offers.contains_key(id)
+                    && !state.has_instance_offer(id)
                     && !self.asked_instance_offers.contains(id)
             })
             .collect();
@@ -120,7 +119,7 @@ impl CatalogFetches {
             self.seen_catalog_epoch = state.catalog_epoch;
             self.asked_offer = false;
             self.asked_instance_offers.clear();
-            if state.instances.is_empty() {
+            if state.instances().is_empty() {
                 self.asked_instances = false;
             }
             self.asked_efforts.clear();
@@ -136,7 +135,7 @@ impl CatalogFetches {
         effects: &mut Vec<AgentEffect>,
     ) {
         // Fetch one `ListDirs` per connection so Lever reports `home` for `~` path formatting.
-        if state.configured && state.connected && !self.asked_home && project.browse_home.is_none() {
+        if state.configured() && state.connected() && !self.asked_home && project.browse_home.is_none() {
             self.asked_home = true;
             effects.push(AgentEffect::SendLeverCommand(AgentCommand::ListDirs { path: None }));
         }
@@ -156,7 +155,8 @@ impl CatalogFetches {
 
     pub(super) fn prefetch_offer(&mut self, state: &mut AgentState, effects: &mut Vec<AgentEffect>) {
         // Prefetch models only when a harness is already running so human model names load without cold-starting it.
-        if state.configured && !self.asked_offer && state.connected && state.harness_started && !state.offer_known {
+        if state.configured() && !self.asked_offer && state.connected() && state.harness_started() && !state.offer_known
+        {
             self.asked_offer = true;
             if state.ask_offer() {
                 effects.push(AgentEffect::SendLeverCommand(AgentCommand::FetchModes {
@@ -176,7 +176,7 @@ impl CatalogFetches {
 
     pub(super) fn ask_for_menu(&mut self, state: &mut AgentState, menu: &Option<Menu>, effects: &mut Vec<AgentEffect>) {
         if let Some(menu) = menu
-            && state.configured
+            && state.configured()
         {
             match &menu.wants {
                 Some(Wants::Offer) if !self.asked_offer => {
@@ -197,7 +197,7 @@ impl CatalogFetches {
                 _ => {}
             }
             if menu.kind == MenuKind::Commands
-                && state.connected
+                && state.connected()
                 && !state.no_harness
                 && self.asked_commands.as_ref() != Some(&state.thread)
             {

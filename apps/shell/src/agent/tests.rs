@@ -371,7 +371,7 @@ fn turn_streaming_acts_notes_and_mark_transitions_behind_drawer() {
         },
         true,
     );
-    assert!(state.connected);
+    assert!(state.connected());
     assert!(!state.no_harness);
     assert!(state.can_send());
 
@@ -862,7 +862,7 @@ fn surface_client_holds_connected_until_initial_status_and_reconnects_on_timeout
             }
             events_seen.push(agent_ev.clone());
             state.apply(agent_ev, true);
-            if state.connected {
+            if state.connected() {
                 break;
             }
         }
@@ -875,9 +875,9 @@ fn surface_client_holds_connected_until_initial_status_and_reconnects_on_timeout
         1,
         "expected only Connected after retry: {events_seen:?}"
     );
-    assert!(state.connected);
-    assert_eq!(state.lever_version.as_deref(), Some("0.1.0"));
-    assert_eq!(state.harnesses, vec!["OpenCode".to_string()]);
+    assert!(state.connected());
+    assert_eq!(state.lever_version(), Some("0.1.0"));
+    assert_eq!(state.harnesses(), vec!["OpenCode".to_string()]);
     assert!(!state.no_harness);
 }
 
@@ -1032,7 +1032,7 @@ fn surface_client_resumes_newest_thread_after_restart_and_streams_acts_and_stop(
                 panic!("timed out waiting for resume/send/stop sequence");
             }
             state.apply(agent_ev, true);
-            if state.connected && !sent_turn2 {
+            if state.connected() && !sent_turn2 {
                 assert_eq!(state.thread.as_deref(), Some("t-existing"));
                 assert_eq!(state.turns.len(), 1);
                 assert_eq!(state.turns[0].acts[0].detail.as_deref(), Some("crowbar"));
@@ -1112,7 +1112,7 @@ fn surface_client_connects_to_lever_and_reports_no_harness() {
                 panic!("the shell did not report Lever's status in {deadline:?}");
             }
             state.apply(agent_ev, true);
-            if state.connected && state.lever_version.is_some() {
+            if state.connected() && state.lever_version().is_some() {
                 break;
             }
         }
@@ -1120,9 +1120,9 @@ fn surface_client_connects_to_lever_and_reports_no_harness() {
 
     server.join().unwrap();
     let _ = std::fs::remove_dir_all(&dir);
-    assert!(state.connected);
-    assert_eq!(state.lever_version.as_deref(), Some("0.1.0"));
-    assert!(!state.harness_started);
+    assert!(state.connected());
+    assert_eq!(state.lever_version(), Some("0.1.0"));
+    assert!(!state.harness_started());
     assert!(state.no_harness);
     assert!(!state.can_send());
     assert_eq!(state.mark(), Mark::Idle);
@@ -1204,12 +1204,12 @@ fn surface_client_stays_connected_when_resume_returns_storage_error() {
     let mut state = AgentState::new(true);
     run_with_deadline(&mut rx, &tx, Duration::from_secs(5), |ev| {
         state.apply(ev, true);
-        state.connected
+        state.connected()
     });
 
     server.join().unwrap();
     let _ = std::fs::remove_dir_all(&dir);
-    assert!(state.connected);
+    assert!(state.connected());
     assert!(state.can_send());
     assert_eq!(state.thread, None);
     assert!(
@@ -1271,12 +1271,12 @@ fn an_error_that_becomes_no_event_is_still_the_answer_to_a_resume_at_connect() {
     let mut state = AgentState::new(true);
     run_with_deadline(&mut rx, &tx, Duration::from_secs(5), |ev| {
         state.apply(ev, true);
-        state.connected
+        state.connected()
     });
 
     server.join().unwrap();
     let _ = std::fs::remove_dir_all(&dir);
-    assert!(state.connected);
+    assert!(state.connected());
     assert_eq!(state.thread, None);
     assert_eq!(state.error.as_deref(), Some("There is no wait w-1."));
 }
@@ -1330,12 +1330,12 @@ fn surface_client_recovers_when_resume_frame_exceeds_max_frame() {
     let mut state = AgentState::new(true);
     run_with_deadline(&mut rx, &tx, Duration::from_secs(5), |ev| {
         state.apply(ev, true);
-        state.connected
+        state.connected()
     });
 
     server.join().unwrap();
     let _ = std::fs::remove_dir_all(&dir);
-    assert!(state.connected);
+    assert!(state.connected());
     assert!(state.can_send());
     assert_eq!(state.thread, None);
     assert!(
@@ -1395,7 +1395,7 @@ fn surface_client_restores_persisted_thread_over_newer_working_thread() {
     let mut state = AgentState::new(true);
     run_with_deadline(&mut rx, &tx, Duration::from_secs(5), |ev| {
         state.apply(ev, true);
-        state.connected
+        state.connected()
     });
 
     server.join().unwrap();
@@ -1584,13 +1584,13 @@ fn surface_client_recovers_when_resume_times_out_preserving_saved_thread() {
     let mut state = AgentState::new(true);
     run_with_deadline(&mut rx, &tx, Duration::from_secs(5), |ev| {
         state.apply(ev, true);
-        state.connected
+        state.connected()
     });
 
     server.join().unwrap();
     let saved = load_saved_thread(Some(&state_path));
     let _ = std::fs::remove_dir_all(&dir);
-    assert!(state.connected);
+    assert!(state.connected());
     assert_eq!(state.thread.as_deref(), Some("t-drawer"));
     assert_eq!(saved.as_deref(), Some("t-drawer"));
     assert!(
@@ -1928,7 +1928,7 @@ fn missing_saved_thread_starts_fresh_without_adopting_other_thread() {
     server.join().unwrap();
     let saved = load_saved_thread(Some(&state_path));
     let _ = std::fs::remove_dir_all(&dir);
-    assert!(state.connected);
+    assert!(state.connected());
     assert!(state.can_send());
     assert_eq!(state.thread, None);
     assert_eq!(saved, None);
@@ -2781,7 +2781,7 @@ fn surface_client_watches_answers_and_sets_modes() {
     let mut saw_waiting = false;
     run_with_deadline(&mut rx, &tx, Duration::from_secs(10), |ev| {
         state.apply(ev, false);
-        if step == 0 && state.connected && state.watching() {
+        if step == 0 && state.connected() && state.watching() {
             step = 1;
             assert!(state.ask_offer());
             sender.dispatch(AgentCommand::FetchModes {
@@ -2872,7 +2872,7 @@ fn a_fresh_shell_restores_the_thread_that_waits_for_the_person() {
     let mut state = AgentState::new(true);
     run_with_deadline(&mut rx, &tx, Duration::from_secs(5), |ev| {
         state.apply(ev, false);
-        state.connected
+        state.connected()
     });
     server.join().unwrap();
     let _ = std::fs::remove_dir_all(&dir);
@@ -2905,7 +2905,7 @@ fn summary(id: &str, cwd: &str, working: bool) -> ThreadSummary {
 #[test]
 fn all_threads_drive_the_mark_but_only_the_selected_thread_blocks_the_composer() {
     let mut s = AgentState::new(true);
-    s.connected = true;
+    s.set_connected_for_test(true);
     s.apply(
         AgentEvent::Threads {
             threads: vec![summary("terminal", "/tmp", true)],
@@ -2956,7 +2956,7 @@ fn all_threads_drive_the_mark_but_only_the_selected_thread_blocks_the_composer()
 #[test]
 fn list_is_one_list_newest_first_and_hides_archived_work_without_losing_the_mark() {
     let mut s = AgentState::new(true);
-    s.connected = true;
+    s.set_connected_for_test(true);
     let mut archived = summary("hidden", "/archive", true);
     archived.archived = true;
     s.apply(
@@ -2991,7 +2991,7 @@ fn list_is_one_list_newest_first_and_hides_archived_work_without_losing_the_mark
 #[test]
 fn a_background_archive_does_not_unlock_a_pending_history_read() {
     let mut s = AgentState::new(true);
-    s.connected = true;
+    s.set_connected_for_test(true);
     s.select_thread(Some("selected".into()));
     s.apply(
         AgentEvent::Lifecycle {
@@ -3057,7 +3057,7 @@ fn the_picker_starts_with_the_harness_since_two_may_have_models_of_one_provider(
         ..offer()
     };
     let mut state = AgentState::new(true);
-    state.connected = true;
+    state.set_connected_for_test(true);
     state.apply(
         AgentEvent::Instances(InstancesSnapshot {
             instances: vec![
@@ -3123,7 +3123,7 @@ fn the_picker_starts_with_the_harness_since_two_may_have_models_of_one_provider(
     );
 
     state.thread = Some("t-1".into());
-    state.thread_instance = Some("claude-code".into());
+    state.set_thread_instance_for_test(Some("claude-code".into()));
     assert_eq!(
         ids(state.picker_instances()),
         ["opencode", "claude-code", "claude-work"]
@@ -3136,7 +3136,7 @@ fn the_picker_starts_with_the_harness_since_two_may_have_models_of_one_provider(
             .map(|inst| inst.config.id.as_str()),
         Some("claude-code")
     );
-    state.instances[1].config.enabled = false;
+    state.set_instance_enabled_for_test(1, false);
     assert_eq!(
         ids(state.picker_instances()),
         ["opencode", "claude-code", "claude-work"]
@@ -3145,7 +3145,7 @@ fn the_picker_starts_with_the_harness_since_two_may_have_models_of_one_provider(
     assert_eq!(ids(state.picker_instances()), ["opencode", "claude-work"]);
     assert!(state.picker_offers("opencode"), "a new thread starts on any of them");
     state.thread = Some("t-1".into());
-    state.thread_instance = Some("removed".into());
+    state.set_thread_instance_for_test(Some("removed".into()));
     assert!(state.picker_instance(None).is_none());
 }
 
@@ -3450,7 +3450,7 @@ fn a_thread_s_model_keeps_its_name_while_its_harness_s_offer_is_fetched_again() 
     let mut state = connected_state(true);
     state.list_view = false;
     state.thread = Some("t-1".into());
-    state.thread_instance = Some("claude".into());
+    state.set_thread_instance_for_test(Some("claude".into()));
     state.model = Some("opus".into());
     let mut claude = offer();
     claude.instance = Some("claude".into());
@@ -3474,7 +3474,7 @@ fn a_thread_s_model_keeps_its_name_while_its_harness_s_offer_is_fetched_again() 
     );
     assert!(state.models.is_empty());
     assert_eq!(state.model_label("opus"), "Opus 5.5");
-    state.instance_offers.clear();
+    state.clear_instance_offers_for_test();
     assert_eq!(state.model_label("opus"), "Opus 5.5");
     assert_eq!(state.model_label("gone/model-x"), "model-x");
 }
@@ -4081,7 +4081,7 @@ fn drawer_scopes_catalog_updates_to_active_instance_and_clears_stale_pick_on_swi
 #[test]
 fn threads_snapshot_keeps_optimistic_model_and_status_or_error_bumps_catalog_epoch() {
     let mut state = AgentState::new(true);
-    state.connected = true;
+    state.set_connected_for_test(true);
     state.last_model = Some("acme/large".into());
     state.apply(
         AgentEvent::Sent {
@@ -4250,7 +4250,7 @@ fn transient_resume_recovery(leave_thread: bool) {
             sender.dispatch(AgentCommand::RefreshStatus);
         }
         if leave_thread {
-            state.lever_version.as_deref() == Some("recovery-finished")
+            state.lever_version() == Some("recovery-finished")
         } else {
             state
                 .turns
@@ -5501,7 +5501,7 @@ fn claude_question_plan_rendering_and_pending_mode_switch_reset() {
     assert_eq!(edit_lines[1].0, DetailLine::Added);
 
     let mut state = AgentState::new(true);
-    state.connected = true;
+    state.set_connected_for_test(true);
     state.apply(
         AgentEvent::Instances(InstancesSnapshot {
             instances: vec![
@@ -5638,7 +5638,7 @@ fn claude_question_plan_rendering_and_pending_mode_switch_reset() {
     state.pick_instance_model("opencode", "gpt-5");
     assert_eq!(state.pending_mode, None);
 
-    state.instance_offers.clear();
+    state.clear_instance_offers_for_test();
     state.pending_mode = Some("auto".into());
     state.apply(
         AgentEvent::Offer(Offer {

@@ -841,7 +841,7 @@ fn send_again_is_hidden_while_structured_question_is_pending() {
 
     let mut snap = crate::agent::AgentController::new(true).render_snapshot();
     snap.state.thread = Some("t-1".into());
-    snap.state.connected = true;
+    snap.state.set_connected_for_test(true);
     snap.state.models_chosen = true;
     assert!(can_offer_send_again(true, &snap));
 

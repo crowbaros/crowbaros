@@ -106,7 +106,7 @@ impl Own {
     /// Why the command cannot be taken now, when it cannot.
     fn refusal(self, state: &AgentState) -> Option<String> {
         const WORKING: &str = "The Agent is working on this thread. /stop ends the turn.";
-        if !state.connected && !matches!(self, Own::Threads | Own::Settings) {
+        if !state.connected() && !matches!(self, Own::Threads | Own::Settings) {
             return Some("The Agent is not reachable right now.".into());
         }
         match self {
@@ -736,9 +736,9 @@ mod tests {
     /// A drawer on a new thread, with what a harness offers known.
     fn ready() -> AgentState {
         let mut state = AgentState::new(true);
-        state.connected = true;
+        state.set_connected_for_test(true);
         state.list_view = false;
-        state.harnesses = vec!["OpenCode".into()];
+        state.set_harnesses_for_test(vec!["OpenCode".into()]);
         state.offer_known = true;
         state.modes = ["ask-first", "full-access", "plan"]
             .map(|id| ModeInfo {
@@ -906,7 +906,7 @@ mod tests {
         );
 
         state.sending = false;
-        state.connected = false;
+        state.set_connected_for_test(false);
         let away = menu("/", &state, None).unwrap();
         let own = away.items.iter().filter(|item| item.tag.is_none());
         assert!(own.clone().count() >= 7);

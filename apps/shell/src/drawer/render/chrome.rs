@@ -171,7 +171,7 @@ impl AgentSurface {
     /// The mark and a name, at the start of a bar.
     fn brand(&self, name: &'static str, state: &agent::AgentState, mark: ImageSource, p: Palette) -> Div {
         let waiting = state.threads.iter().filter(|t| t.waiting && !t.archived).count();
-        let trouble = if !state.configured || !state.connected {
+        let trouble = if !state.configured() || !state.connected() {
             Some("Not reachable")
         } else if state.no_harness {
             Some("No harness")
@@ -238,7 +238,7 @@ impl AgentSurface {
             palette: p,
         } = meta;
         let state = &controller.state;
-        let free = state.connected && !state.loading && !state.sending;
+        let free = state.connected() && !state.loading && !state.sending;
         let split = layout == Layout::Split;
         let titled = matches!(view, View::Thread | View::Form);
         // Beside the list, the title starts at the thread column's edge.
@@ -375,7 +375,7 @@ impl AgentSurface {
             bar = bar.child(self.root_allowance_control(state, p, cx));
         }
         if view == View::Thread && state.thread.is_some() {
-            let can_project = state.connected && !state.mode_locked();
+            let can_project = state.connected() && !state.mode_locked();
             bar = bar.child(
                 style::icon_button(
                     "agent-make-project",
@@ -597,7 +597,7 @@ impl AgentSurface {
                     this.dispatch_intent(AgentIntent::SwitchRootAllowance(false), w, cx);
                 }));
         }
-        let can = state.connected;
+        let can = state.connected();
         style::icon_button(
             "agent-root-allowance",
             "shield-root",
@@ -623,7 +623,7 @@ impl AgentSurface {
         cx: &mut Context<Self>,
     ) -> Div {
         let state = &controller.state;
-        let free = state.connected && !state.loading && !state.sending && !state.needs_first_run_card();
+        let free = state.connected() && !state.loading && !state.sending && !state.needs_first_run_card();
         let fill = if p.is_dark() {
             style::mix(p.canvas, p.surface, 0.3)
         } else {
@@ -877,7 +877,7 @@ impl AgentSurface {
             ProjectStep::Name => {
                 let name = proj.name.trim();
                 let checked = validate_project_form(&proj.name, &proj.folder, proj.place.as_deref());
-                let can_confirm = state.connected && !busy && !state.mode_locked() && checked.is_ok();
+                let can_confirm = state.connected() && !busy && !state.mode_locked() && checked.is_ok();
                 let says = match (&checked, name.is_empty()) {
                     (_, true) => "The project's folder is made in ~/Projects.".to_string(),
                     (Ok(_), _) => "Will be made at".to_string(),
@@ -975,7 +975,7 @@ impl AgentSurface {
                                 }),
                         );
                     }
-                    let can_use = state.connected && !busy && !state.mode_locked();
+                    let can_use = state.connected() && !busy && !state.mode_locked();
                     card = card
                         .child(
                             div()
@@ -1125,7 +1125,7 @@ impl AgentSurface {
         if waits.is_empty() {
             return None;
         }
-        let enabled = state.connected;
+        let enabled = state.connected();
         let today = chrono::Local::now().date_naive();
         let heading = match waits.len() {
             n if n > 3 => format!("Waiting for · {n}"),

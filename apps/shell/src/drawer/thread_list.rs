@@ -410,7 +410,7 @@ impl AgentSurface {
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let state = &controller.state;
-        let free = state.connected && !state.loading && !state.sending;
+        let free = state.connected() && !state.loading && !state.sending;
         let home = controller.project.browse_home.as_deref();
         let now = agent::unix_now();
         let query = self.filter_input.read(cx).text().trim().to_string();
@@ -422,7 +422,7 @@ impl AgentSurface {
         if listed.is_empty() {
             let says = if !query.is_empty() {
                 format!("No thread has “{query}” in its title or folder.")
-            } else if state.connected {
+            } else if state.connected() {
                 "Your threads will show here, newest first.".to_string()
             } else {
                 "The Agent is not reachable. Reconnecting automatically…".to_string()
@@ -449,24 +449,13 @@ impl AgentSurface {
             .gap(px(2.));
         for (thread, folder) in listed {
             let current = state.thread.as_deref() == Some(thread.thread.as_str()) && !state.list_view;
-            let model_name = thread.model.as_deref().and_then(|model| {
-                thread
-                    .instance
-                    .as_deref()
-                    .and_then(|instance| state.instance_offers.get(instance))
-                    .and_then(|offer| offer.models.iter().find(|m| m.id == model))
-                    .map(|m| m.label().to_string())
-                    .or_else(|| {
-                        state
-                            .models
-                            .iter()
-                            .any(|m| m.id == model)
-                            .then(|| state.model_label(model))
-                    })
-            });
+            let model_name = thread
+                .model
+                .as_deref()
+                .and_then(|model| state.offered_model_label(thread.instance.as_deref(), model));
             let row = rows::thread_row(
                 thread,
-                &state.instances,
+                state.instances(),
                 model_name,
                 home,
                 state.waits_note(&thread.thread),
@@ -587,7 +576,7 @@ impl AgentSurface {
             self.close_thread_menu(cx);
             return false;
         };
-        let connected = self.model.read(cx).agent.state().connected;
+        let connected = self.model.read(cx).agent.state().connected();
         let entries: Vec<MenuEntry> = rows::thread_menu(&thread, connected).into_iter().flatten().collect();
         let copies = rows::copy_menu(&thread, connected);
         let Some(menu) = self.thread_menu.as_mut() else {
@@ -712,8 +701,8 @@ impl AgentSurface {
         let menu = self.thread_menu.as_ref()?;
         let state = &controller.state;
         let thread = state.threads.iter().find(|thread| thread.thread == menu.thread)?;
-        let groups = rows::thread_menu(thread, state.connected);
-        let copies = rows::copy_menu(thread, state.connected);
+        let groups = rows::thread_menu(thread, state.connected());
+        let copies = rows::copy_menu(thread, state.connected());
         let viewport = window.viewport_size();
         let within: (f32, f32) = (viewport.width.into(), viewport.height.into());
         let (left, top) = place_menu(
@@ -803,7 +792,7 @@ impl AgentSurface {
             return;
         };
         // Refuse opening rename while Lever is disconnected so edits are not silently dropped.
-        if !self.model.read(cx).agent.state().connected {
+        if !self.model.read(cx).agent.state().connected() {
             return;
         }
         self.finish_rename(true, window, cx);

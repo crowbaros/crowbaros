@@ -222,7 +222,7 @@ impl Shares {
         effects: &mut Vec<AgentEffect>,
     ) {
         if let Some((thread, req_kind, req_target)) = state.begin_answer_share(&request, &answer)
-            && state.configured
+            && state.configured()
         {
             effects.push(AgentEffect::LogRequestAnswer(format!("share:{answer}")));
             // Both `clipboard` and `selection` map to Fulcrum `clipboard` grants (ADR 0044, ADR 0046).

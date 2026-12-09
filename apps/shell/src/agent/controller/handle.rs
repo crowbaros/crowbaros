@@ -97,8 +97,8 @@ impl AgentController {
         let changed = self.state.apply(event, self.drawer_up);
         let sign_in_finished =
             self.drawer_up && was_sign_in_launched && !self.state.sign_in_launched && self.state.error.is_none();
-        let needs_status_refresh = changed && (turn_ended || (is_sent && !self.state.harness_started));
-        if needs_status_refresh && self.state.configured {
+        let needs_status_refresh = changed && (turn_ended || (is_sent && !self.state.harness_started()));
+        if needs_status_refresh && self.state.configured() {
             effects.push(AgentEffect::SendLeverCommand(AgentCommand::RefreshStatus));
         }
 
@@ -231,7 +231,7 @@ impl AgentController {
                     FocusTarget::Composer
                 };
                 effects.push(AgentEffect::Focus(target));
-                if self.state.configured {
+                if self.state.configured() {
                     effects.push(AgentEffect::SendLeverCommand(AgentCommand::RefreshStatus));
                 }
                 self.reconcile_ui(&mut effects);
@@ -260,7 +260,7 @@ impl AgentController {
                     FocusTarget::Composer
                 };
                 effects.push(AgentEffect::Focus(target));
-                if self.state.configured {
+                if self.state.configured() {
                     effects.push(AgentEffect::SendLeverCommand(AgentCommand::RefreshStatus));
                 }
                 effects.push(AgentEffect::AgentKeyboard(true));

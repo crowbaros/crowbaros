@@ -85,7 +85,7 @@ impl ThreadsInHand {
         {
             self.seen_sent = None;
         }
-        if !drawer_up || !state.configured || !state.connected {
+        if !drawer_up || !state.configured() || !state.connected() {
             return;
         }
         let Some(thread) = self.looked_at(state).map(str::to_string) else {

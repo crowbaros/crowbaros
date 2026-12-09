@@ -51,7 +51,7 @@ impl AgentController {
                 effects.push(AgentEffect::Focus(FocusTarget::Surface));
             }
             ThreadAction::New | ThreadAction::Open(_) => {
-                if !self.state.connected {
+                if !self.state.connected() {
                     return false;
                 }
                 self.asks.put_away(&mut self.composer.drafts);
@@ -68,7 +68,7 @@ impl AgentController {
                 if self.state.select_thread(thread.clone()) {
                     // Clear `opened` until Lever delivers the selected thread so seen-marking waits for display.
                     self.in_hand.wait_until_opened();
-                    if self.state.configured {
+                    if self.state.configured() {
                         effects.push(AgentEffect::SendLeverCommand(AgentCommand::Select { thread }));
                     }
                 }
@@ -89,7 +89,7 @@ impl AgentController {
                 effects.push(AgentEffect::Focus(FocusTarget::Composer));
             }
             ThreadAction::AskMakeProject => {
-                let can_open = self.state.thread.is_some() && self.state.connected && !self.state.mode_locked();
+                let can_open = self.state.thread.is_some() && self.state.connected() && !self.state.mode_locked();
                 if !can_open {
                     return false;
                 }
@@ -129,7 +129,7 @@ impl AgentController {
                 if self.project.browse_open {
                     self.project.browse_open = false;
                     self.project.browse_loading = false;
-                } else if self.state.configured {
+                } else if self.state.configured() {
                     self.project.error = None;
                     self.project.browse_open = true;
                     self.project.browse_loading = true;
@@ -140,7 +140,7 @@ impl AgentController {
                 }
             }
             ThreadAction::BrowseProjectDir(dir) => {
-                if self.state.configured {
+                if self.state.configured() {
                     self.project.error = None;
                     self.project.browse_open = true;
                     self.project.browse_loading = true;
@@ -172,9 +172,9 @@ impl AgentController {
                     }
                 };
                 self.project.error = None;
-                if self.state.connected
+                if self.state.connected()
                     && !self.state.mode_locked()
-                    && self.state.configured
+                    && self.state.configured()
                     && let Some(thread) = self.state.thread.clone()
                 {
                     self.state.begin_loading();
@@ -232,19 +232,19 @@ impl AgentController {
                     .map(|t| t.title.as_str());
                 if title.is_empty() {
                     self.state.show_error("A thread's title cannot be empty.");
-                } else if named != Some(title.as_str()) && self.state.configured {
+                } else if named != Some(title.as_str()) && self.state.configured() {
                     self.state.clear_error();
                     effects.push(AgentEffect::SendLeverCommand(AgentCommand::Rename { thread, title }));
                 }
             }
             ThreadAction::RegenerateTitle(thread) => {
-                if self.state.configured {
+                if self.state.configured() {
                     self.state.clear_error();
                     effects.push(AgentEffect::SendLeverCommand(AgentCommand::RegenerateTitle { thread }));
                 }
             }
             ThreadAction::MarkUnread(thread) => {
-                if self.state.configured {
+                if self.state.configured() {
                     if self.state.thread.as_deref() == Some(thread.as_str()) {
                         self.in_hand.keep_unread(thread.clone());
                     }
@@ -270,7 +270,7 @@ impl AgentController {
                     }
                 }
                 CopyWhat::Thread => {
-                    if self.state.configured {
+                    if self.state.configured() {
                         self.state.clear_error();
                         self.in_hand.copy_asked(thread.clone());
                         effects.push(AgentEffect::SendLeverCommand(AgentCommand::Transcript { thread }));
@@ -278,7 +278,7 @@ impl AgentController {
                 }
             },
             ThreadAction::Unqueue(id) => {
-                if self.state.configured
+                if self.state.configured()
                     && let Some(thread) = self.state.thread.clone()
                 {
                     effects.push(AgentEffect::SendLeverCommand(AgentCommand::Unqueue {
@@ -288,7 +288,7 @@ impl AgentController {
                 }
             }
             ThreadAction::EndWait(wait) => {
-                if self.state.configured {
+                if self.state.configured() {
                     effects.push(AgentEffect::SendLeverCommand(AgentCommand::EndWait { wait }));
                 }
             }
@@ -298,7 +298,7 @@ impl AgentController {
             ThreadAction::Acts(turn) => self.unfolded.toggle_acts(turn),
             ThreadAction::Subagent(id) => self.unfolded.toggle_subagent(id),
             ThreadAction::ChooseFreeModels(enabled) => {
-                if self.state.connected && !self.state.no_harness && self.state.configured {
+                if self.state.connected() && !self.state.no_harness && self.state.configured() {
                     self.state.begin_choosing_free_models(enabled);
                     let instance = self.state.opencode_instance_id().map(str::to_string);
                     effects.push(AgentEffect::SendLeverCommand(AgentCommand::SetFreeModels {
@@ -308,7 +308,7 @@ impl AgentController {
                 }
             }
             ThreadAction::SignIn => {
-                if self.state.connected && !self.state.no_harness {
+                if self.state.connected() && !self.state.no_harness {
                     self.state.begin_sign_in();
                     effects.push(AgentEffect::AgentKeyboard(false));
                     effects.push(AgentEffect::LaunchSignIn);
@@ -350,7 +350,7 @@ impl AgentController {
 
     fn end_thread(&mut self, thread: String, delete: bool, effects: &mut Vec<AgentEffect>) {
         let in_front = self.state.thread.as_deref() == Some(thread.as_str());
-        if !self.state.configured || (delete && in_front && self.state.can_stop()) {
+        if !self.state.configured() || (delete && in_front && self.state.can_stop()) {
             return;
         }
         // Only the thread in front waits on Lever's answer to be shown.

@@ -26,19 +26,19 @@ pub(crate) struct AgentState {
     #[serde(skip)]
     list_received: bool,
 
-    pub(crate) configured: bool,
-    pub(crate) connected: bool,
-    pub(crate) lever_version: Option<String>,
-    pub(crate) harness_started: bool,
-    pub(crate) harnesses: Vec<String>,
+    configured: bool,
+    connected: bool,
+    lever_version: Option<String>,
+    harness_started: bool,
+    harnesses: Vec<String>,
     /// Active thread's harness instance ID and display name, as Lever records them.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub(crate) thread_instance: Option<String>,
+    thread_instance: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub(crate) thread_harness_name: Option<String>,
+    thread_harness_name: Option<String>,
     /// Configured starting choices for new threads, from Lever.
     #[serde(default)]
-    pub(crate) new_thread: NewThreadStart,
+    new_thread: NewThreadStart,
     /// Last server-reported `last_pick` from Lever, used to detect changes
     /// without clobbering an in-flight local pick on unrelated snapshots.
     #[serde(skip)]
@@ -48,10 +48,10 @@ pub(crate) struct AgentState {
     enabled_instance_ids: Vec<String>,
     /// Full harness instances from Lever's last `instances` snapshot/event.
     #[serde(skip)]
-    pub(crate) instances: Vec<HarnessInstanceStatus>,
+    instances: Vec<HarnessInstanceStatus>,
     /// Per-instance Model/mode offers cached for the multi-instance picker.
     #[serde(skip)]
-    pub(crate) instance_offers: std::collections::BTreeMap<String, Offer>,
+    instance_offers: std::collections::BTreeMap<String, Offer>,
     /// The name each Model was last given in an offer, kept while an offer
     /// is fetched again, so a thread's Model never shows as its bare ID.
     #[serde(skip)]
@@ -61,13 +61,13 @@ pub(crate) struct AgentState {
     default_instance: Option<String>,
     /// Harness instance ID picked explicitly for the drawer's new thread.
     #[serde(skip)]
-    pub(crate) pending_instance: Option<String>,
+    pending_instance: Option<String>,
     /// Harness instance ID that supplied the current Model/mode offer.
     #[serde(skip)]
-    pub(crate) offer_instance: Option<String>,
+    offer_instance: Option<String>,
     /// Error from Lever's harness settings file, if unreadable or invalid.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub(crate) settings_error: Option<String>,
+    settings_error: Option<String>,
     pub(crate) free_hosted_models: bool,
     /// Whether the person has chosen a Model source (free hosted Models or a
     /// signed-in/configured provider).
@@ -623,6 +623,30 @@ impl AgentState {
         }
         self.refresh_mark();
         self.mark != before
+    }
+
+    pub(crate) fn configured(&self) -> bool {
+        self.configured
+    }
+
+    pub(crate) fn connected(&self) -> bool {
+        self.connected
+    }
+
+    pub(crate) fn harness_started(&self) -> bool {
+        self.harness_started
+    }
+
+    pub(crate) fn harnesses(&self) -> &[String] {
+        &self.harnesses
+    }
+
+    pub(crate) fn thread_harness_name(&self) -> Option<&str> {
+        self.thread_harness_name.as_deref()
+    }
+
+    pub(crate) fn instances(&self) -> &[HarnessInstanceStatus] {
+        &self.instances
     }
 
     pub(crate) fn mark(&self) -> Mark {

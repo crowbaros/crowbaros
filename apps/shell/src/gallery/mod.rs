@@ -451,7 +451,7 @@ mod tests {
                     assert_eq!(state.waits_note("t-site").as_deref(), Some("3 waits, 1 held"), "{name}");
                 }
                 "empty" | "share-clipboard-menu" => assert!(state.turns.is_empty() && !state.list_view, "{name}"),
-                "offline" => assert!(!state.connected, "{name}"),
+                "offline" => assert!(!state.connected(), "{name}"),
                 "commands" | "models" => assert!(controller.menu().is_some(), "{name}"),
                 "picker" => assert_eq!(state.shown_mode().as_deref(), Some("full-access"), "{name}"),
                 "picker-instances" => assert_eq!(state.enabled_instances().len(), 2, "{name}"),

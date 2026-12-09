@@ -1094,7 +1094,7 @@ mod tests {
     #[test]
     fn list_for_key_changes_when_async_choices_arrive() {
         let mut state = AgentState::new(true);
-        state.connected = true;
+        state.set_connected_for_test(true);
         state.list_view = false;
         state.thread = Some("t-1".into());
         state.mode = Some("plan".into());

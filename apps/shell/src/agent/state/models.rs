@@ -226,6 +226,32 @@ impl AgentState {
         }
     }
 
+    /// The harness instance to save with a new-thread pick: the active
+    /// instance, or the one that supplied the current offer.
+    pub(crate) fn last_pick_instance(&self) -> Option<&str> {
+        self.active_instance().or(self.offer_instance.as_deref())
+    }
+
+    /// Whether Lever's Model/mode offer for `instance` is cached.
+    pub(crate) fn has_instance_offer(&self, instance: &str) -> bool {
+        self.instance_offers.contains_key(instance)
+    }
+
+    /// The label of `model` when `instance`'s cached offer or the drawer's
+    /// current offer lists it.
+    pub(crate) fn offered_model_label(&self, instance: Option<&str>, model: &str) -> Option<String> {
+        instance
+            .and_then(|instance| self.instance_offers.get(instance))
+            .and_then(|offer| offer.models.iter().find(|m| m.id == model))
+            .map(|m| m.label().to_string())
+            .or_else(|| {
+                self.models
+                    .iter()
+                    .any(|m| m.id == model)
+                    .then(|| self.model_label(model))
+            })
+    }
+
     /// The harnesses on the Model picker's rail: each that is on, and the
     /// thread's own though it is off.
     pub(crate) fn picker_instances(&self) -> Vec<&HarnessInstanceStatus> {

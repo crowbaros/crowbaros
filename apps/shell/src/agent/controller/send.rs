@@ -54,7 +54,7 @@ impl AgentController {
                 }
                 self.state.clear_error();
                 self.slash_menu.provider = None;
-                if self.state.configured {
+                if self.state.configured() {
                     if let SettingPick::SetThread { thread, value } = pick {
                         effects.push(AgentEffect::SendLeverCommand(AgentCommand::SetModel {
                             thread,
@@ -92,7 +92,7 @@ impl AgentController {
                 }
                 self.state.clear_error();
                 self.slash_menu.provider = None;
-                if self.state.configured {
+                if self.state.configured() {
                     if let SettingPick::SetThread { thread, value } = pick {
                         effects.push(AgentEffect::SendLeverCommand(AgentCommand::SetModel {
                             thread,
@@ -100,11 +100,7 @@ impl AgentController {
                         }));
                     } else {
                         effects.push(AgentEffect::SendLeverCommand(AgentCommand::SetLastPick {
-                            instance: self
-                                .state
-                                .active_instance()
-                                .map(str::to_string)
-                                .or_else(|| self.state.offer_instance.clone()),
+                            instance: self.state.last_pick_instance().map(str::to_string),
                             model: self.state.last_model.clone(),
                             effort: self.state.last_effort.clone(),
                         }));
@@ -132,7 +128,7 @@ impl AgentController {
                     self.set_composer_text("", effects);
                 }
                 self.state.clear_error();
-                if self.state.configured {
+                if self.state.configured() {
                     if let SettingPick::SetThread { thread, value } = pick {
                         effects.push(AgentEffect::SendLeverCommand(AgentCommand::SetEffort {
                             thread,
@@ -140,11 +136,7 @@ impl AgentController {
                         }));
                     } else {
                         effects.push(AgentEffect::SendLeverCommand(AgentCommand::SetLastPick {
-                            instance: self
-                                .state
-                                .active_instance()
-                                .map(str::to_string)
-                                .or_else(|| self.state.offer_instance.clone()),
+                            instance: self.state.last_pick_instance().map(str::to_string),
                             model: self.state.last_model.clone(),
                             effort: self.state.last_effort.clone(),
                         }));
@@ -163,7 +155,7 @@ impl AgentController {
                     self.set_composer_text("", effects);
                 }
                 self.state.clear_error();
-                if self.state.configured
+                if self.state.configured()
                     && let ModePick::SetThread { thread, mode } = pick
                 {
                     effects.push(AgentEffect::SendLeverCommand(AgentCommand::SetMode { thread, mode }));
@@ -174,7 +166,7 @@ impl AgentController {
                     self.set_composer_text("", effects);
                 }
                 self.state.clear_error();
-                if self.state.configured {
+                if self.state.configured() {
                     effects.push(AgentEffect::SendLeverCommand(AgentCommand::SetDefaultMode { mode }));
                 }
             }
@@ -307,7 +299,7 @@ impl AgentController {
             effects.push(AgentEffect::NotifyDrawer);
             return;
         }
-        if !self.state.can_send() || !self.state.configured {
+        if !self.state.can_send() || !self.state.configured() {
             return;
         }
         let thread = self.state.thread.clone();
@@ -396,7 +388,7 @@ impl AgentController {
     }
 
     pub(super) fn stop_turn(&self, effects: &mut Vec<AgentEffect>) {
-        if self.state.configured
+        if self.state.configured()
             && let Some(thread) = self.state.thread.clone()
         {
             effects.push(AgentEffect::SendLeverCommand(AgentCommand::Stop {
