@@ -135,22 +135,6 @@ pub(super) struct WaitingShare {
 }
 
 impl Service {
-    /// Confirms the desktop did not lock while clipboard or selection bytes
-    /// were streaming over pipe descriptors, failing closed and discarding any
-    /// drained bytes if the desktop locked or lock state cannot be verified.
-    fn ensure_unlocked_after_read(&mut self) -> Result<(), FulcrumError> {
-        if self.fulcrum_wayland.is_none() {
-            return Err(FulcrumError::Unavailable("Fulcrum is not configured.".to_string()));
-        }
-        match self.fetch_fulcrum_snapshot() {
-            Some(snap) if snap.locked => Err(FulcrumError::Locked),
-            Some(_) => Ok(()),
-            None => Err(FulcrumError::Unavailable(
-                "Could not verify desktop lock state with Fulcrum.".to_string(),
-            )),
-        }
-    }
-
     /// Handles `op: "answer-share"` from the drawer's inline Share card, but
     /// for a card of a wait on a window's next frame, which is left to start.
     pub(super) fn handle_answer_share(
