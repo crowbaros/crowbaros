@@ -61,9 +61,6 @@ BOOT_ROOT_EXACT = {
 SAFE_LOG_RE = re.compile(rb"[^A-Za-z0-9._/-]")
 
 
-# libs/crowbar-actions/tests/suite/parity.rs scans the sources of every apps/* member and of Base's launcher, so a change to one must trigger crowbar-actions without its unrelated dependents.
-PARITY_SCANNED_PREFIXES = (b"apps/", b"base/launcher/")
-
 CONTRACTS = b"compositor/tests/fixtures/"
 CONTRACT_READERS = {
     b"compositor/tests/fixtures/app-ids/": ("crowbaros-lever-settings", "crowbaros-shell"),
@@ -281,7 +278,6 @@ def classify(repo_root, env):
     lab_scripts = False
     compositor = False
     boot = False
-    parity_touched = False
     contract_readers = set()
     seed_pkgs = set()
     logs = []
@@ -374,10 +370,6 @@ def classify(repo_root, env):
         for prefix, pkg in member_prefixes:
             if f.startswith(prefix):
                 seed_pkgs.add(pkg)
-                if prefix.startswith(PARITY_SCANNED_PREFIXES) and f.startswith(prefix + b"src/") and not any(
-                    f.startswith(p) for p in GPUI_PATCH_PREFIXES
-                ):
-                    parity_touched = True
                 if pkg != "xtask":
                     boot = True
                 matched = True
@@ -389,8 +381,6 @@ def classify(repo_root, env):
             seed_pkgs |= all_pkgs
 
     affected = transitive_dependents(seed_pkgs, rev_deps)
-    if parity_touched and "crowbar-actions" in all_pkgs:
-        affected.add("crowbar-actions")
     affected |= all_pkgs.intersection(contract_readers)
     rust_pkgs = sorted(affected - gpui_pkgs)
     iface_pkgs = sorted(affected & gpui_pkgs)

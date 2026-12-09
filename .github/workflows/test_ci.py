@@ -151,7 +151,7 @@ class Changes(unittest.TestCase):
                 self.assertIn('crowbar-actions', needs['rust_packages'].split())
                 self.assertIn('crowbaros-shell', needs['interface_packages'].split())
 
-    def test_a_single_gpui_app_runs_interface_and_the_parity_test_without_the_compositor(self):
+    def test_a_single_gpui_app_runs_interface_and_guardrails_without_the_compositor(self):
         for path, pkg in (
             ('apps/calc/src/main.rs', 'crowbaros-calc'),
             ('apps/editor/src/main.rs', 'crowbaros-editor'),
@@ -168,15 +168,20 @@ class Changes(unittest.TestCase):
                 self.assertEqual(needs['lab_scripts'], 'false')
                 self.assertEqual(needs['compositor'], 'false')
                 self.assertEqual(needs['boot'], 'true')
-                self.assertEqual(needs['rust_packages'].split(), ['crowbar-actions'])
+                self.assertEqual(needs['rust_packages'].split(), [])
                 self.assertEqual(needs['interface_packages'].split(), [pkg])
 
-    def test_parity_scanned_apps_also_run_crowbar_actions(self):
-        parity_rs = (REPO_ROOT / 'libs/crowbar-actions/tests/suite/parity.rs').read_text()
+    def test_the_parity_rules_run_in_guardrails_on_every_change_to_an_app_or_the_launcher(self):
+        parity_rs = (REPO_ROOT / 'xtask/src/parity.rs').read_text()
         self.assertIn('.filter(|member| member.starts_with("apps/"))', parity_rs)
-        mod = load_classify()
         self.assertIn('const LAUNCHER_SOURCE: &str = "base/launcher/src";', parity_rs)
-        self.assertEqual(mod.PARITY_SCANNED_PREFIXES, (b'apps/', b'base/launcher/'))
+        self.assertFalse((REPO_ROOT / 'libs/crowbar-actions/tests/suite/parity.rs').exists())
+        self.assertIn(
+            "  guardrails:\n    name: Guardrails\n    needs: changes\n    if: needs.changes.outputs.code == 'true'\n",
+            WORKFLOW.read_text())
+        self.assertIn('cargo test --locked -p xtask\n',
+                      step_script('Check formatting, bans, unused deps, and layering') + '\n')
+        mod = load_classify()
         dir_to_pkg, _, _ = mod.load_workspace_graph(REPO_ROOT)
         scanned_dirs = sorted(d for d in dir_to_pkg if d.startswith('apps/'))
         self.assertGreater(len(scanned_dirs), 4)
@@ -185,15 +190,19 @@ class Changes(unittest.TestCase):
                 before = self.git('rev-parse', 'HEAD')
                 head = self.commit({f'{app_dir}/src/main.rs': 'fn main() {}\n'})
                 needs = self.needs(base=before, head=head)
-                self.assertEqual(needs['rust_packages'].split(), ['crowbar-actions'])
+                self.assertEqual(needs['code'], 'true')
+                self.assertEqual(needs['rust_packages'].split(), [])
                 self.assertEqual(needs['interface_packages'].split(), [dir_to_pkg[app_dir]])
         before = self.git('rev-parse', 'HEAD')
         head = self.commit({'base/launcher/src/person_state.rs': '\n'})
         needs = self.needs(base=before, head=head)
-        self.assertEqual(needs['rust_packages'].split(), ['crowbar-actions', 'crowbar-launcher'])
+        self.assertEqual(needs['code'], 'true')
+        self.assertEqual(needs['rust_packages'].split(), ['crowbar-launcher'])
         before = self.git('rev-parse', 'HEAD')
-        head = self.commit({'base/launcher/README.md': 'text\n'})
-        self.assertNotIn('crowbar-actions', self.needs(base=before, head=head)['rust_packages'].split())
+        head = self.commit({'libs/crowbar-actions/src/describe/mod.rs': '\n'})
+        needs = self.needs(base=before, head=head)
+        self.assertEqual(needs['code'], 'true')
+        self.assertIn('crowbar-actions', needs['rust_packages'].split())
 
     def test_a_file_a_crate_embeds_from_outside_itself_runs_that_crate(self):
         mod = load_classify()
