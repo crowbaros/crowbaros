@@ -450,18 +450,15 @@ they are built the same way.
 ### How a part keeps its state
 
 - **A part's state is a type of its own with private fields.** In Fulcrum,
-  what each part keeps is defined in [`model/`](../compositor/src/model/),
-  below the one `State` that holds it all, and a part that keeps its own state
-  (the lock, the asks, the Shares, the Agent's ops, the thread sockets, the
-  trees, virtual input, the window actions, and the draws that are due, which
-  are the one type `Redraws`) keeps its fields private and is reached through
-  its methods. In Lever, each part's coordinator is a field
-  of `Service` (`TurnTracker`, `WaitCoordinator`, `RootAskCoordinator`, and
-  the rest), and a part is a file or a folder of
-  [`lever/src/service/`](../lever/src/service/). The instances, the catalog,
-  the discovery, the waits, the terminal reads, the captures, and the
-  harness processes (`HarnessSlots`) open no field outside their own file or
-  folder, and every other module asks through methods.
+  each part's state is defined in [`model/`](../compositor/src/model/), below
+  the one `State` that holds it all, and keeps its fields inside its own file
+  or folder behind methods (the lock, asks, Shares, seat, Agent input and
+  workspaces, captures, trees, clipboard, data devices, redraws, and the
+  rest). In Lever, each part is a file or folder of
+  [`lever/src/service/`](../lever/src/service/) whose state type (the
+  coordinators, `FulcrumLink`, `PeerState`, `ShareLedger`,
+  `WriteBehindJournal`, and the rest) opens no field outside its part, and
+  every other module asks through methods.
 - **The modules of one directory extend the shared struct with `impl`
   blocks.** A module of Fulcrum holds the `impl State` block for its part, and
   a module of [`lever/src/service/`](../lever/src/service/) holds the
@@ -491,6 +488,11 @@ they are built the same way.
   [`controller/handle.rs`](../apps/shell/src/agent/controller/handle.rs), and
   those of Lever Settings' state are `confirm.rs` and `preload.rs` in
   [`apps/lever-settings/src/state/`](../apps/lever-settings/src/state/).
+  The shell's `AgentState` in
+  [`apps/shell/src/agent/state/`](../apps/shell/src/agent/state/mod.rs)
+  keeps every field private and changes only through its own methods, with
+  test setters under `#[cfg(test)]` in
+  [`state/test_support.rs`](../apps/shell/src/agent/state/test_support.rs).
 - **The plain questions every module asks are kept below them all.** In
   Fulcrum they are in [`state/`](../compositor/src/state/): whose a surface
   is, where a window is, whether the desktop is locked. Nothing there calls a
@@ -508,14 +510,20 @@ state kept inside its part.
   [`backend/tty`](../compositor/src/backend/) draws on a virtual terminal,
   `nested.rs` in a window on a host session, in a build with the `nested`
   feature, and `headless.rs` for the tests.
-- **Lever's harness adapters** ([ADR 0036][adr-0036]). `Harness` and
-  `HarnessFactory` in [`harness.rs`](../lever/src/harness.rs) are the one
-  interface. [`acp/`](../lever/src/acp/) speaks the Agent Client Protocol,
-  with OpenCode's own ways in [`opencode/`](../lever/src/opencode/), and
-  [`claude/`](../lever/src/claude/) speaks Claude Code's JSON
-  ([ADR 0064][adr-0064]). [`factory.rs`](../lever/src/factory.rs) is the one
-  place that picks an adapter. No harness protocol's types, method names, or
-  IDs cross into Lever's service or its record.
+- **Lever's harness adapters** ([ADR 0036][adr-0036]). `Harness`,
+  `HarnessFactory`, and `HarnessKindSpec` in
+  [`harness.rs`](../lever/src/harness.rs) are the one interface. Each adapter
+  — [`acp/`](../lever/src/acp/) for the Agent Client Protocol,
+  [`opencode/`](../lever/src/opencode/) for OpenCode's dialect and store on
+  top of it, and [`claude/`](../lever/src/claude/) for Claude Code's JSON
+  ([ADR 0064][adr-0064]) — owns a `HARNESS_SPEC` describing its defaults,
+  sign-in and version probes, title timing, startup sweep, and spawner.
+  [`factory.rs`](../lever/src/factory.rs) maps a `HarnessKind` (carried on
+  `HarnessConfig`) to its description and discoverer in one `match`
+  (`describe`, `ALL_HARNESS_SPECS`), and Lever's core (`probe.rs`,
+  `settings.rs`, `service/`, `main.rs`) asks that description without naming
+  a kind or an adapter. No harness protocol's types, method names, or IDs
+  cross into Lever's service or its record.
 - **The actions' ports**, in [the action layer](#the-action-layer).
 
 Fulcrum's wire is `fulcrum-wire`: the codec, one end of a connection, and
@@ -596,12 +604,17 @@ it. Where no check does, a reviewer holds it.
    bring the result back through the loop's waker.
    - Example: `PendingActions` in Lever's `service/action_worker.rs`.
    - Held by: no check.
-8. **A harness is an adapter behind `Harness`.** Give it a module of its own,
-   and pick it in `factory.rs`. Its protocol's names stay inside its module.
+8. **A harness is an adapter behind `Harness`.** Give it a module of its own
+   with a `HARNESS_SPEC` (`HarnessKindSpec`), and register its `HarnessKind`
+   in [`factory.rs`](../lever/src/factory.rs); Lever's core asks
+   `factory::describe` and needs no branch for the kind. Its protocol's names
+   stay inside its module.
    - Example: [`lever/src/claude/`](../lever/src/claude/).
    - Held by: the adapter rules
      ([`xtask/src/adapters.rs`](../xtask/src/adapters.rs)), which fail when
-     an adapter names another harness's module.
+     an adapter names another harness's module or when Lever's core outside
+     the adapters and `factory.rs` names a `HarnessKind` variant or an
+     adapter module.
 9. **What only some programs may link goes behind a port.** Define the port
    in the crate everyone links, and implement it in a crate above, which only
    those programs depend on.
@@ -618,10 +631,16 @@ it. Where no check does, a reviewer holds it.
     lines, the names it answers to, and the readers of what it prints. A
     caller runs the program or reaches the bus itself, and takes the rest
     from that module. The root helper, which links no Domain crate, spells
-    XBPS's tools itself. Every other program a crate starts by a string is
-    named by the crates its row lists, and a new one gets a row.
-    - Example: `DEFAULT_SOCKET_PATH` in `crowbar_ipc::root_helper`,
-      `crowbar_actions::wpctl`, and `crowbar_actions::pw_mon`.
+    XBPS's tools, `/usr/bin/sv`, and the keyring daemon itself; the power
+    programs (`/usr/bin/reboot`, `/usr/bin/poweroff`, `/usr/bin/zzz`) are
+    named by `crowbar_ipc::root_helper::PowerAct::program`, which the root
+    helper and the action catalog both use. Who spells an outside program and
+    who starts it are tracked apart (`spelled_by` and `started_by`): a start
+    through another crate's constant belongs to the crate that starts it, and
+    a new program gets a row.
+    - Example: `DEFAULT_SOCKET_PATH` and `PowerAct::program` in
+      `crowbar_ipc::root_helper`, `crowbar_actions::wpctl`, and
+      `crowbar_actions::pw_mon`.
     - Held by: [names with one owner](#names-with-one-owner), and for what
       the service scripts state too, [Base's tests](#bases-tests). No check
       holds the person's launcher-entry folder
@@ -703,12 +722,14 @@ record.
   tools, `wpctl`, `pw-mon`, and `sv status` have no interface but their
   text, so one module reads each. `crowbar_actions::software` holds XBPS's
   programs and paths, builds the two queries of the installed packages and
-  the dry runs, and holds the readers of what its tools print.
+  the dry runs, and holds the readers of what its tools print (its error
+  markers and inventory row split included).
   `crowbar_actions::wpctl` holds every command line of `wpctl` and the
   readers of a volume and of its status, with the volume's ceiling a
   parameter each caller passes. `crowbar_actions::pw_mon` holds the name and
   the arguments of PipeWire's monitor and tells which of its lines name a
-  change. `crowbar_protocol::service_report` reads the service report.
+  change. `crowbar_protocol::service_report` reads the service report, and
+  `crowbar_actions::meminfo` reads `/proc/meminfo`.
   `crowbar_actions::iwd` and `crowbar_actions::bluez` hold each service's
   names and tell which of its known errors a message names, and each caller
   keeps its own transport. XBPS's package database is XML, and Packages
@@ -789,7 +810,8 @@ person's decision at the pull request ([`AGENTS.md`](../AGENTS.md#checks)).
   Lever's store watcher ([`watcher.rs`](../lever/src/watcher.rs)) each run
   on it with their own events: the first through `DirWatcher::keeping`,
   which follows one directory and keeps the watch it has until a better one
-  is placed, and the second through `DirWatcher::replacing`, which follows
+  is placed, and the second through `DirWatcher::replacing` with
+  `crowbar_fs::dir_watcher::Target` directly, which follows
   several and places every watch again when one must move. The parts of its
   loop are private to `crowbar-fs`, so no other crate can build another.
 - **Formatting**: a single [`rustfmt.toml`](../rustfmt.toml) at the repository
@@ -814,7 +836,10 @@ person's decision at the pull request ([`AGENTS.md`](../AGENTS.md#checks)).
   `[workspace.lints]` in both workspaces, a single `rustfmt.toml`, and
   `gpui-pre` feature hygiene directly against `cargo metadata`. It also fails
   when the root workspace no longer excludes `compositor`, and when a
-  workspace crate has no layer. A crate may name itself under
+  workspace crate has no layer. Wherever `xtask` reads `[workspace] members`
+  directly from a manifest, [`xtask/src/manifests.rs`](../xtask/src/manifests.rs)
+  expands glob patterns and applies `[workspace] exclude` as Cargo does. A
+  crate may name itself under
   `[dev-dependencies]`, which turns a feature on for its own tests
   ([test hooks](#test-hooks)), and in no other way.
 - **One place decides the layers.** `xtask` owns the layering policy: which
@@ -859,7 +884,10 @@ feature on, as CI does.
   the source outside tests and fails when the modules directly inside the
   crate root, or inside any module at any depth, depend on each other in a
   cycle, printed as `a -> b -> a`. A module declared with `#[path]` is the
-  node of the name it is declared by, not of its file. No module is excused:
+  node of the name it is declared by, not of its file, and glob re-exports
+  (`pub use child::*;` and `use child::*;`) are followed to the child module
+  that exports each item ([`xtask/src/modules.rs`](../xtask/src/modules.rs)).
+  No module is excused:
   `MODULE_KNOTS` in `xtask`, the list of exceptions, is empty.
 - **Calls through a shared struct.** A struct that several modules of one
   directory extend with `impl` blocks, as Fulcrum's `State` and Lever's
@@ -879,15 +907,13 @@ feature on, as CI does.
 - **One way to call**, and where each part's state is kept:
   [how a part keeps its state](#how-a-part-keeps-its-state).
 - **A part's state stays in its part.** `PART_STATE` in
-  [`xtask/src/parts.rs`](../xtask/src/parts.rs) names fourteen types that
-  hold a part's state, each with why what it keeps is its own: Fulcrum's
-  `Asks`, `Lock`, `Redraws`, `Shares`, `Trees`, `VirtualInput`, and
-  `WindowActionsState`, and Lever's `CaptureCoordinator`, `CatalogState`,
-  `DiscoveryCoordinator`, `HarnessSlots`, `InstanceCoordinator`,
-  `TerminalReadTracker`, and `WaitCoordinator`. A part is a file or a folder
-  directly inside `compositor/src/model` or `lever/src/service`, and the test
-  fails when a field of one of these types has a visibility that reaches
-  outside its part, so a field made private cannot be opened again.
+  [`xtask/src/parts.rs`](../xtask/src/parts.rs) names 37 types that hold a
+  part's state, each with why what it keeps is its own: 18 in
+  `compositor/src/model`, 18 in `lever/src/service`, and `AgentState` in
+  `apps/shell/src/agent`. A part is a file or a folder directly inside its
+  directory, and the test fails when a field of one of these types has a
+  visibility that reaches outside its part, so a field made private cannot be
+  opened again (`PART_STATE_STILL_OPEN` is empty).
 - **Who names each field.** For each directory and struct that `FIELD_REACH`
   in [`xtask/src/structs.rs`](../xtask/src/structs.rs) names, the test also
   lists, in [`xtask/src/field_users.rs`](../xtask/src/field_users.rs), the
@@ -901,7 +927,11 @@ feature on, as CI does.
   it; Lever's `Service`, `Store`, and `AcpHarness`; the shell's
   `AgentController`, `AgentState`, `Shares`, and `AgentSurface`, the last at
   `apps/shell/src/drawer` and at `render` inside it; and `LeverSettingsState`
-  in Lever Settings.
+  in Lever Settings. `FIELD_REACH_CEILINGS` in
+  [`xtask/src/structs.rs`](../xtask/src/structs.rs) also pins the row count
+  for Fulcrum's `State` at `compositor/src` (216) and Lever's `Service` at
+  `lever/src/service` (108), failing if a change exceeds either ceiling or
+  shrinks the table without lowering the ceiling.
 - **The lists are printed from the code** (`cargo run -p xtask -- knots`,
   `-- fields`, and `-- shared` for the structs found). The list of field
   users may only shrink.
@@ -972,36 +1002,40 @@ the programs a crate starts is
   the environment names `OPENCODE_CONFIG_DIR` and `CLAUDE_CONFIG_DIR`,
   matched as whole words, are named by `crowbar-protocol` alone.
 - **Outside programs and bus names.** `OUTSIDE_INTERFACE_OWNERS` names what
-  CrowbarOS drives from outside, each with the crates that alone name it and
-  how it is held. Some are held wherever a string spells them as a whole
-  word: `xbps-query`, `xbps-install`, `xbps-remove`, and the folder
-  `/var/db/xbps`, which only `crowbar-actions` and `base/helpers` spell;
-  `wpctl` and the bus names `net.connman.iwd` and `org.bluez`, which only
-  `crowbar-actions` spells; and the accessibility bus's name,
-  `org.a11y.Bus`, which only `crowbar-protocol` spells, in
-  `crowbar_protocol::buses`.
-- **Every program a crate starts has an owner.** Every other program a
-  crate starts by a string has a row too, held where a string names it as a
-  program to start: `sv` and `btrfs` in `base/helpers`, `pw-mon` in
-  `crowbar-actions`, `dbus-daemon` in the launcher, and the rest. A program
-  with no row fails the test, and so does a row whose program no crate
-  starts. `PROGRAMS_ANYONE_RUNS` names the two any crate may start, `sh` and
+  CrowbarOS drives from outside, keeping who may spell it (`spelled_by`)
+  apart from who starts it (`started_by`). Entries with `spelled_by` are held
+  wherever a string spells them as a whole word: `xbps-query`,
+  `xbps-install`, `xbps-remove`, and `/var/db/xbps` (`crowbar-actions` and
+  `base/helpers`); `wpctl`, `pw-mon`, `net.connman.iwd`, and `org.bluez`
+  (`crowbar-actions`); `/usr/bin/reboot`, `/usr/bin/poweroff`, and
+  `/usr/bin/zzz` (`crowbar-ipc`, through `PowerAct::program`); `/usr/bin/sv`
+  and `/usr/bin/gnome-keyring-daemon` (`base/helpers`); and `org.a11y.Bus`
+  (`crowbar-protocol`, in `crowbar_protocol::buses`).
+- **Every program a crate starts has an owner.** Every program a crate starts
+  by a string or constant is listed with its starters in `started_by`:
+  `xbps-query` (`base/helpers`, `crowbar-actions`, `crowbar-vendor-apps`),
+  `wpctl` (`apps/studio-settings`, `base/launcher`), `pw-mon`
+  (`apps/studio-settings`), `btrfs` (`base/helpers`), `dbus-daemon`
+  (`base/launcher`), and the rest. A start through another crate's constant
+  belongs to the crate that starts it. A program with no row fails the test,
+  and so does a `started_by` crate that no longer starts its program.
+  `PROGRAMS_ANYONE_RUNS` names the one program any crate may start,
   `timeout`, with why.
 - **What the test reads as a start.** A program is started where
   `Command::new` is given its name, or a function that hands a parameter on
   to such a start is called. The name is read where it is a string, a
-  constant, or a `let` of the same function, and a string that is the whole
-  path of a file in one of the system's program folders names a program
-  wherever it is written. A start given anything else (a setting, a recipe's
-  step, a struct's field, a path built as it runs) names no program to the
-  test: `PROGRAMS_NAMED_AS_THEY_RUN` lists each such start with where its
-  name comes from, and no other start may be one. A program named only among
+  constant (in its own crate or another's), or a `let` of the same function;
+  a program path string not passed to a start is not read as a start. A start
+  given anything else (a setting, a recipe's step, a struct's field, a path
+  built as it runs) names no program to the test:
+  `PROGRAMS_NAMED_AS_THEY_RUN` lists each such start with where its name
+  comes from, and no other start may be one. A program named only among
   another program's arguments, as one handed to `timeout` or `sh -c`, is not
   seen.
-- **The strings that stay.** `OUTSIDE_NAMES_KEPT` lists the five strings
+- **The strings that stay.** `OUTSIDE_NAMES_KEPT` lists the three strings
   elsewhere that stay, each with its reason: the two names in
   `#[zbus::interface(name = ...)]`, which takes a literal alone and which a
-  test holds to the owner's constant, and three lines of sample text in the
+  test holds to the owner's constant, and one line of sample text in the
   shell's design gallery. An entry with no reason, or one its file no longer
   holds, fails the test.
 - **Code can have an owner too**: `ServerMessage::Reply(`, which tells one of
@@ -1025,23 +1059,34 @@ its one reader of Rust source ([`xtask/src/source.rs`](../xtask/src/source.rs)).
   call an action's function is met by the call: a file that keeps its `use`
   and drops the call fails. Each exception is named beside the rules, and a
   stale one fails.
-- **An adapter keeps to its own harness**
+- **An adapter keeps to its own harness, and Lever's core names none**
   ([`xtask/src/adapters.rs`](../xtask/src/adapters.rs)): the ACP adapter
   names neither OpenCode's module nor Claude Code's, the Claude Code
   adapter names neither of the other two, and OpenCode's dialect, which is
-  built on the ACP adapter, names no module of Claude Code's.
-- **A frame is built from the contract's types**
+  built on the ACP adapter, names no module of Claude Code's. Outside the
+  adapters, `factory.rs`, and tests, Lever's core names no `HarnessKind`
+  variant and no adapter module (`CORE_STILL_NAMES_HARNESS` is empty).
+- **A frame is built from and read through the contract's types**
   ([`xtask/src/wire.rs`](../xtask/src/wire.rs)): Lever builds no reply,
-  event, or request from a JSON literal and reads no frame by its key, and
-  the shell builds no request of its control channel from a JSON literal.
-  The unlock helper is held to both at its end of the channel to Fulcrum's
-  unlock authority, where its request and the reply are types
-  ([`base/helpers/src/unlock.rs`](../base/helpers/src/unlock.rs)). The frame
-  that states a version is built by `crowbar_ipc::frames::version_frame`
-  alone, in every crate. `READS_KEPT` names the two reads by key that stay,
-  each with its reason: the reader of the unlock authority's reply, which is
-  written by hand, and the terminal helper's, which takes the first frame
-  after its request for the reply.
+  event, or request from a JSON literal and reads no frame by its key. The
+  shell's control channel builds no request from a JSON literal and reads no
+  frame by its key: [`protocol.rs`](../apps/shell/src/compositor/protocol.rs)
+  decodes Fulcrum's messages into `IncomingMessage`, `WireEvent`,
+  `IncomingReply`, and their payload types, held to the `shell-control`
+  fixtures, with hand-written readers where lenient decoding is required.
+  The six other channel ends in `OTHER_ENDS` (Lever Settings' backend, the
+  shell's launcher client and notification link, the unlock helper in
+  [`base/helpers/src/unlock.rs`](../base/helpers/src/unlock.rs), the
+  notification service's link, and `crowbar-agent`'s connection) are held to
+  both; the shell's control server
+  ([`apps/shell/src/control_server.rs`](../apps/shell/src/control_server.rs))
+  still reads the settings bridge's requests by key and is not in
+  `OTHER_ENDS`. The frame that states a version is built by
+  `crowbar_ipc::frames::version_frame` alone, in every crate.
+  `STILL_FROM_JSON` is empty, and `READS_KEPT` names the two reads by key
+  that stay, each with its reason: the reader of the unlock authority's
+  reply, which is written by hand, and the terminal helper's, which takes the
+  first frame after its request for the reply.
 - **Lever's own tests** fail when a request its wire defines has no
   handler
   ([`wire_requests.rs`](../lever/tests/in_process/wire_requests.rs)). They
@@ -1056,10 +1101,13 @@ its one reader of Rust source ([`xtask/src/source.rs`](../xtask/src/source.rs)).
 
 - **One owner for each shared contract**: the desktop's wire contracts are
   `crowbar-protocol`, where Lever's protocol is `crowbar_protocol::lever`,
-  with the names of the Agent's tools in `crowbar_protocol::lever::tools`
-  and the words for a Share's kind, which the shell writes on Fulcrum's
-  control channel too
-  ([`protocol.rs`](../apps/shell/src/compositor/protocol.rs)), the launcher's
+  with the names of the Agent's tools in `crowbar_protocol::lever::tools`,
+  the words for a Share's kind, which the shell writes on Fulcrum's control
+  channel too
+  ([`protocol.rs`](../apps/shell/src/compositor/protocol.rs)), the break
+  between parts of a turn's answer (`ANSWER_BREAK`), and the built-in
+  instance IDs (`OPENCODE_INSTANCE_ID`, `CLAUDE_CODE_INSTANCE_ID`); the
+  launcher's
   requests, replies, sockets, and limits are
   `crowbar_protocol::launcher`, the notification link is
   `crowbar_protocol::notifications`, and the catalog `crowbar describe`
@@ -1070,9 +1118,11 @@ its one reader of Rust source ([`xtask/src/source.rs`](../xtask/src/source.rs)).
   `crowbar_protocol::settings_bridge`, which the clients in
   `crowbar_actions::{displays, fulcrum}` build from and the shell checks
   against; the saved appearance, with its strict and its lenient reading,
-  is `crowbar_theme::preferences`; and a client's session on Fulcrum's
+  is `crowbar_theme::preferences`; a client's session on Fulcrum's
   Wayland wire is `fulcrum_wire::client`, which Lever, the actions library,
-  the probe, and Fulcrum's nested backend all sit on.
+  the probe, and Fulcrum's nested backend all sit on; and the text ranges an
+  input method asks for are `crowbar_ui::text_input::ime`, which `TextInput`
+  and the shell's composer share.
 - **The catalog matches the code.** A test over every action holds its input
   schema in the catalog to the type that decodes its arguments.
 - **Fixtures across the two workspaces.** What crosses between the two Cargo
