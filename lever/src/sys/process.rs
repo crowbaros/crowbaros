@@ -98,12 +98,15 @@ pub fn pid_in_process_group_including_zombie(pid: u32, pgid: u32, started: u64) 
     {
         return false;
     }
-    let Some(fields) = stat_fields(pid) else {
+    let Some(stat) = read_stat(pid) else {
+        return false;
+    };
+    let Some(fields) = stat_fields_from(&stat) else {
         return false;
     };
     let ppid = fields.get(1).and_then(|p| p.parse::<u32>().ok());
     let pgrp = fields.get(2).and_then(|p| p.parse::<u32>().ok());
-    let proc_start = fields.get(19).and_then(|t| t.parse::<u64>().ok());
+    let proc_start = crowbar_ipc::process::start_time_from(&stat);
     if pgrp == Some(pgid) {
         if pid == pgid {
             return proc_start == Some(started);
@@ -188,9 +191,10 @@ pub fn reap_orphans_with_info(keep: &[u32]) -> Vec<ReapedOrphan> {
         }
         // Snapshot /proc/<pid> before waitpid(WNOHANG) while the process is still a zombie so metadata remains readable.
         let command = process_command(pid);
-        let fields = stat_fields(pid);
+        let stat = read_stat(pid);
+        let fields = stat.as_deref().and_then(stat_fields_from);
         let pgrp = fields.as_ref().and_then(|f| f.get(2)).and_then(|p| p.parse().ok());
-        let started = fields.as_ref().and_then(|f| f.get(19)).and_then(|t| t.parse().ok());
+        let started = stat.as_deref().and_then(crowbar_ipc::process::start_time_from);
         let proc_cgroup = std::fs::read_to_string(format!("/proc/{pid}/cgroup")).ok();
 
         let mut status = 0;
@@ -549,12 +553,20 @@ pub fn has_other_threads(pid: u32) -> bool {
         .is_some_and(|threads| threads > 1)
 }
 
+fn read_stat(pid: u32) -> Option<String> {
+    std::fs::read_to_string(format!("/proc/{pid}/stat")).ok()
+}
+
+fn stat_fields_from(stat: &str) -> Option<Vec<&str>> {
+    let rest = &stat[stat.rfind(')')? + 1..];
+    Some(rest.split_whitespace().collect())
+}
+
 /// The fields of a process's `/proc` stat after its command name, or `None`
 /// when it is gone.
 fn stat_fields(pid: u32) -> Option<Vec<String>> {
-    let stat = std::fs::read_to_string(format!("/proc/{pid}/stat")).ok()?;
-    let rest = &stat[stat.rfind(')')? + 1..];
-    Some(rest.split_whitespace().map(str::to_string).collect())
+    let stat = read_stat(pid)?;
+    Some(stat_fields_from(&stat)?.into_iter().map(str::to_string).collect())
 }
 
 /// A process's state letter, or `None` when it is gone.
@@ -620,7 +632,10 @@ fn live_in_process_group(pgid: u32, started: u64, excluded: &HashSet<u32>) -> Ve
         if excluded.contains(&pid) {
             continue;
         }
-        let Some(fields) = stat_fields(pid) else {
+        let Some(stat) = read_stat(pid) else {
+            continue;
+        };
+        let Some(fields) = stat_fields_from(&stat) else {
             continue;
         };
         let state = fields.first().and_then(|s| s.chars().next());
@@ -628,7 +643,7 @@ fn live_in_process_group(pgid: u32, started: u64, excluded: &HashSet<u32>) -> Ve
             continue;
         }
         let pgrp = fields.get(2).and_then(|p| p.parse::<u32>().ok());
-        let proc_start = fields.get(19).and_then(|t| t.parse::<u64>().ok());
+        let proc_start = crowbar_ipc::process::start_time_from(&stat);
         let matches_group = pgrp == Some(pgid)
             && if pid == pgid {
                 proc_start == Some(started)
@@ -737,4 +752,47 @@ pub(crate) fn pid_is_dead(pid: u32) -> bool {
     };
     // SAFETY: `kill(pid, 0)` probes existence without delivering a signal.
     unsafe { libc::kill(raw_pid, 0) != 0 && io::Error::last_os_error().raw_os_error() == Some(libc::ESRCH) }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::process::Command;
+    use std::time::{Duration, Instant};
+
+    #[test]
+    fn orphan_reaper_and_pgid_check_capture_start_time_and_pgrp() {
+        let mut child = Command::new("sh").args(["-c", "sleep 0.05; exit 9"]).spawn().unwrap();
+        let pid = child.id();
+        let expected_pgrp = process_group(pid);
+        let expected_start = start_time(pid);
+        assert!(expected_start.is_some());
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while process_state(pid) != Some('Z') && Instant::now() < deadline {
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        assert_eq!(process_state(pid), Some('Z'));
+        let reaped = reap_orphans_with_info(&[]);
+        let _ = child.try_wait();
+        let orphan = reaped
+            .into_iter()
+            .find(|r| r.pid == pid)
+            .expect("orphan child should be reaped");
+        assert_eq!(orphan.pgrp, expected_pgrp);
+        assert_eq!(orphan.start_time, expected_start);
+        assert_eq!(orphan.status.exit_code, Some(9));
+        assert_eq!(orphan.status.signal, None);
+
+        let mut pg_child = crate::sys::spawn_harness("sleep", &["30".into()], &[], &[]).unwrap();
+        let pg_pid = pg_child.id();
+        let pg_start = start_time(pg_pid).expect("harness start time");
+        assert!(pid_in_process_group_including_zombie(pg_pid, pg_pid, pg_start));
+        assert!(!pid_in_process_group_including_zombie(
+            pg_pid,
+            pg_pid,
+            pg_start.saturating_add(1)
+        ));
+        let _ = pg_child.kill();
+        let _ = pg_child.wait();
+    }
 }
