@@ -28,8 +28,8 @@ mod types;
 mod unfolded;
 
 use asks::{Asks, PendingQuestionState, QueuedAsk, active_ask_queue, active_structured_question};
-pub(crate) use composer::reconcile_draft_on_sent;
 use composer::{Composer, draft_key};
+pub(crate) use composer::{compose_message_with_quotes, reconcile_draft_on_sent};
 use desktop::Desktop;
 use fetches::CatalogFetches;
 #[cfg(test)]

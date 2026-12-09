@@ -1229,7 +1229,9 @@ impl AgentSurface {
         let state = &controller.state;
         let show_stop = state.can_stop();
         // Enter takes a row of an open list, so the send control is quiet then.
-        let can_send = state.can_send() && !controller.draft.trim().is_empty() && controller.menu.is_none();
+        let can_send = state.can_send()
+            && (!controller.draft.trim().is_empty() || !controller.staged_quotes.is_empty())
+            && controller.menu.is_none();
         let stop_control = show_stop.then(|| {
             div()
                 .id("stop-agent-turn")
@@ -1415,6 +1417,7 @@ impl AgentSurface {
                         .filter(|_| docked_ask_visible(self.picker_open, controller.share_menu.is_some())),
                     |d, ask| d.child(self.pending_ask_panel(controller, ask, p, cx)),
                 )
+                .when_some(self.staged_quotes_strip(controller, p, cx), gpui::ParentElement::child)
                 .child(
                     div()
                         .w_full()

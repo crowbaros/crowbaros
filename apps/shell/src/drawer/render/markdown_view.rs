@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: MIT
+use super::super::selection::{BlockKind, DisplaySpan, SelectableSegmentSpec, SelectionRenderCtx};
 use super::*;
 
 fn bubble_fill(p: Palette) -> u32 {
@@ -9,7 +10,116 @@ fn bubble_fill(p: Palette) -> u32 {
     }
 }
 
-pub(super) fn styled(id: String, line: &markdown::Line, p: Palette, weight: FontWeight) -> AnyElement {
+/// One structural block inside a person's sent message bubble.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) enum BubbleBlock {
+    Text(String),
+    Quote(String),
+    Code { language: Option<String>, text: String },
+}
+
+/// Splits a person's message into plain text, `>` blockquotes, and fenced code
+/// blocks so quoted excerpts render cleanly inside message bubbles while plain
+/// messages stay unchanged.
+pub(crate) fn parse_bubble_blocks(text: &str) -> Vec<BubbleBlock> {
+    let lines: Vec<&str> = text.split('\n').collect();
+    let mut blocks = Vec::new();
+    let mut i = 0;
+    let mut text_buf: Vec<&str> = Vec::new();
+
+    let flush_text = |text_buf: &mut Vec<&str>, blocks: &mut Vec<BubbleBlock>, had_structured: bool| {
+        if text_buf.is_empty() {
+            return;
+        }
+        let mut slice = text_buf.as_slice();
+        if had_structured || !blocks.is_empty() {
+            while slice.first().is_some_and(|l| l.is_empty()) {
+                slice = &slice[1..];
+            }
+            while slice.last().is_some_and(|l| l.is_empty()) {
+                slice = &slice[..slice.len() - 1];
+            }
+        }
+        if !slice.is_empty() {
+            blocks.push(BubbleBlock::Text(slice.join("\n")));
+        }
+        text_buf.clear();
+    };
+
+    let has_structured = lines
+        .iter()
+        .any(|l| l.starts_with("```") || *l == ">" || l.starts_with("> "));
+
+    while i < lines.len() {
+        let line = lines[i];
+        let ticks = line.bytes().take_while(|b| *b == b'`').count();
+        if ticks >= 3 && !line[ticks..].contains('`') {
+            flush_text(&mut text_buf, &mut blocks, has_structured);
+            let lang = line[ticks..].trim();
+            let language = (!lang.is_empty()).then(|| lang.to_string());
+            i += 1;
+            let mut code_lines = Vec::new();
+            while i < lines.len() {
+                let candidate = lines[i];
+                let close_ticks = candidate.bytes().take_while(|b| *b == b'`').count();
+                if close_ticks >= ticks && candidate[close_ticks..].trim().is_empty() {
+                    i += 1;
+                    break;
+                }
+                code_lines.push(candidate);
+                i += 1;
+            }
+            blocks.push(BubbleBlock::Code {
+                language,
+                text: code_lines.join("\n"),
+            });
+            continue;
+        }
+        if line == ">" || line.starts_with("> ") {
+            flush_text(&mut text_buf, &mut blocks, has_structured);
+            let mut quote_lines = Vec::new();
+            while i < lines.len() {
+                let candidate = lines[i];
+                if let Some(rest) = candidate.strip_prefix("> ") {
+                    quote_lines.push(rest);
+                    i += 1;
+                } else if candidate == ">" {
+                    quote_lines.push("");
+                    i += 1;
+                } else {
+                    break;
+                }
+            }
+            blocks.push(BubbleBlock::Quote(quote_lines.join("\n")));
+            continue;
+        }
+        text_buf.push(line);
+        i += 1;
+    }
+    flush_text(&mut text_buf, &mut blocks, has_structured);
+    blocks
+}
+
+struct StyledLineSpec<'a> {
+    scope: &'a str,
+    line: &'a markdown::Line,
+    palette: Palette,
+    weight: FontWeight,
+    block_kind: BlockKind,
+    join_plain: &'static str,
+    join_markdown: &'static str,
+}
+
+fn styled_selectable(spec: StyledLineSpec<'_>, sel: &SelectionRenderCtx<'_>) -> AnyElement {
+    let StyledLineSpec {
+        scope,
+        line,
+        palette: p,
+        weight,
+        block_kind,
+        join_plain,
+        join_markdown,
+    } = spec;
     if line.text.is_empty() {
         return div().into_any_element();
     }
@@ -57,8 +167,8 @@ pub(super) fn styled(id: String, line: &markdown::Line, p: Palette, weight: Font
     };
     let mut display = String::with_capacity(line.text.len());
     let mut runs = Vec::new();
-    let mut link_ranges: Vec<std::ops::Range<usize>> = Vec::new();
-    let mut link_urls: Vec<String> = Vec::new();
+    let mut display_spans = Vec::new();
+    let mut links: Vec<(std::ops::Range<usize>, String)> = Vec::new();
     let mut at = 0;
     for span in &line.spans {
         if span.range.start > at {
@@ -70,6 +180,7 @@ pub(super) fn styled(id: String, line: &markdown::Line, p: Palette, weight: Font
         let chunk = &line.text[span.range.clone()];
         display.push_str(chunk);
         runs.push(run(chunk.len(), Some(&span.look)));
+        let label_end = display.len();
         if let Some(url) = &span.look.link {
             if chunk != url.as_str() {
                 let suffix = format!(" ({url})");
@@ -83,8 +194,18 @@ pub(super) fn styled(id: String, line: &markdown::Line, p: Palette, weight: Font
                     strikethrough: None,
                 });
             }
-            link_ranges.push(start_in_display..display.len());
-            link_urls.push(url.clone());
+            links.push((start_in_display..display.len(), url.clone()));
+            display_spans.push(DisplaySpan {
+                range: start_in_display..display.len(),
+                look: span.look.clone(),
+                label_end: Some(label_end),
+            });
+        } else {
+            display_spans.push(DisplaySpan {
+                range: start_in_display..label_end,
+                look: span.look.clone(),
+                label_end: None,
+            });
         }
         at = span.range.end;
     }
@@ -93,22 +214,19 @@ pub(super) fn styled(id: String, line: &markdown::Line, p: Palette, weight: Font
         display.push_str(chunk);
         runs.push(run(chunk.len(), None));
     }
-    let text = StyledText::new(display).with_runs(runs);
-    if link_ranges.is_empty() {
-        text.into_any_element()
-    } else {
-        InteractiveText::new(SharedString::from(id), text)
-            .on_click(link_ranges, move |ix, _, cx| {
-                if let Some(url) = link_urls.get(ix) {
-                    cx.write_to_clipboard(ClipboardItem::new_string(url.clone()));
-                }
-            })
-            .into_any_element()
-    }
+    let text = StyledText::new(display.clone()).with_runs(runs);
+    sel.selectable(SelectableSegmentSpec {
+        scope: scope.to_string(),
+        text,
+        display_text: display,
+        spans: display_spans,
+        block_kind,
+        join_plain,
+        join_markdown,
+        links,
+    })
 }
 
-/// What a turn a wait started says of it, from the first line of the
-/// message Lever wrote for it.
 /// A line of what the person typed, with what they put between backticks
 /// as code. Nothing else they typed is taken for markup.
 pub(crate) fn code_spans(source: &str) -> markdown::Line {
@@ -119,7 +237,6 @@ pub(crate) fn code_spans(source: &str) -> markdown::Line {
         let after = &rest[open + 1..];
         match after.find('`') {
             None => break,
-            // Two backticks with nothing between them are two backticks.
             Some(0) => {
                 text.push_str(&rest[..open + 2]);
                 rest = &after[1..];
@@ -143,7 +260,49 @@ pub(crate) fn code_spans(source: &str) -> markdown::Line {
     markdown::Line { text, spans }
 }
 
-pub(super) fn message_bubble(text: String, p: Palette) -> Div {
+fn colored_code_styled_text(language: Option<&str>, text: &str, p: Palette) -> (StyledText, String) {
+    let mono = font("IBM Plex Mono");
+    let coloured = code::lines(language, text);
+    if coloured.is_empty() {
+        return (StyledText::new(" "), " ".to_string());
+    }
+    let mut full = String::with_capacity(text.len());
+    let mut runs = Vec::new();
+    let plain_run = |len: usize| TextRun {
+        len,
+        font: mono.clone(),
+        color: rgb(p.text).into(),
+        background_color: None,
+        underline: None,
+        strikethrough: None,
+    };
+    for (line_ix, parts) in coloured.iter().enumerate() {
+        if line_ix > 0 {
+            full.push('\n');
+            runs.push(plain_run(1));
+        }
+        for (part, kind) in parts {
+            if part.is_empty() {
+                continue;
+            }
+            full.push_str(part);
+            runs.push(TextRun {
+                len: part.len(),
+                font: mono.clone(),
+                color: rgb(code_colour(*kind, p)).into(),
+                background_color: None,
+                underline: None,
+                strikethrough: None,
+            });
+        }
+    }
+    if full.is_empty() {
+        return (StyledText::new(" "), " ".to_string());
+    }
+    (StyledText::new(full.clone()).with_runs(runs), full)
+}
+
+pub(super) fn message_bubble(scope: &str, text: String, p: Palette, sel: &SelectionRenderCtx<'_>) -> Div {
     let mut said = div()
         .max_w(relative(0.86))
         .px(px(14.))
@@ -152,25 +311,138 @@ pub(super) fn message_bubble(text: String, p: Palette) -> Div {
         .bg(rgb(bubble_fill(p)))
         .flex()
         .flex_col()
+        .gap(px(6.))
         .text_size(px(style::BODY))
         .line_height(px(style::BODY_LINE))
         .text_color(rgb(p.text));
-    // Treat bubble fill as canvas so inline code spans contrast against the bubble.
     let mut within = p;
     within.canvas = bubble_fill(p);
     within.surface = style::mix(bubble_fill(p), p.text, 0.22);
-    for (at, line) in text.split('\n').enumerate() {
-        said = said.child(if line.is_empty() {
-            div().h(px(style::BODY_LINE)).into_any_element()
-        } else {
-            styled(format!("said-{at}"), &code_spans(line), within, FontWeight::NORMAL)
-        });
+
+    let blocks = parse_bubble_blocks(&text);
+    for (block_ix, block) in blocks.into_iter().enumerate() {
+        let block_join = if block_ix == 0 { "" } else { "\n\n" };
+        match block {
+            BubbleBlock::Text(chunk) => {
+                let mut col = div().w_full().flex().flex_col();
+                for (line_ix, line) in chunk.split('\n').enumerate() {
+                    let join = if line_ix == 0 { block_join } else { "\n" };
+                    col = col.child(if line.is_empty() {
+                        div().h(px(style::BODY_LINE)).into_any_element()
+                    } else {
+                        styled_selectable(
+                            StyledLineSpec {
+                                scope,
+                                line: &code_spans(line),
+                                palette: within,
+                                weight: FontWeight::NORMAL,
+                                block_kind: BlockKind::Plain,
+                                join_plain: join,
+                                join_markdown: join,
+                            },
+                            sel,
+                        )
+                    });
+                }
+                said = said.child(col);
+            }
+            BubbleBlock::Quote(quoted) => {
+                let mut quote_palette = within;
+                quote_palette.text = p.muted;
+                let mut quote_box = div()
+                    .w_full()
+                    .pl(px(10.))
+                    .pr(px(6.))
+                    .py(px(4.))
+                    .border_l_2()
+                    .border_color(rgb(style::mix(p.focus, p.line, 0.35)))
+                    .rounded_r(px(style::RADIUS_S))
+                    .bg(rgb(style::mix(bubble_fill(p), p.canvas, 0.38)))
+                    .flex()
+                    .flex_col()
+                    .text_size(px(style::SMALL))
+                    .line_height(px(18.))
+                    .text_color(rgb(p.muted));
+                for (line_ix, line) in quoted.split('\n').enumerate() {
+                    let join = if line_ix == 0 { block_join } else { "\n" };
+                    quote_box = quote_box.child(if line.is_empty() {
+                        div().h(px(10.)).into_any_element()
+                    } else {
+                        styled_selectable(
+                            StyledLineSpec {
+                                scope,
+                                line: &code_spans(line),
+                                palette: quote_palette,
+                                weight: FontWeight::NORMAL,
+                                block_kind: BlockKind::Quote,
+                                join_plain: join,
+                                join_markdown: join,
+                            },
+                            sel,
+                        )
+                    });
+                }
+                said = said.child(quote_box);
+            }
+            BubbleBlock::Code {
+                language,
+                text: code_text,
+            } => {
+                let (styled_code, full) = colored_code_styled_text(language.as_deref(), &code_text, within);
+                let block_id = format!("{scope}-code-{block_ix}");
+                let code_el = sel.selectable(SelectableSegmentSpec {
+                    scope: scope.to_string(),
+                    text: styled_code,
+                    display_text: full,
+                    spans: Vec::new(),
+                    block_kind: BlockKind::CodeLine {
+                        block_id,
+                        language: language.clone(),
+                    },
+                    join_plain: block_join,
+                    join_markdown: block_join,
+                    links: Vec::new(),
+                });
+                let lang_label = code::language_label(language.as_deref());
+                said = said.child(
+                    div()
+                        .w_full()
+                        .rounded(px(style::RADIUS_S))
+                        .bg(rgb(style::mix(bubble_fill(p), p.canvas, 0.55)))
+                        .border_1()
+                        .border_color(rgb(style::hairline(within)))
+                        .px(px(10.))
+                        .py(px(7.))
+                        .flex()
+                        .flex_col()
+                        .gap(px(4.))
+                        .when_some(lang_label, |card, lang| {
+                            card.child(
+                                div()
+                                    .font_family("IBM Plex Mono")
+                                    .text_size(px(style::META))
+                                    .text_color(rgb(p.muted))
+                                    .child(lang),
+                            )
+                        })
+                        .child(
+                            div()
+                                .w_full()
+                                .font_family("IBM Plex Mono")
+                                .text_size(px(style::SMALL))
+                                .line_height(px(18.))
+                                .text_color(rgb(p.text))
+                                .child(code_el),
+                        ),
+                );
+            }
+        }
     }
     div().w_full().flex().justify_end().child(said)
 }
 
-/// Whether the drawer can currently offer "Send again" on a failed turn:
-/// Lever is reachable, sending is allowed, and no structured question owns the composer.
+/// A table's rows as cells, and whether the first is its head. The row of
+/// dashes under a head is left out.
 pub(crate) fn table_cells(rows: &[String]) -> (bool, Vec<Vec<String>>) {
     let is_rule = |row: &str| {
         let row = row.trim();
@@ -233,37 +505,47 @@ fn code_colour(kind: code::Kind, p: Palette) -> u32 {
     }
 }
 
+struct CodeBlockSpec<'a> {
+    scope: &'a str,
+    id: String,
+    language: Option<&'a str>,
+    text: String,
+    join: &'static str,
+    palette: Palette,
+}
+
 /// A block of code: its language, a control that wraps its lines or lets
 /// them run, a control that copies it as written, and the code in its
 /// language's colours.
-fn code_block(id: String, language: Option<&str>, text: String, p: Palette, view: &CodeView) -> Div {
+fn code_block(spec: CodeBlockSpec<'_>, view: &CodeView, sel: &SelectionRenderCtx<'_>) -> Div {
+    let CodeBlockSpec {
+        scope,
+        id,
+        language,
+        text,
+        join,
+        palette: p,
+    } = spec;
     let wraps = !view.unwrapped.contains(&id);
     let copied = view.copied == Some(id.as_str());
-    let mono = font("IBM Plex Mono");
-    let mut lines = div().flex().flex_col().when(!wraps, gpui::Styled::whitespace_nowrap);
-    let coloured = code::lines(language, &text);
-    if coloured.is_empty() {
-        lines = lines.child(" ");
-    }
-    for parts in coloured.iter() {
-        let shown: String = parts.iter().map(|(part, _)| part.as_str()).collect();
-        lines = lines.child(if shown.is_empty() {
-            div().child(" ").into_any_element()
-        } else {
-            let runs = parts
-                .iter()
-                .map(|(part, kind)| TextRun {
-                    len: part.len(),
-                    font: mono.clone(),
-                    color: rgb(code_colour(*kind, p)).into(),
-                    background_color: None,
-                    underline: None,
-                    strikethrough: None,
-                })
-                .collect();
-            StyledText::new(shown).with_runs(runs).into_any_element()
-        });
-    }
+    let (styled_code, full) = colored_code_styled_text(language, &text, p);
+    let code_el = sel.selectable(SelectableSegmentSpec {
+        scope: scope.to_string(),
+        text: styled_code,
+        display_text: full,
+        spans: Vec::new(),
+        block_kind: BlockKind::CodeLine {
+            block_id: id.clone(),
+            language: language.map(str::to_string),
+        },
+        join_plain: join,
+        join_markdown: join,
+        links: Vec::new(),
+    });
+    let lines = div()
+        .w_full()
+        .when(!wraps, gpui::Styled::whitespace_nowrap)
+        .child(code_el);
     let wrap = {
         let (surface, block) = (view.view.clone(), id.clone());
         style::icon_button(
@@ -339,22 +621,36 @@ fn code_block(id: String, language: Option<&str>, text: String, p: Palette, view
         )
 }
 
-pub(super) fn answer_blocks(prefix: &str, text: &str, p: Palette, code: &CodeView) -> Div {
-    answer_blocks_at(prefix, text, p, style::BODY, style::BODY_LINE, code)
+pub(super) fn answer_blocks(
+    prefix: &str,
+    text: &str,
+    p: Palette,
+    code: &CodeView,
+    sel: &SelectionRenderCtx<'_>,
+) -> Div {
+    answer_blocks_at(prefix, text, p, style::BODY, style::BODY_LINE, code, sel)
 }
 
 /// What the Agent said between its acts, on the way to its answer: smaller
 /// and quieter than the answer, so the two read apart.
-pub(super) fn said_blocks(prefix: &str, text: &str, p: Palette, code: &CodeView) -> Div {
+pub(super) fn said_blocks(prefix: &str, text: &str, p: Palette, code: &CodeView, sel: &SelectionRenderCtx<'_>) -> Div {
     let mut quiet = p;
     quiet.text = p.muted;
-    answer_blocks_at(prefix, text, quiet, style::SMALL, SAID_LINE, code).py(px(2.))
+    answer_blocks_at(prefix, text, quiet, style::SMALL, SAID_LINE, code, sel).py(px(2.))
 }
 
 /// The line height of what the Agent said between its acts.
 const SAID_LINE: f32 = 18.;
 
-pub(super) fn answer_blocks_at(prefix: &str, text: &str, p: Palette, size: f32, line: f32, code: &CodeView) -> Div {
+pub(super) fn answer_blocks_at(
+    prefix: &str,
+    text: &str,
+    p: Palette,
+    size: f32,
+    line: f32,
+    code: &CodeView,
+    sel: &SelectionRenderCtx<'_>,
+) -> Div {
     let mut out = div()
         .w_full()
         .flex()
@@ -365,8 +661,20 @@ pub(super) fn answer_blocks_at(prefix: &str, text: &str, p: Palette, size: f32, 
         .text_color(rgb(p.text));
     for (block_ix, block) in markdown::blocks(text).into_iter().enumerate() {
         let id = format!("{prefix}-{block_ix}");
+        let join = if block_ix == 0 { "" } else { "\n\n" };
         out = out.child(match block {
-            markdown::Block::Paragraph(line) => div().w_full().child(styled(id, &line, p, FontWeight::NORMAL)),
+            markdown::Block::Paragraph(line) => div().w_full().child(styled_selectable(
+                StyledLineSpec {
+                    scope: prefix,
+                    line: &line,
+                    palette: p,
+                    weight: FontWeight::NORMAL,
+                    block_kind: BlockKind::Plain,
+                    join_plain: join,
+                    join_markdown: join,
+                },
+                sel,
+            )),
             markdown::Block::Heading { level, line } => {
                 let size = match level {
                     1 => style::HEADING,
@@ -378,13 +686,36 @@ pub(super) fn answer_blocks_at(prefix: &str, text: &str, p: Palette, size: f32, 
                     .pt(px(6.))
                     .text_size(px(size))
                     .line_height(px((size * 1.35).round()))
-                    .child(styled(id, &line, p, FontWeight::SEMIBOLD))
+                    .child(styled_selectable(
+                        StyledLineSpec {
+                            scope: prefix,
+                            line: &line,
+                            palette: p,
+                            weight: FontWeight::SEMIBOLD,
+                            block_kind: BlockKind::Heading(level),
+                            join_plain: join,
+                            join_markdown: join,
+                        },
+                        sel,
+                    ))
             }
-            markdown::Block::Code { language, text } => code_block(id, language.as_deref(), text, p, code),
+            markdown::Block::Code { language, text } => code_block(
+                CodeBlockSpec {
+                    scope: prefix,
+                    id,
+                    language: language.as_deref(),
+                    text,
+                    join,
+                    palette: p,
+                },
+                code,
+                sel,
+            ),
             markdown::Block::List(items) => {
                 let mut list = div().w_full().flex().flex_col().gap(px(4.));
                 for (item_ix, item) in items.into_iter().enumerate() {
-                    let item_id = format!("{id}-{item_ix}");
+                    let item_join = if item_ix == 0 { join } else { "\n" };
+                    let marker = item.marker.clone();
                     list = list.child(
                         div()
                             .w_full()
@@ -399,12 +730,21 @@ pub(super) fn answer_blocks_at(prefix: &str, text: &str, p: Palette, size: f32, 
                                     .text_color(rgb(p.muted))
                                     .child(item.marker),
                             )
-                            .child(
-                                div()
-                                    .flex_1()
-                                    .min_w_0()
-                                    .child(styled(item_id, &item.line, p, FontWeight::NORMAL)),
-                            ),
+                            .child(div().flex_1().min_w_0().child(styled_selectable(
+                                StyledLineSpec {
+                                    scope: prefix,
+                                    line: &item.line,
+                                    palette: p,
+                                    weight: FontWeight::NORMAL,
+                                    block_kind: BlockKind::ListItem {
+                                        depth: item.depth,
+                                        marker,
+                                    },
+                                    join_plain: item_join,
+                                    join_markdown: item_join,
+                                },
+                                sel,
+                            ))),
                     );
                 }
                 list
@@ -415,7 +755,18 @@ pub(super) fn answer_blocks_at(prefix: &str, text: &str, p: Palette, size: f32, 
                 .border_l_2()
                 .border_color(rgb(p.line))
                 .text_color(rgb(p.muted))
-                .child(styled(id, &line, p, FontWeight::NORMAL)),
+                .child(styled_selectable(
+                    StyledLineSpec {
+                        scope: prefix,
+                        line: &line,
+                        palette: p,
+                        weight: FontWeight::NORMAL,
+                        block_kind: BlockKind::Quote,
+                        join_plain: join,
+                        join_markdown: join,
+                    },
+                    sel,
+                )),
             markdown::Block::Table(rows) => {
                 let (headed, rows) = table_cells(&rows);
                 let rule = style::hairline(p);
@@ -438,11 +789,24 @@ pub(super) fn answer_blocks_at(prefix: &str, text: &str, p: Palette, size: f32, 
                         .when(head, |r| r.bg(rgb(style::block_fill(p))));
                     for (cell_ix, cell) in cells.into_iter().enumerate() {
                         let weight = if head { FontWeight::SEMIBOLD } else { FontWeight::NORMAL };
-                        row = row.child(div().flex_1().min_w_0().px(px(12.)).py(px(6.)).child(styled(
-                            format!("{id}-{row_ix}-{cell_ix}"),
-                            &markdown::line(&cell),
-                            p,
-                            weight,
+                        let (cell_join_plain, cell_join_md) = match (row_ix, cell_ix) {
+                            (0, 0) => (join, join),
+                            (_, 0) => ("\n", "\n"),
+                            _ => ("\t", " | "),
+                        };
+                        row = row.child(div().flex_1().min_w_0().px(px(12.)).py(px(6.)).child(styled_selectable(
+                            StyledLineSpec {
+                                scope: prefix,
+                                line: &markdown::line(&cell),
+                                palette: p,
+                                weight,
+                                block_kind: BlockKind::TableCell {
+                                    row_start: cell_ix == 0,
+                                },
+                                join_plain: cell_join_plain,
+                                join_markdown: cell_join_md,
+                            },
+                            sel,
                         )));
                     }
                     table = table.child(row);

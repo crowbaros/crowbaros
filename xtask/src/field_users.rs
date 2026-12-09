@@ -426,6 +426,7 @@ pub(crate) const FIELD_USERS: &[(&str, &str, &str, &str)] = &[
     ("apps/shell/src/drawer", "AgentSurface", "project_step", "mod"),
     ("apps/shell/src/drawer", "AgentSurface", "project_step", "render"),
     ("apps/shell/src/drawer", "AgentSurface", "question_advance_task", "mod"),
+    ("apps/shell/src/drawer", "AgentSurface", "quotes", "mod"),
     ("apps/shell/src/drawer", "AgentSurface", "reachable", "render"),
     ("apps/shell/src/drawer", "AgentSurface", "rename_blur", "thread_list"),
     ("apps/shell/src/drawer", "AgentSurface", "rename_input", "mod"),

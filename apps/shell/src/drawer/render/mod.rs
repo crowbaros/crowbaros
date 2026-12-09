@@ -38,6 +38,7 @@ mod chrome;
 mod controls;
 mod markdown_view;
 mod picker;
+mod quotes;
 mod shares;
 #[cfg(test)]
 mod tests;
@@ -49,14 +50,16 @@ use chrome::{WaitTone, bar_offers_new_thread, wait_icon, wait_line, wait_title};
 #[cfg(test)]
 pub(super) use controls::button_colors;
 #[cfg(test)]
-use markdown_view::{code_spans, table_cells};
+use markdown_view::{BubbleBlock, code_spans, parse_bubble_blocks, table_cells};
 use picker::{ActSays, act_says, folder_rows, shown_list, stepped_row};
 #[cfg(test)]
 use picker::{
     SettingsLine, instance_trouble, model_matches, picker_list_room, picker_lists_room, settings_line, typed_path,
 };
+#[cfg(test)]
+use quotes::{place_above_or_below, preview_snippet};
 use shares::{initial_visual_share_row, visual_share_scroll_child_index};
-use turn::{act_outcomes, title_adds_to_path};
+use turn::{TurnView, act_outcomes, title_adds_to_path};
 #[cfg(test)]
 use turn::{
     acts_folded, can_offer_send_again, context_label, offers_send_again, turn_context_label, turn_contexts,
@@ -74,6 +77,7 @@ impl Render for AgentSurface {
             });
         }
         *self.frame.borrow_mut() = ControlFrame::default();
+        self.clear_selection_frame_for_render();
         let (p, mark_asset, controller, agent_view) = {
             let m = self.model.read(cx);
             (
@@ -105,6 +109,10 @@ impl Render for AgentSurface {
             self.code_thread = state.thread().map(str::to_string);
             self.unwrapped_code.clear();
             self.copied_code = None;
+            self.reset_selection_for_thread_change();
+        }
+        if state.list_view() {
+            self.reset_selection_for_thread_change();
         }
         if self.share_menu_seen != controller.share_menu {
             self.share_menu_seen = controller.share_menu;
@@ -336,8 +344,20 @@ impl Render for AgentSurface {
                     .child("Opening thread…"),
             );
         } else if !state.turns().is_empty() {
+            let sel_bg = {
+                let mut color: Hsla = rgb(p.focus).into();
+                color.a = if p.is_dark() { 0.34 } else { 0.24 };
+                color
+            };
+            let sel_ctx = self.selection_render_ctx(sel_bg, cx);
+            let turn_view = TurnView {
+                compact: layout == Layout::Single,
+                now,
+                palette: p,
+                sel: &sel_ctx,
+            };
             for turn in state.turns() {
-                body = body.child(self.turn(&controller, turn, layout == Layout::Single, now, p, cx));
+                body = body.child(self.turn(&controller, turn, &turn_view, cx));
             }
         } else {
             let (title, says): (&str, String) = if !state.configured() || !state.connected() {
@@ -521,6 +541,7 @@ impl Render for AgentSurface {
         };
         let composer_focused = self.input.focus_handle(cx).is_focused(window);
         let resizing = self.resize_grab.is_some();
+        let selecting = self.is_selecting();
         let this = cx.entity().downgrade();
 
         let main = div()
@@ -732,11 +753,38 @@ impl Render for AgentSurface {
                 }
             }))
             .on_action(cx.listener(|this, _: &composer::Dismiss, w, cx| {
-                this.dispatch_intent(AgentIntent::Dismiss, w, cx);
+                if this.has_quote_popover() {
+                    this.cancel_quote_popover(w, cx);
+                } else {
+                    this.dispatch_intent(AgentIntent::Dismiss, w, cx);
+                }
             }))
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(|this, _, _, cx| {
+                    if this.has_selection() && !this.has_quote_popover() {
+                        this.clear_text_selection(cx);
+                    }
+                }),
+            )
             .on_key_down(cx.listener(|this, event: &KeyDownEvent, w, cx| {
                 let key = event.keystroke.key.as_str();
                 let modifiers = &event.keystroke.modifiers;
+                if this.has_quote_popover() {
+                    if key == "escape" {
+                        cx.stop_propagation();
+                        this.cancel_quote_popover(w, cx);
+                        return;
+                    }
+                    if key == "enter"
+                        && should_take_composer_enter(event.is_held, modifiers, this.quote_comment_focused(w, cx))
+                    {
+                        cx.stop_propagation();
+                        this.confirm_quote_popover(w, cx);
+                        return;
+                    }
+                    return;
+                }
                 if this.thread_menu.is_some() {
                     if this.thread_menu_key(key, w, cx) {
                         cx.stop_propagation();
@@ -860,10 +908,21 @@ impl Render for AgentSurface {
                 {
                     cx.stop_propagation();
                 } else if event.keystroke.modifiers.control {
+                    let has_sel = this.has_non_empty_selection();
+                    let composer_focused = this.input.focus_handle(cx).is_focused(w);
                     match key {
+                        "c" if has_sel && !composer_focused && !modifiers.alt && !modifiers.platform => {
+                            cx.stop_propagation();
+                            this.copy_text_selection(modifiers.shift, cx);
+                        }
                         "n" => {
                             cx.stop_propagation();
                             this.action(ThreadAction::New, w, cx);
+                        }
+                        "l" if has_sel && !modifiers.alt && !modifiers.platform => {
+                            cx.stop_propagation();
+                            this.close_thread_menu(cx);
+                            this.open_quote_popover_from_selection(w, cx);
                         }
                         "l" => {
                             cx.stop_propagation();
@@ -871,6 +930,9 @@ impl Render for AgentSurface {
                         }
                         _ => {}
                     }
+                } else if key == "escape" && this.has_selection() {
+                    cx.stop_propagation();
+                    this.clear_text_selection(cx);
                 } else if !event.is_held
                     && !list_view
                     && !confirm_delete
@@ -945,17 +1007,50 @@ impl Render for AgentSurface {
                 root.child(self.sidebar(&controller, mark(), p, window, cx))
             })
             .child(main)
+            .children(self.selection_pill(p, window, cx))
+            .children(self.quote_popover_layer(p, window, cx))
             .children(self.thread_menu_layer(&controller, p, window, cx))
             .when(!self.popped, |root| {
                 root.child(self.resize_handle(controller.share_menu.is_some() || self.picker_open, p, cx))
             })
-            .when(resizing, |root| {
-                // Capture window-wide mouse moves while resizing so drags off the thin handle keep tracking.
+            .when(selecting, |root| {
+                let surface = this.clone();
                 root.child(
                     canvas(
                         |_, _, _| {},
                         move |_, (), window, _| {
-                            let moved = this.clone();
+                            let moved = surface.clone();
+                            window.on_mouse_event(move |event: &MouseMoveEvent, phase, _, cx| {
+                                if phase == DispatchPhase::Capture {
+                                    let _ = moved.update(cx, |this, cx| {
+                                        this.drag_text_selection(event.position, event.pressed_button, cx);
+                                    });
+                                }
+                            });
+                            let released = surface.clone();
+                            window.on_mouse_event(move |event: &MouseUpEvent, phase, _, cx| {
+                                if phase == DispatchPhase::Capture {
+                                    let _ = released.update(cx, |this, cx| {
+                                        this.end_text_selection(Some(event.position), cx);
+                                    });
+                                }
+                            });
+                        },
+                    )
+                    .absolute()
+                    .top_0()
+                    .left_0()
+                    .size_0(),
+                )
+            })
+            .when(resizing, |root| {
+                // Capture window-wide mouse moves while resizing so drags off the thin handle keep tracking.
+                let resize_surface = this.clone();
+                root.child(
+                    canvas(
+                        |_, _, _| {},
+                        move |_, (), window, _| {
+                            let moved = resize_surface.clone();
                             window.on_mouse_event(move |event: &MouseMoveEvent, phase, window, cx| {
                                 if phase == DispatchPhase::Capture {
                                     let _ = moved.update(cx, |this, cx| {
@@ -963,7 +1058,7 @@ impl Render for AgentSurface {
                                     });
                                 }
                             });
-                            let released = this.clone();
+                            let released = resize_surface.clone();
                             window.on_mouse_event(move |_: &MouseUpEvent, phase, _, cx| {
                                 if phase == DispatchPhase::Capture {
                                     let _ = released.update(cx, super::AgentSurface::end_resize);
@@ -979,12 +1074,14 @@ impl Render for AgentSurface {
             })
             .child({
                 let frame = self.frame.clone();
+                let (next_sel, last_sel, active_sel) = self.selection_frame_handles();
+                let surface = this;
                 let left = self.left;
                 let output = (!self.popped).then(|| self.output.clone());
                 let popped = self.popped;
                 let list = controller.list_snapshot.clone();
                 canvas(
-                    move |_, _, _| {
+                    move |_, _, cx| {
                         let controls = controls_on_display(&frame.borrow(), left);
                         if let Ok(mut view) = agent_view.lock() {
                             view.controls = controls;
@@ -992,6 +1089,19 @@ impl Render for AgentSurface {
                             view.popped_out = popped;
                             view.list = list;
                             view.draft = draft;
+                        }
+                        let valid = {
+                            let mut next = next_sel.borrow_mut();
+                            let mut last = last_sel.borrow_mut();
+                            std::mem::swap(&mut *next, &mut *last);
+                            next.clear();
+                            active_sel.as_ref().is_none_or(|sel| last.is_selection_valid(sel))
+                        };
+                        if !valid {
+                            let surface = surface.clone();
+                            cx.defer(move |cx| {
+                                let _ = surface.update(cx, super::AgentSurface::clear_text_selection);
+                            });
                         }
                     },
                     |_, (), _, _| {},

@@ -287,7 +287,8 @@ impl AgentController {
     pub(super) fn send(&mut self, effects: &mut Vec<AgentEffect>) {
         let query = self.composer.current_draft.clone();
         let trimmed = query.trim();
-        if trimmed.is_empty() {
+        let staged_quotes = self.composer.current_quotes(&self.state);
+        if trimmed.is_empty() && staged_quotes.is_empty() {
             return;
         }
         if self.state.needs_first_run_card() {
@@ -349,14 +350,16 @@ impl AgentController {
         } else {
             (None, None, None)
         };
-        let text = trimmed.to_string();
-        let key = thread.clone().unwrap_or_default();
+        let text = compose_message_with_quotes(&staged_quotes, trimmed);
+        let key = self.composer.active_key(&self.state);
         self.shares.close_share_menu();
 
         let (shares, grants_before_send, route_via_share_worker) =
             self.shares.take_for_send(&self.state, &self.desktop, thread.as_deref());
 
-        self.composer.submitted = Some((key, query));
+        let quote_ids: Vec<u64> = staged_quotes.iter().map(|q| q.id).collect();
+        self.composer.submitted = Some((key.clone(), query));
+        self.composer.submitted_quotes = (!quote_ids.is_empty()).then_some((key, quote_ids));
         self.reconcile_ui(effects);
         effects.push(AgentEffect::SyncAgentView);
         let instance = if thread.is_none() {

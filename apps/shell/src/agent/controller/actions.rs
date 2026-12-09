@@ -35,6 +35,7 @@ impl AgentController {
                 | ThreadAction::RegenerateTitle(_)
                 | ThreadAction::MarkUnread(_)
                 | ThreadAction::Copy { .. }
+                | ThreadAction::DiscardDraft(_)
         );
         if self.state.is_busy() && !allowed_while_busy {
             return false;
@@ -43,6 +44,7 @@ impl AgentController {
             ThreadAction::List => {
                 self.asks.put_away(&mut self.composer.drafts);
                 self.asks.sync_composer_placeholder(&self.state, effects);
+                self.composer.active_unsent = None;
                 self.state.enter_list_view();
                 self.in_hand.leave_thread();
                 self.shares.close_share_menu();
@@ -50,7 +52,41 @@ impl AgentController {
                 effects.push(AgentEffect::ResetScroll);
                 effects.push(AgentEffect::Focus(FocusTarget::Surface));
             }
-            ThreadAction::New | ThreadAction::Open(_) => {
+            ThreadAction::New => {
+                if !self.state.connected() {
+                    return false;
+                }
+                if self.state.thread().is_none()
+                    && !self.state.list_view()
+                    && !self.composer.has_current_content(&self.state)
+                {
+                    effects.push(AgentEffect::Focus(FocusTarget::Composer));
+                    return true;
+                }
+                self.asks.put_away(&mut self.composer.drafts);
+                self.in_hand.leave_thread();
+                self.shares.close_share_menu();
+                self.project.close();
+                self.shares.clear_new_thread_shares();
+                let next_unsent = self.composer.allocate_unsent();
+                self.composer.active_unsent = Some(next_unsent);
+                if self.state.select_thread(None) {
+                    self.in_hand.wait_until_opened();
+                    if self.state.configured() {
+                        effects.push(AgentEffect::SendLeverCommand(AgentCommand::Select { thread: None }));
+                    }
+                }
+                self.set_composer_text("", effects);
+                self.sync_pending_question(effects);
+                self.unfolded.fold_all();
+                self.fetches.forget_commands();
+                self.slash_menu.provider = None;
+                self.slash_menu.effort_after = None;
+                effects.push(AgentEffect::ResetScroll);
+                effects.push(AgentEffect::ScrollToBottom);
+                effects.push(AgentEffect::Focus(FocusTarget::Composer));
+            }
+            ThreadAction::Open(t) => {
                 if !self.state.connected() {
                     return false;
                 }
@@ -58,13 +94,8 @@ impl AgentController {
                 self.in_hand.leave_thread();
                 self.shares.close_share_menu();
                 self.project.close();
-                let thread = match action {
-                    ThreadAction::Open(t) => Some(t),
-                    _ => {
-                        self.shares.clear_new_thread_shares();
-                        None
-                    }
-                };
+                self.composer.active_unsent = None;
+                let thread = Some(t);
                 if self.state.select_thread(thread.clone()) {
                     // Clear `opened` until Lever delivers the selected thread so seen-marking waits for display.
                     self.in_hand.wait_until_opened();
@@ -75,7 +106,7 @@ impl AgentController {
                 let draft = self
                     .composer
                     .drafts
-                    .get(&draft_key(&self.state))
+                    .get(&self.composer.active_key(&self.state))
                     .cloned()
                     .unwrap_or_default();
                 self.set_composer_text(draft, effects);
@@ -87,6 +118,42 @@ impl AgentController {
                 effects.push(AgentEffect::ResetScroll);
                 effects.push(AgentEffect::ScrollToBottom);
                 effects.push(AgentEffect::Focus(FocusTarget::Composer));
+            }
+            ThreadAction::OpenDraft(draft_id) => {
+                if !self.state.connected() {
+                    return false;
+                }
+                if !self.composer.unsent_threads.iter().any(|d| d.id == draft_id) {
+                    return false;
+                }
+                self.asks.put_away(&mut self.composer.drafts);
+                self.in_hand.leave_thread();
+                self.shares.close_share_menu();
+                self.project.close();
+                self.shares.clear_new_thread_shares();
+                self.composer.active_unsent = Some(draft_id.clone());
+                if self.state.select_thread(None) {
+                    self.in_hand.wait_until_opened();
+                    if self.state.configured() {
+                        effects.push(AgentEffect::SendLeverCommand(AgentCommand::Select { thread: None }));
+                    }
+                }
+                let draft = self.composer.drafts.get(&draft_id).cloned().unwrap_or_default();
+                self.set_composer_text(draft, effects);
+                self.sync_pending_question(effects);
+                self.unfolded.fold_all();
+                self.fetches.forget_commands();
+                self.slash_menu.provider = None;
+                self.slash_menu.effort_after = None;
+                effects.push(AgentEffect::ResetScroll);
+                effects.push(AgentEffect::ScrollToBottom);
+                effects.push(AgentEffect::Focus(FocusTarget::Composer));
+            }
+            ThreadAction::DiscardDraft(draft_id) => {
+                let was_active = self.composer.active_unsent.as_deref() == Some(draft_id.as_str());
+                if self.composer.discard_unsent(&draft_id) && was_active && self.state.thread().is_none() {
+                    self.composer.set_composer_text_only("", effects);
+                }
             }
             ThreadAction::AskMakeProject => {
                 let can_open = self.state.thread().is_some() && self.state.connected() && !self.state.mode_locked();

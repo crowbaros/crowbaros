@@ -4,7 +4,7 @@
 //! The row's name in the tree is made here too, so the Agent and a screen
 //! reader are told what the row shows.
 
-use crate::agent::types::ThreadSummary;
+use crate::agent::{UnsentThreadDraft, types::ThreadSummary};
 use crowbar_protocol::lever::{HarnessInstanceStatus, HarnessKind, InstanceState, ThreadState};
 
 /// What the right of a row's first line says.
@@ -17,6 +17,8 @@ pub(crate) enum Stand {
     Failed,
     /// A turn ended that the person has not looked at.
     Done,
+    /// The thread has unsent text or staged quotes waiting in its composer.
+    Draft,
     /// Nothing to say but how long ago the thread last changed.
     Ago(String),
 }
@@ -29,6 +31,7 @@ impl Stand {
             Stand::Working => "Working",
             Stand::Failed => "Failed",
             Stand::Done => "Done",
+            Stand::Draft => "Draft",
             Stand::Ago(ago) => ago,
         }
     }
@@ -268,7 +271,68 @@ pub(crate) fn thread_row(
     }
 }
 
+/// A thread row for an unsent new-thread draft shown at the top of the thread list.
+pub(crate) fn draft_row(
+    draft: &UnsentThreadDraft,
+    instances: &[HarnessInstanceStatus],
+    model_name: Option<String>,
+) -> ThreadRow {
+    let harness = draft
+        .instance
+        .as_deref()
+        .and_then(|id| instances.iter().find(|inst| inst.config.id == id))
+        .map_or_else(
+            || HarnessMark {
+                kind: None,
+                letters: "?".into(),
+                name: "Unknown harness".into(),
+                accent: None,
+                twin: false,
+                dimmed: None,
+            },
+            |inst| instance_mark(inst, instances),
+        );
+    let model = model_name
+        .filter(|name| !name.trim().is_empty())
+        .or_else(|| {
+            draft
+                .model
+                .as_deref()
+                .filter(|id| !id.trim().is_empty())
+                .map(|id| id.rsplit('/').next().unwrap_or(id).to_string())
+        })
+        .unwrap_or_else(|| harness.name.clone());
+    ThreadRow {
+        project: "No project".to_string(),
+        has_project: false,
+        title: draft.title(),
+        stand: Stand::Draft,
+        model,
+        notes: None,
+        harness,
+        unread: false,
+        titling: false,
+    }
+}
+
 impl ThreadRow {
+    /// Marks a row as having an unsent draft: `Stand::Draft` when idle, or a
+    /// `Draft` note on line 3 when an active status occupies `Stand`.
+    pub(crate) fn with_draft(mut self, has_draft: bool) -> Self {
+        if !has_draft {
+            return self;
+        }
+        if matches!(self.stand, Stand::Ago(_)) {
+            self.stand = Stand::Draft;
+        } else {
+            self.notes = Some(match self.notes.take() {
+                Some(existing) => format!("Draft  ·  {existing}"),
+                None => "Draft".to_string(),
+            });
+        }
+        self
+    }
+
     /// The row's name in the tree: everything the row shows, in words, with
     /// the harness named, since its icon says nothing to a reader of the tree.
     pub(crate) fn name(&self) -> String {
@@ -319,6 +383,8 @@ pub(crate) enum MenuItem {
     CopyId,
     Archive,
     Delete,
+    /// Discard an unsent new-thread draft row.
+    DiscardDraft,
 }
 
 impl MenuItem {
@@ -334,6 +400,7 @@ impl MenuItem {
             MenuItem::CopyId => "copy-id",
             MenuItem::Archive => "archive",
             MenuItem::Delete => "delete",
+            MenuItem::DiscardDraft => "discard-draft",
         }
     }
 }
@@ -395,6 +462,14 @@ pub(crate) fn copy_menu(thread: &ThreadSummary, connected: bool) -> Vec<MenuEntr
         entry(MenuItem::CopyThread, "Thread", connected && thread.turns > 0),
         entry(MenuItem::CopyId, "Thread ID", true),
     ]
+}
+
+/// The right-click menu for an unsent new-thread `Draft` row.
+pub(crate) fn draft_menu() -> Vec<Vec<MenuEntry>> {
+    vec![vec![MenuEntry {
+        danger: true,
+        ..entry(MenuItem::DiscardDraft, "Discard draft", true)
+    }]]
 }
 
 #[cfg(test)]
@@ -756,5 +831,41 @@ mod tests {
             vec![MenuItem::Copy, MenuItem::CopyPath, MenuItem::CopyId]
         );
         assert_eq!(off(&enabled(|t| t.cwd.clear(), true)), vec![MenuItem::CopyPath]);
+    }
+
+    #[test]
+    fn draft_status_replaces_idle_timestamp_or_appends_note_when_active() {
+        let idle = thread("Idle", "/home/crowbar/site");
+        let row = thread_row(&idle, &instances(), None, Some("/home/crowbar"), None, false, NOW).with_draft(true);
+        assert_eq!(row.stand, Stand::Draft);
+        assert_eq!(row.stand.label(), "Draft");
+        assert_eq!(row.notes, None);
+        assert!(row.name().contains("draft"));
+
+        let mut working = thread("Busy", "/home/crowbar/site");
+        working.working = true;
+        working.subagents = 1;
+        let row = thread_row(&working, &instances(), None, Some("/home/crowbar"), None, false, NOW).with_draft(true);
+        assert_eq!(row.stand, Stand::Working);
+        assert_eq!(row.notes.as_deref(), Some("Draft  ·  1 subagent"));
+        assert!(row.name().contains("Draft"));
+
+        let unsent = UnsentThreadDraft {
+            id: "draft:1".into(),
+            text: "  First line of draft\nsecond line".into(),
+            instance: Some("claude-code".into()),
+            model: Some("claude-sonnet-5-5".into()),
+        };
+        let drow = draft_row(&unsent, &instances(), Some("Claude Sonnet 5.5".into()));
+        assert_eq!(drow.title, "First line of draft");
+        assert_eq!(drow.project, "No project");
+        assert_eq!(drow.stand, Stand::Draft);
+        assert_eq!(drow.model, "Claude Sonnet 5.5");
+
+        let menu = draft_menu();
+        assert_eq!(menu.len(), 1);
+        assert_eq!(menu[0].len(), 1);
+        assert_eq!(menu[0][0].item, MenuItem::DiscardDraft);
+        assert!(menu[0][0].danger);
     }
 }

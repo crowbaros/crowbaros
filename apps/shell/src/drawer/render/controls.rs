@@ -119,6 +119,8 @@ pub(super) fn control_id(action: &ThreadAction) -> String {
         ThreadAction::RevokeUseShare(VisualShareTarget::Display(name)) => {
             format!("share-use-revoke:display:{name}")
         }
+        ThreadAction::OpenDraft(id) => format!("draft:{id}"),
+        ThreadAction::DiscardDraft(id) => format!("draft-discard:{id}"),
     }
 }
 

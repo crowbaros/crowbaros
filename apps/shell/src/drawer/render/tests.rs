@@ -872,3 +872,54 @@ fn send_again_is_hidden_while_structured_question_is_pending() {
     });
     assert!(!can_offer_send_again(true, &snap));
 }
+
+#[test]
+fn parse_bubble_blocks_separates_quotes_code_fences_and_comments() {
+    use super::{BubbleBlock, parse_bubble_blocks};
+
+    assert_eq!(
+        parse_bubble_blocks("just plain\n\nmessage"),
+        vec![BubbleBlock::Text("just plain\n\nmessage".into())]
+    );
+
+    let quoted = "> You should add xyz\n> to your code\n\ndo this for me";
+    assert_eq!(
+        parse_bubble_blocks(quoted),
+        vec![
+            BubbleBlock::Quote("You should add xyz\nto your code".into()),
+            BubbleBlock::Text("do this for me".into()),
+        ]
+    );
+
+    let with_code = "```rust\nfn main() {}\n```\n\nrefactor this\n\n> second quote\n\ncheck this too";
+    assert_eq!(
+        parse_bubble_blocks(with_code),
+        vec![
+            BubbleBlock::Code {
+                language: Some("rust".into()),
+                text: "fn main() {}".into(),
+            },
+            BubbleBlock::Text("refactor this".into()),
+            BubbleBlock::Quote("second quote".into()),
+            BubbleBlock::Text("check this too".into()),
+        ]
+    );
+}
+
+#[test]
+fn quote_overlay_placement_and_preview_clamp_cleanly() {
+    use super::{place_above_or_below, preview_snippet};
+    use gpui::{Bounds, point, px, size};
+
+    assert_eq!(preview_snippet("  hello \n\n  world  ", 20), "hello world");
+    assert_eq!(preview_snippet("abcdefghij", 6), "abcde…");
+
+    let mid = Bounds::new(point(px(200.), px(300.)), size(px(120.), px(20.)));
+    let (left, top) = place_above_or_below(mid, (200., 34.), (600., 800.), 52.);
+    assert_eq!((left, top), (160., 258.));
+
+    let near_top = Bounds::new(point(px(10.), px(60.)), size(px(80.), px(20.)));
+    let (left, top) = place_above_or_below(near_top, (200., 34.), (600., 800.), 52.);
+    assert_eq!(left, 8.);
+    assert_eq!(top, 88.);
+}

@@ -1,10 +1,9 @@
 // SPDX-License-Identifier: MIT
-use super::composer::draft_key;
+use super::composer::{draft_key, reconcile_quotes_on_sent};
 use super::{
     AgentController, AgentEffect, AgentIntent, FocusTarget, ProjectFormState, RootOp, ThreadAction,
     reconcile_draft_on_sent,
 };
-use crate::agent::slash;
 use crate::agent::types::{AgentCommand, AgentEvent, RequestState};
 
 impl AgentController {
@@ -148,17 +147,22 @@ impl AgentController {
         if is_disconnected {
             self.asks.take_pending_question(&mut self.composer.drafts, true);
             self.composer.submitted = None;
+            self.composer.submitted_quotes = None;
             self.shares.disconnected(&self.state, &mut effects);
         }
 
         if is_error {
+            if error_request.is_none() {
+                self.composer.submitted = None;
+                self.composer.submitted_quotes = None;
+            }
             self.shares
                 .lever_refused(&self.state, error_request.as_deref(), error_code.as_ref(), &mut effects);
         }
         if is_sent {
             self.shares.sent(&self.state, &mut effects);
+            let new_key = draft_key(&self.state);
             if let Some((key, submitted_text)) = self.composer.submitted.take() {
-                let new_key = draft_key(&self.state);
                 let open_input = self.drawer_up.then_some(self.composer.current_draft.as_str());
                 if let Some(next) =
                     reconcile_draft_on_sent(&mut self.composer.drafts, &key, &new_key, &submitted_text, open_input)
@@ -167,6 +171,10 @@ impl AgentController {
                     self.composer.current_draft.clone_from(&next);
                     effects.push(AgentEffect::SetComposerText(next));
                 }
+                self.composer.discard_unsent(&key);
+            }
+            if let Some((key, sent_ids)) = self.composer.submitted_quotes.take() {
+                reconcile_quotes_on_sent(&mut self.composer.quotes, &key, &new_key, &sent_ids);
             }
             if self.drawer_up {
                 effects.push(AgentEffect::ScrollToBottomIfNearBottom);
@@ -214,7 +222,7 @@ impl AgentController {
                 let draft = self
                     .composer
                     .drafts
-                    .get(&draft_key(&self.state))
+                    .get(&self.composer.active_key(&self.state))
                     .cloned()
                     .unwrap_or_default();
                 self.composer.current_draft.clone_from(&draft);
@@ -292,12 +300,7 @@ impl AgentController {
                         self.composer.said_of = None;
                         self.state.clear_error();
                     }
-                    let key = draft_key(&self.state);
-                    if text.trim().is_empty() || slash::is_drawer_command(&text) {
-                        self.composer.drafts.remove(&key);
-                    } else {
-                        self.composer.drafts.insert(key, text);
-                    }
+                    self.composer.sync_current_text(&self.state, &text);
                 }
                 self.reconcile_ui(&mut effects);
                 effects.push(AgentEffect::NotifyDrawer);
@@ -519,10 +522,36 @@ impl AgentController {
                 // Keep `hands_stopped` true so the retry resumes Fulcrum before sending.
                 self.state.mark_hands_stopped();
                 self.composer.submitted = None;
+                self.composer.submitted_quotes = None;
                 self.shares.restore_unsent_picks();
                 self.shares.revoke_unsent_shares(&self.state, &mut effects);
                 self.state.share_grant_failed(None, message);
                 if self.drawer_up {
+                    effects.push(AgentEffect::SyncAgentView);
+                    effects.push(AgentEffect::NotifyDrawer);
+                }
+            }
+            AgentIntent::AddQuote {
+                preview,
+                markdown,
+                is_code,
+                code_language,
+                comment,
+            } => {
+                self.composer
+                    .add_quote(&self.state, preview, markdown, is_code, code_language, comment);
+                self.state.clear_error();
+                effects.push(AgentEffect::SyncAgentView);
+                effects.push(AgentEffect::NotifyDrawer);
+            }
+            AgentIntent::UpdateQuote { id, comment } => {
+                if self.composer.update_quote(&self.state, id, comment) {
+                    effects.push(AgentEffect::SyncAgentView);
+                    effects.push(AgentEffect::NotifyDrawer);
+                }
+            }
+            AgentIntent::RemoveQuote(id) => {
+                if self.composer.remove_quote(&self.state, id) {
                     effects.push(AgentEffect::SyncAgentView);
                     effects.push(AgentEffect::NotifyDrawer);
                 }
@@ -567,6 +596,7 @@ impl AgentController {
 
     fn forget_ended_thread(&mut self, thread: &str, effects: &mut Vec<AgentEffect>) {
         self.composer.drafts.remove(thread);
+        self.composer.quotes.remove(thread);
         self.shares.forget_ended_thread(thread, effects);
     }
 }

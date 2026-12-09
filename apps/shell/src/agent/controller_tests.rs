@@ -800,7 +800,12 @@ fn run_coalesces_composer_text_reconciles_blocked_actions_and_preserves_menu_cli
             _ => None,
         })
         .collect();
-    assert_eq!(text_effects, vec!["saved new draft"]);
+    assert_eq!(text_effects, vec![""]);
+    assert_eq!(ctrl.current_draft(), "");
+    let saved_id = ctrl.render_snapshot().unsent_threads[0].id.clone();
+    assert_eq!(ctrl.render_snapshot().unsent_threads[0].text, "saved new draft");
+    let open_draft_effects = ctrl.handle_intent(AgentIntent::Action(ThreadAction::OpenDraft(saved_id)));
+    assert!(open_draft_effects.contains(&AgentEffect::SetComposerText("saved new draft".into())));
     assert_eq!(ctrl.current_draft(), "saved new draft");
 
     let _ = ctrl.handle_intent(AgentIntent::Action(ThreadAction::Open("t-1".into())));
@@ -5966,4 +5971,148 @@ fn a_thread_is_not_looked_at_while_a_delete_is_asked_about_in_its_place() {
     let effects = act(&mut ctrl, ThreadAction::CancelDelete);
     assert!(seen(&effects), "{effects:?}");
     assert_eq!(ctrl.render_snapshot().looked_at.as_deref(), Some("t-1"));
+}
+
+#[test]
+fn staged_quotes_compose_markdown_send_without_composer_text_and_survive_thread_switches() {
+    let mut ctrl = controller_with_two_threads();
+    let _ = ctrl.handle_intent(AgentIntent::AddQuote {
+        preview: "you should add xyz to your code".into(),
+        markdown: "you should add **xyz** to your code".into(),
+        is_code: false,
+        code_language: None,
+        comment: "do this for me".into(),
+    });
+    let _ = ctrl.handle_intent(AgentIntent::AddQuote {
+        preview: "fn main() {}".into(),
+        markdown: "```rust\nfn main() {}\n```".into(),
+        is_code: true,
+        code_language: Some("rust".into()),
+        comment: "refactor this".into(),
+    });
+
+    let snap = ctrl.render_snapshot();
+    assert_eq!(snap.staged_quotes.len(), 2);
+    assert!(snap.draft_threads.contains("t-1"));
+
+    let q1_id = snap.staged_quotes[0].id;
+    let _ = ctrl.handle_intent(AgentIntent::UpdateQuote {
+        id: q1_id,
+        comment: "please do this for me".into(),
+    });
+    assert_eq!(ctrl.render_snapshot().staged_quotes[0].comment, "please do this for me");
+
+    let resume = |id: &str, title: &str| {
+        AgentEvent::Resumed(super::types::ResumedThread {
+            thread: id.into(),
+            title: title.into(),
+            cwd: "/home/person".into(),
+            instance: None,
+            harness_name: None,
+            model: None,
+            effort: None,
+            mode: None,
+            working: false,
+            turns: Vec::new(),
+        })
+    };
+
+    let _ = act(&mut ctrl, ThreadAction::Open("t-2".into()));
+    let _ = ctrl.handle_event(resume("t-2", "Second"));
+    let snap2 = ctrl.render_snapshot();
+    assert!(snap2.staged_quotes.is_empty());
+    assert!(snap2.draft_threads.contains("t-1"));
+
+    let _ = act(&mut ctrl, ThreadAction::Open("t-1".into()));
+    let _ = ctrl.handle_event(resume("t-1", "First"));
+    assert_eq!(ctrl.render_snapshot().staged_quotes.len(), 2);
+
+    let effects = ctrl.handle_intent(AgentIntent::Enter);
+    let sent_text = effects.iter().find_map(|e| match e {
+        AgentEffect::SendLeverCommand(AgentCommand::Send { text, .. }) => Some(text.clone()),
+        _ => None,
+    });
+    assert_eq!(
+        sent_text.as_deref(),
+        Some(
+            "> you should add **xyz** to your code\n\nplease do this for me\n\n```rust\nfn main() {}\n```\n\nrefactor this"
+        )
+    );
+
+    let _ = ctrl.handle_event(AgentEvent::Error {
+        code: "busy".into(),
+        message: "busy".into(),
+        request: None,
+    });
+    assert_eq!(ctrl.render_snapshot().staged_quotes.len(), 2);
+
+    let _ = ctrl.handle_intent(AgentIntent::Enter);
+    let _ = ctrl.handle_event(AgentEvent::Sent {
+        thread: "t-1".into(),
+        turn: 2,
+    });
+    let after = ctrl.render_snapshot();
+    assert!(after.staged_quotes.is_empty());
+    assert!(!after.draft_threads.contains("t-1"));
+}
+
+#[test]
+fn unsent_new_threads_appear_as_draft_when_typed_vanish_when_empty_and_support_multiple_drafts() {
+    let mut ctrl = controller_with_two_threads();
+
+    let _ = act(&mut ctrl, ThreadAction::New);
+    assert!(ctrl.render_snapshot().unsent_threads.is_empty());
+    let _ = act(&mut ctrl, ThreadAction::Open("t-1".into()));
+    let _ = ctrl.handle_event(AgentEvent::Resumed(super::types::ResumedThread {
+        thread: "t-1".into(),
+        title: "First".into(),
+        cwd: "/home/person".into(),
+        instance: None,
+        harness_name: None,
+        model: None,
+        effort: None,
+        mode: None,
+        working: false,
+        turns: Vec::new(),
+    }));
+    assert!(ctrl.render_snapshot().unsent_threads.is_empty());
+
+    let _ = act(&mut ctrl, ThreadAction::New);
+    let _ = ctrl.handle_intent(AgentIntent::DraftChanged("First unsent draft\nmore details".into()));
+    let snap = ctrl.render_snapshot();
+    assert_eq!(snap.unsent_threads.len(), 1);
+    let first_id = snap.unsent_threads[0].id.clone();
+    assert_eq!(snap.unsent_threads[0].title(), "First unsent draft");
+    assert_eq!(snap.active_unsent.as_deref(), Some(first_id.as_str()));
+
+    let _ = act(&mut ctrl, ThreadAction::New);
+    assert!(ctrl.current_draft().is_empty());
+    assert_eq!(ctrl.render_snapshot().unsent_threads.len(), 1);
+
+    let empty_id = ctrl.render_snapshot().active_unsent.clone();
+    let _ = act(&mut ctrl, ThreadAction::New);
+    assert_eq!(ctrl.render_snapshot().active_unsent, empty_id);
+
+    let _ = ctrl.handle_intent(AgentIntent::DraftChanged("Second unsent draft".into()));
+    let snap2 = ctrl.render_snapshot();
+    assert_eq!(snap2.unsent_threads.len(), 2);
+    let second_id = snap2.unsent_threads[0].id.clone();
+    assert_eq!(snap2.unsent_threads[0].title(), "Second unsent draft");
+
+    let _ = act(&mut ctrl, ThreadAction::OpenDraft(first_id.clone()));
+    assert_eq!(ctrl.current_draft(), "First unsent draft\nmore details");
+
+    let _ = act(&mut ctrl, ThreadAction::DiscardDraft(second_id));
+    let snap3 = ctrl.render_snapshot();
+    assert_eq!(snap3.unsent_threads.len(), 1);
+    assert_eq!(snap3.unsent_threads[0].id, first_id);
+
+    let _ = ctrl.handle_intent(AgentIntent::Enter);
+    let _ = ctrl.handle_event(AgentEvent::Sent {
+        thread: "t-3".into(),
+        turn: 1,
+    });
+    let snap4 = ctrl.render_snapshot();
+    assert!(snap4.unsent_threads.is_empty());
+    assert!(snap4.active_unsent.is_none());
 }
