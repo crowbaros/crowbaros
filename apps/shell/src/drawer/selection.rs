@@ -1,0 +1,1729 @@
+// SPDX-License-Identifier: MIT
+//! Selectable text elements and cross-block selection state for the Agent's surface.
+
+use std::{borrow::Cow, cell::RefCell, collections::HashMap, ops::Range, rc::Rc};
+
+use gpui::{prelude::*, *};
+
+use super::AgentSurface;
+use crate::{composer::Composer, markdown, theme::Palette};
+
+/// Snapshot needed to render the floating selection pill.
+#[derive(Clone, Debug)]
+pub(crate) struct SelectionPillSnapshot {
+    pub(crate) extracted: ExtractedSelection,
+    pub(crate) anchor: Bounds<Pixels>,
+    pub(crate) thread_area: Option<Bounds<Pixels>>,
+    pub(crate) copied: bool,
+}
+
+/// Open state of the floating Quote comment popover.
+#[derive(Clone, Debug)]
+pub(crate) struct QuotePopoverState {
+    pub(crate) editing_id: Option<u64>,
+    pub(crate) preview: String,
+    pub(crate) markdown: String,
+    pub(crate) is_code: bool,
+    pub(crate) code_language: Option<String>,
+    pub(crate) anchor: Option<Bounds<Pixels>>,
+}
+
+/// View-local state for thread text selection and the floating Quote comment popover,
+/// owned by `AgentSurface` through one encapsulated field.
+pub(crate) struct QuoteSelection {
+    pub(crate) next_frame: Rc<RefCell<SelectionFrame>>,
+    pub(crate) last_frame: Rc<RefCell<SelectionFrame>>,
+    pub(crate) selection: Option<ThreadSelection>,
+    pub(crate) selecting: bool,
+    pub(crate) drag_origin: Option<Point<Pixels>>,
+    pub(crate) pending_link: Option<(String, Point<Pixels>)>,
+    pub(crate) copied: bool,
+    pub(crate) popover: Option<QuotePopoverState>,
+    pub(crate) comment_input: Entity<Composer>,
+    _comment_sub: Subscription,
+}
+
+impl QuoteSelection {
+    pub(crate) fn new(palette: Palette, cx: &mut Context<AgentSurface>) -> Self {
+        let comment_input = cx.new(|cx| {
+            let mut composer = Composer::new("Add a comment…", 4096, cx);
+            composer.palette = palette;
+            composer.trap_tab = true;
+            composer
+        });
+        let comment_sub = cx.observe(&comment_input, |_, _, cx| cx.notify());
+        Self {
+            next_frame: Rc::new(RefCell::new(SelectionFrame::default())),
+            last_frame: Rc::new(RefCell::new(SelectionFrame::default())),
+            selection: None,
+            selecting: false,
+            drag_origin: None,
+            pending_link: None,
+            copied: false,
+            popover: None,
+            comment_input,
+            _comment_sub: comment_sub,
+        }
+    }
+
+    pub(crate) fn reset(&mut self) {
+        self.selection = None;
+        self.selecting = false;
+        self.drag_origin = None;
+        self.pending_link = None;
+        self.copied = false;
+        self.popover = None;
+    }
+}
+
+/// A byte offset within one rendered segment of a selectable message scope.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub(crate) struct SelectionPoint {
+    pub(crate) segment: usize,
+    pub(crate) offset: usize,
+}
+
+/// How drag-selection extends from the initial pointer press.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) enum SelectionGranularity {
+    #[default]
+    Char,
+    Word,
+    Segment,
+}
+
+/// Active text selection inside one message/turn scope of the thread view.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct ThreadSelection {
+    pub(crate) scope: String,
+    pub(crate) anchor: SelectionPoint,
+    pub(crate) head: SelectionPoint,
+    pub(crate) granularity: SelectionGranularity,
+    pub(crate) anchor_word: Range<usize>,
+    pub(crate) anchor_snippet: Option<String>,
+    pub(crate) tail_snippet: Option<String>,
+}
+
+impl ThreadSelection {
+    pub(crate) fn is_empty(&self) -> bool {
+        self.anchor == self.head
+    }
+
+    pub(crate) fn ordered(&self) -> (SelectionPoint, SelectionPoint) {
+        if self.anchor <= self.head {
+            (self.anchor, self.head)
+        } else {
+            (self.head, self.anchor)
+        }
+    }
+
+    /// Selected byte range within `(scope, segment_ix)`, clamped to valid UTF-8 boundaries.
+    pub(crate) fn range_for_segment(&self, scope: &str, segment_ix: usize, text: &str) -> Option<Range<usize>> {
+        if self.scope != scope || self.is_empty() {
+            return None;
+        }
+        let (start, end) = self.ordered();
+        if segment_ix < start.segment || segment_ix > end.segment {
+            return None;
+        }
+        let from = if segment_ix == start.segment {
+            clamp_char_boundary(text, start.offset)
+        } else {
+            0
+        };
+        let to = if segment_ix == end.segment {
+            clamp_char_boundary(text, end.offset)
+        } else {
+            text.len()
+        };
+        (from < to).then_some(from..to)
+    }
+}
+
+/// Inline styling span over a rendered segment's display text, used to reconstruct Markdown.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct DisplaySpan {
+    pub(crate) range: Range<usize>,
+    pub(crate) look: markdown::Look,
+    pub(crate) label_end: Option<usize>,
+}
+
+/// Structural role of a rendered text segment for Markdown reconstruction.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub(crate) enum BlockKind {
+    #[default]
+    Plain,
+    Heading(u8),
+    ListItem {
+        depth: usize,
+        marker: String,
+    },
+    Quote,
+    CodeLine {
+        block_id: String,
+        language: Option<String>,
+    },
+    TableCell {
+        table_ix: usize,
+        row_ix: usize,
+        col_ix: usize,
+        col_count: usize,
+        headed: bool,
+    },
+}
+
+/// Registered geometry and source metadata for one selectable segment painted in the latest frame.
+#[derive(Clone)]
+pub(crate) struct SegmentMeta {
+    pub(crate) scope: String,
+    pub(crate) segment_ix: usize,
+    pub(crate) display_text: String,
+    pub(crate) spans: Vec<DisplaySpan>,
+    pub(crate) block_kind: BlockKind,
+    pub(crate) join_plain: Cow<'static, str>,
+    pub(crate) join_markdown: Cow<'static, str>,
+    pub(crate) layout: TextLayout,
+    pub(crate) bounds: Bounds<Pixels>,
+}
+
+/// Plain-text and Markdown projections of the current selection.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct ExtractedSelection {
+    pub(crate) plain: String,
+    pub(crate) markdown: String,
+    pub(crate) has_markdown: bool,
+    pub(crate) is_code: bool,
+    pub(crate) code_language: Option<String>,
+}
+
+/// Pure segment content without GPUI layout, used for extraction and unit tests.
+#[derive(Clone, Debug)]
+pub(crate) struct SegmentContent<'a> {
+    pub(crate) segment_ix: usize,
+    pub(crate) display_text: &'a str,
+    pub(crate) spans: &'a [DisplaySpan],
+    pub(crate) block_kind: &'a BlockKind,
+    pub(crate) join_plain: &'a str,
+    pub(crate) join_markdown: &'a str,
+}
+
+/// Per-frame registry of selectable segments laid out by `AgentSurface`.
+#[derive(Default)]
+pub(crate) struct SelectionFrame {
+    pub(crate) segments: Vec<SegmentMeta>,
+    pub(crate) thread_area: Option<Bounds<Pixels>>,
+}
+
+impl SelectionFrame {
+    pub(crate) fn clear(&mut self) {
+        self.segments.clear();
+        self.thread_area = None;
+    }
+
+    pub(crate) fn scope_segments(&self, scope: &str) -> Vec<&SegmentMeta> {
+        let mut segs: Vec<&SegmentMeta> = self.segments.iter().filter(|s| s.scope == scope).collect();
+        segs.sort_by_key(|s| s.segment_ix);
+        segs
+    }
+
+    /// Leading and trailing content snippets of the first and last non-empty selected slices.
+    pub(crate) fn selection_snippets(&self, selection: &ThreadSelection) -> (Option<String>, Option<String>) {
+        if selection.is_empty() {
+            return (None, None);
+        }
+        let segs = self.scope_segments(&selection.scope);
+        let mut first: Option<String> = None;
+        let mut last: Option<String> = None;
+        for seg in segs {
+            let Some(range) = selection.range_for_segment(&selection.scope, seg.segment_ix, &seg.display_text) else {
+                continue;
+            };
+            let slice = &seg.display_text[range];
+            if first.is_none() {
+                first = Some(snippet_prefix(slice));
+            }
+            last = Some(snippet_suffix(slice));
+        }
+        (first, last)
+    }
+
+    /// Validates that `selection` still matches the rendered segments (for streaming resilience).
+    pub(crate) fn is_selection_valid(&self, selection: &ThreadSelection) -> bool {
+        if selection.is_empty() {
+            return true;
+        }
+        let segs = self.scope_segments(&selection.scope);
+        let (start, end) = selection.ordered();
+        let Some(first) = segs.iter().find(|s| s.segment_ix == start.segment) else {
+            return false;
+        };
+        let Some(last) = segs.iter().find(|s| s.segment_ix == end.segment) else {
+            return false;
+        };
+        if start.offset > first.display_text.len() || end.offset > last.display_text.len() {
+            return false;
+        }
+        if selection.anchor_snippet.is_some() || selection.tail_snippet.is_some() {
+            let (head_now, tail_now) = self.selection_snippets(selection);
+            if selection.anchor_snippet.is_some() && head_now != selection.anchor_snippet {
+                return false;
+            }
+            if selection.tail_snippet.is_some() && tail_now != selection.tail_snippet {
+                return false;
+            }
+        }
+        true
+    }
+
+    /// Extracts plain text and Markdown for `selection`.
+    pub(crate) fn extract(&self, selection: &ThreadSelection) -> Option<ExtractedSelection> {
+        if selection.is_empty() {
+            return None;
+        }
+        let segs = self.scope_segments(&selection.scope);
+        let content: Vec<SegmentContent<'_>> = segs
+            .iter()
+            .map(|s| SegmentContent {
+                segment_ix: s.segment_ix,
+                display_text: &s.display_text,
+                spans: &s.spans,
+                block_kind: &s.block_kind,
+                join_plain: s.join_plain.as_ref(),
+                join_markdown: s.join_markdown.as_ref(),
+            })
+            .collect();
+        extract_from_segments(&content, selection)
+    }
+
+    /// Bounding box covering the selected text glyphs, used to anchor the floating pill.
+    pub(crate) fn selection_bounds(&self, selection: &ThreadSelection) -> Option<Bounds<Pixels>> {
+        if selection.is_empty() {
+            return None;
+        }
+        let segs = self.scope_segments(&selection.scope);
+        let mut combined: Option<Bounds<Pixels>> = None;
+        for seg in segs {
+            let Some(range) = selection.range_for_segment(&seg.scope, seg.segment_ix, &seg.display_text) else {
+                continue;
+            };
+            for rect in selection_rects(&seg.layout, range) {
+                combined = Some(match combined {
+                    None => rect,
+                    Some(prev) => prev.union(&rect),
+                });
+            }
+        }
+        combined
+    }
+
+    /// Bounding box of the first (top-most) visual highlight rectangle of `selection`.
+    pub(crate) fn top_selection_rect(&self, selection: &ThreadSelection) -> Option<Bounds<Pixels>> {
+        if selection.is_empty() {
+            return None;
+        }
+        let segs = self.scope_segments(&selection.scope);
+        for seg in segs {
+            let Some(range) = selection.range_for_segment(&seg.scope, seg.segment_ix, &seg.display_text) else {
+                continue;
+            };
+            if let Some(first) = selection_rects(&seg.layout, range).into_iter().next() {
+                return Some(first);
+            }
+        }
+        None
+    }
+
+    /// Hit-tests `position` within `scope`, handling points above, below, or between segments,
+    /// as well as side-by-side segments such as table cells on the same row.
+    pub(crate) fn hit_test_in_scope(&self, scope: &str, position: Point<Pixels>) -> Option<SelectionPoint> {
+        let segs = self.scope_segments(scope);
+        let first = segs.first()?;
+        let last = segs.last()?;
+        let band: Vec<(usize, f32, f32)> = segs
+            .iter()
+            .enumerate()
+            .filter(|(_, seg)| position.y >= seg.bounds.top() && position.y <= seg.bounds.bottom())
+            .map(|(ix, seg)| (ix, seg.bounds.left().into(), seg.bounds.right().into()))
+            .collect();
+        if let Some(chosen) = pick_segment_in_band(&band, position.x.into()) {
+            let seg = segs[chosen];
+            let raw = match seg.layout.index_for_position(position) {
+                Ok(ix) | Err(ix) => ix,
+            };
+            return Some(SelectionPoint {
+                segment: seg.segment_ix,
+                offset: clamp_char_boundary(&seg.display_text, raw),
+            });
+        }
+        let min_top = segs.iter().map(|s| s.bounds.top()).min()?;
+        if position.y < min_top {
+            return Some(SelectionPoint {
+                segment: first.segment_ix,
+                offset: 0,
+            });
+        }
+        let max_bottom = segs.iter().map(|s| s.bounds.bottom()).max()?;
+        if position.y > max_bottom {
+            return Some(SelectionPoint {
+                segment: last.segment_ix,
+                offset: last.display_text.len(),
+            });
+        }
+        let mut prev: Option<&SegmentMeta> = None;
+        for seg in &segs {
+            if position.y < seg.bounds.top() {
+                if let Some(above) = prev {
+                    let mid = (above.bounds.bottom() + seg.bounds.top()) / 2.;
+                    if position.y <= mid {
+                        return Some(SelectionPoint {
+                            segment: above.segment_ix,
+                            offset: above.display_text.len(),
+                        });
+                    }
+                }
+                return Some(SelectionPoint {
+                    segment: seg.segment_ix,
+                    offset: 0,
+                });
+            }
+            prev = Some(seg);
+        }
+        Some(SelectionPoint {
+            segment: last.segment_ix,
+            offset: last.display_text.len(),
+        })
+    }
+
+    /// Returns the display text of `(scope, segment_ix)` from the latest frame.
+    pub(crate) fn segment_text(&self, scope: &str, segment_ix: usize) -> Option<&str> {
+        self.segments
+            .iter()
+            .find(|s| s.scope == scope && s.segment_ix == segment_ix)
+            .map(|s| s.display_text.as_str())
+    }
+}
+
+/// Per-frame counter assigning deterministic `segment_ix` values during `AgentSurface::render`.
+pub(crate) struct SelectionRenderCtx<'a> {
+    pub(crate) surface: WeakEntity<AgentSurface>,
+    pub(crate) frame: &'a Rc<RefCell<SelectionFrame>>,
+    pub(crate) active: Option<&'a ThreadSelection>,
+    pub(crate) highlight_bg: Hsla,
+    counts: RefCell<HashMap<String, usize>>,
+}
+
+/// Specification for one selectable text segment rendered in a thread scope.
+pub(crate) struct SelectableSegmentSpec {
+    pub(crate) scope: String,
+    pub(crate) text: StyledText,
+    pub(crate) display_text: String,
+    pub(crate) spans: Vec<DisplaySpan>,
+    pub(crate) block_kind: BlockKind,
+    pub(crate) join_plain: Cow<'static, str>,
+    pub(crate) join_markdown: Cow<'static, str>,
+    pub(crate) links: Vec<(Range<usize>, String)>,
+}
+
+impl<'a> SelectionRenderCtx<'a> {
+    pub(crate) fn new(
+        surface: WeakEntity<AgentSurface>,
+        frame: &'a Rc<RefCell<SelectionFrame>>,
+        active: Option<&'a ThreadSelection>,
+        highlight_bg: Hsla,
+    ) -> Self {
+        Self {
+            surface,
+            frame,
+            active,
+            highlight_bg,
+            counts: RefCell::new(HashMap::new()),
+        }
+    }
+
+    pub(crate) fn next_segment(&self, scope: &str) -> usize {
+        let mut counts = self.counts.borrow_mut();
+        let next = counts.entry(scope.to_string()).or_insert(0);
+        let ix = *next;
+        *next += 1;
+        ix
+    }
+
+    /// Wraps a `StyledText` element so it participates in thread text selection.
+    pub(crate) fn selectable(&self, spec: SelectableSegmentSpec) -> AnyElement {
+        let segment_ix = self.next_segment(&spec.scope);
+        let active_range = self
+            .active
+            .and_then(|sel| sel.range_for_segment(&spec.scope, segment_ix, &spec.display_text));
+        SelectableText {
+            text: spec.text,
+            scope: spec.scope,
+            segment_ix,
+            display_text: spec.display_text,
+            spans: spec.spans,
+            block_kind: spec.block_kind,
+            join_plain: spec.join_plain,
+            join_markdown: spec.join_markdown,
+            links: spec.links,
+            frame: self.frame.clone(),
+            active_range,
+            highlight_bg: self.highlight_bg,
+            surface: self.surface.clone(),
+        }
+        .into_any_element()
+    }
+
+    /// Wraps plain text (no Markdown formatting) so it participates in thread selection.
+    pub(crate) fn selectable_plain(&self, scope: &str, text: String, join: &'static str) -> AnyElement {
+        let styled = StyledText::new(text.clone());
+        self.selectable(SelectableSegmentSpec {
+            scope: scope.to_string(),
+            text: styled,
+            display_text: text,
+            spans: Vec::new(),
+            block_kind: BlockKind::Plain,
+            join_plain: Cow::Borrowed(join),
+            join_markdown: Cow::Borrowed(join),
+            links: Vec::new(),
+        })
+    }
+}
+
+/// Parameters for initiating a text selection from a pointer press.
+pub(crate) struct SelectionStart {
+    pub(crate) scope: String,
+    pub(crate) segment_ix: usize,
+    pub(crate) offset: usize,
+    pub(crate) click_count: usize,
+    pub(crate) position: Point<Pixels>,
+    pub(crate) clicked_link: Option<String>,
+}
+
+/// Custom GPUI element wrapping `StyledText` with selection highlight painting and pointer hit-testing.
+pub(crate) struct SelectableText {
+    text: StyledText,
+    scope: String,
+    segment_ix: usize,
+    display_text: String,
+    spans: Vec<DisplaySpan>,
+    block_kind: BlockKind,
+    join_plain: Cow<'static, str>,
+    join_markdown: Cow<'static, str>,
+    links: Vec<(Range<usize>, String)>,
+    frame: Rc<RefCell<SelectionFrame>>,
+    active_range: Option<Range<usize>>,
+    highlight_bg: Hsla,
+    surface: WeakEntity<AgentSurface>,
+}
+
+impl Element for SelectableText {
+    type RequestLayoutState = ();
+    type PrepaintState = Hitbox;
+
+    fn id(&self) -> Option<ElementId> {
+        None
+    }
+
+    fn source_location(&self) -> Option<&'static core::panic::Location<'static>> {
+        None
+    }
+
+    fn request_layout(
+        &mut self,
+        _id: Option<&GlobalElementId>,
+        inspector_id: Option<&InspectorElementId>,
+        window: &mut Window,
+        cx: &mut App,
+    ) -> (LayoutId, Self::RequestLayoutState) {
+        self.text.request_layout(None, inspector_id, window, cx)
+    }
+
+    fn prepaint(
+        &mut self,
+        _id: Option<&GlobalElementId>,
+        inspector_id: Option<&InspectorElementId>,
+        bounds: Bounds<Pixels>,
+        state: &mut Self::RequestLayoutState,
+        window: &mut Window,
+        cx: &mut App,
+    ) -> Self::PrepaintState {
+        self.text.prepaint(None, inspector_id, bounds, state, window, cx);
+        let hitbox = window.insert_hitbox(bounds, HitboxBehavior::Normal);
+        self.frame.borrow_mut().segments.push(SegmentMeta {
+            scope: self.scope.clone(),
+            segment_ix: self.segment_ix,
+            display_text: self.display_text.clone(),
+            spans: self.spans.clone(),
+            block_kind: self.block_kind.clone(),
+            join_plain: self.join_plain.clone(),
+            join_markdown: self.join_markdown.clone(),
+            layout: self.text.layout().clone(),
+            bounds,
+        });
+        hitbox
+    }
+
+    fn paint(
+        &mut self,
+        _id: Option<&GlobalElementId>,
+        _inspector_id: Option<&InspectorElementId>,
+        _bounds: Bounds<Pixels>,
+        _: &mut Self::RequestLayoutState,
+        hitbox: &mut Self::PrepaintState,
+        window: &mut Window,
+        cx: &mut App,
+    ) {
+        let layout = self.text.layout().clone();
+        let hovered_link = hitbox.is_hovered(window)
+            && !self.links.is_empty()
+            && layout
+                .index_for_position(window.mouse_position())
+                .ok()
+                .is_some_and(|ix| self.links.iter().any(|(range, _)| range.contains(&ix)));
+        window.set_cursor_style(
+            if hovered_link {
+                CursorStyle::PointingHand
+            } else {
+                CursorStyle::IBeam
+            },
+            hitbox,
+        );
+
+        let _ = layout.paint_background(window, cx);
+        if let Some(range) = self.active_range.clone() {
+            for rect in selection_rects(&layout, range) {
+                window.paint_quad(fill(rect, self.highlight_bg));
+            }
+        }
+        let _ = layout.paint_foreground(window, cx);
+
+        let hitbox = hitbox.clone();
+        let scope = self.scope.clone();
+        let segment_ix = self.segment_ix;
+        let display_text = self.display_text.clone();
+        let links = self.links.clone();
+        let surface = self.surface.clone();
+        window.on_mouse_event(move |event: &MouseDownEvent, phase, window, cx| {
+            if phase != DispatchPhase::Bubble || event.button != MouseButton::Left || !hitbox.is_hovered(window) {
+                return;
+            }
+            let raw = match layout.index_for_position(event.position) {
+                Ok(ix) | Err(ix) => ix,
+            };
+            let offset = clamp_char_boundary(&display_text, raw);
+            let clicked_link = layout
+                .index_for_position(event.position)
+                .ok()
+                .and_then(|ix| links.iter().find(|(range, _)| range.contains(&ix)))
+                .map(|(_, url)| url.clone());
+            let _ = surface.update(cx, |this, cx| {
+                this.close_thread_menu(cx);
+                this.begin_text_selection(
+                    SelectionStart {
+                        scope: scope.clone(),
+                        segment_ix,
+                        offset,
+                        click_count: event.click_count,
+                        position: event.position,
+                        clicked_link: clicked_link.clone(),
+                    },
+                    window,
+                    cx,
+                );
+            });
+            cx.stop_propagation();
+        });
+    }
+}
+
+/// Computes visual highlight rectangles covering `range` across wrapped lines of `layout`.
+pub(crate) fn selection_rects(layout: &TextLayout, range: Range<usize>) -> Vec<Bounds<Pixels>> {
+    if range.is_empty() {
+        return Vec::new();
+    }
+    let bounds = layout.bounds();
+    let line_height = layout.line_height();
+    let mut rects = Vec::new();
+    let mut line_y = bounds.origin.y;
+    let mut line_start_ix = 0usize;
+    for wrapped in layout.line_layouts() {
+        let line_len = wrapped.len();
+        let mut breaks = vec![0usize];
+        for boundary in wrapped.wrap_boundaries() {
+            if let Some(glyph) = wrapped
+                .unwrapped_layout
+                .runs
+                .get(boundary.run_ix)
+                .and_then(|run| run.glyphs.get(boundary.glyph_ix))
+            {
+                breaks.push(glyph.index);
+            }
+        }
+        for (row_ix, &row_start) in breaks.iter().enumerate() {
+            let row_end = breaks.get(row_ix + 1).copied().unwrap_or(line_len);
+            let row_abs_start = line_start_ix + row_start;
+            let row_abs_end = line_start_ix + row_end;
+            let sel_start = range.start.max(row_abs_start);
+            let sel_end = range.end.min(row_abs_end);
+            if sel_start < sel_end {
+                let row_x0 = wrapped.unwrapped_layout.x_for_index(row_start);
+                let x1 = bounds.origin.x + (wrapped.unwrapped_layout.x_for_index(sel_start - line_start_ix) - row_x0);
+                let x2 = bounds.origin.x + (wrapped.unwrapped_layout.x_for_index(sel_end - line_start_ix) - row_x0);
+                rects.push(Bounds::from_corners(
+                    point(x1, line_y),
+                    point(x2.max(x1 + px(2.)), line_y + line_height),
+                ));
+            }
+            line_y += line_height;
+        }
+        line_start_ix += line_len + 1;
+    }
+    rects
+}
+
+/// Clamps `offset` to the nearest valid UTF-8 character boundary at or before `offset`.
+pub(crate) fn clamp_char_boundary(text: &str, offset: usize) -> usize {
+    let mut idx = offset.min(text.len());
+    while idx > 0 && !text.is_char_boundary(idx) {
+        idx -= 1;
+    }
+    idx
+}
+
+/// Short leading slice used to detect if a streaming block restructured under a selection.
+pub(crate) fn snippet_prefix(text: &str) -> String {
+    text.chars().take(24).collect()
+}
+
+/// Short trailing slice used to detect if a streaming tail restructured under a selection.
+pub(crate) fn snippet_suffix(text: &str) -> String {
+    let mut chars: Vec<char> = text.chars().rev().take(24).collect();
+    chars.reverse();
+    chars.into_iter().collect()
+}
+
+/// Picks the candidate segment in a horizontal row band containing (or nearest to) `x`.
+pub(crate) fn pick_segment_in_band(candidates: &[(usize, f32, f32)], x: f32) -> Option<usize> {
+    let mut best: Option<(usize, f32)> = None;
+    for &(idx, left, right) in candidates {
+        let dist = if x < left {
+            left - x
+        } else if x > right {
+            x - right
+        } else {
+            0.
+        };
+        if best.is_none_or(|(_, best_dist)| dist < best_dist) {
+            best = Some((idx, dist));
+        }
+    }
+    best.map(|(idx, _)| idx)
+}
+
+/// Byte range of the `\n`-delimited line containing `offset` (or the entire segment if single-line).
+pub(crate) fn line_bounds_at(text: &str, offset: usize) -> Range<usize> {
+    if text.is_empty() {
+        return 0..0;
+    }
+    let idx = clamp_char_boundary(text, offset);
+    let start = text[..idx].rfind('\n').map_or(0, |nl| nl + 1);
+    let end = text[idx..].find('\n').map_or(text.len(), |nl| idx + nl);
+    start..end
+}
+
+/// Byte range of the word or punctuation/whitespace run containing `offset`.
+pub(crate) fn word_bounds(text: &str, offset: usize) -> Range<usize> {
+    if text.is_empty() {
+        return 0..0;
+    }
+    let idx = clamp_char_boundary(text, offset);
+    let classify = |c: char| -> u8 {
+        if c.is_alphanumeric() || c == '_' {
+            1
+        } else if c.is_whitespace() {
+            2
+        } else {
+            3
+        }
+    };
+    let anchor_ix = if idx < text.len() {
+        idx
+    } else {
+        text.char_indices().next_back().map_or(0, |(i, _)| i)
+    };
+    let Some(anchor_ch) = text[anchor_ix..].chars().next() else {
+        return 0..0;
+    };
+    let kind = classify(anchor_ch);
+    let mut start = anchor_ix;
+    for (i, c) in text[..anchor_ix].char_indices().rev() {
+        if classify(c) == kind {
+            start = i;
+        } else {
+            break;
+        }
+    }
+    let mut end = anchor_ix + anchor_ch.len_utf8();
+    for (i, c) in text[end..].char_indices() {
+        if classify(c) == kind {
+            end = anchor_ix + anchor_ch.len_utf8() + i + c.len_utf8();
+        } else {
+            break;
+        }
+    }
+    start..end
+}
+
+/// Returns a backtick fence longer than any consecutive backtick run inside `code`.
+pub(crate) fn code_fence_for(code: &str) -> String {
+    let mut longest = 0usize;
+    let mut run = 0usize;
+    for b in code.bytes() {
+        if b == b'`' {
+            run += 1;
+            longest = longest.max(run);
+        } else {
+            run = 0;
+        }
+    }
+    "`".repeat(longest.max(2) + 1)
+}
+
+/// Formats `code` inside a fenced Markdown block with an optional language tag.
+pub(crate) fn format_fenced_code(language: Option<&str>, code: &str) -> String {
+    let fence = code_fence_for(code);
+    let lang = language.map_or_default(str::trim);
+    if lang.is_empty() {
+        format!("{fence}\n{code}\n{fence}")
+    } else {
+        format!("{fence}{lang}\n{code}\n{fence}")
+    }
+}
+
+fn wrap_inline_code(code: &str) -> String {
+    let mut longest = 0usize;
+    let mut run = 0usize;
+    for b in code.bytes() {
+        if b == b'`' {
+            run += 1;
+            longest = longest.max(run);
+        } else {
+            run = 0;
+        }
+    }
+    let fence = "`".repeat(longest + 1);
+    if code.starts_with('`')
+        || code.ends_with('`')
+        || (code.starts_with(' ') && code.ends_with(' ') && !code.trim().is_empty())
+    {
+        format!("{fence} {code} {fence}")
+    } else {
+        format!("{fence}{code}{fence}")
+    }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum InlineMark {
+    Strike,
+    Strong,
+    Emphasis,
+}
+
+impl InlineMark {
+    const ALL: [Self; 3] = [Self::Strike, Self::Strong, Self::Emphasis];
+
+    fn index(self) -> usize {
+        match self {
+            Self::Strike => 0,
+            Self::Strong => 1,
+            Self::Emphasis => 2,
+        }
+    }
+
+    fn marker(self) -> &'static str {
+        match self {
+            Self::Strike => "~~",
+            Self::Strong => "**",
+            Self::Emphasis => "*",
+        }
+    }
+}
+
+struct InlinePiece {
+    text: String,
+    marks: [bool; 3],
+    is_atom: bool,
+}
+
+fn split_outer_whitespace(text: &str) -> (&str, &str, &str) {
+    let trimmed_start = text.trim_start();
+    let lead_len = text.len() - trimmed_start.len();
+    let core = trimmed_start.trim_end();
+    let core_end = lead_len + core.len();
+    (&text[..lead_len], core, &text[core_end..])
+}
+
+/// Reconstructs inline Markdown for `range` within a segment's `display_text` and `spans`.
+/// Returns `(markdown, touched_formatting)`.
+pub(crate) fn reconstruct_inline_markdown(
+    display_text: &str,
+    spans: &[DisplaySpan],
+    range: Range<usize>,
+) -> (String, bool) {
+    let mut pieces: Vec<InlinePiece> = Vec::new();
+    let mut formatted = false;
+    let mut cursor = range.start;
+
+    for span in spans {
+        if span.range.end <= range.start || span.range.start >= range.end {
+            continue;
+        }
+        if span.range.start > cursor {
+            pieces.push(InlinePiece {
+                text: display_text[cursor..span.range.start].to_string(),
+                marks: [false; 3],
+                is_atom: false,
+            });
+        }
+        let overlap_start = range.start.max(span.range.start);
+        let overlap_end = range.end.min(span.range.end);
+        let look = &span.look;
+        let marks = [look.strike, look.strong, look.emphasis];
+
+        if let Some(url) = &look.link {
+            formatted = true;
+            let label_end = span.label_end.unwrap_or(span.range.end);
+            let label_start = overlap_start.min(label_end);
+            let label_slice_end = overlap_end.min(label_end);
+            let label = &display_text[label_start..label_slice_end];
+            if label.is_empty() {
+                pieces.push(InlinePiece {
+                    text: display_text[overlap_start..overlap_end].to_string(),
+                    marks: [false; 3],
+                    is_atom: false,
+                });
+            } else if label == url.as_str() {
+                pieces.push(InlinePiece {
+                    text: url.clone(),
+                    marks,
+                    is_atom: true,
+                });
+            } else {
+                let inner = if look.code {
+                    wrap_inline_code(label)
+                } else {
+                    label.to_string()
+                };
+                pieces.push(InlinePiece {
+                    text: format!("[{inner}]({url})"),
+                    marks,
+                    is_atom: true,
+                });
+            }
+        } else {
+            formatted = true;
+            let chunk = &display_text[overlap_start..overlap_end];
+            if look.code {
+                pieces.push(InlinePiece {
+                    text: wrap_inline_code(chunk),
+                    marks,
+                    is_atom: true,
+                });
+            } else {
+                pieces.push(InlinePiece {
+                    text: chunk.to_string(),
+                    marks,
+                    is_atom: false,
+                });
+            }
+        }
+        cursor = overlap_end;
+    }
+
+    if cursor < range.end {
+        pieces.push(InlinePiece {
+            text: display_text[cursor..range.end].to_string(),
+            marks: [false; 3],
+            is_atom: false,
+        });
+    }
+
+    let mut out = String::new();
+    let mut open: Vec<InlineMark> = Vec::new();
+    let mut trailing_ws = String::new();
+
+    let close_from = |open: &mut Vec<InlineMark>, from_ix: usize, out: &mut String| {
+        while open.len() > from_ix {
+            if let Some(mark) = open.pop() {
+                out.push_str(mark.marker());
+            }
+        }
+    };
+
+    for (piece_ix, piece) in pieces.iter().enumerate() {
+        let is_ws_only = !piece.is_atom && piece.text.trim().is_empty();
+        if is_ws_only {
+            let effective_marks = if open.is_empty() { [false; 3] } else { piece.marks };
+            if let Some(drop_at) = open.iter().position(|m| !effective_marks[m.index()]) {
+                close_from(&mut open, drop_at, &mut out);
+            }
+            if open.is_empty() {
+                out.push_str(&trailing_ws);
+                trailing_ws.clear();
+                out.push_str(&piece.text);
+            } else {
+                trailing_ws.push_str(&piece.text);
+            }
+            continue;
+        }
+
+        if let Some(drop_at) = open.iter().position(|m| !piece.marks[m.index()]) {
+            close_from(&mut open, drop_at, &mut out);
+        }
+
+        let mut to_open: Vec<(InlineMark, usize)> = InlineMark::ALL
+            .into_iter()
+            .filter(|m| piece.marks[m.index()] && !open.contains(m))
+            .map(|m| {
+                let run_len = pieces[piece_ix..].iter().take_while(|p| p.marks[m.index()]).count();
+                (m, run_len)
+            })
+            .collect();
+        to_open.sort_by(|(ma, la), (mb, lb)| lb.cmp(la).then_with(|| ma.index().cmp(&mb.index())));
+
+        if !trailing_ws.is_empty() {
+            out.push_str(&trailing_ws);
+            trailing_ws.clear();
+        }
+
+        if piece.is_atom {
+            for (m, _) in to_open {
+                out.push_str(m.marker());
+                open.push(m);
+            }
+            out.push_str(&piece.text);
+        } else {
+            let (lead_ws, core, trail_ws) = split_outer_whitespace(&piece.text);
+            if !to_open.is_empty() {
+                out.push_str(lead_ws);
+                for (m, _) in to_open {
+                    out.push_str(m.marker());
+                    open.push(m);
+                }
+            } else {
+                out.push_str(lead_ws);
+            }
+            out.push_str(core);
+            if open.is_empty() {
+                out.push_str(trail_ws);
+            } else {
+                trailing_ws.push_str(trail_ws);
+            }
+        }
+    }
+
+    close_from(&mut open, 0, &mut out);
+    if !trailing_ws.is_empty() {
+        out.push_str(&trailing_ws);
+    }
+
+    (out, formatted)
+}
+
+/// Extracts plain text and Markdown from ordered `segments` for `selection`.
+pub(crate) fn extract_from_segments(
+    segments: &[SegmentContent<'_>],
+    selection: &ThreadSelection,
+) -> Option<ExtractedSelection> {
+    if selection.is_empty() {
+        return None;
+    }
+    let mut selected: Vec<(&SegmentContent<'_>, Range<usize>)> = Vec::new();
+    for seg in segments {
+        if let Some(range) = selection.range_for_segment(&selection.scope, seg.segment_ix, seg.display_text) {
+            selected.push((seg, range));
+        }
+    }
+    if selected.is_empty() {
+        return None;
+    }
+
+    let mut plain = String::new();
+    for (idx, (seg, range)) in selected.iter().enumerate() {
+        if idx > 0 {
+            match (selected[idx - 1].0.block_kind, seg.block_kind) {
+                (
+                    BlockKind::TableCell {
+                        table_ix: prev_table,
+                        row_ix: prev_row,
+                        ..
+                    },
+                    BlockKind::TableCell { table_ix, row_ix, .. },
+                ) if *prev_table == *table_ix => {
+                    plain.push_str(if *prev_row == *row_ix { "\t" } else { "\n" });
+                }
+                _ => plain.push_str(seg.join_plain),
+            }
+        }
+        plain.push_str(&seg.display_text[range.clone()]);
+    }
+
+    let single_code_block = match &selected[0].0.block_kind {
+        BlockKind::CodeLine { block_id, language }
+            if selected.iter().all(
+                |(seg, _)| matches!(&seg.block_kind, BlockKind::CodeLine { block_id: other, .. } if other == block_id),
+            ) =>
+        {
+            Some(language.clone())
+        }
+        _ => None,
+    };
+
+    if let Some(language) = single_code_block {
+        let markdown = format_fenced_code(language.as_deref(), &plain);
+        return Some(ExtractedSelection {
+            plain,
+            markdown,
+            has_markdown: true,
+            is_code: true,
+            code_language: language,
+        });
+    }
+
+    let multi_segment = selected.len() > 1;
+    let mut md = String::new();
+    let mut has_markdown = false;
+    let mut open_code: Option<(String, Option<String>, Vec<String>)> = None;
+    struct PendingTable {
+        table_ix: usize,
+        headed: bool,
+        col_count: usize,
+        join_before: String,
+        cells: Vec<(usize, usize, String)>,
+    }
+    let mut open_table: Option<PendingTable> = None;
+
+    let flush_code =
+        |open_code: &mut Option<(String, Option<String>, Vec<String>)>, md: &mut String, has_markdown: &mut bool| {
+            if let Some((_, language, lines)) = open_code.take() {
+                *has_markdown = true;
+                if !md.is_empty() {
+                    md.push_str("\n\n");
+                }
+                md.push_str(&format_fenced_code(language.as_deref(), &lines.join("\n")));
+            }
+        };
+
+    let flush_table = |open_table: &mut Option<PendingTable>, md: &mut String, has_markdown: &mut bool| {
+        let Some(table) = open_table.take() else {
+            return;
+        };
+        if !md.is_empty() {
+            md.push_str(if table.join_before.is_empty() {
+                "\n\n"
+            } else {
+                &table.join_before
+            });
+        }
+        if table.cells.len() == 1 {
+            md.push_str(&table.cells[0].2);
+            return;
+        }
+        *has_markdown = true;
+        let mut rows: Vec<(usize, Vec<(usize, String)>)> = Vec::new();
+        for (row_ix, col_ix, text) in table.cells {
+            if let Some((_, cols)) = rows.last_mut().filter(|(r, _)| *r == row_ix) {
+                cols.push((col_ix, text));
+            } else {
+                rows.push((row_ix, vec![(col_ix, text)]));
+            }
+        }
+        let multi_row = rows.len() > 1;
+        let (col_start, col_end) = if multi_row && table.col_count > 0 {
+            (0usize, table.col_count)
+        } else {
+            let min_c = rows
+                .iter()
+                .flat_map(|(_, cols)| cols.iter().map(|(c, _)| *c))
+                .min()
+                .unwrap_or(0);
+            let max_c = rows
+                .iter()
+                .flat_map(|(_, cols)| cols.iter().map(|(c, _)| *c))
+                .max()
+                .unwrap_or(0);
+            (min_c, max_c + 1)
+        };
+        for (emitted_ix, (row_ix, cols)) in rows.iter().enumerate() {
+            if emitted_ix > 0 {
+                md.push('\n');
+            }
+            md.push('|');
+            for col in col_start..col_end {
+                let cell = cols
+                    .iter()
+                    .find(|(c, _)| *c == col)
+                    .map_or("", |(_, text)| text.as_str());
+                md.push(' ');
+                if cell.contains('|') {
+                    md.push_str(&cell.replace('|', "\\|"));
+                } else {
+                    md.push_str(cell);
+                }
+                md.push_str(" |");
+            }
+            if emitted_ix == 0 && *row_ix == 0 && table.headed && multi_row {
+                md.push('\n');
+                md.push('|');
+                for _ in col_start..col_end {
+                    md.push_str(" --- |");
+                }
+            }
+        }
+    };
+
+    for (seg, range) in &selected {
+        if let BlockKind::CodeLine { block_id, language } = seg.block_kind {
+            flush_table(&mut open_table, &mut md, &mut has_markdown);
+            let line = seg.display_text[range.clone()].to_string();
+            match &mut open_code {
+                Some((cur_id, _, lines)) if cur_id == block_id => lines.push(line),
+                _ => {
+                    flush_code(&mut open_code, &mut md, &mut has_markdown);
+                    open_code = Some((block_id.clone(), language.clone(), vec![line]));
+                }
+            }
+            continue;
+        }
+
+        if let BlockKind::TableCell {
+            table_ix,
+            row_ix,
+            col_ix,
+            col_count,
+            headed,
+        } = seg.block_kind
+        {
+            flush_code(&mut open_code, &mut md, &mut has_markdown);
+            let (inline_md, inline_formatted) = reconstruct_inline_markdown(seg.display_text, seg.spans, range.clone());
+            if inline_formatted {
+                has_markdown = true;
+            }
+            match &mut open_table {
+                Some(table) if table.table_ix == *table_ix => {
+                    table.col_count = table.col_count.max(*col_count);
+                    table.cells.push((*row_ix, *col_ix, inline_md));
+                }
+                _ => {
+                    flush_table(&mut open_table, &mut md, &mut has_markdown);
+                    open_table = Some(PendingTable {
+                        table_ix: *table_ix,
+                        headed: *headed,
+                        col_count: *col_count,
+                        join_before: seg.join_markdown.to_string(),
+                        cells: vec![(*row_ix, *col_ix, inline_md)],
+                    });
+                }
+            }
+            continue;
+        }
+
+        flush_code(&mut open_code, &mut md, &mut has_markdown);
+        flush_table(&mut open_table, &mut md, &mut has_markdown);
+        if !md.is_empty() {
+            md.push_str(seg.join_markdown);
+        }
+
+        let (inline_md, inline_formatted) = reconstruct_inline_markdown(seg.display_text, seg.spans, range.clone());
+        if inline_formatted {
+            has_markdown = true;
+        }
+        let whole_or_start = range.start == 0 && (multi_segment || range.end == seg.display_text.len());
+        match seg.block_kind {
+            BlockKind::Plain => md.push_str(&inline_md),
+            BlockKind::Heading(level) => {
+                if whole_or_start {
+                    has_markdown = true;
+                    for _ in 0..(*level).clamp(1, 6) {
+                        md.push('#');
+                    }
+                    md.push(' ');
+                }
+                md.push_str(&inline_md);
+            }
+            BlockKind::ListItem { depth, marker } => {
+                if whole_or_start {
+                    has_markdown = true;
+                    for _ in 0..*depth {
+                        md.push_str("  ");
+                    }
+                    if marker == "•" {
+                        md.push_str("- ");
+                    } else {
+                        md.push_str(marker);
+                        md.push(' ');
+                    }
+                }
+                md.push_str(&inline_md);
+            }
+            BlockKind::Quote => {
+                if whole_or_start {
+                    has_markdown = true;
+                    md.push_str("> ");
+                }
+                md.push_str(&inline_md);
+            }
+            BlockKind::TableCell { .. } | BlockKind::CodeLine { .. } => {}
+        }
+    }
+    flush_code(&mut open_code, &mut md, &mut has_markdown);
+    flush_table(&mut open_table, &mut md, &mut has_markdown);
+
+    Some(ExtractedSelection {
+        plain,
+        markdown: md,
+        has_markdown,
+        is_code: false,
+        code_language: None,
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{
+        BlockKind, DisplaySpan, SegmentContent, SelectionGranularity, SelectionPoint, ThreadSelection,
+        extract_from_segments, format_fenced_code, line_bounds_at, pick_segment_in_band, reconstruct_inline_markdown,
+        snippet_suffix, word_bounds,
+    };
+    use crate::markdown;
+
+    #[test]
+    fn word_bounds_handles_ascii_punctuation_and_utf8() {
+        let s = "hello, world_2 — café!";
+        assert_eq!(&s[word_bounds(s, 1)], "hello");
+        assert_eq!(&s[word_bounds(s, 8)], "world_2");
+        let cafe_at = s.find("café").unwrap();
+        assert_eq!(&s[word_bounds(s, cafe_at + 2)], "café");
+    }
+
+    #[test]
+    fn reconstructs_inline_markdown_including_links_without_duplicating_url() {
+        let display = "See docs (https://example.org) and foo_bar now.";
+        let spans = vec![
+            DisplaySpan {
+                range: 4..30,
+                look: markdown::Look {
+                    link: Some("https://example.org".into()),
+                    ..Default::default()
+                },
+                label_end: Some(8),
+            },
+            DisplaySpan {
+                range: 35..42,
+                look: markdown::Look {
+                    code: true,
+                    ..Default::default()
+                },
+                label_end: None,
+            },
+        ];
+        let (md, formatted) = reconstruct_inline_markdown(display, &spans, 0..display.len());
+        assert!(formatted);
+        assert_eq!(md, "See [docs](https://example.org) and `foo_bar` now.");
+
+        let (plain_md, plain_formatted) = reconstruct_inline_markdown(display, &spans, 31..34);
+        assert!(!plain_formatted);
+        assert_eq!(plain_md, "and");
+    }
+
+    #[test]
+    fn merges_shared_outer_markdown_marks_across_nested_inline_code_and_emphasis() {
+        let roundtrip = |source: &str| {
+            let line = markdown::line(source);
+            let spans: Vec<DisplaySpan> = line
+                .spans
+                .iter()
+                .map(|s| DisplaySpan {
+                    range: s.range.clone(),
+                    look: s.look.clone(),
+                    label_end: None,
+                })
+                .collect();
+            let (md, formatted) = reconstruct_inline_markdown(&line.text, &spans, 0..line.text.len());
+            assert!(formatted);
+            md
+        };
+
+        assert_eq!(
+            roundtrip("**The `crowbar` command line**: apps"),
+            "**The `crowbar` command line**: apps"
+        );
+        assert_eq!(roundtrip("**run `foo` now**"), "**run `foo` now**");
+        assert_eq!(roundtrip("**`a` `b`**"), "**`a` `b`**");
+        assert_eq!(roundtrip("*hello **world** there*"), "*hello **world** there*");
+
+        let overlap_text = "bold-italic just-italic";
+        let overlap_spans = vec![
+            DisplaySpan {
+                range: 0..11,
+                look: markdown::Look {
+                    strong: true,
+                    emphasis: true,
+                    ..Default::default()
+                },
+                label_end: None,
+            },
+            DisplaySpan {
+                range: 11..overlap_text.len(),
+                look: markdown::Look {
+                    emphasis: true,
+                    ..Default::default()
+                },
+                label_end: None,
+            },
+        ];
+        let (overlap_md, overlap_fmt) =
+            reconstruct_inline_markdown(overlap_text, &overlap_spans, 0..overlap_text.len());
+        assert!(overlap_fmt);
+        assert_eq!(overlap_md, "***bold-italic** just-italic*");
+
+        let line = markdown::line("**The `crowbar` command line**");
+        let spans: Vec<DisplaySpan> = line
+            .spans
+            .iter()
+            .map(|s| DisplaySpan {
+                range: s.range.clone(),
+                look: s.look.clone(),
+                label_end: None,
+            })
+            .collect();
+        let (partial_left, _) = reconstruct_inline_markdown(&line.text, &spans, 0..4);
+        assert_eq!(partial_left, "**The** ");
+        let (partial_right, _) = reconstruct_inline_markdown(&line.text, &spans, 11..line.text.len());
+        assert_eq!(partial_right, " **command line**");
+    }
+
+    #[test]
+    fn extracts_single_code_block_plain_and_fenced_markdown() {
+        let block = BlockKind::CodeLine {
+            block_id: "md-1-0".into(),
+            language: Some("rust".into()),
+        };
+        let segs = vec![
+            SegmentContent {
+                segment_ix: 0,
+                display_text: "fn main() {",
+                spans: &[],
+                block_kind: &block,
+                join_plain: "\n\n",
+                join_markdown: "\n\n",
+            },
+            SegmentContent {
+                segment_ix: 1,
+                display_text: "    println!(\"hi\");",
+                spans: &[],
+                block_kind: &block,
+                join_plain: "\n",
+                join_markdown: "\n",
+            },
+        ];
+        let sel = ThreadSelection {
+            scope: "turn-1".into(),
+            anchor: SelectionPoint { segment: 0, offset: 0 },
+            head: SelectionPoint {
+                segment: 1,
+                offset: segs[1].display_text.len(),
+            },
+            granularity: SelectionGranularity::Char,
+            anchor_word: 0..0,
+            anchor_snippet: None,
+            tail_snippet: None,
+        };
+        let extracted = extract_from_segments(&segs, &sel).unwrap();
+        assert!(extracted.is_code);
+        assert!(extracted.has_markdown);
+        assert_eq!(extracted.code_language.as_deref(), Some("rust"));
+        assert_eq!(extracted.plain, "fn main() {\n    println!(\"hi\");");
+        assert_eq!(extracted.markdown, "```rust\nfn main() {\n    println!(\"hi\");\n```");
+    }
+
+    #[test]
+    fn extracts_cross_block_heading_prose_and_code() {
+        let heading = BlockKind::Heading(2);
+        let plain_block = BlockKind::Plain;
+        let code = BlockKind::CodeLine {
+            block_id: "c1".into(),
+            language: Some("sh".into()),
+        };
+        let bold = vec![DisplaySpan {
+            range: 4..8,
+            look: markdown::Look {
+                strong: true,
+                ..Default::default()
+            },
+            label_end: None,
+        }];
+        let segs = vec![
+            SegmentContent {
+                segment_ix: 0,
+                display_text: "Setup",
+                spans: &[],
+                block_kind: &heading,
+                join_plain: "",
+                join_markdown: "",
+            },
+            SegmentContent {
+                segment_ix: 1,
+                display_text: "Run this first.",
+                spans: &bold,
+                block_kind: &plain_block,
+                join_plain: "\n\n",
+                join_markdown: "\n\n",
+            },
+            SegmentContent {
+                segment_ix: 2,
+                display_text: "cargo test",
+                spans: &[],
+                block_kind: &code,
+                join_plain: "\n\n",
+                join_markdown: "\n\n",
+            },
+        ];
+        let sel = ThreadSelection {
+            scope: "s".into(),
+            anchor: SelectionPoint { segment: 0, offset: 0 },
+            head: SelectionPoint { segment: 2, offset: 10 },
+            granularity: SelectionGranularity::Char,
+            anchor_word: 0..0,
+            anchor_snippet: None,
+            tail_snippet: None,
+        };
+        let extracted = extract_from_segments(&segs, &sel).unwrap();
+        assert!(!extracted.is_code);
+        assert!(extracted.has_markdown);
+        assert_eq!(extracted.plain, "Setup\n\nRun this first.\n\ncargo test");
+        assert_eq!(
+            extracted.markdown,
+            "## Setup\n\nRun **this** first.\n\n```sh\ncargo test\n```"
+        );
+    }
+
+    #[test]
+    fn code_fence_widens_when_code_contains_backticks() {
+        let fenced = format_fenced_code(Some("md"), "```\nhi\n```");
+        assert_eq!(fenced, "````md\n```\nhi\n```\n````");
+    }
+
+    #[test]
+    fn line_bounds_selects_single_line_in_multiline_text() {
+        let code = "line one\nline two\nline three";
+        assert_eq!(&code[line_bounds_at(code, 2)], "line one");
+        assert_eq!(&code[line_bounds_at(code, 12)], "line two");
+        assert_eq!(&code[line_bounds_at(code, 25)], "line three");
+    }
+
+    #[test]
+    fn reversed_selection_orders_correctly_and_clamps_to_char_boundaries() {
+        let sel = ThreadSelection {
+            scope: "t".into(),
+            anchor: SelectionPoint { segment: 0, offset: 8 },
+            head: SelectionPoint { segment: 0, offset: 1 },
+            granularity: SelectionGranularity::Char,
+            anchor_word: 0..0,
+            anchor_snippet: None,
+            tail_snippet: None,
+        };
+        let text = "a café b";
+        let range = sel.range_for_segment("t", 0, text).unwrap();
+        assert!(text.is_char_boundary(range.start));
+        assert!(text.is_char_boundary(range.end));
+        assert_eq!(&text[range], " café ");
+    }
+
+    #[test]
+    fn pick_segment_in_band_selects_containing_or_nearest_table_column() {
+        let row = [(0, 10., 110.), (1, 120., 220.), (2, 230., 330.)];
+        assert_eq!(pick_segment_in_band(&row, 5.), Some(0));
+        assert_eq!(pick_segment_in_band(&row, 50.), Some(0));
+        assert_eq!(pick_segment_in_band(&row, 150.), Some(1));
+        assert_eq!(pick_segment_in_band(&row, 224.), Some(1));
+        assert_eq!(pick_segment_in_band(&row, 227.), Some(2));
+        assert_eq!(pick_segment_in_band(&row, 400.), Some(2));
+    }
+
+    #[test]
+    fn extracts_headed_gfm_table_and_handles_empty_leading_cell() {
+        let c00 = BlockKind::TableCell {
+            table_ix: 0,
+            row_ix: 0,
+            col_ix: 0,
+            col_count: 2,
+            headed: true,
+        };
+        let c01 = BlockKind::TableCell {
+            table_ix: 0,
+            row_ix: 0,
+            col_ix: 1,
+            col_count: 2,
+            headed: true,
+        };
+        let c11 = BlockKind::TableCell {
+            table_ix: 0,
+            row_ix: 1,
+            col_ix: 1,
+            col_count: 2,
+            headed: true,
+        };
+        let segs = vec![
+            SegmentContent {
+                segment_ix: 0,
+                display_text: "Name",
+                spans: &[],
+                block_kind: &c00,
+                join_plain: "",
+                join_markdown: "",
+            },
+            SegmentContent {
+                segment_ix: 1,
+                display_text: "Role",
+                spans: &[],
+                block_kind: &c01,
+                join_plain: "\t",
+                join_markdown: " | ",
+            },
+            SegmentContent {
+                segment_ix: 2,
+                display_text: "Admin",
+                spans: &[],
+                block_kind: &c11,
+                join_plain: "\t",
+                join_markdown: " | ",
+            },
+        ];
+        let sel = ThreadSelection {
+            scope: "t".into(),
+            anchor: SelectionPoint { segment: 0, offset: 0 },
+            head: SelectionPoint { segment: 2, offset: 5 },
+            granularity: SelectionGranularity::Char,
+            anchor_word: 0..0,
+            anchor_snippet: None,
+            tail_snippet: None,
+        };
+        let extracted = extract_from_segments(&segs, &sel).unwrap();
+        assert!(extracted.has_markdown);
+        assert_eq!(extracted.plain, "Name\tRole\nAdmin");
+        assert_eq!(extracted.markdown, "| Name | Role |\n| --- | --- |\n|  | Admin |");
+
+        let single_cell = ThreadSelection {
+            scope: "t".into(),
+            anchor: SelectionPoint { segment: 1, offset: 0 },
+            head: SelectionPoint { segment: 1, offset: 4 },
+            granularity: SelectionGranularity::Char,
+            anchor_word: 0..0,
+            anchor_snippet: None,
+            tail_snippet: None,
+        };
+        let one = extract_from_segments(&segs, &single_cell).unwrap();
+        assert!(!one.has_markdown);
+        assert_eq!(one.plain, "Role");
+        assert_eq!(one.markdown, "Role");
+    }
+
+    #[test]
+    fn snippet_suffix_captures_trailing_utf8_chars() {
+        assert_eq!(snippet_suffix("hello café"), "hello café");
+        assert_eq!(
+            snippet_suffix("0123456789abcdefghijklmnopqrstuvwxyz"),
+            "cdefghijklmnopqrstuvwxyz"
+        );
+    }
+
+    #[test]
+    fn prose_into_empty_origin_table_and_adjacent_tables_stay_separated_and_escape_pipes() {
+        let plain_block = BlockKind::Plain;
+        let t1_01 = BlockKind::TableCell {
+            table_ix: 1,
+            row_ix: 0,
+            col_ix: 1,
+            col_count: 2,
+            headed: true,
+        };
+        let t1_11 = BlockKind::TableCell {
+            table_ix: 1,
+            row_ix: 1,
+            col_ix: 1,
+            col_count: 2,
+            headed: true,
+        };
+        let t2_00 = BlockKind::TableCell {
+            table_ix: 3,
+            row_ix: 0,
+            col_ix: 0,
+            col_count: 2,
+            headed: false,
+        };
+        let t2_01 = BlockKind::TableCell {
+            table_ix: 3,
+            row_ix: 0,
+            col_ix: 1,
+            col_count: 2,
+            headed: false,
+        };
+        let segs = vec![
+            SegmentContent {
+                segment_ix: 0,
+                display_text: "Intro",
+                spans: &[],
+                block_kind: &plain_block,
+                join_plain: "",
+                join_markdown: "",
+            },
+            SegmentContent {
+                segment_ix: 1,
+                display_text: "Option A",
+                spans: &[],
+                block_kind: &t1_01,
+                join_plain: "\n\n",
+                join_markdown: "\n\n",
+            },
+            SegmentContent {
+                segment_ix: 2,
+                display_text: "a | b",
+                spans: &[],
+                block_kind: &t1_11,
+                join_plain: "\t",
+                join_markdown: " | ",
+            },
+            SegmentContent {
+                segment_ix: 3,
+                display_text: "X",
+                spans: &[],
+                block_kind: &t2_00,
+                join_plain: "\n\n",
+                join_markdown: "\n\n",
+            },
+            SegmentContent {
+                segment_ix: 4,
+                display_text: "Y",
+                spans: &[],
+                block_kind: &t2_01,
+                join_plain: "\t",
+                join_markdown: " | ",
+            },
+        ];
+        let sel = ThreadSelection {
+            scope: "t".into(),
+            anchor: SelectionPoint { segment: 0, offset: 0 },
+            head: SelectionPoint { segment: 4, offset: 1 },
+            granularity: SelectionGranularity::Char,
+            anchor_word: 0..0,
+            anchor_snippet: None,
+            tail_snippet: None,
+        };
+        let extracted = extract_from_segments(&segs, &sel).unwrap();
+        assert_eq!(extracted.plain, "Intro\n\nOption A\na | b\n\nX\tY");
+        assert_eq!(
+            extracted.markdown,
+            "Intro\n\n|  | Option A |\n| --- | --- |\n|  | a \\| b |\n\n| X | Y |"
+        );
+    }
+}

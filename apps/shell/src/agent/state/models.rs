@@ -129,6 +129,41 @@ impl AgentState {
         self.thread_commands.as_deref().unwrap_or(&self.commands)
     }
 
+    /// Restores a saved unsent new-thread draft's harness instance and Model selection.
+    pub(crate) fn restore_new_thread_pick(&mut self, instance: Option<&str>, model: Option<&str>) {
+        if self.thread.is_some() {
+            return;
+        }
+        match (instance, model) {
+            (Some(inst), Some(m)) => {
+                let _ = self.pick_instance_model(inst, m);
+            }
+            (None, Some(m)) => {
+                let _ = self.pick_model(m);
+            }
+            (Some(inst), None) => {
+                let switched = self.active_instance() != Some(inst);
+                self.pending_instance = Some(inst.to_string());
+                if let Some(offer) = self.instance_offers.get(inst).cloned() {
+                    self.offer_instance = Some(inst.to_string());
+                    self.models = offer.models;
+                    self.modes = offer.modes;
+                    self.default_model = offer.default_model;
+                    self.steering = offer.steering;
+                    self.offer_known = true;
+                    self.offer_unsupported = !offer.supported;
+                } else if switched {
+                    self.offer_known = false;
+                }
+                if switched {
+                    self.efforts.clear();
+                    self.catalog_epoch = self.catalog_epoch.wrapping_add(1);
+                }
+            }
+            (None, None) => {}
+        }
+    }
+
     /// The person picked a Model from a specific enabled harness instance.
     pub(crate) fn pick_instance_model(&mut self, instance: &str, model: &str) -> SettingPick {
         if self.mode_locked() {

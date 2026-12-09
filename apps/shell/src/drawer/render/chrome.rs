@@ -1229,7 +1229,9 @@ impl AgentSurface {
         let state = &controller.state;
         let show_stop = state.can_stop();
         // Enter takes a row of an open list, so the send control is quiet then.
-        let can_send = state.can_send() && !controller.draft.trim().is_empty() && controller.menu.is_none();
+        let can_send = state.can_send()
+            && (!controller.draft.trim().is_empty() || !controller.staged_quotes.is_empty())
+            && controller.menu.is_none();
         let stop_control = show_stop.then(|| {
             div()
                 .id("stop-agent-turn")
@@ -1347,14 +1349,19 @@ impl AgentSurface {
                 actions = actions.child(stop_btn);
             }
             actions.into_any_element()
-        } else if let Some(stop_btn) = stop_control {
+        } else if !can_send && let Some(stop_btn) = stop_control {
             stop_btn.into_any_element()
         } else {
-            div()
+            let quote_count = controller.staged_quotes.len();
+            let sends_quotes = matches!(agent::slash::typed(controller.draft.trim()), agent::slash::Typed::Words);
+            let show_quote_pill = can_send && quote_count > 0 && sends_quotes;
+            let send_btn = div()
                 .id("send-agent-message")
                 .relative()
                 .flex_none()
-                .size(px(style::CONTROL))
+                .h(px(style::CONTROL))
+                .when(show_quote_pill, |btn| btn.pl(px(12.)).pr(px(10.)).gap(px(5.)))
+                .when(!show_quote_pill, |btn| btn.w(px(style::CONTROL)))
                 .rounded_full()
                 .flex()
                 .items_center()
@@ -1363,7 +1370,13 @@ impl AgentSurface {
                     btn.bg(rgb(p.accent))
                         .cursor_pointer()
                         .hover(|s| s.opacity(0.9))
-                        .child(icon("arrow-up", p.on_accent, 16.))
+                        .when(show_quote_pill, |btn| {
+                            btn.text_size(px(style::SMALL))
+                                .font_weight(FontWeight::SEMIBOLD)
+                                .text_color(rgb(p.on_accent))
+                                .child(format!("Send {quote_count}"))
+                        })
+                        .child(icon("arrow-up", p.on_accent, if show_quote_pill { 14. } else { 16. }))
                 })
                 .when(!can_send, |btn| {
                     btn.bg(rgb(style::mix(field_fill(p), p.line, 0.5)))
@@ -1373,8 +1386,19 @@ impl AgentSurface {
                 .on_click(cx.listener(|this, _, w, cx| {
                     this.dispatch_intent(AgentIntent::Enter, w, cx);
                     w.focus(&this.input.focus_handle(cx), cx);
-                }))
-                .into_any_element()
+                }));
+            if let Some(stop_btn) = stop_control {
+                div()
+                    .flex_none()
+                    .flex()
+                    .items_center()
+                    .gap(px(6.))
+                    .child(send_btn)
+                    .child(stop_btn)
+                    .into_any_element()
+            } else {
+                send_btn.into_any_element()
+            }
         };
         div().flex_none().w_full().pt(px(4.)).pb(px(12.)).child(
             div()
@@ -1436,6 +1460,9 @@ impl AgentSurface {
                         .flex()
                         .flex_col()
                         .when_some(self.active_shares_strip(controller, p, cx), |box_div, strip| {
+                            box_div.child(strip)
+                        })
+                        .when_some(self.staged_quotes_strip(controller, p, cx), |box_div, strip| {
                             box_div.child(strip)
                         })
                         .child(

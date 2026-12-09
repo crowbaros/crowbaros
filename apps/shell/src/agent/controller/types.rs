@@ -217,6 +217,41 @@ pub(crate) enum ThreadAction {
     ClearUseShare,
     /// Revoke one specific active use Share (allowance or live turn-use) on the current thread.
     RevokeUseShare(VisualShareTarget),
+    /// Resume an unsent new-thread draft row by its local draft ID.
+    OpenDraft(String),
+    /// Discard an unsent new-thread draft row by its local draft ID.
+    DiscardDraft(String),
+}
+
+/// One quoted excerpt paired with an optional comment, staged above the message box.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct StagedQuote {
+    pub(crate) id: u64,
+    pub(crate) preview: String,
+    pub(crate) markdown: String,
+    pub(crate) is_code: bool,
+    pub(crate) code_language: Option<String>,
+    pub(crate) comment: String,
+}
+
+/// An unsent new thread with typed text, shown as a `Draft` row at the top of the thread list.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct UnsentThreadDraft {
+    pub(crate) id: String,
+    pub(crate) text: String,
+    pub(crate) instance: Option<String>,
+    pub(crate) model: Option<String>,
+}
+
+impl UnsentThreadDraft {
+    /// First non-empty trimmed line of the draft text, used as the row's title.
+    pub(crate) fn title(&self) -> String {
+        self.text
+            .lines()
+            .map(str::trim)
+            .find(|line| !line.is_empty())
+            .map_or_else(|| "New thread".to_string(), str::to_string)
+    }
 }
 
 /// What of a thread its row's menu copies.
@@ -391,6 +426,23 @@ pub(crate) enum AgentIntent {
     SendNotSent {
         message: String,
     },
+    /// Stage a new quoted excerpt with an optional comment above the message box.
+    AddQuote {
+        preview: String,
+        markdown: String,
+        is_code: bool,
+        code_language: Option<String>,
+        comment: String,
+    },
+    /// Update the comment on an already-staged quote card.
+    UpdateQuote {
+        id: u64,
+        comment: String,
+    },
+    /// Remove a staged quote card from the current thread.
+    RemoveQuote(u64),
+    /// Remove all staged quote cards from the current thread.
+    ClearQuotes,
 }
 
 /// What the shell asks of Fulcrum for YOLO mode and a thread's root

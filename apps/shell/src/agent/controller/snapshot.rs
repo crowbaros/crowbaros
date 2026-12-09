@@ -11,6 +11,10 @@ use crate::agent::types::ListSnapshot;
 pub(crate) struct AgentRenderSnapshot {
     pub(crate) state: AgentState,
     pub(crate) draft: String,
+    pub(crate) staged_quotes: Vec<StagedQuote>,
+    pub(crate) draft_threads: HashSet<String>,
+    pub(crate) unsent_threads: Vec<UnsentThreadDraft>,
+    pub(crate) active_unsent: Option<String>,
     pub(crate) menu: Option<Menu>,
     pub(crate) list_snapshot: Option<ListSnapshot>,
     pub(crate) highlight: usize,
@@ -65,6 +69,10 @@ impl AgentController {
         AgentRenderSnapshot {
             state: self.state.clone(),
             draft: self.composer.current_draft.clone(),
+            staged_quotes: self.composer.current_quotes(&self.state),
+            draft_threads: self.composer.draft_thread_ids(),
+            unsent_threads: self.composer.unsent_threads.clone(),
+            active_unsent: self.composer.active_unsent.clone(),
             menu,
             list_snapshot,
             highlight: self.slash_menu.highlight,

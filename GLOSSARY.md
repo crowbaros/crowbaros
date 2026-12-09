@@ -186,6 +186,14 @@ _Avoid_: Interject
 A message the person sent while a thread works that its harness did not take into the turn. It waits in the thread and goes as its own turn once the turns before it end. A Stop drops it, and the person can take it back before it goes.
 _Avoid_: Draft, pending message
 
+**Draft**:
+Unsent words or staged quotes kept in a thread's message box in the Agent's surface before the person sends them, or a new unsent thread waiting in the thread list until its first message goes. Distinct from a queued message, which has already been sent.
+_Avoid_: Queued message
+
+**Quote**:
+An excerpt the person selected from a thread and staged in the message box with an optional comment, so several excerpts can be reviewed and sent together.
+_Avoid_: Citation, snippet, add to chat
+
 **Request**:
 A harness's own question to the person before an act, by the rules of the thread's mode. The person answers it in the Agent's surface.
 _Avoid_: Approval, permission prompt

@@ -800,7 +800,12 @@ fn run_coalesces_composer_text_reconciles_blocked_actions_and_preserves_menu_cli
             _ => None,
         })
         .collect();
-    assert_eq!(text_effects, vec!["saved new draft"]);
+    assert_eq!(text_effects, vec![""]);
+    assert_eq!(ctrl.current_draft(), "");
+    let saved_id = ctrl.render_snapshot().unsent_threads[0].id.clone();
+    assert_eq!(ctrl.render_snapshot().unsent_threads[0].text, "saved new draft");
+    let open_draft_effects = ctrl.handle_intent(AgentIntent::Action(ThreadAction::OpenDraft(saved_id)));
+    assert!(open_draft_effects.contains(&AgentEffect::SetComposerText("saved new draft".into())));
     assert_eq!(ctrl.current_draft(), "saved new draft");
 
     let _ = ctrl.handle_intent(AgentIntent::Action(ThreadAction::Open("t-1".into())));
@@ -5966,4 +5971,403 @@ fn a_thread_is_not_looked_at_while_a_delete_is_asked_about_in_its_place() {
     let effects = act(&mut ctrl, ThreadAction::CancelDelete);
     assert!(seen(&effects), "{effects:?}");
     assert_eq!(ctrl.render_snapshot().looked_at.as_deref(), Some("t-1"));
+}
+
+#[test]
+fn staged_quotes_compose_markdown_send_without_composer_text_and_survive_thread_switches() {
+    let mut ctrl = controller_with_two_threads();
+    let _ = ctrl.handle_intent(AgentIntent::AddQuote {
+        preview: "you should add xyz to your code".into(),
+        markdown: "you should add **xyz** to your code".into(),
+        is_code: false,
+        code_language: None,
+        comment: "do this for me".into(),
+    });
+    let _ = ctrl.handle_intent(AgentIntent::AddQuote {
+        preview: "fn main() {}".into(),
+        markdown: "```rust\nfn main() {}\n```".into(),
+        is_code: true,
+        code_language: Some("rust".into()),
+        comment: "refactor this".into(),
+    });
+
+    let snap = ctrl.render_snapshot();
+    assert_eq!(snap.staged_quotes.len(), 2);
+    assert!(snap.draft_threads.contains("t-1"));
+    assert_eq!(ctrl.composer_placeholder(), "Add an optional note, or hit Send…");
+
+    let q1_id = snap.staged_quotes[0].id;
+    let _ = ctrl.handle_intent(AgentIntent::UpdateQuote {
+        id: q1_id,
+        comment: "please do this for me".into(),
+    });
+    assert_eq!(ctrl.render_snapshot().staged_quotes[0].comment, "please do this for me");
+
+    let resume = |id: &str, title: &str| {
+        AgentEvent::Resumed(super::types::ResumedThread {
+            thread: id.into(),
+            title: title.into(),
+            cwd: "/home/person".into(),
+            instance: None,
+            harness_name: None,
+            model: None,
+            effort: None,
+            mode: None,
+            working: false,
+            turns: Vec::new(),
+        })
+    };
+
+    let _ = act(&mut ctrl, ThreadAction::Open("t-2".into()));
+    let _ = ctrl.handle_event(resume("t-2", "Second"));
+    let snap2 = ctrl.render_snapshot();
+    assert!(snap2.staged_quotes.is_empty());
+    assert!(snap2.draft_threads.contains("t-1"));
+
+    let _ = act(&mut ctrl, ThreadAction::Open("t-1".into()));
+    let _ = ctrl.handle_event(resume("t-1", "First"));
+    assert_eq!(ctrl.render_snapshot().staged_quotes.len(), 2);
+
+    let effects = ctrl.handle_intent(AgentIntent::Enter);
+    let sent_text = effects.iter().find_map(|e| match e {
+        AgentEffect::SendLeverCommand(AgentCommand::Send { text, .. }) => Some(text.clone()),
+        _ => None,
+    });
+    assert_eq!(
+        sent_text.as_deref(),
+        Some(
+            "> you should add **xyz** to your code\n\nplease do this for me\n\n```rust\nfn main() {}\n```\n\nrefactor this"
+        )
+    );
+
+    let _ = ctrl.handle_event(AgentEvent::Error {
+        code: "busy".into(),
+        message: "busy".into(),
+        request: None,
+    });
+    assert_eq!(ctrl.render_snapshot().staged_quotes.len(), 2);
+
+    let _ = ctrl.handle_intent(AgentIntent::Enter);
+    let _ = ctrl.handle_event(AgentEvent::Sent {
+        thread: "t-1".into(),
+        turn: 2,
+    });
+    let after = ctrl.render_snapshot();
+    assert!(after.staged_quotes.is_empty());
+    assert!(!after.draft_threads.contains("t-1"));
+    assert_eq!(ctrl.composer_placeholder(), "Ask the Agent. / for commands");
+
+    let _ = ctrl.handle_intent(AgentIntent::AddQuote {
+        preview: "quick quote".into(),
+        markdown: "quick quote".into(),
+        is_code: false,
+        code_language: None,
+        comment: String::new(),
+    });
+    assert_eq!(ctrl.render_snapshot().staged_quotes.len(), 1);
+    let _ = ctrl.handle_intent(AgentIntent::ClearQuotes);
+    assert!(ctrl.render_snapshot().staged_quotes.is_empty());
+    assert_eq!(ctrl.composer_placeholder(), "Ask the Agent. / for commands");
+}
+
+#[test]
+fn unsent_new_threads_appear_as_draft_when_typed_vanish_when_empty_and_support_multiple_drafts() {
+    let mut ctrl = controller_with_two_threads();
+
+    let _ = act(&mut ctrl, ThreadAction::New);
+    assert!(ctrl.render_snapshot().unsent_threads.is_empty());
+    let _ = act(&mut ctrl, ThreadAction::Open("t-1".into()));
+    let _ = ctrl.handle_event(AgentEvent::Resumed(super::types::ResumedThread {
+        thread: "t-1".into(),
+        title: "First".into(),
+        cwd: "/home/person".into(),
+        instance: None,
+        harness_name: None,
+        model: None,
+        effort: None,
+        mode: None,
+        working: false,
+        turns: Vec::new(),
+    }));
+    assert!(ctrl.render_snapshot().unsent_threads.is_empty());
+
+    let _ = act(&mut ctrl, ThreadAction::New);
+    let _ = ctrl.handle_intent(AgentIntent::DraftChanged("First unsent draft\nmore details".into()));
+    let snap = ctrl.render_snapshot();
+    assert_eq!(snap.unsent_threads.len(), 1);
+    let first_id = snap.unsent_threads[0].id.clone();
+    assert_eq!(snap.unsent_threads[0].title(), "First unsent draft");
+    assert_eq!(snap.active_unsent.as_deref(), Some(first_id.as_str()));
+
+    let _ = act(&mut ctrl, ThreadAction::New);
+    assert!(ctrl.current_draft().is_empty());
+    assert_eq!(ctrl.render_snapshot().unsent_threads.len(), 1);
+
+    let empty_id = ctrl.render_snapshot().active_unsent.clone();
+    let _ = act(&mut ctrl, ThreadAction::New);
+    assert_eq!(ctrl.render_snapshot().active_unsent, empty_id);
+
+    let _ = ctrl.handle_intent(AgentIntent::DraftChanged("Second unsent draft".into()));
+    let snap2 = ctrl.render_snapshot();
+    assert_eq!(snap2.unsent_threads.len(), 2);
+    let second_id = snap2.unsent_threads[0].id.clone();
+    assert_eq!(snap2.unsent_threads[0].title(), "Second unsent draft");
+
+    let _ = act(&mut ctrl, ThreadAction::OpenDraft(first_id.clone()));
+    assert_eq!(ctrl.current_draft(), "First unsent draft\nmore details");
+
+    let _ = act(&mut ctrl, ThreadAction::DiscardDraft(second_id));
+    let snap3 = ctrl.render_snapshot();
+    assert_eq!(snap3.unsent_threads.len(), 1);
+    assert_eq!(snap3.unsent_threads[0].id, first_id);
+
+    let _ = ctrl.handle_intent(AgentIntent::Enter);
+    let _ = ctrl.handle_event(AgentEvent::Sent {
+        thread: "t-3".into(),
+        turn: 1,
+    });
+    let snap4 = ctrl.render_snapshot();
+    assert!(snap4.unsent_threads.is_empty());
+    assert!(snap4.active_unsent.is_none());
+}
+
+#[test]
+fn sent_preserves_in_flight_draft_and_quotes_and_ignores_unrelated_errors() {
+    let mut ctrl = controller_with_two_threads();
+    let _ = ctrl.handle_intent(AgentIntent::DraftChanged("initial text".into()));
+    let _ = ctrl.handle_intent(AgentIntent::AddQuote {
+        preview: "first quote".into(),
+        markdown: "first quote".into(),
+        is_code: false,
+        code_language: None,
+        comment: "first note".into(),
+    });
+
+    let _ = ctrl.handle_intent(AgentIntent::Enter);
+    let _ = ctrl.handle_event(AgentEvent::Error {
+        code: "rename_failed".into(),
+        message: "unrelated error".into(),
+        request: None,
+    });
+    let _ = ctrl.handle_intent(AgentIntent::DraftChanged("initial text + follow-up".into()));
+    let _ = ctrl.handle_intent(AgentIntent::AddQuote {
+        preview: "second quote".into(),
+        markdown: "second quote".into(),
+        is_code: false,
+        code_language: None,
+        comment: "added while sending".into(),
+    });
+
+    let _ = ctrl.handle_event(AgentEvent::Sent {
+        thread: "t-1".into(),
+        turn: 2,
+    });
+
+    assert_eq!(ctrl.current_draft(), "+ follow-up");
+    assert_eq!(ctrl.draft_for("t-1"), Some("+ follow-up"));
+    let snap = ctrl.render_snapshot();
+    assert!(snap.draft_threads.contains("t-1"));
+    assert_eq!(snap.staged_quotes.len(), 1);
+    assert_eq!(snap.staged_quotes[0].preview, "second quote");
+}
+
+#[test]
+fn harness_slash_command_does_not_attach_or_consume_staged_quotes() {
+    let mut ctrl = controller_with_two_threads();
+    let _ = ctrl.handle_intent(AgentIntent::AddQuote {
+        preview: "keep this".into(),
+        markdown: "keep this".into(),
+        is_code: false,
+        code_language: None,
+        comment: "later".into(),
+    });
+    let _ = ctrl.handle_intent(AgentIntent::DraftChanged("/compact".into()));
+
+    let effects = ctrl.handle_intent(AgentIntent::Enter);
+    let sent_text = effects.iter().find_map(|e| match e {
+        AgentEffect::SendLeverCommand(AgentCommand::Send { text, .. }) => Some(text.clone()),
+        _ => None,
+    });
+    assert_eq!(sent_text.as_deref(), Some("/compact"));
+
+    let _ = ctrl.handle_event(AgentEvent::Sent {
+        thread: "t-1".into(),
+        turn: 2,
+    });
+    let snap = ctrl.render_snapshot();
+    assert_eq!(snap.staged_quotes.len(), 1);
+    assert_eq!(snap.staged_quotes[0].preview, "keep this");
+}
+
+#[test]
+fn sent_on_unsent_new_thread_carries_over_in_flight_quotes() {
+    let mut ctrl = controller_with_two_threads();
+    let _ = act(&mut ctrl, ThreadAction::New);
+    let _ = ctrl.handle_intent(AgentIntent::DraftChanged("Start a new thread".into()));
+    let _ = ctrl.handle_intent(AgentIntent::Enter);
+    let _ = ctrl.handle_intent(AgentIntent::AddQuote {
+        preview: "staged in flight".into(),
+        markdown: "staged in flight".into(),
+        is_code: false,
+        code_language: None,
+        comment: "carry over".into(),
+    });
+    let _ = ctrl.handle_event(AgentEvent::Sent {
+        thread: "t-3".into(),
+        turn: 1,
+    });
+    let snap = ctrl.render_snapshot();
+    assert!(snap.unsent_threads.is_empty());
+    assert_eq!(snap.staged_quotes.len(), 1);
+    assert_eq!(snap.staged_quotes[0].preview, "staged in flight");
+    assert!(snap.draft_threads.contains("t-3"));
+}
+
+#[test]
+fn open_draft_restores_saved_harness_and_model_and_picker_updates_draft_row() {
+    let mut ctrl = connected_controller();
+    let _ = ctrl.handle_event(AgentEvent::Offer(sample_offer()));
+
+    let _ = act(&mut ctrl, ThreadAction::New);
+    let _ = ctrl.handle_intent(AgentIntent::Pick(crate::agent::slash::Run::PickInstanceModel {
+        instance: "codex".into(),
+        model: "acme/large".into(),
+    }));
+    let _ = ctrl.handle_intent(AgentIntent::DraftChanged("Codex draft".into()));
+    let draft_id = ctrl.render_snapshot().unsent_threads[0].id.clone();
+    assert_eq!(
+        ctrl.render_snapshot().unsent_threads[0].instance.as_deref(),
+        Some("codex")
+    );
+    assert_eq!(
+        ctrl.render_snapshot().unsent_threads[0].model.as_deref(),
+        Some("acme/large")
+    );
+
+    let _ = ctrl.handle_intent(AgentIntent::Pick(crate::agent::slash::Run::PickInstanceModel {
+        instance: "claude".into(),
+        model: "beta/pro".into(),
+    }));
+    assert_eq!(
+        ctrl.render_snapshot().unsent_threads[0].instance.as_deref(),
+        Some("claude")
+    );
+    assert_eq!(
+        ctrl.render_snapshot().unsent_threads[0].model.as_deref(),
+        Some("beta/pro")
+    );
+
+    let _ = act(&mut ctrl, ThreadAction::New);
+    assert_eq!(ctrl.state().pending_instance(), None);
+    assert_eq!(ctrl.state().pending_model(), None);
+
+    let _ = act(&mut ctrl, ThreadAction::OpenDraft(draft_id));
+    assert_eq!(ctrl.state().pending_instance(), Some("claude"));
+    assert_eq!(ctrl.state().pending_model(), Some("beta/pro"));
+}
+
+#[test]
+fn drawer_slash_command_preserves_existing_thread_draft_and_hides_draft_badge() {
+    let mut ctrl = controller_with_two_threads();
+    let _ = ctrl.handle_intent(AgentIntent::DraftChanged("/threads extra".into()));
+    assert_eq!(ctrl.draft_for("t-1"), Some("/threads extra"));
+    assert!(!ctrl.render_snapshot().draft_threads.contains("t-1"));
+}
+
+#[test]
+fn share_grant_failure_does_not_break_in_flight_send_reconciliation() {
+    let mut ctrl = controller_with_two_threads();
+    let _ = ctrl.handle_intent(AgentIntent::AddQuote {
+        preview: "quote".into(),
+        markdown: "quote".into(),
+        is_code: false,
+        code_language: None,
+        comment: "note".into(),
+    });
+    let _ = ctrl.handle_intent(AgentIntent::DraftChanged("look here".into()));
+    let _ = ctrl.handle_intent(AgentIntent::Enter);
+    let _ = ctrl.handle_intent(AgentIntent::ShareGrantFailed {
+        thread: Some("t-1".into()),
+        request: None,
+        kind: None,
+        target: None,
+        message: "async bind failed".into(),
+    });
+    assert_eq!(ctrl.current_draft(), "look here");
+    assert_eq!(ctrl.render_snapshot().staged_quotes.len(), 1);
+
+    let _ = ctrl.handle_event(AgentEvent::Sent {
+        thread: "t-1".into(),
+        turn: 2,
+    });
+    assert!(ctrl.current_draft().is_empty());
+    assert!(ctrl.render_snapshot().staged_quotes.is_empty());
+}
+
+#[test]
+fn new_and_open_draft_are_ignored_while_a_send_is_in_flight() {
+    let mut ctrl = controller_with_two_threads();
+    let _ = act(&mut ctrl, ThreadAction::New);
+    let _ = ctrl.handle_intent(AgentIntent::DraftChanged("saved draft".into()));
+    let draft_id = ctrl.render_snapshot().unsent_threads[0].id.clone();
+
+    let _ = act(&mut ctrl, ThreadAction::Open("t-1".into()));
+    let _ = ctrl.handle_event(AgentEvent::Resumed(super::types::ResumedThread {
+        thread: "t-1".into(),
+        title: "First".into(),
+        cwd: "/home/person".into(),
+        instance: None,
+        harness_name: None,
+        model: None,
+        effort: None,
+        mode: None,
+        working: false,
+        turns: Vec::new(),
+    }));
+    let _ = ctrl.handle_intent(AgentIntent::DraftChanged("in flight".into()));
+    let _ = ctrl.handle_intent(AgentIntent::Enter);
+    let _ = ctrl.handle_intent(AgentIntent::DraftChanged("in flight + more".into()));
+
+    let _ = act(&mut ctrl, ThreadAction::New);
+    assert_eq!(ctrl.state().thread(), Some("t-1"));
+    assert_eq!(ctrl.current_draft(), "in flight + more");
+    assert_eq!(ctrl.draft_for("t-1"), Some("in flight + more"));
+
+    let _ = act(&mut ctrl, ThreadAction::OpenDraft(draft_id));
+    assert_eq!(ctrl.state().thread(), Some("t-1"));
+    assert_eq!(ctrl.current_draft(), "in flight + more");
+}
+
+#[test]
+fn editing_a_staged_quote_comment_while_sending_preserves_the_updated_quote() {
+    let mut ctrl = controller_with_two_threads();
+    let _ = ctrl.handle_intent(AgentIntent::AddQuote {
+        preview: "excerpt".into(),
+        markdown: "excerpt".into(),
+        is_code: false,
+        code_language: None,
+        comment: "original".into(),
+    });
+    let quote_id = ctrl.render_snapshot().staged_quotes[0].id;
+    let _ = ctrl.handle_intent(AgentIntent::Enter);
+
+    let _ = ctrl.handle_intent(AgentIntent::UpdateQuote {
+        id: quote_id,
+        comment: "revised while sending".into(),
+    });
+    let _ = ctrl.handle_event(AgentEvent::Sent {
+        thread: "t-1".into(),
+        turn: 2,
+    });
+    let snap = ctrl.render_snapshot();
+    assert_eq!(snap.staged_quotes.len(), 1);
+    assert_eq!(snap.staged_quotes[0].comment, "revised while sending");
+}
+
+#[test]
+fn harness_slash_command_on_blank_new_thread_creates_no_draft_row() {
+    let mut ctrl = controller_with_two_threads();
+    let _ = act(&mut ctrl, ThreadAction::New);
+    let _ = ctrl.handle_intent(AgentIntent::DraftChanged("/compact".into()));
+    assert!(ctrl.render_snapshot().unsent_threads.is_empty());
 }

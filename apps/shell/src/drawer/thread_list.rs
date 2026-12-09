@@ -31,6 +31,7 @@ const MENU_EDGE: f32 = 8.;
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) struct ThreadMenu {
     pub(crate) thread: String,
+    pub(crate) is_draft: bool,
     /// Where the pointer was, or the row is, from the surface's corner.
     pub(crate) at: Point<Pixels>,
     /// The item the keys are on, counted through the menu's groups.
@@ -207,6 +208,7 @@ impl AgentSurface {
             Stand::Working => (p.focus, true),
             Stand::Failed => (p.danger(), false),
             Stand::Done => (p.success(), false),
+            Stand::Draft => (style::accent_ink(p), false),
             Stand::Ago(_) => (p.muted, false),
         };
         let stands = !matches!(row.stand, Stand::Ago(_));
@@ -401,6 +403,174 @@ impl AgentSurface {
             }))
     }
 
+    /// One unsent new-thread draft row at the top of the thread list.
+    fn draft_thread_row(
+        &self,
+        draft: &agent::UnsentThreadDraft,
+        row: ThreadRow,
+        place: RowPlace,
+        p: Palette,
+        cx: &mut Context<Self>,
+    ) -> Stateful<Div> {
+        let RowPlace {
+            current,
+            enabled,
+            in_thread_area,
+            ..
+        } = place;
+        let id = draft.id.clone();
+        let menu_open = self
+            .thread_menu
+            .as_ref()
+            .is_some_and(|menu| menu.is_draft && menu.thread == draft.id);
+        let open = ThreadAction::OpenDraft(id.clone());
+        let click = open.clone();
+        let fill = style::hover_fill(p);
+        let stand_color = style::accent_ink(p);
+        let quiet = style::mix(p.muted, p.canvas, 0.25);
+        let name = row.name();
+        let title_tip = row.title.clone();
+        let harness_says = harness_tip(&row.harness);
+
+        let first = div()
+            .w_full()
+            .h(px(18.))
+            .flex()
+            .items_center()
+            .gap(px(6.))
+            .text_size(px(style::SMALL))
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .text_ellipsis()
+                    .text_color(rgb(quiet))
+                    .child(row.project.clone()),
+            )
+            .child(
+                div()
+                    .flex_none()
+                    .flex()
+                    .items_center()
+                    .gap(px(5.))
+                    .text_color(rgb(stand_color))
+                    .font_weight(FontWeight::MEDIUM)
+                    .child(row.stand.label().to_string()),
+            );
+
+        let second = div()
+            .id(SharedString::from(format!("thread-title-{id}")))
+            .w_full()
+            .h(px(22.))
+            .flex()
+            .items_center()
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .text_ellipsis()
+                    .text_size(px(style::UI))
+                    .font_weight(if current {
+                        FontWeight::SEMIBOLD
+                    } else {
+                        FontWeight::MEDIUM
+                    })
+                    .text_color(rgb(p.text))
+                    .child(row.title.clone()),
+            )
+            .tooltip(move |_, cx| cx.new(|_| style::Tip::new(title_tip.clone(), p)).into());
+
+        let third = div()
+            .w_full()
+            .h(px(18.))
+            .flex()
+            .items_center()
+            .gap(px(6.))
+            .text_size(px(style::SMALL))
+            .text_color(rgb(p.muted))
+            .child(div().flex_1().min_w_0().text_ellipsis().child(row.model.clone()))
+            .child(
+                div()
+                    .id(SharedString::from(format!("thread-harness-{id}")))
+                    .flex_none()
+                    .child(harness_icon(
+                        &row.harness,
+                        16.,
+                        if current || menu_open { fill } else { p.canvas },
+                        p,
+                    ))
+                    .tooltip(move |_, cx| cx.new(|_| style::Tip::new(harness_says.clone(), p)).into()),
+            );
+
+        let menu_draft = id.clone();
+        let key_draft = id.clone();
+        div()
+            .id(SharedString::from(format!("thread-{id}")))
+            .role(Role::ListItem)
+            .aria_label(name)
+            .relative()
+            .tab_index(0)
+            .w_full()
+            .px(px(10.))
+            .py(px(7.))
+            .rounded(px(style::RADIUS_M))
+            .border_1()
+            .border_color(transparent_black())
+            .flex()
+            .flex_col()
+            .gap(px(1.))
+            .when(current || menu_open, |r| r.bg(rgb(fill)))
+            .when(current, |r| {
+                r.child(
+                    div()
+                        .absolute()
+                        .left_0()
+                        .top(px(8.))
+                        .bottom(px(8.))
+                        .w(px(2.))
+                        .rounded_full()
+                        .bg(rgb(p.focus)),
+                )
+            })
+            .focus(move |s| s.border_color(rgb(p.focus)))
+            .when(enabled, |r| r.cursor_pointer().hover(move |s| s.bg(rgb(fill))))
+            .when(!enabled, |r| r.opacity(0.5))
+            .child(first)
+            .child(second)
+            .child(third)
+            .child(tracked(&self.frame, id, in_thread_area))
+            .on_click(cx.listener(move |this, _, w, cx| {
+                if enabled && this.renaming.is_none() {
+                    this.action(click.clone(), w, cx);
+                }
+            }))
+            .on_mouse_down(
+                MouseButton::Right,
+                cx.listener(move |this, event: &MouseDownEvent, w, cx| {
+                    cx.stop_propagation();
+                    this.open_draft_menu(menu_draft.clone(), event.position, w, cx);
+                }),
+            )
+            .on_key_down(cx.listener(move |this, event: &KeyDownEvent, w, cx| {
+                if this.renaming.is_some() || this.thread_menu.is_some() {
+                    return;
+                }
+                let key = event.keystroke.key.as_str();
+                let shift = event.keystroke.modifiers.shift;
+                if key == "menu" || (key == "f10" && shift) {
+                    cx.stop_propagation();
+                    let at = this.row_corner(&key_draft);
+                    this.open_draft_menu(key_draft.clone(), at, w, cx);
+                }
+            }))
+            .on_action(cx.listener(move |this, _: &SendMessage, w, cx| {
+                cx.stop_propagation();
+                if enabled {
+                    this.action(open.clone(), w, cx);
+                }
+            }))
+    }
+
     /// The threads, newest first, or a line that says why there are none.
     pub(super) fn thread_rows(
         &self,
@@ -414,12 +584,17 @@ impl AgentSurface {
         let home = controller.project.browse_home.as_deref();
         let now = agent::unix_now();
         let query = self.filter_input.read(cx).text().trim().to_string();
+        let unsent: Vec<_> = controller
+            .unsent_threads
+            .iter()
+            .filter(|draft| style::thread_matches(&draft.title(), "No project", &query))
+            .collect();
         let listed: Vec<_> = state
             .listed()
             .map(|thread| (thread, display_folder_path(&thread.cwd, home)))
             .filter(|(thread, folder)| style::thread_matches(&thread.title, folder, &query))
             .collect();
-        if listed.is_empty() {
+        if unsent.is_empty() && listed.is_empty() {
             let says = if !query.is_empty() {
                 format!("No thread has “{query}” in its title or folder.")
             } else if state.connected() {
@@ -447,12 +622,30 @@ impl AgentSurface {
             .flex()
             .flex_col()
             .gap(px(2.));
+        for draft in unsent {
+            let current = state.thread().is_none()
+                && !state.list_view()
+                && controller.active_unsent.as_deref() == Some(draft.id.as_str());
+            let model_name = draft
+                .model
+                .as_deref()
+                .and_then(|model| state.offered_model_label(draft.instance.as_deref(), model));
+            let row = rows::draft_row(draft, state.instances(), model_name);
+            let place = RowPlace {
+                current,
+                enabled: free,
+                in_thread_area,
+                folder: String::new(),
+            };
+            list = list.child(self.draft_thread_row(draft, row, place, p, cx));
+        }
         for (thread, folder) in listed {
             let current = state.thread() == Some(thread.thread.as_str()) && !state.list_view();
             let model_name = thread
                 .model
                 .as_deref()
                 .and_then(|model| state.offered_model_label(thread.instance.as_deref(), model));
+            let has_draft = controller.draft_threads.contains(&thread.thread);
             let row = rows::thread_row(
                 thread,
                 state.instances(),
@@ -462,7 +655,8 @@ impl AgentSurface {
                 // Track looked_at separately from current so marking the active thread unread sticks.
                 controller.looked_at.as_deref() == Some(thread.thread.as_str()),
                 now,
-            );
+            )
+            .with_draft(has_draft);
             let place = RowPlace {
                 current,
                 enabled: free,
@@ -481,7 +675,7 @@ impl AgentSurface {
             .borrow()
             .controls
             .iter()
-            .find(|(control, _, _)| control == &id)
+            .find(|(control, _, _)| control == &id || control == thread)
             .map_or_default(|(_, bounds, _)| {
                 point(bounds.origin.x + px(24.), bounds.origin.y + bounds.size.height - px(6.))
             })
@@ -495,6 +689,28 @@ impl AgentSurface {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        self.open_row_menu(thread, false, at, window, cx);
+    }
+
+    /// Brings up the menu of an unsent draft row at `at`.
+    pub(crate) fn open_draft_menu(
+        &mut self,
+        draft_id: String,
+        at: Point<Pixels>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.open_row_menu(draft_id, true, at, window, cx);
+    }
+
+    fn open_row_menu(
+        &mut self,
+        thread: String,
+        is_draft: bool,
+        at: Point<Pixels>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         self.finish_rename(true, window, cx);
         if self.picker_open {
             self.close_picker(false, window, cx);
@@ -503,10 +719,11 @@ impl AgentSurface {
         let (menu_left, _) = place_menu((at.x.into(), 0.), (MENU_WIDTH, 0.), (within, f32::MAX));
         self.thread_menu = Some(ThreadMenu {
             thread,
+            is_draft,
             at,
             row: None,
             copy_open: false,
-            copy_beside: copy_menu_beside(menu_left, COPY_WIDTH, within).is_some(),
+            copy_beside: !is_draft && copy_menu_beside(menu_left, COPY_WIDTH, within).is_some(),
             copy_row: None,
         });
         // The surface takes the keys, so the menu's reach it.
@@ -564,6 +781,7 @@ impl AgentSurface {
             MenuItem::CopyId => copy(CopyWhat::Id),
             MenuItem::Archive => ThreadAction::ArchiveThread(thread.clone()),
             MenuItem::Delete => ThreadAction::AskDeleteThread(thread.clone()),
+            MenuItem::DiscardDraft => ThreadAction::DiscardDraft(thread.clone()),
         };
         log::info!("SHELL agent-thread-menu item={}", item.id());
         self.thread_menu = None;
@@ -573,13 +791,20 @@ impl AgentSurface {
 
     /// A key while the menu is up. Says whether the menu took it.
     pub(crate) fn thread_menu_key(&mut self, key: &str, window: &mut Window, cx: &mut Context<Self>) -> bool {
-        let Some(thread) = self.menu_thread(cx) else {
-            self.close_thread_menu(cx);
-            return false;
+        let is_draft = self.thread_menu.as_ref().is_some_and(|m| m.is_draft);
+        let (entries, copies): (Vec<MenuEntry>, Vec<MenuEntry>) = if is_draft {
+            (rows::draft_menu().into_iter().flatten().collect(), Vec::new())
+        } else {
+            let Some(thread) = self.menu_thread(cx) else {
+                self.close_thread_menu(cx);
+                return false;
+            };
+            let connected = self.model.read(cx).agent.state().connected();
+            (
+                rows::thread_menu(&thread, connected).into_iter().flatten().collect(),
+                rows::copy_menu(&thread, connected),
+            )
         };
-        let connected = self.model.read(cx).agent.state().connected();
-        let entries: Vec<MenuEntry> = rows::thread_menu(&thread, connected).into_iter().flatten().collect();
-        let copies = rows::copy_menu(&thread, connected);
         let Some(menu) = self.thread_menu.as_mut() else {
             return false;
         };
@@ -701,9 +926,18 @@ impl AgentSurface {
     ) -> Option<Deferred> {
         let menu = self.thread_menu.as_ref()?;
         let state = &controller.state;
-        let thread = state.threads().iter().find(|thread| thread.thread == menu.thread)?;
-        let groups = rows::thread_menu(thread, state.connected());
-        let copies = rows::copy_menu(thread, state.connected());
+        let (groups, copies) = if menu.is_draft {
+            if !controller.unsent_threads.iter().any(|d| d.id == menu.thread) {
+                return None;
+            }
+            (rows::draft_menu(), Vec::new())
+        } else {
+            let thread = state.threads().iter().find(|thread| thread.thread == menu.thread)?;
+            (
+                rows::thread_menu(thread, state.connected()),
+                rows::copy_menu(thread, state.connected()),
+            )
+        };
         let viewport = window.viewport_size();
         let within: (f32, f32) = (viewport.width.into(), viewport.height.into());
         let (left, top) = place_menu(

@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: MIT
+use super::super::selection::SelectionRenderCtx;
 use super::markdown_view::{answer_blocks, answer_blocks_at, message_bubble, said_blocks};
 use super::*;
 
@@ -18,7 +19,10 @@ pub(super) fn field_fill(p: Palette) -> u32 {
 }
 
 pub(crate) fn can_offer_send_again(reachable: bool, controller: &agent::AgentRenderSnapshot) -> bool {
-    reachable && controller.state.can_send() && controller.pending_question.is_none()
+    reachable
+        && controller.state.can_send()
+        && controller.pending_question.is_none()
+        && controller.staged_quotes.is_empty()
 }
 
 /// Whether a failed turn offers to send its message again: the thread's
@@ -225,11 +229,21 @@ fn turn_status(label: String, color: u32) -> Div {
 
 /// What went wrong, set apart from what the Agent said.
 pub(super) fn failure_card(text: String, p: Palette) -> Div {
-    failure_card_with(text, None, p)
+    failure_card_body(text.into_any_element(), None, p)
 }
 
-/// What went wrong, with the control that sets it right under its words.
-pub(super) fn failure_card_with(text: String, action: Option<Stateful<Div>>, p: Palette) -> Div {
+/// What went wrong inside a thread turn, with selectable text.
+pub(super) fn selectable_failure_card(
+    scope: &str,
+    text: String,
+    action: Option<Stateful<Div>>,
+    p: Palette,
+    sel: &SelectionRenderCtx<'_>,
+) -> Div {
+    failure_card_body(sel.selectable_plain(scope, text, ""), action, p)
+}
+
+fn failure_card_body(content: AnyElement, action: Option<Stateful<Div>>, p: Palette) -> Div {
     div()
         .w_full()
         .px(px(12.))
@@ -256,14 +270,20 @@ pub(super) fn failure_card_with(text: String, action: Option<Stateful<Div>>, p: 
                         .text_size(px(style::UI))
                         .line_height(px(20.))
                         .text_color(rgb(p.text))
-                        .child(text),
+                        .child(content),
                 )
                 .when_some(action, gpui::ParentElement::child),
         )
 }
 
-/// A table's rows as cells, and whether the first is its head. The row of
-/// dashes under a head is left out.
+/// Per-frame rendering parameters passed into [`AgentSurface::turn`].
+pub(super) struct TurnView<'a> {
+    pub(super) compact: bool,
+    pub(super) now: i64,
+    pub(super) palette: Palette,
+    pub(super) sel: &'a SelectionRenderCtx<'a>,
+}
+
 impl AgentSurface {
     pub(super) fn act_row(
         &self,
@@ -271,6 +291,7 @@ impl AgentSurface {
         turn_state: &agent::TurnState,
         act: &agent::Act,
         p: Palette,
+        sel: &SelectionRenderCtx<'_>,
         cx: &mut Context<Self>,
     ) -> Div {
         let display = agent::act_display_status(turn_state, act);
@@ -363,6 +384,8 @@ impl AgentSurface {
             let first = agent::format_act_detail(detail);
             let long = first != detail;
             let whole = controller.whole_acts.contains(&act.id);
+            let detail_text = if whole { detail.to_string() } else { first };
+            let detail_scope = format!("act-detail:{}", act.id);
             row = row.child(
                 div()
                     .w_full()
@@ -374,7 +397,7 @@ impl AgentSurface {
                     .text_size(px(style::META))
                     .line_height(px(17.))
                     .text_color(rgb(p.muted))
-                    .child(if whole { detail.to_string() } else { first }),
+                    .child(sel.selectable_plain(&detail_scope, detail_text, "")),
             );
             if long {
                 row = row.child(self.toggle(
@@ -400,6 +423,7 @@ impl AgentSurface {
         turn: &agent::Turn,
         sub: &agent::Subagent,
         p: Palette,
+        sel: &SelectionRenderCtx<'_>,
         cx: &mut Context<Self>,
     ) -> Div {
         let open = controller.expanded_subagents.contains(&sub.id);
@@ -505,7 +529,7 @@ impl AgentSurface {
                 .flex_col()
                 .gap(px(8.));
             let sub_turn_state = sub.state.as_turn_state();
-            for msg in sub.messages.iter().filter(|m| m.role == "prompt") {
+            for (msg_ix, msg) in sub.messages.iter().filter(|m| m.role == "prompt").enumerate() {
                 if !msg.text.trim().is_empty() {
                     inner = inner.child(
                         div()
@@ -529,7 +553,11 @@ impl AgentSurface {
                                     .text_size(px(style::SMALL))
                                     .line_height(px(18.))
                                     .text_color(rgb(p.muted))
-                                    .child(msg.text.clone()),
+                                    .child(sel.selectable_plain(
+                                        &format!("sub-prompt-{}-{msg_ix}", sub.id),
+                                        msg.text.clone(),
+                                        "",
+                                    )),
                             ),
                     );
                 }
@@ -539,11 +567,17 @@ impl AgentSurface {
                 let mut acts_col = div().w_full().flex().flex_col().gap(px(3.));
                 for (part_ix, part) in parts.work.iter().enumerate() {
                     acts_col = acts_col.child(match part {
-                        agent::WorkPart::Said(text) => {
-                            said_blocks(&format!("sub-said-{}-{part_ix}", sub.id), text, p, &self.code_view(cx))
+                        agent::WorkPart::Said(text) => said_blocks(
+                            &format!("sub-said-{}-{part_ix}", sub.id),
+                            text,
+                            p,
+                            &self.code_view(cx),
+                            sel,
+                        ),
+                        agent::WorkPart::Act(act) => self.act_row(controller, &sub_turn_state, act, p, sel, cx),
+                        agent::WorkPart::Steered(steer) => {
+                            message_bubble(&format!("sub-steer-{}-{part_ix}", sub.id), steer.text.clone(), p, sel)
                         }
-                        agent::WorkPart::Act(act) => self.act_row(controller, &sub_turn_state, act, p, cx),
-                        agent::WorkPart::Steered(steer) => message_bubble(steer.text.clone(), p),
                     });
                 }
                 inner = inner.child(acts_col);
@@ -557,11 +591,18 @@ impl AgentSurface {
                         style::UI,
                         20.,
                         &self.code_view(cx),
+                        sel,
                     ));
                 }
             }
             if let agent::SubagentState::Failed(err) = &sub.state {
-                inner = inner.child(failure_card(err.clone(), p));
+                inner = inner.child(selectable_failure_card(
+                    &format!("sub-err-{}", sub.id),
+                    err.clone(),
+                    None,
+                    p,
+                    sel,
+                ));
             }
             if sub.messages.is_empty() && sub.acts.is_empty() && !matches!(sub.state, agent::SubagentState::Failed(_)) {
                 inner = inner.child(div().text_size(px(style::SMALL)).text_color(rgb(p.muted)).child(
@@ -582,11 +623,15 @@ impl AgentSurface {
         &self,
         controller: &AgentRenderSnapshot,
         turn: &agent::Turn,
-        compact: bool,
-        now: i64,
-        p: Palette,
+        view: &TurnView<'_>,
         cx: &mut Context<Self>,
     ) -> Div {
+        let TurnView {
+            compact,
+            now,
+            palette: p,
+            sel,
+        } = *view;
         let working = matches!(turn.state, agent::TurnState::Working);
         let mut turn_col = div().w_full().flex().flex_col().gap(px(12.));
         if turn.from_harness {
@@ -611,7 +656,12 @@ impl AgentSurface {
                     .child(div().min_w_0().text_ellipsis().child(wait_came_line(&turn.message))),
             );
         } else {
-            turn_col = turn_col.child(message_bubble(turn.message.clone(), p));
+            turn_col = turn_col.child(message_bubble(
+                &format!("turn-user-{}", turn.turn),
+                turn.message.clone(),
+                p,
+                sel,
+            ));
         }
         let elapsed = turn.elapsed(now).map(|seconds| match seconds {
             0 if !working => "under a second".to_string(),
@@ -792,19 +842,33 @@ impl AgentSurface {
             }
             for (part_ix, part) in work_shown(&parts.work, folded) {
                 list = list.child(match part {
-                    agent::WorkPart::Said(text) => {
-                        said_blocks(&format!("said-{}-{part_ix}", turn.turn), text, p, &self.code_view(cx))
-                    }
-                    agent::WorkPart::Act(act) => self.act_row(controller, &turn.state, act, p, cx),
-                    agent::WorkPart::Steered(steer) => message_bubble(steer.text.clone(), p),
+                    agent::WorkPart::Said(text) => said_blocks(
+                        &format!("said-{}-{part_ix}", turn.turn),
+                        text,
+                        p,
+                        &self.code_view(cx),
+                        sel,
+                    ),
+                    agent::WorkPart::Act(act) => self.act_row(controller, &turn.state, act, p, sel, cx),
+                    agent::WorkPart::Steered(steer) => message_bubble(
+                        &format!("turn-steer-{}-{part_ix}", turn.turn),
+                        steer.text.clone(),
+                        p,
+                        sel,
+                    ),
                 });
             }
             turn_col = turn_col.child(list);
         } else {
             // Keep user-steered messages visible even when acts are folded.
-            for part in &parts.work {
+            for (part_ix, part) in parts.work.iter().enumerate() {
                 if let agent::WorkPart::Steered(steer) = part {
-                    turn_col = turn_col.child(message_bubble(steer.text.clone(), p));
+                    turn_col = turn_col.child(message_bubble(
+                        &format!("turn-steer-{}-{part_ix}", turn.turn),
+                        steer.text.clone(),
+                        p,
+                        sel,
+                    ));
                 }
             }
         }
@@ -817,7 +881,7 @@ impl AgentSurface {
             });
         }
         for sub in &turn.subagents {
-            turn_col = turn_col.child(self.subagent_section(controller, turn, sub, p, cx));
+            turn_col = turn_col.child(self.subagent_section(controller, turn, sub, p, sel, cx));
         }
         // Active requests dock above the composer; only unattached finished ones render inline here.
         let is_active_req = |req: &agent::Request| {
@@ -845,7 +909,7 @@ impl AgentSurface {
         for req in turn.share_requests.iter().filter(|req| !is_active_share(req)) {
             turn_col = turn_col.child(self.share_request_card(controller, &turn.state, req, p));
         }
-        for note in &turn.notes {
+        for (note_ix, note) in turn.notes.iter().enumerate() {
             turn_col = turn_col.child(
                 div()
                     .w_full()
@@ -865,19 +929,32 @@ impl AgentSurface {
                             .text_size(px(style::UI))
                             .line_height(px(20.))
                             .text_color(rgb(p.text))
-                            .child(note.text.clone()),
+                            .child(sel.selectable_plain(
+                                &format!("turn-note-{}-{note_ix}", turn.turn),
+                                note.text.clone(),
+                                "",
+                            )),
                     ),
             );
         }
         for (part_ix, part) in parts.answer.into_iter().enumerate() {
             turn_col = turn_col.child(match part {
                 agent::AnswerPart::Text(text) if part_ix == 0 => {
-                    answer_blocks(&format!("md-{}", turn.turn), text, p, &self.code_view(cx))
+                    answer_blocks(&format!("md-{}", turn.turn), text, p, &self.code_view(cx), sel)
                 }
-                agent::AnswerPart::Text(text) => {
-                    answer_blocks(&format!("md-{}-{part_ix}", turn.turn), text, p, &self.code_view(cx))
-                }
-                agent::AnswerPart::Steered(steer) => message_bubble(steer.text.clone(), p),
+                agent::AnswerPart::Text(text) => answer_blocks(
+                    &format!("md-{}-{part_ix}", turn.turn),
+                    text,
+                    p,
+                    &self.code_view(cx),
+                    sel,
+                ),
+                agent::AnswerPart::Steered(steer) => message_bubble(
+                    &format!("turn-ans-steer-{}-{part_ix}", turn.turn),
+                    steer.text.clone(),
+                    p,
+                    sel,
+                ),
             });
         }
         let ended = match &turn.state {
@@ -932,7 +1009,13 @@ impl AgentSurface {
                         this.send_again(message.clone(), w, cx);
                     }))
             });
-            turn_col = turn_col.child(failure_card_with(err.clone(), action, p));
+            turn_col = turn_col.child(selectable_failure_card(
+                &format!("turn-err-{}", turn.turn),
+                err.clone(),
+                action,
+                p,
+                sel,
+            ));
         }
         for queued in &turn.queued {
             let waits = queued.state == crowbar_protocol::lever::QueuedState::Queued;
@@ -964,12 +1047,12 @@ impl AgentSurface {
                     .flex_col()
                     .items_end()
                     .gap(px(6.))
-                    .child(
-                        div()
-                            .w_full()
-                            .opacity(0.75)
-                            .child(message_bubble(queued.text.clone(), p)),
-                    )
+                    .child(div().w_full().opacity(0.75).child(message_bubble(
+                        &format!("turn-queued-{}", queued.id),
+                        queued.text.clone(),
+                        p,
+                        sel,
+                    )))
                     .child(note),
             );
         }

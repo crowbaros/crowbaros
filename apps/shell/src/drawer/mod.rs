@@ -9,6 +9,7 @@ mod effects;
 mod mark;
 mod render;
 pub(crate) mod rows;
+pub(crate) mod selection;
 mod style;
 mod thread_list;
 mod window;
@@ -276,6 +277,7 @@ pub(crate) struct AgentSurface {
     /// Timer that auto-advances after selecting a single-choice Q&A option.
     pub(crate) question_advance_task: Option<Task<()>>,
     pub(crate) frame: Rc<RefCell<ControlFrame>>,
+    pub(crate) quotes: selection::QuoteSelection,
     _input_sub: Subscription,
     _project_name_sub: Subscription,
     _project_folder_sub: Subscription,
@@ -300,6 +302,7 @@ impl AgentSurface {
             composer.palette = palette;
             composer
         });
+        let quotes = selection::QuoteSelection::new(palette, cx);
         let project_name_input = cx.new(|cx| {
             let mut field = crowbar_ui::TextInput::new("Project name", 128, cx)
                 .with_style(crowbar_ui::TextInputStyle::Bare)
@@ -468,6 +471,7 @@ impl AgentSurface {
             rename_blur: None,
             question_advance_task: None,
             frame: Rc::new(RefCell::new(ControlFrame::default())),
+            quotes,
             _input_sub: input_sub,
             _project_name_sub: project_name_sub,
             _project_folder_sub: project_folder_sub,
@@ -482,6 +486,7 @@ impl AgentSurface {
         let p = self.model.read(cx).palette();
         let ui_p = p.to_ui_palette();
         self.input.update(cx, |input, _| input.palette = p);
+        self.quotes.comment_input.update(cx, |input, _| input.palette = p);
         self.project_name_input.update(cx, |input, _| input.set_palette(ui_p));
         self.project_folder_input.update(cx, |input, _| input.set_palette(ui_p));
         self.filter_input.update(cx, |input, _| input.set_palette(ui_p));
@@ -643,7 +648,8 @@ impl AgentSurface {
     /// Sends a failed turn's message again, as the person would: the same
     /// words, sent as the thread's next message.
     pub(crate) fn send_again(&mut self, message: String, window: &mut Window, cx: &mut Context<Self>) {
-        if self.model.read(cx).agent.pending_question().is_some() {
+        let agent = &self.model.read(cx).agent;
+        if agent.pending_question().is_some() || agent.has_staged_quotes() {
             return;
         }
         self.question_advance_task = None;
@@ -772,6 +778,436 @@ impl AgentSurface {
             });
         })
         .detach();
+    }
+
+    pub(crate) fn clear_selection_frame_for_render(&self) {
+        self.quotes.next_frame.borrow_mut().clear();
+    }
+
+    pub(crate) fn reset_selection_for_thread_change(&mut self) {
+        self.quotes.reset();
+    }
+
+    pub(crate) fn selection_render_ctx(
+        &self,
+        highlight_bg: Hsla,
+        cx: &Context<Self>,
+    ) -> selection::SelectionRenderCtx<'_> {
+        selection::SelectionRenderCtx::new(
+            cx.entity().downgrade(),
+            &self.quotes.next_frame,
+            self.quotes.selection.as_ref(),
+            highlight_bg,
+        )
+    }
+
+    pub(crate) fn selection_frame_handles(
+        &self,
+    ) -> (
+        Rc<RefCell<selection::SelectionFrame>>,
+        Rc<RefCell<selection::SelectionFrame>>,
+        Option<selection::ThreadSelection>,
+    ) {
+        (
+            self.quotes.next_frame.clone(),
+            self.quotes.last_frame.clone(),
+            self.quotes.selection.clone(),
+        )
+    }
+
+    pub(crate) fn is_selecting(&self) -> bool {
+        self.quotes.selecting
+    }
+
+    pub(crate) fn has_selection(&self) -> bool {
+        self.quotes.selection.is_some()
+    }
+
+    pub(crate) fn has_non_empty_selection(&self) -> bool {
+        self.quotes.selection.as_ref().is_some_and(|s| !s.is_empty())
+    }
+
+    pub(crate) fn has_quote_popover(&self) -> bool {
+        self.quotes.popover.is_some()
+    }
+
+    pub(crate) fn quote_comment_focused(&self, window: &Window, cx: &App) -> bool {
+        self.quotes.comment_input.focus_handle(cx).is_focused(window)
+    }
+
+    pub(crate) fn quote_comment_entity(&self) -> Entity<Composer> {
+        self.quotes.comment_input.clone()
+    }
+
+    pub(crate) fn quote_popover_snapshot(&self) -> Option<selection::QuotePopoverState> {
+        self.quotes.popover.clone()
+    }
+
+    pub(crate) fn selection_thread_area(&self) -> Option<Bounds<Pixels>> {
+        self.quotes.last_frame.borrow().thread_area
+    }
+
+    pub(crate) fn selection_pill_snapshot(&self) -> Option<selection::SelectionPillSnapshot> {
+        if self.quotes.selecting || self.quotes.popover.is_some() {
+            return None;
+        }
+        let sel = self.quotes.selection.as_ref().filter(|s| !s.is_empty())?;
+        let frame = self.quotes.last_frame.borrow();
+        let extracted = frame.extract(sel)?;
+        let anchor = frame.top_selection_rect(sel).or_else(|| frame.selection_bounds(sel))?;
+        Some(selection::SelectionPillSnapshot {
+            extracted,
+            anchor,
+            thread_area: frame.thread_area,
+            copied: self.quotes.copied,
+        })
+    }
+
+    /// Starts a pointer-driven text selection inside a thread message scope.
+    pub(crate) fn begin_text_selection(
+        &mut self,
+        start: selection::SelectionStart,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.quotes.popover = None;
+        self.quotes.copied = false;
+        self.quotes.drag_origin = Some(start.position);
+        self.quotes.selecting = true;
+        let seg_text = self
+            .quotes
+            .last_frame
+            .borrow()
+            .segment_text(&start.scope, start.segment_ix)
+            .map(str::to_string);
+        let (anchor, head, granularity, anchor_word) = match start.click_count {
+            2 => {
+                let range = seg_text
+                    .as_deref()
+                    .map_or(start.offset..start.offset, |t| selection::word_bounds(t, start.offset));
+                (
+                    selection::SelectionPoint {
+                        segment: start.segment_ix,
+                        offset: range.start,
+                    },
+                    selection::SelectionPoint {
+                        segment: start.segment_ix,
+                        offset: range.end,
+                    },
+                    selection::SelectionGranularity::Word,
+                    range,
+                )
+            }
+            3.. => {
+                let range = seg_text.as_deref().map_or(start.offset..start.offset, |t| {
+                    selection::line_bounds_at(t, start.offset)
+                });
+                (
+                    selection::SelectionPoint {
+                        segment: start.segment_ix,
+                        offset: range.start,
+                    },
+                    selection::SelectionPoint {
+                        segment: start.segment_ix,
+                        offset: range.end,
+                    },
+                    selection::SelectionGranularity::Segment,
+                    range,
+                )
+            }
+            _ => (
+                selection::SelectionPoint {
+                    segment: start.segment_ix,
+                    offset: start.offset,
+                },
+                selection::SelectionPoint {
+                    segment: start.segment_ix,
+                    offset: start.offset,
+                },
+                selection::SelectionGranularity::Char,
+                start.offset..start.offset,
+            ),
+        };
+        self.quotes.pending_link = (start.click_count == 1)
+            .then_some(start.clicked_link)
+            .flatten()
+            .map(|url| (url, start.position));
+        let mut sel = selection::ThreadSelection {
+            scope: start.scope,
+            anchor,
+            head,
+            granularity,
+            anchor_word,
+            anchor_snippet: None,
+            tail_snippet: None,
+        };
+        if !sel.is_empty() {
+            let (head_snip, tail_snip) = self.quotes.last_frame.borrow().selection_snippets(&sel);
+            sel.anchor_snippet = head_snip;
+            sel.tail_snippet = tail_snip;
+        }
+        self.quotes.selection = Some(sel);
+        window.focus(&self.focus, cx);
+        cx.notify();
+    }
+
+    /// Extends the active thread text selection as the pointer drags.
+    pub(crate) fn drag_text_selection(
+        &mut self,
+        position: Point<Pixels>,
+        pressed: Option<MouseButton>,
+        cx: &mut Context<Self>,
+    ) {
+        if !self.quotes.selecting {
+            return;
+        }
+        if pressed != Some(MouseButton::Left) {
+            self.end_text_selection(Some(position), cx);
+            return;
+        }
+        let Some(sel) = self.quotes.selection.as_mut() else {
+            self.quotes.selecting = false;
+            return;
+        };
+        let frame = self.quotes.last_frame.borrow();
+        let Some(hit) = frame.hit_test_in_scope(&sel.scope, position) else {
+            return;
+        };
+        match sel.granularity {
+            selection::SelectionGranularity::Char => {
+                sel.head = hit;
+            }
+            selection::SelectionGranularity::Word => {
+                let hit_range = frame
+                    .segment_text(&sel.scope, hit.segment)
+                    .map_or(hit.offset..hit.offset, |t| selection::word_bounds(t, hit.offset));
+                let anchor_start = selection::SelectionPoint {
+                    segment: sel.anchor.segment,
+                    offset: sel.anchor_word.start,
+                };
+                let anchor_end = selection::SelectionPoint {
+                    segment: sel.anchor.segment,
+                    offset: sel.anchor_word.end,
+                };
+                if hit < anchor_start {
+                    sel.anchor = anchor_end;
+                    sel.head = selection::SelectionPoint {
+                        segment: hit.segment,
+                        offset: hit_range.start,
+                    };
+                } else {
+                    sel.anchor = anchor_start;
+                    sel.head = selection::SelectionPoint {
+                        segment: hit.segment,
+                        offset: hit_range.end,
+                    };
+                }
+            }
+            selection::SelectionGranularity::Segment => {
+                let hit_range = frame
+                    .segment_text(&sel.scope, hit.segment)
+                    .map_or(hit.offset..hit.offset, |t| selection::line_bounds_at(t, hit.offset));
+                let anchor_start = selection::SelectionPoint {
+                    segment: sel.anchor.segment,
+                    offset: sel.anchor_word.start,
+                };
+                let anchor_end = selection::SelectionPoint {
+                    segment: sel.anchor.segment,
+                    offset: sel.anchor_word.end,
+                };
+                if hit < anchor_start {
+                    sel.anchor = anchor_end;
+                    sel.head = selection::SelectionPoint {
+                        segment: hit.segment,
+                        offset: hit_range.start,
+                    };
+                } else {
+                    sel.anchor = anchor_start;
+                    sel.head = selection::SelectionPoint {
+                        segment: hit.segment,
+                        offset: hit_range.end,
+                    };
+                }
+            }
+        }
+        if sel.is_empty() {
+            sel.anchor_snippet = None;
+            sel.tail_snippet = None;
+        } else {
+            let (head_snip, tail_snip) = frame.selection_snippets(sel);
+            sel.anchor_snippet = head_snip;
+            sel.tail_snippet = tail_snip;
+        }
+        cx.notify();
+    }
+
+    /// Finishes a pointer drag, firing short-click link copy if no text was selected.
+    pub(crate) fn end_text_selection(&mut self, release_pos: Option<Point<Pixels>>, cx: &mut Context<Self>) {
+        if !self.quotes.selecting {
+            return;
+        }
+        self.quotes.selecting = false;
+        let is_empty = self
+            .quotes
+            .selection
+            .as_ref()
+            .is_none_or(selection::ThreadSelection::is_empty);
+        if is_empty {
+            if let Some((url, down_pos)) = self.quotes.pending_link.take() {
+                let moved = release_pos.is_some_and(|up_pos| {
+                    let dx: f32 = (up_pos.x - down_pos.x).into();
+                    let dy: f32 = (up_pos.y - down_pos.y).into();
+                    dx.hypot(dy) > 4.
+                });
+                if !moved {
+                    cx.write_to_clipboard(ClipboardItem::new_string(url));
+                }
+            }
+            self.quotes.selection = None;
+        } else {
+            self.quotes.pending_link = None;
+        }
+        self.quotes.drag_origin = None;
+        cx.notify();
+    }
+
+    /// Clears the current thread text selection and any selection-anchored popover.
+    pub(crate) fn clear_text_selection(&mut self, cx: &mut Context<Self>) {
+        let changed = self.quotes.selection.take().is_some()
+            || self.quotes.selecting
+            || self.quotes.copied
+            || self.quotes.popover.as_ref().is_some_and(|p| p.editing_id.is_none());
+        self.quotes.selecting = false;
+        self.quotes.pending_link = None;
+        self.quotes.drag_origin = None;
+        self.quotes.copied = false;
+        if self.quotes.popover.as_ref().is_some_and(|p| p.editing_id.is_none()) {
+            self.quotes.popover = None;
+        }
+        if changed {
+            cx.notify();
+        }
+    }
+
+    /// Copies the active thread selection as plain text or raw Markdown.
+    pub(crate) fn copy_text_selection(&mut self, as_markdown: bool, cx: &mut Context<Self>) -> bool {
+        let Some(sel) = self.quotes.selection.as_ref().filter(|s| !s.is_empty()) else {
+            return false;
+        };
+        let Some(extracted) = self.quotes.last_frame.borrow().extract(sel) else {
+            return false;
+        };
+        let text = if as_markdown {
+            extracted.markdown
+        } else {
+            extracted.plain
+        };
+        cx.write_to_clipboard(ClipboardItem::new_string(text));
+        self.quotes.copied = true;
+        cx.notify();
+        cx.spawn(async move |this, cx| {
+            cx.background_executor().timer(Duration::from_millis(1200)).await;
+            let _ = this.update(cx, |this, cx| {
+                if this.quotes.copied {
+                    this.quotes.copied = false;
+                    cx.notify();
+                }
+            });
+        })
+        .detach();
+        true
+    }
+
+    /// Opens the floating Quote comment popover for the active thread text selection.
+    pub(crate) fn open_quote_popover_from_selection(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        let Some(sel) = self.quotes.selection.as_ref().filter(|s| !s.is_empty()) else {
+            return false;
+        };
+        let (extracted, anchor) = {
+            let frame = self.quotes.last_frame.borrow();
+            let Some(extracted) = frame.extract(sel) else {
+                return false;
+            };
+            let anchor = frame.top_selection_rect(sel).or_else(|| frame.selection_bounds(sel));
+            (extracted, anchor)
+        };
+        self.close_picker(false, window, cx);
+        self.quotes.popover = Some(selection::QuotePopoverState {
+            editing_id: None,
+            preview: extracted.plain,
+            markdown: extracted.markdown,
+            is_code: extracted.is_code,
+            code_language: extracted.code_language,
+            anchor,
+        });
+        self.quotes.comment_input.update(cx, |input, cx| input.set_text("", cx));
+        window.focus(&self.quotes.comment_input.focus_handle(cx), cx);
+        cx.notify();
+        true
+    }
+
+    /// Opens the Quote comment popover to edit the comment on an already-staged quote card.
+    pub(crate) fn open_quote_popover_for_edit(
+        &mut self,
+        quote: &agent::StagedQuote,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.close_picker(false, window, cx);
+        self.quotes.popover = Some(selection::QuotePopoverState {
+            editing_id: Some(quote.id),
+            preview: quote.preview.clone(),
+            markdown: quote.markdown.clone(),
+            is_code: quote.is_code,
+            code_language: quote.code_language.clone(),
+            anchor: None,
+        });
+        let comment = quote.comment.clone();
+        self.quotes
+            .comment_input
+            .update(cx, |input, cx| input.set_text(comment, cx));
+        window.focus(&self.quotes.comment_input.focus_handle(cx), cx);
+        cx.notify();
+    }
+
+    /// Confirms the Quote popover, staging or updating the quote card and returning focus.
+    pub(crate) fn confirm_quote_popover(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(popover) = self.quotes.popover.take() else {
+            return;
+        };
+        let comment = self.quotes.comment_input.read(cx).text();
+        self.quotes.comment_input.update(cx, |input, cx| input.set_text("", cx));
+        let was_editing = popover.editing_id.is_some();
+        let intent = match popover.editing_id {
+            Some(id) => AgentIntent::UpdateQuote { id, comment },
+            None => AgentIntent::AddQuote {
+                preview: popover.preview,
+                markdown: popover.markdown,
+                is_code: popover.is_code,
+                code_language: popover.code_language,
+                comment,
+            },
+        };
+        self.quotes.selection = None;
+        self.quotes.selecting = false;
+        self.quotes.copied = false;
+        self.dispatch_intent(intent, window, cx);
+        if was_editing {
+            window.focus(&self.input.focus_handle(cx), cx);
+        } else {
+            window.focus(&self.focus, cx);
+        }
+        cx.notify();
+    }
+
+    /// Cancels the Quote popover without modifying staged quotes.
+    pub(crate) fn cancel_quote_popover(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.quotes.popover.take().is_none() {
+            return;
+        }
+        self.quotes.comment_input.update(cx, |input, cx| input.set_text("", cx));
+        window.focus(&self.focus, cx);
+        cx.notify();
     }
 
     /// Sets the drawer's width, as near `width` as its display allows.

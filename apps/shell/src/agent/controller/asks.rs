@@ -7,6 +7,7 @@ use crate::agent::state::AgentState;
 use crate::agent::types::{Request, RequestQuestion, RequestView, ShareRequest, request_view, share_request_view};
 
 const DEFAULT_COMPOSER_PLACEHOLDER: &str = "Ask the Agent. / for commands";
+const QUOTES_COMPOSER_PLACEHOLDER: &str = "Add an optional note, or hit Send…";
 
 #[derive(Debug)]
 pub(super) struct Asks {
@@ -174,8 +175,13 @@ impl Asks {
         Some(restored)
     }
 
-    pub(super) fn sync_composer_placeholder(&mut self, state: &AgentState, effects: &mut Vec<AgentEffect>) {
-        let desired = self.composer_placeholder(state);
+    pub(super) fn sync_composer_placeholder(
+        &mut self,
+        state: &AgentState,
+        has_quotes: bool,
+        effects: &mut Vec<AgentEffect>,
+    ) {
+        let desired = self.composer_placeholder(state, has_quotes);
         if desired != self.last_composer_placeholder {
             self.last_composer_placeholder.clone_from(&desired);
             if let Some(prev) = effects
@@ -190,7 +196,7 @@ impl Asks {
         }
     }
 
-    pub(super) fn composer_placeholder(&self, state: &AgentState) -> String {
+    pub(super) fn composer_placeholder(&self, state: &AgentState, has_quotes: bool) -> String {
         match self.pending_question_snapshot(state) {
             Some(q) => {
                 if q.active_question.options.is_empty() {
@@ -199,6 +205,7 @@ impl Asks {
                     "Type your own answer, or leave this blank to use the selected option".to_string()
                 }
             }
+            None if has_quotes => QUOTES_COMPOSER_PLACEHOLDER.to_string(),
             None => DEFAULT_COMPOSER_PLACEHOLDER.to_string(),
         }
     }
