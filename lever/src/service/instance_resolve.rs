@@ -14,7 +14,7 @@ use crowbar_protocol::lever::{
 
 impl Service {
     pub(super) fn refuse_if_settings_error(&self) -> Option<RequestOutcome> {
-        self.instances.settings.error().map(|err| {
+        self.instances.settings_error().map(|err| {
             error_outcome(
                 ErrorCode::SettingsError,
                 &format!("Fix Lever's settings file before changing settings: {err}"),
@@ -37,37 +37,32 @@ impl Service {
 
     /// Builds the wire status of one instance from its config + latest probe.
     pub(super) fn instance_status(&self, inst: &HarnessInstanceConfig) -> HarnessInstanceStatus {
-        let probe = self
-            .instances
-            .probed
-            .get(&inst.id)
-            .cloned()
-            .unwrap_or(if !inst.enabled {
-                ProbeResult {
-                    installed: false,
-                    state: InstanceState::Off,
-                    version: None,
-                    signed_in_as: None,
-                    state_detail: None,
-                    sensitive_env_set: Vec::new(),
-                    keyring_locked: !inst.sensitive_env.is_empty(),
-                    keyring_probed: inst.sensitive_env.is_empty(),
-                }
-            } else {
-                ProbeResult {
-                    installed: true,
-                    state: match inst.kind {
-                        HarnessKind::Acp => InstanceState::Ready,
-                        HarnessKind::OpenCode | HarnessKind::ClaudeCode => InstanceState::NotSignedIn,
-                    },
-                    version: None,
-                    signed_in_as: None,
-                    state_detail: None,
-                    sensitive_env_set: Vec::new(),
-                    keyring_locked: !inst.sensitive_env.is_empty(),
-                    keyring_probed: inst.sensitive_env.is_empty(),
-                }
-            });
+        let probe = self.instances.probe_of(&inst.id).cloned().unwrap_or(if !inst.enabled {
+            ProbeResult {
+                installed: false,
+                state: InstanceState::Off,
+                version: None,
+                signed_in_as: None,
+                state_detail: None,
+                sensitive_env_set: Vec::new(),
+                keyring_locked: !inst.sensitive_env.is_empty(),
+                keyring_probed: inst.sensitive_env.is_empty(),
+            }
+        } else {
+            ProbeResult {
+                installed: true,
+                state: match inst.kind {
+                    HarnessKind::Acp => InstanceState::Ready,
+                    HarnessKind::OpenCode | HarnessKind::ClaudeCode => InstanceState::NotSignedIn,
+                },
+                version: None,
+                signed_in_as: None,
+                state_detail: None,
+                sensitive_env_set: Vec::new(),
+                keyring_locked: !inst.sensitive_env.is_empty(),
+                keyring_probed: inst.sensitive_env.is_empty(),
+            }
+        });
         let mut state = probe.state;
         let mut state_detail = probe.state_detail;
         let keyring_locked = !inst.sensitive_env.is_empty() && probe.keyring_locked;
@@ -114,7 +109,7 @@ impl Service {
 
     /// Full snapshot returned by `instances`, `check-instances`, and `Event::Instances`.
     pub(super) fn instances_snapshot(&self) -> InstancesSnapshot {
-        let settings = self.instances.settings.settings();
+        let settings = self.instances.settings();
         let instances = settings
             .instances
             .iter()
@@ -123,17 +118,16 @@ impl Service {
         InstancesSnapshot {
             instances,
             new_thread: settings.new_thread.clone(),
-            last_pick: self.instances.last_pick.clone(),
+            last_pick: self.instances.last_pick().clone(),
             titles: settings.titles.clone(),
-            settings_path: self.instances.settings.path_string(),
-            settings_error: self.instances.settings.error().map(str::to_string),
+            settings_path: self.instances.settings_path(),
+            settings_error: self.instances.settings_error().map(str::to_string),
         }
     }
 
     /// Enabled instances formatted as `HarnessInfo` entries for `status`.
     pub(super) fn enabled_harness_infos(&self) -> Vec<HarnessInfo> {
         self.instances
-            .settings
             .settings()
             .enabled_instances()
             .map(|inst| {
@@ -150,7 +144,7 @@ impl Service {
     }
 
     pub(super) fn instance_config(&self, id: &str) -> Option<&HarnessInstanceConfig> {
-        self.instances.settings.settings().instance(id)
+        self.instances.settings().instance(id)
     }
 
     /// Resolves a launch-ready [`HarnessConfig`] for `id`, reading any
@@ -164,7 +158,7 @@ impl Service {
         if inst.sensitive_env.is_empty() {
             return Ok(settings::to_harness_config(inst));
         }
-        let secrets = self.instances.keyring.read_env(&inst.id, &inst.sensitive_env)?;
+        let secrets = self.instances.secret_env(inst)?;
         Ok(settings::to_harness_config_with_secrets(inst, &secrets))
     }
 
@@ -174,13 +168,13 @@ impl Service {
     /// 2. `last_pick.instance` (if still present and enabled).
     /// 3. First enabled instance in settings.
     pub(super) fn default_instance_id(&self) -> Option<String> {
-        let settings = self.instances.settings.settings();
+        let settings = self.instances.settings();
         if let Some(id) = settings.new_thread.instance.as_deref()
             && settings.instance(id).is_some_and(|i| i.enabled)
         {
             return Some(id.to_string());
         }
-        if let Some(id) = self.instances.last_pick.instance.as_deref()
+        if let Some(id) = self.instances.last_pick().instance.as_deref()
             && settings.instance(id).is_some_and(|i| i.enabled)
         {
             return Some(id.to_string());
@@ -193,7 +187,7 @@ impl Service {
     /// enabled OpenCode, else built-in `opencode` if enabled, else any enabled
     /// OpenCode, else built-in `opencode`, else any OpenCode.
     pub(super) fn default_opencode_instance_id(&self) -> Option<String> {
-        let settings = self.instances.settings.settings();
+        let settings = self.instances.settings();
         if let Some(id) = self.default_instance_id()
             && settings
                 .instance(&id)
@@ -275,11 +269,7 @@ impl Service {
             return Err(error_outcome(ErrorCode::InstanceOff, &msg));
         }
         let st = self.instance_status(inst);
-        let keyring_probed = self
-            .instances
-            .probed
-            .get(&inst.id)
-            .map_or_else(|| inst.sensitive_env.is_empty(), |p| p.keyring_probed);
+        let keyring_probed = self.instances.keyring_probed(inst);
         match st.state {
             InstanceState::NotInstalled => {
                 return Err(error_outcome(
@@ -321,24 +311,9 @@ impl Service {
         let Some(who) = who.map(str::trim).filter(|s| !s.is_empty()) else {
             return Vec::new();
         };
-        let Some(probe) = self.instances.probed.get_mut(instance_id) else {
-            return Vec::new();
-        };
-        if matches!(
-            probe.state,
-            InstanceState::NotInstalled
-                | InstanceState::UnsupportedVersion
-                | InstanceState::Off
-                | InstanceState::Locked
-        ) {
+        if !self.instances.note_signed_in_as(instance_id, who) {
             return Vec::new();
         }
-        let next_who = Some(who.to_string());
-        if probe.state == InstanceState::SignedIn && probe.signed_in_as == next_who {
-            return Vec::new();
-        }
-        probe.state = InstanceState::SignedIn;
-        probe.signed_in_as = next_who;
         vec![self.instances_broadcast()]
     }
 
@@ -348,7 +323,7 @@ impl Service {
         if let Some(id) = meta.harness_instance.as_deref().filter(|s| !s.is_empty()) {
             return Some(id.to_string());
         }
-        let settings = self.instances.settings.settings();
+        let settings = self.instances.settings();
         if let Some(name) = meta.harness_name.as_deref()
             && let Some(found) = settings.instances.iter().find(|i| i.name.eq_ignore_ascii_case(name))
         {
@@ -393,11 +368,11 @@ impl Service {
     }
 
     pub(super) fn last_pick(&self) -> &LastPick {
-        &self.instances.last_pick
+        self.instances.last_pick()
     }
 
     pub(super) fn new_thread_start(&self) -> &NewThreadStart {
-        &self.instances.settings.settings().new_thread
+        &self.instances.settings().new_thread
     }
 
     /// Applies an instance's Model customizations (added Models, hidden

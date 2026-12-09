@@ -273,7 +273,7 @@ impl Service {
     /// a Model source (free hosted Models enabled, signed in, an ACP command,
     /// or a harness known to offer Models), without starting an idle harness.
     pub(super) fn models_chosen(&self) -> bool {
-        let settings = self.instances.settings.settings();
+        let settings = self.instances.settings();
         for inst in settings.enabled_instances() {
             if let Some(cat) = self.catalog.instance(&inst.id).and_then(|c| c.model_catalog.as_ref()) {
                 if !cat.supported || !cat.models.is_empty() || !inst.models.added.is_empty() {
@@ -769,7 +769,7 @@ impl Service {
             }
         };
 
-        let prev = self.instances.settings.settings().clone();
+        let prev = self.instances.settings().clone();
         let was_enabled = prev.instance(&target_id).is_some_and(|i| i.free_hosted_models);
         if target_id == crate::settings::OPENCODE_INSTANCE_ID
             && let Err(err) = self.store.set_free_hosted_models(enabled)
@@ -783,7 +783,7 @@ impl Service {
             if let Some(inst) = next.instance_mut(&target_id) {
                 inst.free_hosted_models = enabled;
             }
-            if let Err(err) = self.instances.settings.save(next) {
+            if let Err(err) = self.instances.save_settings(next) {
                 return error_outcome(ErrorCode::StorageError, &err);
             }
             self.catalog.clear_instance_catalog(&target_id);
@@ -1177,9 +1177,9 @@ impl Service {
         if let Err(outcome) = self.check_mode(default_inst.as_deref(), mode) {
             return outcome;
         }
-        let mut next = self.instances.settings.settings().clone();
+        let mut next = self.instances.settings().clone();
         next.new_thread.mode = Some(mode.to_string());
-        if let Err(err) = self.instances.settings.save(next) {
+        if let Err(err) = self.instances.save_settings(next) {
             store_failed(log, &err);
             return error_outcome(ErrorCode::StorageError, &err);
         }

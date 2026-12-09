@@ -339,7 +339,7 @@ impl Service {
     }
 
     pub(super) fn title_model(&self) -> &TitleModel {
-        &self.instances.settings.settings().titles
+        &self.instances.settings().titles
     }
 
     fn thread_meta_or_refuse(&self, thread: &str) -> Result<ThreadMeta, RequestOutcome> {
@@ -457,7 +457,7 @@ impl Service {
         if let Err(err) = settings::validate_titles(&titles) {
             return error_outcome(ErrorCode::InvalidRequest, &err);
         }
-        let prev = self.instances.settings.settings().clone();
+        let prev = self.instances.settings().clone();
         if let Some(ref id) = titles.instance
             && prev.instance(id).is_none()
         {
@@ -465,7 +465,7 @@ impl Service {
         }
         let mut next = prev;
         next.titles = titles.clone();
-        if let Err(err) = self.instances.settings.save(next) {
+        if let Err(err) = self.instances.save_settings(next) {
             return error_outcome(ErrorCode::StorageError, &err);
         }
         let _ = log.write(Event::Harness, "updated which Model writes titles");

@@ -299,7 +299,6 @@ impl DiscoveryCoordinator {
     /// settings file.
     pub(super) fn reconcile(&mut self, instances: &InstanceCoordinator) {
         let enabled: Vec<HarnessInstanceConfig> = instances
-            .settings
             .settings()
             .instances
             .iter()
@@ -320,11 +319,8 @@ impl DiscoveryCoordinator {
                 continue;
             }
             let hcfg = settings::to_harness_config(&inst);
-            let disc = factory::discoverer_for_harness_with_keyring(
-                &hcfg,
-                std::sync::Arc::clone(&instances.keyring),
-                inst.sensitive_env.clone(),
-            );
+            let disc =
+                factory::discoverer_for_harness_with_keyring(&hcfg, instances.keyring(), inst.sensitive_env.clone());
             if disc.is_some() {
                 self.by_instance
                     .insert(inst.id.clone(), InstanceDiscovery::new(Some(inst), disc, self.debounce));

@@ -390,7 +390,7 @@ impl Service {
     }
 
     pub(super) fn handle_status(&self, is_person: bool) -> RequestOutcome {
-        let settings_error = self.instances.settings.error().map(|err| {
+        let settings_error = self.instances.settings_error().map(|err| {
             if is_person {
                 err.to_string()
             } else {
@@ -871,12 +871,7 @@ impl Service {
         {
             match self.resolve_harness_config(&target.instance_id) {
                 Ok(cfg) => {
-                    if self
-                        .instances
-                        .probed
-                        .get(&target.instance_id)
-                        .is_some_and(|p| p.keyring_locked)
-                    {
+                    if self.instances.keyring_was_locked(&target.instance_id) {
                         self.apply_unlocked_secret_probe(&target.instance_id, &[], None);
                         self.request_keyring_probe();
                     }

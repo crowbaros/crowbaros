@@ -6,12 +6,13 @@ mod ops;
 
 use super::Service;
 use super::wire::{ACTIVITY, Broadcast, Effects, PeerReply, ReplyFrame, error_reply, store_failed};
-use crate::keyring::{KEYRING_LOCKED_DETAIL, Keyring, KeyringSignal};
+use crate::keyring::{KEYRING_LOCKED_DETAIL, Keyring, KeyringError, KeyringSignal};
 use crate::log::{Event, Log};
 use crate::probe::{InstanceProber, ProbeBatchResults, ProbeResult, ProbeRunner};
 use crate::settings::{self, LeverSettings, ReloadOutcome, SettingsManager};
 use crowbar_protocol::lever::{
     ErrorCode, HarnessInstanceConfig, HarnessKind, InstanceState, InstancesSnapshot, LastPick, Reply as WireReply,
+    SecretValue,
 };
 use std::collections::HashMap;
 use std::os::fd::RawFd;
@@ -20,28 +21,28 @@ use std::sync::Arc;
 /// Coordinates Lever's harness instance settings, background version/sign-in
 /// probing, keyring access, and persisted `last_pick`.
 pub(super) struct InstanceCoordinator {
-    pub(super) settings: SettingsManager,
-    pub(super) keyring: Arc<dyn Keyring>,
-    pub(super) keyring_signal: Option<KeyringSignal>,
-    pub(super) last_desktop_locked: bool,
-    pub(super) probe_runner: Option<ProbeRunner>,
-    pub(super) probed: HashMap<String, ProbeResult>,
+    settings: SettingsManager,
+    keyring: Arc<dyn Keyring>,
+    keyring_signal: Option<KeyringSignal>,
+    last_desktop_locked: bool,
+    probe_runner: Option<ProbeRunner>,
+    probed: HashMap<String, ProbeResult>,
     /// Peers waiting for an `instances` or `check-instances` reply once the
     /// probe generation `>= target_gen` finishes: `(peer_id, is_person, target_gen)`.
-    pub(super) pending_checks: Vec<(u64, bool, u64)>,
+    pending_checks: Vec<(u64, bool, u64)>,
     /// Most recent probe generation completed.
-    pub(super) completed_gen: u64,
+    completed_gen: u64,
     /// Latest probe generation requested.
-    pub(super) requested_gen: u64,
+    requested_gen: u64,
     /// Probe generation queued for the latest settings change; older in-flight
     /// probe batches must not overwrite newer `probed` entries.
-    pub(super) settings_probe_gen: u64,
+    settings_probe_gen: u64,
     /// Last harness instance, Model, and effort picked by the person.
-    pub(super) last_pick: LastPick,
+    last_pick: LastPick,
     /// Whether this service builds per-instance discoverers dynamically from
     /// settings (true in production and settings-file runs; false when a test
     /// injects a single fake discoverer via `Service::new`).
-    pub(super) dynamic_discovery: bool,
+    dynamic_discovery: bool,
 }
 
 impl InstanceCoordinator {
@@ -97,6 +98,88 @@ impl InstanceCoordinator {
 
     pub(super) fn on_peer_gone(&mut self, peer_id: u64) {
         self.pending_checks.retain(|(p, _, _)| *p != peer_id);
+    }
+
+    /// The settings Lever runs with now.
+    pub(super) fn settings(&self) -> &LeverSettings {
+        self.settings.settings()
+    }
+
+    /// Why the settings file could not be read, when Lever kept the last
+    /// good settings over it.
+    pub(super) fn settings_error(&self) -> Option<&str> {
+        self.settings.error()
+    }
+
+    /// Where the settings file is, when the settings are kept in one.
+    pub(super) fn settings_path(&self) -> Option<String> {
+        self.settings.path_string()
+    }
+
+    /// Makes `next` the settings Lever runs with and writes them to the
+    /// settings file.
+    pub(super) fn save_settings(&mut self, next: LeverSettings) -> Result<(), String> {
+        self.settings.save(next)
+    }
+
+    /// What the person picked last: instance, Model, and effort.
+    pub(super) fn last_pick(&self) -> &LastPick {
+        &self.last_pick
+    }
+
+    /// What Lever last found of an instance: installed, version, sign-in,
+    /// and keyring.
+    pub(super) fn probe_of(&self, instance_id: &str) -> Option<&ProbeResult> {
+        self.probed.get(instance_id)
+    }
+
+    /// Whether an instance's keyring was locked when Lever last looked.
+    pub(super) fn keyring_was_locked(&self, instance_id: &str) -> bool {
+        self.probed.get(instance_id).is_some_and(|p| p.keyring_locked)
+    }
+
+    /// Whether Lever has asked the keyring about an instance's secrets. An
+    /// instance with no probe yet counts as asked when it declares none.
+    pub(super) fn keyring_probed(&self, inst: &HarnessInstanceConfig) -> bool {
+        self.probed
+            .get(&inst.id)
+            .map_or_else(|| inst.sensitive_env.is_empty(), |p| p.keyring_probed)
+    }
+
+    /// Reads an instance's secrets from the keyring, as the environment its
+    /// harness starts with.
+    pub(super) fn secret_env(&self, inst: &HarnessInstanceConfig) -> Result<Vec<(String, SecretValue)>, KeyringError> {
+        self.keyring.read_env(&inst.id, &inst.sensitive_env)
+    }
+
+    /// The keyring a discoverer reads an instance's secrets from.
+    pub(super) fn keyring(&self) -> Arc<dyn Keyring> {
+        Arc::clone(&self.keyring)
+    }
+
+    /// Notes who a live harness session says is signed in to an instance,
+    /// and says whether that changed what Lever holds of it. An instance
+    /// that is not installed, unsupported, off, or locked stays as it is.
+    pub(super) fn note_signed_in_as(&mut self, instance_id: &str, who: &str) -> bool {
+        let Some(probe) = self.probed.get_mut(instance_id) else {
+            return false;
+        };
+        if matches!(
+            probe.state,
+            InstanceState::NotInstalled
+                | InstanceState::UnsupportedVersion
+                | InstanceState::Off
+                | InstanceState::Locked
+        ) {
+            return false;
+        }
+        let next_who = Some(who.to_string());
+        if probe.state == InstanceState::SignedIn && probe.signed_in_as == next_who {
+            return false;
+        }
+        probe.state = InstanceState::SignedIn;
+        probe.signed_in_as = next_who;
+        true
     }
 }
 
