@@ -65,7 +65,7 @@ const UNSAFE_FILES: &[(&str, &str)] = &[
         "a child is put in its process group and cgroup before it runs, which only `pre_exec` can do, and its group is sent signals",
     ),
     (
-        "libs/crowbar-actions/src/terminal.rs",
+        "libs/crowbar-actions/cli/src/terminal.rs",
         "the signal handlers that put the terminal back when the person stops a command are installed with `sigaction`",
     ),
     (
