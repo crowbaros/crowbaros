@@ -15,6 +15,11 @@ use super::uri::is_valid_uri;
 /// entry to it.
 pub const MAX_DESKTOP_ENTRY_BYTES: u64 = 65_536;
 
+/// The edges, in pixels and smallest first, of the PNG sizes the hicolor
+/// theme has folders for. Base's launcher service looks for an entry's icon
+/// in these folders, and the installer of vendor apps puts icons in them.
+pub const HICOLOR_PNG_SIZES: &[u32] = &[16, 22, 24, 32, 36, 48, 64, 72, 96, 128, 192, 256, 512, 1024];
+
 const DESKTOP_NAME: &str = "CrowbarOS";
 
 fn unescape(s: &str) -> String {

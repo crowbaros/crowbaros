@@ -11,6 +11,7 @@ use std::io::{BufReader, Read};
 use std::path::{Component, Path, PathBuf};
 
 use backhand::{FilesystemReader, InnerNode, Node, SquashfsFileReader};
+use crowbar_actions::apps::HICOLOR_PNG_SIZES;
 
 /// The largest icon taken from an AppImage.
 pub(crate) const MAX_ICON_BYTES: usize = 1 << 20;
@@ -21,11 +22,6 @@ const HICOLOR: &str = "/usr/share/icons/hicolor";
 /// How many symbolic links inside the image are followed to reach a file.
 const MAX_LINKS: usize = 8;
 const PNG: &[u8] = b"\x89PNG\r\n\x1a\n";
-/// The sizes the hicolor theme has folders for, which a launcher looks in.
-/// A PNG of another size goes at the top of `~/.local/share/icons`, which a
-/// launcher looks in too.
-pub(crate) const HICOLOR_SIZES: &[u32] = &[16, 22, 24, 32, 36, 48, 64, 72, 96, 128, 192, 256, 512, 1024];
-
 /// The AppImage's name in the app's folder: the app's name, with no version,
 /// so the app's own updater, which replaces the file it was started from,
 /// keeps it where the launcher entry points.
@@ -171,7 +167,7 @@ impl AppImage {
                 Some(".svg") if *size == "scalable" => "svg",
                 _ => continue,
             };
-            if let Some(edge) = square_size(size).filter(|edge| !HICOLOR_SIZES.contains(edge)) {
+            if let Some(edge) = square_size(size).filter(|edge| !HICOLOR_PNG_SIZES.contains(edge)) {
                 if odd.as_ref().is_none_or(|(had, _)| edge > *had)
                     && let Some(bytes) = self.read(path, MAX_ICON_BYTES).filter(|b| is_kind(b, "png"))
                 {
@@ -253,7 +249,7 @@ fn resolve(at: &Path, link: &Path) -> PathBuf {
 /// when hicolor has one, else at the top of `~/.local/share/icons`.
 pub(crate) fn png_at_its_size(edge: Option<u32>, bytes: Vec<u8>) -> Icon {
     let folder = match edge {
-        Some(edge) if HICOLOR_SIZES.contains(&edge) => format!("hicolor/{edge}x{edge}/apps"),
+        Some(edge) if HICOLOR_PNG_SIZES.contains(&edge) => format!("hicolor/{edge}x{edge}/apps"),
         _ => String::new(),
     };
     Icon {

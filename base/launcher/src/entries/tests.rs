@@ -613,6 +613,32 @@ fn an_icon_is_found_at_every_hicolor_size_and_nearest_the_drawn_size_first() {
     assert_eq!(centre(&pixels(&home.reply(), "bare")), [5, 5, 5, 255]);
 }
 
+#[test]
+fn a_named_icon_is_looked_for_at_the_drawn_size_and_up_and_then_at_each_smaller_size_down() {
+    let home = Fixture::new();
+    let places = home.places();
+    let own = home.home().join(".local/share/icons");
+    let system = home.dir.path().join("system/icons");
+    let pixmaps = home.dir.path().join("pixmaps");
+    let mut expected: Vec<(PathBuf, PathBuf, bool)> = Vec::new();
+    for (folder, is_system) in [(&own, false), (&system, true)] {
+        expected.push((folder.clone(), "hicolor/scalable/apps/x.svg".into(), is_system));
+        for size in [48, 64, 72, 96, 128, 192, 256, 512, 1024, 36, 32, 24, 22, 16] {
+            expected.push((
+                folder.clone(),
+                format!("hicolor/{size}x{size}/apps/x.png").into(),
+                is_system,
+            ));
+        }
+    }
+    for (folder, is_system) in [(&own, false), (&system, true), (&pixmaps, true)] {
+        for extension in ["svg", "png"] {
+            expected.push((folder.clone(), format!("x.{extension}").into(), is_system));
+        }
+    }
+    assert_eq!(icon_candidates(&places, "x"), expected);
+}
+
 fn probes() -> usize {
     PROBES.with(std::cell::Cell::get)
 }

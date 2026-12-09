@@ -10,9 +10,10 @@ use std::fs::File;
 use std::io::{BufReader, Read};
 use std::path::{Path, PathBuf};
 
+use crowbar_actions::apps::HICOLOR_PNG_SIZES;
 use flate2::read::MultiGzDecoder;
 
-use super::appimage::{HICOLOR_SIZES, Icon, MAX_ICON_BYTES, MAX_ICONS, is_kind, png_at_its_size};
+use super::appimage::{Icon, MAX_ICON_BYTES, MAX_ICONS, is_kind, png_at_its_size};
 use super::tarball::{UNPACKED_LIMIT, unpack_tar};
 use crate::desktop_entry;
 
@@ -281,7 +282,7 @@ pub(crate) fn icons(app: &Path, icon: Option<&str>, pattern: Option<&str>) -> Ve
         && !icon.contains('/')
         && !icon.starts_with('.')
     {
-        for edge in HICOLOR_SIZES {
+        for edge in HICOLOR_PNG_SIZES {
             let path = PathBuf::from(format!("{HICOLOR}/{edge}x{edge}/apps/{icon}.png"));
             if let Some(bytes) = read_inside(app, &path, MAX_ICON_BYTES).filter(|b| is_kind(b, "png")) {
                 icons.push(png_at_its_size(Some(*edge), bytes));
@@ -299,7 +300,7 @@ pub(crate) fn icons(app: &Path, icon: Option<&str>, pattern: Option<&str>) -> Ve
     if icons.is_empty()
         && let Some(pattern) = pattern
     {
-        for edge in HICOLOR_SIZES {
+        for edge in HICOLOR_PNG_SIZES {
             let path = PathBuf::from(pattern.replace("{size}", &edge.to_string()));
             if let Some(bytes) = read_inside(app, &path, MAX_ICON_BYTES).filter(|b| is_kind(b, "png")) {
                 icons.push(png_at_its_size(Some(*edge), bytes));
@@ -540,6 +541,34 @@ pub(crate) mod tests {
         let found = icons(app, Some("vendor-app"), pattern);
         assert_eq!(found.len(), 1, "hicolor's own come first, and alone");
         assert_eq!(found[0].folder, "hicolor/64x64/apps");
+    }
+
+    #[test]
+    fn icons_are_taken_smallest_first_at_each_size_hicolor_has_a_folder_for() {
+        let folders: Vec<String> = [16, 22, 24, 32, 36, 48, 64, 72, 96, 128, 192, 256, 512, 1024]
+            .iter()
+            .map(|edge| format!("hicolor/{edge}x{edge}/apps"))
+            .collect();
+        let taken = |found: Vec<Icon>| found.into_iter().map(|i| i.folder).collect::<Vec<String>>();
+
+        let dir = TempDir::new().unwrap();
+        let app = dir.path();
+        let logos = app.join("opt/vendor");
+        std::fs::create_dir_all(&logos).unwrap();
+        for edge in [1024, 512, 256, 192, 128, 100, 96, 72, 64, 48, 36, 32, 24, 22, 16, 8] {
+            std::fs::write(logos.join(format!("logo_{edge}.png")), png(edge)).unwrap();
+        }
+        assert_eq!(
+            taken(icons(app, Some("vendor-app"), Some("opt/vendor/logo_{size}.png"))),
+            folders
+        );
+
+        for edge in [1024, 512, 256, 192, 128, 100, 96, 72, 64, 48, 36, 32, 24, 22, 16, 8] {
+            let themed = app.join(HICOLOR).join(format!("{edge}x{edge}/apps"));
+            std::fs::create_dir_all(&themed).unwrap();
+            std::fs::write(themed.join("vendor-app.png"), png(edge)).unwrap();
+        }
+        assert_eq!(taken(icons(app, Some("vendor-app"), None)), folders);
     }
 
     #[test]

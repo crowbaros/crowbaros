@@ -1,6 +1,8 @@
 use super::icon_render::{MAX_PNG_BYTES, MAX_SVG_BYTES};
 use super::{Owner, Places};
+use crowbar_actions::apps::HICOLOR_PNG_SIZES;
 use crowbar_fs::{open_regular_beneath_nofollow, open_regular_nonblock};
+use crowbar_protocol::launcher::ICON_EDGE;
 use std::collections::HashMap;
 use std::fs::File;
 use std::hash::{Hash, Hasher};
@@ -19,12 +21,19 @@ pub(super) const DRAW_BUDGET: Duration = Duration::from_millis(300);
 const MAX_LATE: usize = 4;
 /// The longest `Icon=` value looked up.
 const MAX_ICON_NAME: usize = 1024;
-/// The hicolor theme's PNG sizes, in the order they are looked for: the
-/// drawn size and up, then larger, then smaller.
-const PNG_SIZES: [u32; 14] = [48, 64, 72, 96, 128, 192, 256, 512, 1024, 36, 32, 24, 22, 16];
 /// How many icon files, and how many names in no icon folder, are
 /// remembered before the memory of them is cleared.
 const MAX_REMEMBERED: usize = 1024;
+
+/// The hicolor theme's PNG sizes, in the order they are looked for: the
+/// drawn size and up, then larger, then smaller.
+fn png_sizes() -> impl Iterator<Item = u32> {
+    let sizes = HICOLOR_PNG_SIZES.iter().copied();
+    sizes
+        .clone()
+        .filter(|size| *size >= ICON_EDGE)
+        .chain(sizes.rev().filter(|size| *size < ICON_EDGE))
+}
 
 /// Icons still drawing, on threads of their own, after the replies that
 /// asked for them stopped waiting.
@@ -143,7 +152,7 @@ pub(super) fn icon_candidates(places: &Places, value: &str) -> Vec<(PathBuf, Pat
             format!("hicolor/scalable/apps/{value}.svg").into(),
             *system,
         ));
-        for size in PNG_SIZES {
+        for size in png_sizes() {
             found.push((
                 folder.clone(),
                 format!("hicolor/{size}x{size}/apps/{value}.png").into(),
@@ -170,11 +179,7 @@ fn folders_version(places: &Places) -> u64 {
         .chain([(places.pixmaps.clone(), true)])
     {
         folders.push(root.join("hicolor/scalable/apps"));
-        folders.extend(
-            PNG_SIZES
-                .iter()
-                .map(|size| root.join(format!("hicolor/{size}x{size}/apps"))),
-        );
+        folders.extend(png_sizes().map(|size| root.join(format!("hicolor/{size}x{size}/apps"))));
         folders.push(root);
     }
     for folder in folders {
