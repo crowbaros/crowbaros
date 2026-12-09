@@ -46,21 +46,13 @@ pub(crate) fn parse_cpuinfo(text: &str) -> String {
 }
 
 pub(crate) fn parse_meminfo(text: &str) -> String {
-    let mut total_kb: Option<u64> = None;
-    let mut avail_kb: Option<u64> = None;
-    for line in text.lines() {
-        if let Some(rest) = line.strip_prefix("MemTotal:") {
-            total_kb = rest.split_whitespace().next().and_then(|s| s.parse().ok());
-        } else if let Some(rest) = line.strip_prefix("MemAvailable:") {
-            avail_kb = rest.split_whitespace().next().and_then(|s| s.parse().ok());
-        }
-    }
-    match (total_kb, avail_kb) {
+    let values = crowbar_actions::meminfo::parse_counters(text);
+    match (values.get("MemTotal").copied(), values.get("MemAvailable").copied()) {
         (Some(total), Some(avail)) => {
             let used = total.saturating_sub(avail);
-            format!("{} / {} used", format_bytes(used * 1024), format_bytes(total * 1024))
+            format!("{} / {} used", format_bytes(used), format_bytes(total))
         }
-        (Some(total), None) => format_bytes(total * 1024),
+        (Some(total), None) => format_bytes(total),
         _ => "Unknown".into(),
     }
 }
@@ -176,5 +168,23 @@ mod tests {
         assert_eq!(parse_cpuinfo(cpu), "AMD Ryzen 7 (2 threads)");
         let mem = "MemTotal:       4194304 kB\nMemAvailable:   3145728 kB\n";
         assert_eq!(parse_meminfo(mem), "1.0 GiB / 4.0 GiB used");
+    }
+
+    #[test]
+    fn meminfo_table_pins_valid_missing_wrong_unit_overflow_and_empty() {
+        for (text, expected) in [
+            (
+                "MemTotal:       4194304 kB\nMemAvailable:   3145728 kB\nSwapTotal: 0 kB\n",
+                "1.0 GiB / 4.0 GiB used",
+            ),
+            ("MemTotal:       4194304 kB\n", "4.0 GiB"),
+            ("MemAvailable:   3145728 kB\n", "Unknown"),
+            ("MemTotal:       4194304 MB\nMemAvailable:   3145728 kB\n", "Unknown"),
+            ("MemTotal:       4194304 kB\nMemAvailable:   3145728 MB\n", "4.0 GiB"),
+            ("MemTotal: 18446744073709551615 kB\n", "Unknown"),
+            ("", "Unknown"),
+        ] {
+            assert_eq!(parse_meminfo(text), expected, "{text:?}");
+        }
     }
 }

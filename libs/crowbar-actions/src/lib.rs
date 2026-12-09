@@ -16,6 +16,7 @@ pub mod error;
 pub mod fulcrum;
 pub mod input;
 pub mod iwd;
+pub mod meminfo;
 pub mod power;
 pub mod pw_mon;
 pub mod root_helper;
