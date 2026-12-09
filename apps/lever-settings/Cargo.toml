@@ -22,6 +22,8 @@ crowbar-protocol = { path = "../../libs/crowbar-protocol" }
 crowbar-ui = { path = "../../libs/crowbar-ui" }
 crowbar-vendor-apps = { path = "../../libs/crowbar-vendor-apps" }
 env_logger = { workspace = true }
+
+[dev-dependencies]
 serde_json = { workspace = true }
 
 [lints]
