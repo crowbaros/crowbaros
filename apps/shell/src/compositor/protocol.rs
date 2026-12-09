@@ -87,17 +87,365 @@ pub(crate) struct Target {
     pub(crate) windows: Vec<[i32; 4]>,
 }
 
-/// A reply of Fulcrum's, read for whether it refuses the request. `message`
-/// is why, as Fulcrum wrote it.
-#[derive(Deserialize)]
-#[serde(tag = "reply", rename_all = "snake_case")]
-pub(super) enum Verdict {
-    Error {
-        #[serde(default)]
-        message: serde_json::Value,
+/// One JSON frame received from Fulcrum on the control channel.
+pub(super) enum IncomingMessage {
+    /// A frame carrying an `"event"` key (taking precedence over `"reply"`).
+    Event(IncomingEvent),
+    /// A frame with no `"event"` key and a string `"reply"` key.
+    Reply(IncomingReply),
+    /// Any other JSON value (non-object, missing `"reply"`, or non-string `"reply"`).
+    Unexpected,
+}
+
+/// The JSON object of a non-error reply, decoded into the caller's reply type
+/// or handed through verbatim for settings-bridge queries.
+pub(super) struct ReplyBody(serde_json::Value);
+
+impl ReplyBody {
+    pub(super) fn decode<T: serde::de::DeserializeOwned>(self) -> Result<T, serde_json::Error> {
+        serde_json::from_value(self.0)
+    }
+
+    pub(super) fn into_value(self) -> serde_json::Value {
+        self.0
+    }
+}
+
+/// One reply frame read from the control channel: either a refusal
+/// (`"reply": "error"`) or a reply Fulcrum accepted.
+pub(super) enum IncomingReply {
+    Error { message: serde_json::Value },
+    Taken(ReplyBody),
+}
+
+enum ParsedEvent {
+    Valid(WireEvent),
+    Malformed(String),
+    NonStringTag,
+}
+
+/// One event frame read from the control channel, holding its raw `"event"`
+/// tag value for logging and its typed [`WireEvent`] when valid.
+pub(super) struct IncomingEvent {
+    tag: serde_json::Value,
+    parsed: ParsedEvent,
+}
+
+impl IncomingEvent {
+    fn is_snapshot(&self) -> bool {
+        matches!(&self.tag, serde_json::Value::String(name) if name == "snapshot")
+    }
+
+    fn into_event(self) -> Option<Event> {
+        match self.parsed {
+            ParsedEvent::Valid(event) => event.into_event(),
+            ParsedEvent::Malformed(error) => {
+                if let serde_json::Value::String(what) = &self.tag {
+                    log::warn!("Compositor: a {what} event: {error}");
+                }
+                None
+            }
+            ParsedEvent::NonStringTag => None,
+        }
+    }
+}
+
+/// One unsolicited event from Fulcrum on the control channel, in its wire shape
+/// (`compositor/tests/fixtures/shell-control/*.event.json`).
+#[derive(Debug, Deserialize)]
+#[serde(tag = "event", rename_all = "snake_case")]
+enum WireEvent {
+    Screenshot,
+    ClipboardChanged,
+    Clipboard,
+    Characters,
+    Launcher,
+    Locked,
+    Unlocked,
+    VolumeUp,
+    VolumeDown,
+    VolumeMute,
+    MicMute,
+    BrightnessUp,
+    BrightnessDown,
+    Summon(Summon),
+    StopAgent,
+    PutAgentAway,
+    Snapshot(SnapshotPayload),
+    SharesChanged(SharesPayload),
+    Root(RootState),
+    Asks {
+        threads: Vec<String>,
+    },
+    ShareTake(ShareTake),
+    Outputs {
+        outputs: Vec<String>,
     },
     #[serde(other)]
-    Taken,
+    Unknown,
+}
+
+impl WireEvent {
+    fn into_event(self) -> Option<Event> {
+        match self {
+            Self::Screenshot => Some(Event::Screenshot),
+            Self::ClipboardChanged => Some(Event::ClipboardChanged),
+            Self::Clipboard => Some(Event::Picker(Kind::History)),
+            Self::Characters => Some(Event::Picker(Kind::Characters)),
+            Self::Launcher => Some(Event::Toggle),
+            Self::Locked => Some(Event::Lock(true)),
+            Self::Unlocked => Some(Event::Lock(false)),
+            Self::VolumeUp => Some(Event::MediaKey(MediaKey::VolumeUp)),
+            Self::VolumeDown => Some(Event::MediaKey(MediaKey::VolumeDown)),
+            Self::VolumeMute => Some(Event::MediaKey(MediaKey::VolumeMute)),
+            Self::MicMute => Some(Event::MediaKey(MediaKey::MicMute)),
+            Self::BrightnessUp => Some(Event::MediaKey(MediaKey::BrightnessUp)),
+            Self::BrightnessDown => Some(Event::MediaKey(MediaKey::BrightnessDown)),
+            Self::Summon(summon) => Some(Event::Summon(summon)),
+            Self::StopAgent => Some(Event::StopAgent),
+            Self::PutAgentAway => Some(Event::PutAgentAway),
+            Self::Snapshot(payload) => Some(Event::Snapshot(payload.into_snapshot())),
+            Self::SharesChanged(payload) => Some(Event::SharesChanged(payload.into_snapshot())),
+            Self::Root(root) => Some(Event::RootState(root)),
+            Self::Asks { threads } => Some(Event::AsksWaiting(threads)),
+            Self::ShareTake(take) => Some(Event::ShareTake(take)),
+            Self::Outputs { outputs } => Some(Event::Displays(outputs)),
+            Self::Unknown => None,
+        }
+    }
+}
+
+impl<'de> Deserialize<'de> for IncomingMessage {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        struct MessageVisitor;
+
+        impl<'de> serde::de::Visitor<'de> for MessageVisitor {
+            type Value = IncomingMessage;
+
+            fn expecting(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+                formatter.write_str("a compositor control channel frame")
+            }
+
+            fn visit_bool<E: serde::de::Error>(self, _: bool) -> Result<Self::Value, E> {
+                Ok(IncomingMessage::Unexpected)
+            }
+
+            fn visit_i64<E: serde::de::Error>(self, _: i64) -> Result<Self::Value, E> {
+                Ok(IncomingMessage::Unexpected)
+            }
+
+            fn visit_u64<E: serde::de::Error>(self, _: u64) -> Result<Self::Value, E> {
+                Ok(IncomingMessage::Unexpected)
+            }
+
+            fn visit_f64<E: serde::de::Error>(self, _: f64) -> Result<Self::Value, E> {
+                Ok(IncomingMessage::Unexpected)
+            }
+
+            fn visit_str<E: serde::de::Error>(self, _: &str) -> Result<Self::Value, E> {
+                Ok(IncomingMessage::Unexpected)
+            }
+
+            fn visit_unit<E: serde::de::Error>(self) -> Result<Self::Value, E> {
+                Ok(IncomingMessage::Unexpected)
+            }
+
+            fn visit_none<E: serde::de::Error>(self) -> Result<Self::Value, E> {
+                Ok(IncomingMessage::Unexpected)
+            }
+
+            fn visit_seq<A: serde::de::SeqAccess<'de>>(self, mut seq: A) -> Result<Self::Value, A::Error> {
+                while seq.next_element::<serde::de::IgnoredAny>()?.is_some() {}
+                Ok(IncomingMessage::Unexpected)
+            }
+
+            fn visit_map<A: serde::de::MapAccess<'de>>(self, mut map: A) -> Result<Self::Value, A::Error> {
+                let mut fields = serde_json::Map::new();
+                let mut event_tag: Option<serde_json::Value> = None;
+                let mut reply_tag: Option<serde_json::Value> = None;
+                let mut error_message: Option<serde_json::Value> = None;
+                while let Some((key, value)) = map.next_entry::<String, serde_json::Value>()? {
+                    if key == "event" {
+                        event_tag = Some(value.clone());
+                    } else if key == "reply" {
+                        reply_tag = Some(value.clone());
+                    } else if key == "message" {
+                        error_message = Some(value.clone());
+                    }
+                    fields.insert(key, value);
+                }
+                if let Some(tag) = event_tag {
+                    let body = serde_json::Value::Object(fields);
+                    let parsed = match &tag {
+                        serde_json::Value::String(_) => match serde_json::from_value::<WireEvent>(body) {
+                            Ok(event) => ParsedEvent::Valid(event),
+                            Err(error) => ParsedEvent::Malformed(error.to_string()),
+                        },
+                        _ => ParsedEvent::NonStringTag,
+                    };
+                    return Ok(IncomingMessage::Event(IncomingEvent { tag, parsed }));
+                }
+                if let Some(serde_json::Value::String(kind)) = reply_tag {
+                    if kind == "error" {
+                        return Ok(IncomingMessage::Reply(IncomingReply::Error {
+                            message: error_message.unwrap_or(serde_json::Value::Null),
+                        }));
+                    }
+                    return Ok(IncomingMessage::Reply(IncomingReply::Taken(ReplyBody(
+                        serde_json::Value::Object(fields),
+                    ))));
+                }
+                Ok(IncomingMessage::Unexpected)
+            }
+        }
+
+        deserializer.deserialize_any(MessageVisitor)
+    }
+}
+
+/// The connected displays list read from an `outputs` reply.
+#[derive(Debug, Deserialize)]
+pub(super) struct OutputsReply {
+    pub(super) outputs: Vec<OutputEntry>,
+}
+
+/// One element of an `outputs` reply's `outputs` array, carrying its string
+/// `name` when present and tolerating any other JSON shape.
+#[derive(Debug, Default)]
+pub(super) struct OutputEntry {
+    pub(super) name: Option<String>,
+}
+
+struct StringOrNone(Option<String>);
+
+impl<'de> Deserialize<'de> for StringOrNone {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        struct StringOrNoneVisitor;
+
+        impl<'de> serde::de::Visitor<'de> for StringOrNoneVisitor {
+            type Value = StringOrNone;
+
+            fn expecting(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+                formatter.write_str("any JSON value")
+            }
+
+            fn visit_str<E: serde::de::Error>(self, value: &str) -> Result<Self::Value, E> {
+                Ok(StringOrNone(Some(value.to_owned())))
+            }
+
+            fn visit_string<E: serde::de::Error>(self, value: String) -> Result<Self::Value, E> {
+                Ok(StringOrNone(Some(value)))
+            }
+
+            fn visit_bool<E: serde::de::Error>(self, _: bool) -> Result<Self::Value, E> {
+                Ok(StringOrNone(None))
+            }
+
+            fn visit_i64<E: serde::de::Error>(self, _: i64) -> Result<Self::Value, E> {
+                Ok(StringOrNone(None))
+            }
+
+            fn visit_u64<E: serde::de::Error>(self, _: u64) -> Result<Self::Value, E> {
+                Ok(StringOrNone(None))
+            }
+
+            fn visit_f64<E: serde::de::Error>(self, _: f64) -> Result<Self::Value, E> {
+                Ok(StringOrNone(None))
+            }
+
+            fn visit_unit<E: serde::de::Error>(self) -> Result<Self::Value, E> {
+                Ok(StringOrNone(None))
+            }
+
+            fn visit_none<E: serde::de::Error>(self) -> Result<Self::Value, E> {
+                Ok(StringOrNone(None))
+            }
+
+            fn visit_some<D: serde::Deserializer<'de>>(self, deserializer: D) -> Result<Self::Value, D::Error> {
+                deserializer.deserialize_any(self)
+            }
+
+            fn visit_seq<A: serde::de::SeqAccess<'de>>(self, mut seq: A) -> Result<Self::Value, A::Error> {
+                while seq.next_element::<serde::de::IgnoredAny>()?.is_some() {}
+                Ok(StringOrNone(None))
+            }
+
+            fn visit_map<A: serde::de::MapAccess<'de>>(self, mut map: A) -> Result<Self::Value, A::Error> {
+                while map
+                    .next_entry::<serde::de::IgnoredAny, serde::de::IgnoredAny>()?
+                    .is_some()
+                {}
+                Ok(StringOrNone(None))
+            }
+        }
+
+        deserializer.deserialize_any(StringOrNoneVisitor)
+    }
+}
+
+impl<'de> Deserialize<'de> for OutputEntry {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        struct EntryVisitor;
+
+        impl<'de> serde::de::Visitor<'de> for EntryVisitor {
+            type Value = OutputEntry;
+
+            fn expecting(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+                formatter.write_str("any JSON value")
+            }
+
+            fn visit_bool<E: serde::de::Error>(self, _: bool) -> Result<Self::Value, E> {
+                Ok(OutputEntry::default())
+            }
+
+            fn visit_i64<E: serde::de::Error>(self, _: i64) -> Result<Self::Value, E> {
+                Ok(OutputEntry::default())
+            }
+
+            fn visit_u64<E: serde::de::Error>(self, _: u64) -> Result<Self::Value, E> {
+                Ok(OutputEntry::default())
+            }
+
+            fn visit_f64<E: serde::de::Error>(self, _: f64) -> Result<Self::Value, E> {
+                Ok(OutputEntry::default())
+            }
+
+            fn visit_str<E: serde::de::Error>(self, _: &str) -> Result<Self::Value, E> {
+                Ok(OutputEntry::default())
+            }
+
+            fn visit_unit<E: serde::de::Error>(self) -> Result<Self::Value, E> {
+                Ok(OutputEntry::default())
+            }
+
+            fn visit_none<E: serde::de::Error>(self) -> Result<Self::Value, E> {
+                Ok(OutputEntry::default())
+            }
+
+            fn visit_some<D: serde::Deserializer<'de>>(self, deserializer: D) -> Result<Self::Value, D::Error> {
+                deserializer.deserialize_any(self)
+            }
+
+            fn visit_seq<A: serde::de::SeqAccess<'de>>(self, mut seq: A) -> Result<Self::Value, A::Error> {
+                while seq.next_element::<serde::de::IgnoredAny>()?.is_some() {}
+                Ok(OutputEntry::default())
+            }
+
+            fn visit_map<A: serde::de::MapAccess<'de>>(self, mut map: A) -> Result<Self::Value, A::Error> {
+                let mut name = None;
+                while let Some(key) = map.next_key::<String>()? {
+                    if key == "name" {
+                        name = map.next_value::<StringOrNone>()?.0;
+                    } else {
+                        let _ = map.next_value::<serde::de::IgnoredAny>()?;
+                    }
+                }
+                Ok(OutputEntry { name })
+            }
+        }
+
+        deserializer.deserialize_any(EntryVisitor)
+    }
 }
 
 /// The clipboard history as its reply carries it, newest first.
@@ -285,38 +633,106 @@ pub(crate) struct RootState {
     pub(crate) allowances: Vec<String>,
 }
 
-pub(super) fn parse_shares_message(message: &serde_json::Value) -> Result<SharesSnapshot, serde_json::Error> {
-    let mut shares: Vec<ShareAllowance> = serde_json::from_value(message["allowances"].clone())?;
-    for s in &mut shares {
-        s.turn_only = false;
-    }
-    if let Some(turn_uses_val) = message.get("turn_uses")
-        && !turn_uses_val.is_null()
-    {
-        let mut turn_uses: Vec<ShareAllowance> = serde_json::from_value(turn_uses_val.clone())?;
-        for u in &mut turn_uses {
-            u.turn_only = true;
+fn null_as_default<'de, D, T>(deserializer: D) -> Result<T, D::Error>
+where
+    D: serde::Deserializer<'de>,
+    T: Deserialize<'de> + Default,
+{
+    Option::<T>::deserialize(deserializer).map(Option::unwrap_or_default)
+}
+
+fn bool_or_false<'de, D: serde::Deserializer<'de>>(deserializer: D) -> Result<bool, D::Error> {
+    struct BoolOrFalse;
+
+    impl<'de> serde::de::Visitor<'de> for BoolOrFalse {
+        type Value = bool;
+
+        fn expecting(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+            formatter.write_str("any JSON value")
         }
-        shares.extend(turn_uses);
+
+        fn visit_bool<E: serde::de::Error>(self, value: bool) -> Result<bool, E> {
+            Ok(value)
+        }
+
+        fn visit_i64<E: serde::de::Error>(self, _: i64) -> Result<bool, E> {
+            Ok(false)
+        }
+
+        fn visit_u64<E: serde::de::Error>(self, _: u64) -> Result<bool, E> {
+            Ok(false)
+        }
+
+        fn visit_f64<E: serde::de::Error>(self, _: f64) -> Result<bool, E> {
+            Ok(false)
+        }
+
+        fn visit_str<E: serde::de::Error>(self, _: &str) -> Result<bool, E> {
+            Ok(false)
+        }
+
+        fn visit_unit<E: serde::de::Error>(self) -> Result<bool, E> {
+            Ok(false)
+        }
+
+        fn visit_none<E: serde::de::Error>(self) -> Result<bool, E> {
+            Ok(false)
+        }
+
+        fn visit_some<D: serde::Deserializer<'de>>(self, deserializer: D) -> Result<bool, D::Error> {
+            deserializer.deserialize_any(self)
+        }
+
+        fn visit_seq<A: serde::de::SeqAccess<'de>>(self, mut seq: A) -> Result<bool, A::Error> {
+            while seq.next_element::<serde::de::IgnoredAny>()?.is_some() {}
+            Ok(false)
+        }
+
+        fn visit_map<A: serde::de::MapAccess<'de>>(self, mut map: A) -> Result<bool, A::Error> {
+            while map
+                .next_entry::<serde::de::IgnoredAny, serde::de::IgnoredAny>()?
+                .is_some()
+            {}
+            Ok(false)
+        }
     }
-    let active_uses: Vec<ActiveWindowUse> = match message.get("active_uses") {
-        Some(val) if !val.is_null() => serde_json::from_value(val.clone())?,
-        _ => Vec::new(),
-    };
-    let active_streams: Vec<ActiveCaptureStream> = match message.get("active_streams") {
-        Some(val) if !val.is_null() => serde_json::from_value(val.clone())?,
-        _ => Vec::new(),
-    };
-    let stopped = message
-        .get("stopped")
-        .and_then(serde_json::Value::as_bool)
-        .unwrap_or(false);
-    Ok(SharesSnapshot {
-        allowances: shares,
-        active_uses,
-        active_streams,
-        stopped,
-    })
+
+    deserializer.deserialize_any(BoolOrFalse)
+}
+
+/// The share, active-window-use, and capture-stream fields carried by a
+/// `shares_changed` event or `list_shares` reply.
+#[derive(Debug, Deserialize)]
+pub(super) struct SharesPayload {
+    allowances: Vec<ShareAllowance>,
+    #[serde(default, deserialize_with = "null_as_default")]
+    turn_uses: Vec<ShareAllowance>,
+    #[serde(default, deserialize_with = "null_as_default")]
+    active_uses: Vec<ActiveWindowUse>,
+    #[serde(default, deserialize_with = "null_as_default")]
+    active_streams: Vec<ActiveCaptureStream>,
+    #[serde(default, deserialize_with = "bool_or_false")]
+    stopped: bool,
+}
+
+impl SharesPayload {
+    pub(super) fn into_snapshot(self) -> SharesSnapshot {
+        let mut allowances = self.allowances;
+        for share in &mut allowances {
+            share.turn_only = false;
+        }
+        let mut turn_uses = self.turn_uses;
+        for share in &mut turn_uses {
+            share.turn_only = true;
+        }
+        allowances.extend(turn_uses);
+        SharesSnapshot {
+            allowances,
+            active_uses: self.active_uses,
+            active_streams: self.active_streams,
+            stopped: self.stopped,
+        }
+    }
 }
 
 /// One live share read served by Fulcrum (`share_take` event).
@@ -526,12 +942,11 @@ pub(crate) trait Adapter: Send + Sync {
 }
 
 /// One event the compositor sent, passed on to the interface.
-pub(super) fn deliver_compositor_event(events: Option<&Sender<Event>>, message: &serde_json::Value) {
-    let event = &message["event"];
-    if event.as_str() != Some("snapshot") {
-        log::info!("SHELL event=compositor-event name={event}");
+pub(super) fn deliver_compositor_event(events: Option<&Sender<Event>>, incoming: IncomingEvent) {
+    if !incoming.is_snapshot() {
+        log::info!("SHELL event=compositor-event name={}", incoming.tag);
     }
-    if let (Some(tx), Some(event)) = (events, shell_event(message)) {
+    if let (Some(tx), Some(event)) = (events, incoming.into_event()) {
         let _ = tx.send(event);
     }
 }
@@ -541,114 +956,77 @@ pub(super) fn deliver_compositor_event(events: Option<&Sender<Event>>, message: 
 /// the summon gesture, for the Agent's surface (ADR 0035); and `snapshot`
 /// says what the windows and workspaces are now, so the bar shows a change
 /// at once. None for an event the shell does not know, or cannot read.
+#[cfg(test)]
 pub(crate) fn shell_event(message: &serde_json::Value) -> Option<Event> {
-    let unread = |what: &str, error: &dyn std::fmt::Display| {
-        log::warn!("Compositor: a {what} event: {error}");
-        None
-    };
-    match message["event"].as_str()? {
-        "screenshot" => Some(Event::Screenshot),
-        "clipboard_changed" => Some(Event::ClipboardChanged),
-        "clipboard" => Some(Event::Picker(Kind::History)),
-        "characters" => Some(Event::Picker(Kind::Characters)),
-        "launcher" => Some(Event::Toggle),
-        "locked" => Some(Event::Lock(true)),
-        "unlocked" => Some(Event::Lock(false)),
-        "volume_up" => Some(Event::MediaKey(MediaKey::VolumeUp)),
-        "volume_down" => Some(Event::MediaKey(MediaKey::VolumeDown)),
-        "volume_mute" => Some(Event::MediaKey(MediaKey::VolumeMute)),
-        "mic_mute" => Some(Event::MediaKey(MediaKey::MicMute)),
-        "brightness_up" => Some(Event::MediaKey(MediaKey::BrightnessUp)),
-        "brightness_down" => Some(Event::MediaKey(MediaKey::BrightnessDown)),
-        "summon" => match serde_json::from_value(message.clone()) {
-            Ok(summon) => Some(Event::Summon(summon)),
-            Err(e) => unread("summon", &e),
-        },
-        "stop_agent" => Some(Event::StopAgent),
-        "put_agent_away" => Some(Event::PutAgentAway),
-        "snapshot" => match snapshot_from(message.clone()) {
-            Ok(snapshot) => Some(Event::Snapshot(snapshot)),
-            Err(e) => unread("snapshot", &e),
-        },
-        "shares_changed" => match parse_shares_message(message) {
-            Ok(allowances) => Some(Event::SharesChanged(allowances)),
-            Err(e) => unread("shares_changed", &e),
-        },
-        "root" => match serde_json::from_value::<RootState>(message.clone()) {
-            Ok(root) => Some(Event::RootState(root)),
-            Err(e) => unread("root", &e),
-        },
-        "asks" => match serde_json::from_value::<Vec<String>>(message["threads"].clone()) {
-            Ok(threads) => Some(Event::AsksWaiting(threads)),
-            Err(e) => unread("asks", &e),
-        },
-        "share_take" => match serde_json::from_value::<ShareTake>(message.clone()) {
-            Ok(take) => Some(Event::ShareTake(take)),
-            Err(e) => unread("share_take", &e),
-        },
-        "outputs" => match serde_json::from_value::<Vec<String>>(message["outputs"].clone()) {
-            Ok(outputs) => Some(Event::Displays(outputs)),
-            Err(e) => unread("outputs", &e),
-        },
-        _ => None,
+    match IncomingMessage::deserialize(message).ok()? {
+        IncomingMessage::Event(event) => event.into_event(),
+        IncomingMessage::Reply(_) | IncomingMessage::Unexpected => None,
     }
 }
 
-/// A snapshot, from the compositor's snapshot reply or event.
+#[derive(Debug, Deserialize)]
+struct WireWindow {
+    id: String,
+    app_id: String,
+    title: String,
+    workspace: i32,
+    #[serde(default)]
+    attention: bool,
+    #[serde(default)]
+    fullscreen: bool,
+    #[serde(default)]
+    output: String,
+    #[serde(default)]
+    thread: Option<String>,
+}
+
+/// The desktop state carried by a `snapshot` reply or `snapshot` event.
+#[derive(Debug, Deserialize)]
+pub(super) struct SnapshotPayload {
+    workspace: i32,
+    active: Option<String>,
+    #[serde(default)]
+    locked: bool,
+    #[serde(default)]
+    visiting: Option<String>,
+    windows: Vec<WireWindow>,
+}
+
+impl SnapshotPayload {
+    pub(super) fn into_snapshot(self) -> Snapshot {
+        let clients: Vec<Client> = self
+            .windows
+            .into_iter()
+            .map(|w| Client {
+                address: w.id,
+                class: w.app_id,
+                title: w.title,
+                workspace: Workspace { id: w.workspace },
+                attention: w.attention,
+                fullscreen: w.fullscreen,
+                output: w.output,
+                thread: w.thread,
+            })
+            .collect();
+        let active = clients
+            .iter()
+            .find(|c| Some(&c.address) == self.active.as_ref())
+            .cloned()
+            .unwrap_or_default();
+        Snapshot {
+            workspace: self.workspace,
+            clients,
+            active,
+            connected: true,
+            locked: self.locked,
+            visiting: self.visiting,
+        }
+    }
+}
+
+#[cfg(test)]
 pub(super) fn snapshot_from(message: serde_json::Value) -> Result<Snapshot> {
-    #[derive(Deserialize)]
-    struct Window {
-        id: String,
-        app_id: String,
-        title: String,
-        workspace: i32,
-        #[serde(default)]
-        attention: bool,
-        #[serde(default)]
-        fullscreen: bool,
-        #[serde(default)]
-        output: String,
-        #[serde(default)]
-        thread: Option<String>,
-    }
-    #[derive(Deserialize)]
-    struct Reply {
-        workspace: i32,
-        active: Option<String>,
-        #[serde(default)]
-        locked: bool,
-        #[serde(default)]
-        visiting: Option<String>,
-        windows: Vec<Window>,
-    }
-    let reply: Reply = serde_json::from_value(message)?;
-    let clients: Vec<Client> = reply
-        .windows
-        .into_iter()
-        .map(|w| Client {
-            address: w.id,
-            class: w.app_id,
-            title: w.title,
-            workspace: Workspace { id: w.workspace },
-            attention: w.attention,
-            fullscreen: w.fullscreen,
-            output: w.output,
-            thread: w.thread,
-        })
-        .collect();
-    let active = clients
-        .iter()
-        .find(|c| Some(&c.address) == reply.active.as_ref())
-        .cloned()
-        .unwrap_or_default();
-    Ok(Snapshot {
-        workspace: reply.workspace,
-        clients,
-        active,
-        connected: true,
-        locked: reply.locked,
-        visiting: reply.visiting,
-    })
+    Ok(serde_json::from_value::<SnapshotPayload>(message)?.into_snapshot())
 }
 
 /// The protocol version of the compositor's control channel that the shell

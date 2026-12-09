@@ -8,7 +8,9 @@ use std::{
 
 use super::{
     fulcrum::Compositor,
-    protocol::{Adapter, Event, Request, ShareKind, ShareScope, SharesGrantRequest, SharesSnapshot, Snapshot},
+    protocol::{
+        Adapter, Event, OutputsReply, Request, ShareKind, ShareScope, SharesGrantRequest, SharesSnapshot, Snapshot,
+    },
 };
 use crate::channel::Sender;
 
@@ -113,13 +115,13 @@ impl CompositorClient {
     /// Connected display names reported by the compositor.
     pub(crate) fn display_names(&self) -> Option<Vec<String>> {
         let reply = self.adapter().ok()?.outputs().ok()?;
-        let outputs = reply["outputs"].as_array()?;
+        let parsed: OutputsReply = serde_json::from_value(reply).ok()?;
         let mut names = Vec::new();
-        for output in outputs {
-            if let Some(name) = output["name"].as_str().filter(|n| !n.trim().is_empty())
-                && !names.iter().any(|existing| existing == name)
+        for output in parsed.outputs {
+            if let Some(name) = output.name.filter(|n| !n.trim().is_empty())
+                && !names.iter().any(|existing| existing == &name)
             {
-                names.push(name.to_string());
+                names.push(name);
             }
         }
         Some(names)
@@ -300,13 +302,14 @@ pub(super) fn wait_for_a_display_on(adapter: &dyn Adapter, mut pause: impl FnMut
     let mut said = false;
     loop {
         match adapter.outputs() {
-            Ok(reply) if reply["outputs"].as_array().is_some_and(|outputs| !outputs.is_empty()) => {
-                if said {
-                    log::info!("SHELL display connected");
+            Ok(reply) => {
+                if serde_json::from_value::<OutputsReply>(reply).is_ok_and(|parsed| !parsed.outputs.is_empty()) {
+                    if said {
+                        log::info!("SHELL display connected");
+                    }
+                    return Ok(());
                 }
-                return Ok(());
             }
-            Ok(_) => {}
             Err(e) if adapter.closed() => return Err(e),
             // A late reply: ask again.
             Err(e) => log::debug!("Outputs: {e}"),

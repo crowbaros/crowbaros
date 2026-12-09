@@ -3,13 +3,12 @@ use anyhow::{Context, Result, bail};
 use crowbar_ipc::shell_control::AdoptError;
 use crowbar_protocol::settings_bridge;
 use rustix::event::{PollFd, PollFlags, Timespec, poll};
-use serde::Deserialize;
 use std::{io::Write, os::unix::net::UnixStream, sync::Mutex, time::Duration};
 
 use super::protocol::{
-    Adapter, CONTROL_VERSION, ClipboardHistory, ControlRequest, Event, Frames, ShareKind, ShareScope,
-    SharesGrantRequest, SharesSnapshot, Snapshot, Target, Verdict, deliver_compositor_event, frame,
-    parse_shares_message, snapshot_from,
+    Adapter, CONTROL_VERSION, ClipboardHistory, ControlRequest, Event, Frames, IncomingMessage, IncomingReply,
+    ReplyBody, ShareKind, ShareScope, SharesGrantRequest, SharesPayload, SharesSnapshot, Snapshot, SnapshotPayload,
+    Target, deliver_compositor_event, frame,
 };
 use crate::channel::Sender;
 
@@ -98,14 +97,14 @@ impl Compositor {
 
     /// Sends one request and returns its reply. Events that arrive first are
     /// delivered and skipped.
-    fn request(&self, request: &ControlRequest<'_>) -> Result<serde_json::Value> {
+    fn request(&self, request: &ControlRequest<'_>) -> Result<ReplyBody> {
         let mut guard = self
             .channel
             .lock()
             .map_err(|_| anyhow::anyhow!("Compositor channel failed"))?;
         let channel = guard.as_mut().context("The compositor channel is closed")?;
-        let message = match channel.exchange(request, self.events.as_ref()) {
-            Ok(message) => message,
+        let reply = match channel.exchange(request, self.events.as_ref()) {
+            Ok(reply) => reply,
             Err(Failure::Late) if channel.owed < Self::MAX_OWED => {
                 channel.owed += 1;
                 bail!("The compositor's reply is late")
@@ -119,9 +118,9 @@ impl Compositor {
                 return Err(error);
             }
         };
-        match Verdict::deserialize(&message) {
-            Ok(Verdict::Error { message: why }) => bail!("The compositor refused: {why}"),
-            Ok(Verdict::Taken) | Err(_) => Ok(message),
+        match reply {
+            IncomingReply::Error { message: why } => bail!("The compositor refused: {why}"),
+            IncomingReply::Taken(body) => Ok(body),
         }
     }
 }
@@ -131,8 +130,7 @@ impl Channel {
         &mut self,
         request: &ControlRequest<'_>,
         events: Option<&Sender<Event>>,
-    ) -> Result<serde_json::Value, Failure> {
-        // A write that fails may have sent part of the frame.
+    ) -> Result<IncomingReply, Failure> {
         self.writer
             .write_all(&frame(request))
             .map_err(|error| Failure::Broken(error.into()))?;
@@ -146,21 +144,23 @@ impl Channel {
                 });
                 if late { Failure::Late } else { Failure::Broken(error) }
             })?;
-            let message: serde_json::Value = serde_json::from_str(&text)?;
-            if message.get("event").is_some() {
-                deliver_compositor_event(events, &message);
-                continue;
-            }
-            if message["reply"].is_string() {
-                if self.owed > 0 {
-                    self.owed -= 1;
-                    continue;
+            match serde_json::from_str::<IncomingMessage>(&text)? {
+                IncomingMessage::Event(event) => {
+                    deliver_compositor_event(events, event);
                 }
-                return Ok(message);
+                IncomingMessage::Reply(reply) => {
+                    if self.owed > 0 {
+                        self.owed -= 1;
+                        continue;
+                    }
+                    return Ok(reply);
+                }
+                IncomingMessage::Unexpected => {
+                    return Err(Failure::Broken(anyhow::anyhow!(
+                        "Unexpected message from the compositor"
+                    )));
+                }
             }
-            return Err(Failure::Broken(anyhow::anyhow!(
-                "Unexpected message from the compositor"
-            )));
         }
     }
 }
@@ -175,7 +175,7 @@ impl Adapter for Compositor {
             self.request(&ControlRequest::ClipboardClear)?;
         }
         let reply = self.request(&ControlRequest::ClipboardHistory)?;
-        Ok(serde_json::from_value::<ClipboardHistory>(reply)?.items)
+        Ok(reply.decode::<ClipboardHistory>()?.items)
     }
 
     fn set_theme(&self, colors: &crowbar_theme::ThemeColors) -> Result<()> {
@@ -188,7 +188,10 @@ impl Adapter for Compositor {
     }
 
     fn snapshot(&self) -> Result<Snapshot> {
-        snapshot_from(self.request(&ControlRequest::Snapshot)?)
+        Ok(self
+            .request(&ControlRequest::Snapshot)?
+            .decode::<SnapshotPayload>()?
+            .into_snapshot())
     }
 
     fn focus_workspace(&self, id: i32) -> Result<()> {
@@ -217,9 +220,7 @@ impl Adapter for Compositor {
     }
 
     fn prepare_screenshot(&self) -> Result<Target> {
-        Ok(serde_json::from_value(
-            self.request(&ControlRequest::PrepareScreenshot)?,
-        )?)
+        Ok(self.request(&ControlRequest::PrepareScreenshot)?.decode::<Target>()?)
     }
     fn launching(&self) -> Result<()> {
         self.request(&ControlRequest::Launching).map(drop)
@@ -245,6 +246,7 @@ impl Adapter for Compositor {
 
     fn outputs(&self) -> Result<serde_json::Value> {
         self.request(&ControlRequest::Settings(settings_bridge::Request::Outputs))
+            .map(ReplyBody::into_value)
     }
 
     fn configure_output(&self, request: serde_json::Value) -> Result<()> {
@@ -253,6 +255,7 @@ impl Adapter for Compositor {
 
     fn input_config(&self) -> Result<serde_json::Value> {
         self.request(&ControlRequest::Settings(settings_bridge::Request::InputConfig))
+            .map(ReplyBody::into_value)
     }
 
     fn configure_input(&self, request: serde_json::Value) -> Result<()> {
@@ -261,6 +264,7 @@ impl Adapter for Compositor {
 
     fn power_config(&self) -> Result<serde_json::Value> {
         self.request(&ControlRequest::Settings(settings_bridge::Request::PowerConfig))
+            .map(ReplyBody::into_value)
     }
 
     fn configure_power(&self, request: serde_json::Value) -> Result<()> {
@@ -314,8 +318,10 @@ impl Adapter for Compositor {
     }
 
     fn list_shares(&self) -> Result<SharesSnapshot> {
-        let reply = self.request(&ControlRequest::ListShares)?;
-        Ok(parse_shares_message(&reply)?)
+        Ok(self
+            .request(&ControlRequest::ListShares)?
+            .decode::<SharesPayload>()?
+            .into_snapshot())
     }
 
     fn stop_agent(&self) -> Result<()> {
@@ -351,14 +357,10 @@ impl Adapter for Compositor {
         };
         let (waiting, broken) = channel.reader.waiting();
         for text in waiting {
-            match serde_json::from_str::<serde_json::Value>(&text) {
-                Ok(message) => {
-                    if message.get("event").is_some() {
-                        deliver_compositor_event(self.events.as_ref(), &message);
-                    } else if message["reply"].is_string() && channel.owed > 0 {
-                        channel.owed -= 1;
-                    }
-                }
+            match serde_json::from_str::<IncomingMessage>(&text) {
+                Ok(IncomingMessage::Event(event)) => deliver_compositor_event(self.events.as_ref(), event),
+                Ok(IncomingMessage::Reply(_)) if channel.owed > 0 => channel.owed -= 1,
+                Ok(IncomingMessage::Reply(_) | IncomingMessage::Unexpected) => {}
                 Err(e) => log::warn!("Compositor: {e}"),
             }
         }
