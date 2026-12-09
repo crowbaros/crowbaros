@@ -3,7 +3,9 @@ use super::controls::control_id;
 use super::picker::{SettingsLine, settings_line};
 use super::turn::field_fill;
 use super::*;
-use crowbar_protocol::lever::normalize_window_id;
+use crowbar_protocol::lever::{
+    SHARE_KIND_DISPLAY, SHARE_KIND_USE_DISPLAY, SHARE_KIND_USE_WINDOW, SHARE_KIND_WINDOW, normalize_window_id,
+};
 
 /// Picks the initial highlighted row when opening the Window/Display Share
 /// popover:
@@ -65,7 +67,7 @@ pub(super) fn trusted_share_request_label(
         return None;
     }
     match req.kind.as_str() {
-        "window" | "use_window" => {
+        SHARE_KIND_WINDOW | SHARE_KIND_USE_WINDOW => {
             let norm = normalize_window_id(target);
             let w = controller
                 .shareable_windows
@@ -78,7 +80,7 @@ pub(super) fn trusted_share_request_label(
                 Some(short)
             }
         }
-        "display" | "use_display" => controller
+        SHARE_KIND_DISPLAY | SHARE_KIND_USE_DISPLAY => controller
             .shareable_displays
             .iter()
             .find(|d| d.as_str() == target)
@@ -935,10 +937,10 @@ impl AgentSurface {
                 }
                 if let Some(target) = req.target.as_deref() {
                     match (use_mode, req.kind.as_str()) {
-                        (false, "window") | (true, "use_window") => {
+                        (false, SHARE_KIND_WINDOW) | (true, SHARE_KIND_USE_WINDOW) => {
                             out.push(VisualShareTarget::Window(normalize_window_id(target)));
                         }
-                        (false, "display") | (true, "use_display") => {
+                        (false, SHARE_KIND_DISPLAY) | (true, SHARE_KIND_USE_DISPLAY) => {
                             out.push(VisualShareTarget::Display(target.to_string()));
                         }
                         _ => {}

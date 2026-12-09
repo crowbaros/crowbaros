@@ -1,5 +1,8 @@
 // SPDX-License-Identifier: MIT
-use crowbar_protocol::lever::{action_tool_name, bare_tool_name};
+use crowbar_protocol::lever::{
+    SHARE_KIND_DISPLAY, SHARE_KIND_SELECTION, SHARE_KIND_USE_DISPLAY, SHARE_KIND_USE_WINDOW, SHARE_KIND_WINDOW,
+    action_tool_name, bare_tool_name, share_kind_is_use,
+};
 use serde::Serialize;
 
 use super::{RequestAnswer, RequestQuestion, ShareAudit, answer_label};
@@ -86,14 +89,14 @@ pub(crate) struct ShareRequest {
 
 impl ShareRequest {
     pub(crate) fn is_use(&self) -> bool {
-        matches!(self.kind.as_str(), "use_window" | "use_display")
+        share_kind_is_use(&self.kind)
     }
 
     pub(crate) fn kind_label(&self) -> &'static str {
         match self.kind.as_str() {
-            "selection" => "Primary selection",
-            "window" | "use_window" => "Window",
-            "display" | "use_display" => "Display",
+            SHARE_KIND_SELECTION => "Primary selection",
+            SHARE_KIND_WINDOW | SHARE_KIND_USE_WINDOW => "Window",
+            SHARE_KIND_DISPLAY | SHARE_KIND_USE_DISPLAY => "Display",
             _ => "Clipboard",
         }
     }
@@ -111,8 +114,8 @@ impl ShareRequest {
             .map(str::trim)
             .filter(|s| !s.is_empty());
         match self.kind.as_str() {
-            "selection" => "The Agent wants to read your primary selection.".to_string(),
-            "window" => {
+            SHARE_KIND_SELECTION => "The Agent wants to read your primary selection.".to_string(),
+            SHARE_KIND_WINDOW => {
                 if let Some(label) = effective_label {
                     format!("The Agent wants to capture {label}.")
                 } else if let Some(target) = self.target.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
@@ -121,7 +124,7 @@ impl ShareRequest {
                     "The Agent wants to capture this window.".to_string()
                 }
             }
-            "display" => {
+            SHARE_KIND_DISPLAY => {
                 if let Some(name) =
                     effective_label.or_else(|| self.target.as_deref().map(str::trim).filter(|s| !s.is_empty()))
                 {
@@ -130,7 +133,7 @@ impl ShareRequest {
                     "The Agent wants to capture this display.".to_string()
                 }
             }
-            "use_window" => {
+            SHARE_KIND_USE_WINDOW => {
                 if let Some(label) = effective_label {
                     format!("The Agent wants to use {label}.")
                 } else if let Some(target) = self.target.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
@@ -139,7 +142,7 @@ impl ShareRequest {
                     "The Agent wants to use this window.".to_string()
                 }
             }
-            "use_display" => {
+            SHARE_KIND_USE_DISPLAY => {
                 if let Some(name) =
                     effective_label.or_else(|| self.target.as_deref().map(str::trim).filter(|s| !s.is_empty()))
                 {
@@ -226,14 +229,14 @@ pub(crate) fn format_shares_summary(shares: &[ShareAudit]) -> Option<String> {
     let mut labels: Vec<String> = Vec::new();
     for audit in shares {
         let label = match audit.kind.as_str() {
-            "selection" => "Selection".to_string(),
-            "window" => {
+            SHARE_KIND_SELECTION => "Selection".to_string(),
+            SHARE_KIND_WINDOW => {
                 match window_short_label(audit.app_id.as_deref(), audit.title.as_deref(), audit.target.as_deref()) {
                     Some(name) => format!("Window ({name})"),
                     None => "Window".to_string(),
                 }
             }
-            "display" => {
+            SHARE_KIND_DISPLAY => {
                 match audit
                     .target
                     .as_deref()
@@ -245,13 +248,13 @@ pub(crate) fn format_shares_summary(shares: &[ShareAudit]) -> Option<String> {
                     None => "Display".to_string(),
                 }
             }
-            "use_window" => {
+            SHARE_KIND_USE_WINDOW => {
                 match window_short_label(audit.app_id.as_deref(), audit.title.as_deref(), audit.target.as_deref()) {
                     Some(name) => format!("Use window ({name})"),
                     None => "Use window".to_string(),
                 }
             }
-            "use_display" => {
+            SHARE_KIND_USE_DISPLAY => {
                 match audit
                     .target
                     .as_deref()
@@ -275,9 +278,9 @@ pub(crate) fn format_shares_summary(shares: &[ShareAudit]) -> Option<String> {
 /// Human-readable audit line for one share take (never contains raw clipboard text or image bytes).
 pub(crate) fn format_share_audit_line(audit: &ShareAudit) -> String {
     let prefix = match audit.kind.as_str() {
-        "selection" => "Primary selection".to_string(),
-        "window" | "use_window" => {
-            let lead = if audit.kind == "use_window" {
+        SHARE_KIND_SELECTION => "Primary selection".to_string(),
+        SHARE_KIND_WINDOW | SHARE_KIND_USE_WINDOW => {
+            let lead = if audit.kind == SHARE_KIND_USE_WINDOW {
                 "Use window"
             } else {
                 "Window"
@@ -300,8 +303,8 @@ pub(crate) fn format_share_audit_line(audit: &ShareAudit) -> String {
                 None => lead.to_string(),
             }
         }
-        "display" | "use_display" => {
-            let lead = if audit.kind == "use_display" {
+        SHARE_KIND_DISPLAY | SHARE_KIND_USE_DISPLAY => {
+            let lead = if audit.kind == SHARE_KIND_USE_DISPLAY {
                 "Use display"
             } else {
                 "Display"
@@ -319,7 +322,7 @@ pub(crate) fn format_share_audit_line(audit: &ShareAudit) -> String {
         }
         _ => "Clipboard".to_string(),
     };
-    if matches!(audit.kind.as_str(), "use_window" | "use_display") && audit.bytes == 0 {
+    if share_kind_is_use(&audit.kind) && audit.bytes == 0 {
         return prefix;
     }
     if audit.mime == "unchanged" {

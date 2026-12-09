@@ -3,6 +3,7 @@ use super::super::types::{AgentCommand, Mark, Request, RequestQuestion, ShareReq
 use crate::agent::slash::Run;
 use crate::compositor::{ActiveCaptureStream, ActiveWindowUse, ShareAllowance, Snapshot};
 pub(crate) use crate::compositor::{ShareKind, ShareScope};
+use crowbar_protocol::lever::{SHARE_KIND_DISPLAY, SHARE_KIND_USE_DISPLAY, SHARE_KIND_USE_WINDOW, SHARE_KIND_WINDOW};
 
 /// Active clipboard Share mode shown in the composer for the current thread (or new thread).
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -52,16 +53,16 @@ impl VisualShareTarget {
 
     pub(crate) fn from_kind_target(kind: &str, target: String) -> Option<Self> {
         match kind {
-            "window" if !target.is_empty() => Some(VisualShareTarget::Window(target)),
-            "display" if !target.is_empty() => Some(VisualShareTarget::Display(target)),
+            SHARE_KIND_WINDOW if !target.is_empty() => Some(VisualShareTarget::Window(target)),
+            SHARE_KIND_DISPLAY if !target.is_empty() => Some(VisualShareTarget::Display(target)),
             _ => None,
         }
     }
 
     pub(crate) fn from_use_kind_target(kind: &str, target: String) -> Option<Self> {
         match kind {
-            "use_window" if !target.is_empty() => Some(VisualShareTarget::Window(target)),
-            "use_display" if !target.is_empty() => Some(VisualShareTarget::Display(target)),
+            SHARE_KIND_USE_WINDOW if !target.is_empty() => Some(VisualShareTarget::Window(target)),
+            SHARE_KIND_USE_DISPLAY if !target.is_empty() => Some(VisualShareTarget::Display(target)),
             _ => None,
         }
     }

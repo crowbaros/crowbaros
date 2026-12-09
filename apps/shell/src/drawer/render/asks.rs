@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: MIT
 use super::shares::trusted_share_request_label;
 use super::*;
+use crowbar_protocol::lever::{SHARE_KIND_DISPLAY, SHARE_KIND_USE_DISPLAY, SHARE_KIND_USE_WINDOW, SHARE_KIND_WINDOW};
 
 #[derive(Clone)]
 enum DockedDismissTarget {
@@ -80,9 +81,9 @@ fn request_card_heading(
 
 fn share_request_icon(kind: &str) -> &'static str {
     match kind {
-        "window" => "application",
-        "display" => "display",
-        "use_window" | "use_display" => "pointer",
+        SHARE_KIND_WINDOW => "application",
+        SHARE_KIND_DISPLAY => "display",
+        SHARE_KIND_USE_WINDOW | SHARE_KIND_USE_DISPLAY => "pointer",
         _ => "clipboard",
     }
 }
@@ -110,8 +111,10 @@ fn share_request_choices(req: &agent::ShareRequest) -> [(&'static str, &'static 
 fn render_share_prompt_body(controller: &AgentRenderSnapshot, req: &agent::ShareRequest, p: Palette) -> Div {
     let trusted_label = trusted_share_request_label(controller, req);
     let display_label = trusted_label.as_deref().or(req.label.as_deref());
-    if matches!(req.kind.as_str(), "window" | "display" | "use_window" | "use_display")
-        && let Some(lbl) = display_label
+    if matches!(
+        req.kind.as_str(),
+        SHARE_KIND_WINDOW | SHARE_KIND_DISPLAY | SHARE_KIND_USE_WINDOW | SHARE_KIND_USE_DISPLAY
+    ) && let Some(lbl) = display_label
     {
         let (name, detail) = match lbl.split_once(" — ") {
             Some((n, d)) => (n.trim(), Some(d.trim())),

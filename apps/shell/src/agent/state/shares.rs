@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: MIT
+use crowbar_protocol::lever::{share_kind_is_capture, share_kind_is_use};
 use std::collections::BTreeMap;
 
 use super::super::types::{RequestView, RootSign, request_view, share_request_view};
@@ -31,7 +32,7 @@ impl AgentState {
             .filter_map(|a| {
                 if !a.turn_only
                     && a.thread == thread
-                    && matches!(a.kind.as_str(), "window" | "display")
+                    && share_kind_is_capture(&a.kind)
                     && let Some(target) = a.target.as_deref().filter(|t| !t.is_empty())
                 {
                     Some((a.kind.clone(), target.to_string()))
@@ -50,7 +51,7 @@ impl AgentState {
             .filter_map(|a| {
                 if !a.turn_only
                     && a.thread == thread
-                    && matches!(a.kind.as_str(), "use_window" | "use_display")
+                    && share_kind_is_use(&a.kind)
                     && let Some(target) = a.target.as_deref().filter(|t| !t.is_empty())
                 {
                     Some((a.kind.clone(), target.to_string()))
@@ -69,7 +70,7 @@ impl AgentState {
             .filter_map(|a| {
                 if a.turn_only
                     && a.thread == thread
-                    && matches!(a.kind.as_str(), "use_window" | "use_display")
+                    && share_kind_is_use(&a.kind)
                     && let Some(target) = a.target.as_deref().filter(|t| !t.is_empty())
                 {
                     Some((a.kind.clone(), target.to_string()))
