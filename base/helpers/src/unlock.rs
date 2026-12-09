@@ -25,7 +25,8 @@ use crate::{crypt, keyring, sys};
 use crowbar_ipc::unlock::{PASSWORD_FIELD, UnlockReply};
 use crowbar_ipc::{frames, line, secret::wipe};
 use crowbar_person::app_environment;
-use serde_json::{Value, json};
+use serde::{Deserialize, Deserializer, Serialize};
+use serde_json::Value;
 use std::io::Read;
 use std::os::unix::net::{UnixListener, UnixStream};
 use std::path::Path;
@@ -238,23 +239,45 @@ const MAX_COMPOSITOR_MESSAGE: usize = 4096;
 /// Sends `lock` or `unlock` to the compositor at `path`, and returns its
 /// refusal, if any.
 fn tell_compositor(path: &Path, op: &str) -> Result<(), String> {
-    let reply = (|| -> std::io::Result<Value> {
+    let reply = (|| -> std::io::Result<AuthorityReply> {
         let mut connection = UnixStream::connect(path)?;
         connection.set_read_timeout(Some(Duration::from_secs(5)))?;
         connection.set_write_timeout(Some(Duration::from_secs(5)))?;
         frames::state_version(&mut connection, COMPOSITOR_VERSION, MAX_COMPOSITOR_MESSAGE)?;
-        frames::write_frame(&mut connection, &json!({ "op": op }))?;
+        frames::write_frame(&mut connection, &AuthorityRequest { op })?;
         frames::read_frame(&mut connection, MAX_COMPOSITOR_MESSAGE).map_err(std::io::Error::from)
     })()
     .map_err(|e| e.to_string())?;
-    if reply["reply"] == "ok" {
-        return Ok(());
+    match reply {
+        AuthorityReply::Done => Ok(()),
+        AuthorityReply::Refused(Some(why)) => Err(why),
+        AuthorityReply::Refused(None) => Err("The compositor refused".into()),
     }
-    Err(reply["message"]
-        .as_str()
-        .filter(|m| !m.is_empty())
-        .unwrap_or("The compositor refused")
-        .into())
+}
+
+#[derive(Serialize)]
+struct AuthorityRequest<'a> {
+    op: &'a str,
+}
+
+#[derive(Debug, PartialEq, Eq)]
+enum AuthorityReply {
+    Done,
+    Refused(Option<String>),
+}
+
+impl<'de> Deserialize<'de> for AuthorityReply {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        let reply = Value::deserialize(deserializer)?;
+        if reply.get("reply").and_then(Value::as_str) == Some("ok") {
+            return Ok(Self::Done);
+        }
+        let why = reply
+            .get("message")
+            .and_then(Value::as_str)
+            .filter(|why| !why.is_empty());
+        Ok(Self::Refused(why.map(str::to_string)))
+    }
 }
 
 /// `crowbar-unlock [lock | hash PASSWORD]`.
@@ -802,6 +825,225 @@ mod tests {
         let refusal = tell_compositor(&dir.path().join("compositor"), "unlock").unwrap_err();
         served.join().unwrap();
         refusal
+    }
+
+    const UNLOCK_FRAME: &[u8] = b"\0\0\0\x0f{\"op\":\"unlock\"}";
+    const NO_REASON: &str = "The compositor refused";
+
+    fn told_by_a_compositor_that_answers(reply: &'static str) -> Result<(), String> {
+        let (dir, served) = compositor_answering(reply);
+        let told = tell_compositor(&dir.path().join("compositor"), "unlock");
+        assert_eq!(served.join().unwrap(), json!({"op": "unlock"}), "{reply}");
+        told
+    }
+
+    fn told_by_a_compositor_that_says(says: &'static [u8]) -> Result<(), String> {
+        let (dir, served) = compositor(vec![(VERSION, VERSION), (UNLOCK_FRAME, says)]);
+        let told = tell_compositor(&dir.path().join("compositor"), "unlock");
+        served.join().unwrap();
+        told
+    }
+
+    #[test]
+    fn a_request_to_the_compositor_is_its_op_and_nothing_else_whatever_the_op() {
+        for (op, frame) in [
+            ("lock", b"\0\0\0\x0d{\"op\":\"lock\"}".as_slice()),
+            ("unlock", UNLOCK_FRAME),
+            ("", b"\0\0\0\x09{\"op\":\"\"}"),
+            ("a \"b\"\n", b"\0\0\0\x12{\"op\":\"a \\\"b\\\"\\n\"}"),
+            ("caf\u{e9}", b"\0\0\0\x0e{\"op\":\"caf\xc3\xa9\"}"),
+        ] {
+            let (dir, served) = compositor(vec![(VERSION, VERSION), (frame, b"\0\0\0\x0e{\"reply\":\"ok\"}")]);
+            assert_eq!(tell_compositor(&dir.path().join("compositor"), op), Ok(()), "{op:?}");
+            served.join().unwrap();
+        }
+    }
+
+    #[test]
+    fn only_a_reply_of_ok_is_done_whatever_else_the_reply_holds() {
+        for reply in [
+            r#"{"reply":"ok"}"#,
+            r#"  { "reply" : "ok" }  "#,
+            r#"{"reply":"ok","message":"not read","more":[1,{"reply":"error"}],"code":7}"#,
+            r#"{"message":"not read","reply":"ok"}"#,
+            r#"{"reply":"error","message":"not read","reply":"ok"}"#,
+        ] {
+            assert_eq!(told_by_a_compositor_that_answers(reply), Ok(()), "{reply}");
+        }
+    }
+
+    #[test]
+    fn a_reply_that_is_not_ok_is_a_refusal_with_its_message_where_that_is_a_string_that_is_not_empty() {
+        for (reply, refusal) in [
+            (r#"{"reply":"error","message":"not now"}"#, "not now"),
+            (r#"{"message":"not now","reply":"error"}"#, "not now"),
+            (
+                r#"{"reply":"error","message":"not now","code":7,"more":{"message":"other"}}"#,
+                "not now",
+            ),
+            (r#"{"reply":"error","message":"first","message":"last"}"#, "last"),
+            (r#"{"reply":"ok","reply":"error","message":"not now"}"#, "not now"),
+            (r#"{"reply":"error","message":" "}"#, " "),
+            (
+                r#"{"reply":"error","message":"caf\u00e9 \"no\"\n"}"#,
+                "caf\u{e9} \"no\"\n",
+            ),
+            (r#"{"reply":"later","message":"busy"}"#, "busy"),
+            (r#"{"message":"no reply named"}"#, "no reply named"),
+            (r#"{"reply":"OK","message":"not ok"}"#, "not ok"),
+            (r#"{"reply":true,"message":"not ok"}"#, "not ok"),
+            (r#"{"reply":"error"}"#, NO_REASON),
+            (r#"{"reply":"error","message":""}"#, NO_REASON),
+            (r#"{"reply":"error","message":7}"#, NO_REASON),
+            (r#"{"reply":"error","message":null}"#, NO_REASON),
+            (r#"{"reply":"error","message":["not now"]}"#, NO_REASON),
+            (r#"{"reply":"error","message":{"message":"not now"}}"#, NO_REASON),
+            (r#"{"reply":"error","Message":"not now"}"#, NO_REASON),
+            (r#"{"reply":"later"}"#, NO_REASON),
+            (r#"{"reply":"OK"}"#, NO_REASON),
+            (r#"{"reply":" ok"}"#, NO_REASON),
+            (r#"{"reply":"ok "}"#, NO_REASON),
+            (r#"{"reply":""}"#, NO_REASON),
+            (r#"{"reply":true}"#, NO_REASON),
+            (r#"{"reply":1}"#, NO_REASON),
+            (r#"{"reply":null}"#, NO_REASON),
+            (r#"{"reply":["ok"]}"#, NO_REASON),
+            (r#"{"reply":{"reply":"ok"}}"#, NO_REASON),
+            (r#"{"Reply":"ok"}"#, NO_REASON),
+            (r#"{"ok":true}"#, NO_REASON),
+            (r#"{}"#, NO_REASON),
+        ] {
+            assert_eq!(
+                told_by_a_compositor_that_answers(reply),
+                Err(refusal.to_string()),
+                "{reply}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_reply_that_is_not_an_object_is_a_refusal_with_no_reason() {
+        for reply in [
+            "[]",
+            r#"["ok"]"#,
+            r#"["ok","not now"]"#,
+            r#"[{"reply":"ok"}]"#,
+            r#""ok""#,
+            r#""reply""#,
+            "true",
+            "false",
+            "null",
+            "0",
+            "1.5",
+        ] {
+            assert_eq!(
+                told_by_a_compositor_that_answers(reply),
+                Err(NO_REASON.to_string()),
+                "{reply}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_reply_that_is_not_json_is_the_readers_error() {
+        for (says, error) in [
+            (b"\0\0\0\x00".as_slice(), "EOF while parsing a value at line 1 column 0"),
+            (b"\0\0\0\x02ok", "expected value at line 1 column 1"),
+            (
+                b"\0\0\0\x0d{\"reply\":\"ok\"",
+                "EOF while parsing an object at line 1 column 13",
+            ),
+            (
+                b"\0\0\0\x10{\"reply\":\"ok\"} x",
+                "trailing characters at line 1 column 16",
+            ),
+            (
+                b"\0\0\0\x1c{\"reply\":\"ok\"}{\"reply\":\"ok\"}",
+                "trailing characters at line 1 column 15",
+            ),
+            (
+                b"\0\0\0\x0e{\"reply\":\"o\xff\"}",
+                "invalid unicode code point at line 1 column 12",
+            ),
+            (b"\0\0\0\x0c{reply:\"ok\"}", "key must be a string at line 1 column 2"),
+        ] {
+            assert_eq!(
+                told_by_a_compositor_that_says(says),
+                Err(error.to_string()),
+                "{}",
+                String::from_utf8_lossy(says)
+            );
+        }
+    }
+
+    #[test]
+    fn a_compositor_that_closes_before_its_whole_reply_or_sends_one_too_long_is_the_readers_error() {
+        for (says, error) in [
+            (b"".as_slice(), "peer closed the connection"),
+            (b"\0\0", "peer closed the connection"),
+            (b"\0\0\0\x0e{\"reply\":", "peer closed the connection"),
+            (b"\0\0\x10\x01", "frame too long (4097 bytes, limit 4096)"),
+        ] {
+            assert_eq!(
+                told_by_a_compositor_that_says(says),
+                Err(error.to_string()),
+                "{}",
+                String::from_utf8_lossy(says)
+            );
+        }
+    }
+
+    #[test]
+    fn the_request_and_the_reply_are_the_messages_of_fulcrums_unlock_authority_contract() {
+        for (op, (file, request)) in [
+            ("lock", authority_contract!("lock.request")),
+            ("unlock", authority_contract!("unlock.request")),
+        ] {
+            assert_eq!(
+                serde_json::to_value(AuthorityRequest { op }).unwrap(),
+                serde_json::from_str::<Value>(request).unwrap(),
+                "{file}"
+            );
+            assert_eq!(
+                serde_json::to_string(&AuthorityRequest { op }).unwrap(),
+                format!("{{\"op\":\"{op}\"}}")
+            );
+        }
+        for (file, reply) in [authority_contract!("lock.reply"), authority_contract!("unlock.reply")] {
+            assert_eq!(
+                serde_json::from_str::<AuthorityReply>(reply).unwrap(),
+                AuthorityReply::Done,
+                "{file}"
+            );
+        }
+        let (file, refused) = authority_contract!("error.reply");
+        let why = serde_json::from_str::<Value>(refused).unwrap()["message"]
+            .as_str()
+            .unwrap()
+            .to_string();
+        assert!(!why.is_empty());
+        assert_eq!(
+            serde_json::from_str::<AuthorityReply>(refused).unwrap(),
+            AuthorityReply::Refused(Some(why)),
+            "{file}"
+        );
+        assert_eq!(
+            serde_json::from_str::<AuthorityReply>(r#"{"reply":"error","message":""}"#).unwrap(),
+            AuthorityReply::Refused(None)
+        );
+        assert_eq!(
+            serde_json::from_str::<AuthorityReply>("[]").unwrap(),
+            AuthorityReply::Refused(None)
+        );
+        assert!(serde_json::from_str::<AuthorityReply>(r#"{"reply":"ok""#).is_err());
+    }
+
+    #[test]
+    fn the_longest_reply_the_helper_reads_is_read() {
+        let message = format!(r#"{{"reply":"error","message":"{}"}}"#, "n".repeat(4096 - 30));
+        assert_eq!(message.len(), 4096);
+        let reply: &'static str = Box::leak(message.into_boxed_str());
+        assert_eq!(told_by_a_compositor_that_answers(reply), Err("n".repeat(4096 - 30)));
     }
 
     #[test]
