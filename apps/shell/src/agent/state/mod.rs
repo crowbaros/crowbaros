@@ -622,4 +622,38 @@ impl AgentState {
         self.refresh_mark();
         self.mark != before
     }
+
+    pub(crate) fn enter_list_view(&mut self) {
+        self.list_view = true;
+    }
+
+    pub(crate) fn clear_error(&mut self) {
+        self.error = None;
+    }
+
+    pub(crate) fn show_error(&mut self, message: impl Into<String>) {
+        self.error = Some(message.into());
+    }
+
+    pub(crate) fn begin_loading(&mut self) {
+        self.loading = true;
+        self.error = None;
+    }
+
+    pub(crate) fn begin_choosing_free_models(&mut self, enabled: bool) {
+        self.error = None;
+        if enabled {
+            self.sign_in_launched = false;
+        }
+    }
+
+    pub(crate) fn begin_sign_in(&mut self) {
+        self.error = None;
+        self.sign_in_launched = true;
+    }
+
+    pub(crate) fn sign_in_launch_failed(&mut self, error: String) {
+        self.sign_in_launched = false;
+        self.error = Some(error);
+    }
 }

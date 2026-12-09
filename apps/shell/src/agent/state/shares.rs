@@ -103,6 +103,11 @@ impl AgentState {
         changed || self.mark != before_mark
     }
 
+    /// Marks the Agent's hands as stopped until Fulcrum reports otherwise.
+    pub(crate) fn mark_hands_stopped(&mut self) {
+        self.hands_stopped = true;
+    }
+
     /// Sets YOLO mode and the threads' root allowances as Fulcrum holds
     /// them. Returns whether anything changed.
     pub(crate) fn set_root_state(&mut self, yolo: bool, allowances: Vec<String>) -> bool {

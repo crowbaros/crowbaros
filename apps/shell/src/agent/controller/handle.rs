@@ -290,7 +290,7 @@ impl AgentController {
                 if !self.state.list_view {
                     if text_changed && self.composer.said_of.as_deref() != Some(text.as_str()) {
                         self.composer.said_of = None;
-                        self.state.error = None;
+                        self.state.clear_error();
                     }
                     let key = draft_key(&self.state);
                     if text.trim().is_empty() || slash::is_drawer_command(&text) {
@@ -465,7 +465,7 @@ impl AgentController {
                 }
             }
             AgentIntent::RootAskFailed(message) => {
-                self.state.error = Some(message);
+                self.state.show_error(message);
                 if self.drawer_up {
                     effects.push(AgentEffect::NotifyDrawer);
                 }
@@ -511,7 +511,7 @@ impl AgentController {
             }
             AgentIntent::SendNotSent { message } => {
                 // Keep `hands_stopped` true so the retry resumes Fulcrum before sending.
-                self.state.hands_stopped = true;
+                self.state.mark_hands_stopped();
                 self.composer.submitted = None;
                 self.shares.restore_unsent_picks();
                 self.shares.revoke_unsent_shares(&self.state, &mut effects);
@@ -546,8 +546,7 @@ impl AgentController {
             }
             AgentIntent::SignInLaunchResult(result) => {
                 if let Err(error) = result {
-                    self.state.sign_in_launched = false;
-                    self.state.error = Some(error);
+                    self.state.sign_in_launch_failed(error);
                     effects.push(AgentEffect::SyncAgentView);
                     if self.drawer_up {
                         effects.push(AgentEffect::NotifyDrawer);

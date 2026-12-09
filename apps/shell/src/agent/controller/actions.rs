@@ -43,7 +43,7 @@ impl AgentController {
             ThreadAction::List => {
                 self.asks.put_away(&mut self.composer.drafts);
                 self.asks.sync_composer_placeholder(&self.state, effects);
-                self.state.list_view = true;
+                self.state.enter_list_view();
                 self.in_hand.leave_thread();
                 self.shares.close_share_menu();
                 self.project.close();
@@ -99,7 +99,7 @@ impl AgentController {
                 self.project.place = Some("~/Projects".into());
                 self.project.name.clear();
                 self.project.folder = "~/Projects".into();
-                self.state.error = None;
+                self.state.clear_error();
                 effects.push(AgentEffect::SetProjectNameText(String::new()));
                 effects.push(AgentEffect::SetProjectFolderText("~/Projects".into()));
                 effects.push(AgentEffect::ProjectFormOpened);
@@ -107,7 +107,7 @@ impl AgentController {
             }
             ThreadAction::CancelMakeProject => {
                 self.project.close();
-                self.state.error = None;
+                self.state.clear_error();
                 effects.push(AgentEffect::Focus(FocusTarget::Composer));
             }
             ThreadAction::PickProjectPlace(place) => {
@@ -116,7 +116,7 @@ impl AgentController {
                 self.project.browse_open = false;
                 self.project.browse_loading = false;
                 self.project.error = None;
-                self.state.error = None;
+                self.state.clear_error();
                 self.project.folder = next.clone();
                 effects.push(AgentEffect::SetProjectFolderText(next));
                 if self.project.name.trim().is_empty() {
@@ -154,7 +154,7 @@ impl AgentController {
                 self.project.browse_open = false;
                 self.project.browse_loading = false;
                 self.project.error = None;
-                self.state.error = None;
+                self.state.clear_error();
                 self.project.folder = folder.clone();
                 effects.push(AgentEffect::SetProjectFolderText(folder));
                 effects.push(AgentEffect::Focus(FocusTarget::ProjectFolder));
@@ -177,8 +177,7 @@ impl AgentController {
                     && self.state.configured
                     && let Some(thread) = self.state.thread.clone()
                 {
-                    self.state.loading = true;
-                    self.state.error = None;
+                    self.state.begin_loading();
                     effects.push(AgentEffect::SendLeverCommand(AgentCommand::MakeProject {
                         thread,
                         name: req_name,
@@ -232,15 +231,15 @@ impl AgentController {
                     .find(|t| t.thread == thread)
                     .map(|t| t.title.as_str());
                 if title.is_empty() {
-                    self.state.error = Some("A thread's title cannot be empty.".into());
+                    self.state.show_error("A thread's title cannot be empty.");
                 } else if named != Some(title.as_str()) && self.state.configured {
-                    self.state.error = None;
+                    self.state.clear_error();
                     effects.push(AgentEffect::SendLeverCommand(AgentCommand::Rename { thread, title }));
                 }
             }
             ThreadAction::RegenerateTitle(thread) => {
                 if self.state.configured {
-                    self.state.error = None;
+                    self.state.clear_error();
                     effects.push(AgentEffect::SendLeverCommand(AgentCommand::RegenerateTitle { thread }));
                 }
             }
@@ -267,12 +266,12 @@ impl AgentController {
                         .filter(|cwd| !cwd.is_empty());
                     match folder {
                         Some(folder) => effects.push(AgentEffect::Copy(folder)),
-                        None => self.state.error = Some("This thread has no folder to copy.".into()),
+                        None => self.state.show_error("This thread has no folder to copy."),
                     }
                 }
                 CopyWhat::Thread => {
                     if self.state.configured {
-                        self.state.error = None;
+                        self.state.clear_error();
                         self.in_hand.copy_asked(thread.clone());
                         effects.push(AgentEffect::SendLeverCommand(AgentCommand::Transcript { thread }));
                     }
@@ -300,10 +299,7 @@ impl AgentController {
             ThreadAction::Subagent(id) => self.unfolded.toggle_subagent(id),
             ThreadAction::ChooseFreeModels(enabled) => {
                 if self.state.connected && !self.state.no_harness && self.state.configured {
-                    self.state.error = None;
-                    if enabled {
-                        self.state.sign_in_launched = false;
-                    }
+                    self.state.begin_choosing_free_models(enabled);
                     let instance = self.state.opencode_instance_id().map(str::to_string);
                     effects.push(AgentEffect::SendLeverCommand(AgentCommand::SetFreeModels {
                         instance,
@@ -313,14 +309,13 @@ impl AgentController {
             }
             ThreadAction::SignIn => {
                 if self.state.connected && !self.state.no_harness {
-                    self.state.error = None;
-                    self.state.sign_in_launched = true;
+                    self.state.begin_sign_in();
                     effects.push(AgentEffect::AgentKeyboard(false));
                     effects.push(AgentEffect::LaunchSignIn);
                 }
             }
             ThreadAction::OpenSettings { page } => {
-                self.state.error = None;
+                self.state.clear_error();
                 effects.push(AgentEffect::AgentKeyboard(false));
                 effects.push(AgentEffect::LaunchSettings { page });
             }
@@ -360,9 +355,10 @@ impl AgentController {
         }
         // Only the thread in front waits on Lever's answer to be shown.
         if in_front {
-            self.state.loading = true;
+            self.state.begin_loading();
+        } else {
+            self.state.clear_error();
         }
-        self.state.error = None;
         effects.push(AgentEffect::SendLeverCommand(AgentCommand::Lifecycle {
             thread,
             delete,

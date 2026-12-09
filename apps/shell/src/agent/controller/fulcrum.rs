@@ -42,7 +42,7 @@ impl AgentController {
     }
 
     pub(super) fn stop_all_hands(&mut self, effects: &mut Vec<AgentEffect>) {
-        self.state.hands_stopped = true;
+        self.state.mark_hands_stopped();
         self.stop_unconfirmed = true;
         effects.push(AgentEffect::StopAgentHands);
         effects.push(AgentEffect::SyncAgentView);

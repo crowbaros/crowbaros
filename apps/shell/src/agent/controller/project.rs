@@ -58,7 +58,7 @@ impl ProjectFormState {
         self.name = name.clone();
         if changed {
             self.error = None;
-            state.error = None;
+            state.clear_error();
         }
         if let Some(place) = self.place.clone() {
             let offered = join_project_place(&place, &name);
@@ -75,7 +75,7 @@ impl ProjectFormState {
         self.folder = folder.clone();
         if changed {
             self.error = None;
-            state.error = None;
+            state.clear_error();
         }
         if let Some(place) = self.place.as_deref() {
             let offered = join_project_place(place, &self.name);
