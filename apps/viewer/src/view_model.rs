@@ -155,13 +155,6 @@ pub(crate) fn desired_pdf_pages(page: usize, count: usize) -> Range<usize> {
     page_range(page, count, 1, 2)
 }
 
-/// Retain a little more than the request range so a short reverse scroll does
-/// not immediately rerender pages. The raster cache is bounded to six pages.
-#[cfg(test)]
-pub(crate) fn retained_pdf_pages(page: usize, count: usize) -> Range<usize> {
-    page_range(page, count, 2, 3)
-}
-
 fn page_range(page: usize, count: usize, before: usize, after: usize) -> Range<usize> {
     if count == 0 {
         return 0..0;
@@ -335,6 +328,11 @@ mod tests {
         assert_eq!(visible_pdf_pages(0, 2, 900.0, 100.0), 0..2);
         assert_eq!(visible_pdf_pages(0, 100, f32::NAN, 0.0), 0..3);
     }
+
+    fn retained_pdf_pages(page: usize, count: usize) -> Range<usize> {
+        page_range(page, count, 2, 3)
+    }
+
     #[test]
     fn pdf_ranges_stay_in_document_and_bound_live_rasters() {
         assert_eq!(desired_pdf_pages(0, 100), 0..3);
