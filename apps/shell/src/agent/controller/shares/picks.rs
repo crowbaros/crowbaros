@@ -242,7 +242,7 @@ impl Shares {
         {
             to_revoke.push(removed);
         }
-        for a in &state.active_allowances {
+        for a in state.active_allowances() {
             if a.thread == tid
                 && let Some(target_str) = a.target.as_ref()
                 && let Some(parsed) = VisualShareTarget::from_kind_target(&a.kind, target_str.clone())
@@ -407,7 +407,7 @@ impl Shares {
         if let Some(removed) = self.pending_use_allowance.remove(tid) {
             to_revoke.push(removed);
         }
-        for a in &state.active_allowances {
+        for a in state.active_allowances() {
             if a.thread == tid
                 && let Some(target_str) = a.target.as_ref()
                 && let Some(parsed) = VisualShareTarget::from_use_kind_target(&a.kind, target_str.clone())

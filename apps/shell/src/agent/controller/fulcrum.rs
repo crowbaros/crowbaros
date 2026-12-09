@@ -12,7 +12,7 @@ impl AgentController {
         effects: &mut Vec<AgentEffect>,
     ) {
         let confirmed_pending = self.shares.fulcrum_reported(&allowances);
-        let prev_mark = self.state.mark;
+        let prev_mark = self.state.mark();
         let prev_stream_active = self.state.any_capture_stream_active();
         if stopped {
             self.stop_unconfirmed = false;
@@ -22,12 +22,12 @@ impl AgentController {
             .state
             .set_shares_state(allowances, active_uses, active_streams, stopped)
             || confirmed_pending;
-        let mark_changed = self.state.mark != prev_mark;
+        let mark_changed = self.state.mark() != prev_mark;
         let stream_changed = self.state.any_capture_stream_active() != prev_stream_active;
         if mark_changed {
             effects.push(AgentEffect::LogMarkChange {
                 prev: prev_mark,
-                next: self.state.mark,
+                next: self.state.mark(),
             });
         }
         effects.push(AgentEffect::SyncMarkOverlay);

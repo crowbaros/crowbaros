@@ -433,7 +433,7 @@ impl AgentSurface {
     /// YOLO mode's switch, in the header of every view (ADR 0054). Off, a
     /// press asks Fulcrum for its ask; on, a press turns it off at once.
     pub(super) fn yolo_switch(&self, state: &agent::AgentState, p: Palette, cx: &mut Context<Self>) -> Stateful<Div> {
-        let on = state.yolo_mode;
+        let on = state.yolo_mode();
         let amber = yolo_amber(p);
         let fill = style::hover_fill(p);
         let (track, thumb) = if on {
@@ -493,7 +493,7 @@ impl AgentSurface {
     /// While YOLO mode is on: an amber strip under the header, in every view,
     /// that says so and turns it off.
     pub(super) fn yolo_strip(&self, state: &agent::AgentState, p: Palette, cx: &mut Context<Self>) -> Option<Div> {
-        if !state.yolo_mode {
+        if !state.yolo_mode() {
             return None;
         }
         let amber = yolo_amber(p);

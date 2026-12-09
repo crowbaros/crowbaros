@@ -377,7 +377,7 @@ impl AgentController {
             effort,
             shares,
         };
-        if self.state.hands_stopped {
+        if self.state.hands_stopped() {
             // Keep `hands_stopped` until Fulcrum confirms `stopped: false` so a failed resume retries on next send.
             self.stop_unconfirmed = false;
             effects.push(AgentEffect::ResumeAndSend {

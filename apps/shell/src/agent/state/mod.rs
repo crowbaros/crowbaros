@@ -8,6 +8,8 @@ mod models;
 mod shares;
 #[cfg(test)]
 mod snapshot_tests;
+#[cfg(test)]
+mod test_support;
 
 use super::types::{
     CommandInfo, EffortInfo, LastPick, Mark, ModeInfo, ModelInfo, NewThreadStart, Offer, RequestView, ResumedThread,
@@ -85,7 +87,7 @@ pub(crate) struct AgentState {
     /// The mark across every thread: `waiting` while any request waits,
     /// else `working` while any thread works, else `done` until the drawer
     /// is summoned or put away after a turn ended, else `idle`.
-    pub(crate) mark: Mark,
+    mark: Mark,
     /// The thread's mode, as Lever has it.
     pub(crate) mode: Option<String>,
     /// The mode picked for the drawer's new thread, sent with its first message.
@@ -135,46 +137,46 @@ pub(crate) struct AgentState {
     pub(crate) commands: Vec<CommandInfo>,
     pub(crate) thread_commands: Option<Vec<CommandInfo>>,
     /// The threads working and waiting, from Lever's `activity`.
-    pub(crate) working_threads: Vec<String>,
-    pub(crate) waiting_threads: Vec<String>,
+    working_threads: Vec<String>,
+    waiting_threads: Vec<String>,
     /// Every wait that outlasts its turn, on every thread, in the order they
     /// were set (ADR 0052, ADR 0058).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub(crate) waits: Vec<WaitWire>,
+    waits: Vec<WaitWire>,
     /// The threads whose asks to act as root wait over the Agent's surface,
     /// from Fulcrum's `asks` event. Fulcrum draws each; the mark shows them.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub(crate) ask_threads: Vec<String>,
+    ask_threads: Vec<String>,
     /// Whether YOLO mode is on, from Fulcrum's `root` event (ADR 0054).
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
-    pub(crate) yolo_mode: bool,
+    yolo_mode: bool,
     /// The threads that hold a root allowance, from Fulcrum's `root` event.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub(crate) root_allowances: Vec<String>,
+    root_allowances: Vec<String>,
     /// Active Fulcrum Allowances across all threads (`shares_changed` / `list_shares`).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub(crate) active_allowances: Vec<ShareAllowance>,
+    active_allowances: Vec<ShareAllowance>,
     /// Windows where an Agent thread's pointer is currently at work in Fulcrum
     /// (`shares_changed` / `list_shares` `active_uses`).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub(crate) active_uses: Vec<ActiveWindowUse>,
+    active_uses: Vec<ActiveWindowUse>,
     /// Windows or displays currently watched by an open capture stream in Fulcrum
     /// (`shares_changed` / `list_shares` `active_streams`).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub(crate) active_streams: Vec<ActiveCaptureStream>,
+    active_streams: Vec<ActiveCaptureStream>,
     /// True while Fulcrum's global stop hold is active (`Super+Escape` or mark stop control).
     #[serde(default)]
-    pub(crate) hands_stopped: bool,
+    hands_stopped: bool,
     /// True briefly right after Fulcrum serves a live `share_take`, highlighting the bar mark.
     #[serde(skip)]
-    pub(crate) take_highlight: bool,
+    take_highlight: bool,
     /// Lever has said which threads work and wait on this connection.
     #[serde(skip)]
-    pub(super) watching: bool,
+    watching: bool,
     /// The mark from the drawer's own thread alone: what the mark is before
     /// Lever's `activity` arrives, and where `done` is held after it does.
     #[serde(skip)]
-    pub(super) thread_mark: Mark,
+    thread_mark: Mark,
     #[serde(skip)]
     working_before_disconnect: Option<String>,
 }
@@ -621,6 +623,43 @@ impl AgentState {
         }
         self.refresh_mark();
         self.mark != before
+    }
+
+    pub(crate) fn mark(&self) -> Mark {
+        self.mark
+    }
+
+    pub(crate) fn mark_highlighted(&self) -> bool {
+        self.take_highlight || self.any_capture_stream_active()
+    }
+
+    pub(crate) fn effective_mark(&self) -> Mark {
+        if self.take_highlight && self.mark == Mark::Idle {
+            Mark::Looking
+        } else {
+            self.mark
+        }
+    }
+
+    pub(crate) fn yolo_mode(&self) -> bool {
+        self.yolo_mode
+    }
+
+    pub(crate) fn active_allowances(&self) -> &[ShareAllowance] {
+        &self.active_allowances
+    }
+
+    pub(crate) fn active_uses(&self) -> &[ActiveWindowUse] {
+        &self.active_uses
+    }
+
+    #[cfg(any(test, feature = "gallery"))]
+    pub(crate) fn active_streams(&self) -> &[ActiveCaptureStream] {
+        &self.active_streams
+    }
+
+    pub(crate) fn hands_stopped(&self) -> bool {
+        self.hands_stopped
     }
 
     pub(crate) fn enter_list_view(&mut self) {

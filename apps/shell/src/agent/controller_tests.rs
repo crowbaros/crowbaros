@@ -456,7 +456,7 @@ fn mark_transitions_and_drawer_lifecycle_emit_overlay_keyboard_and_reset_ephemer
         from_harness: false,
         from_wait: false,
     });
-    assert_eq!(ctrl.state().mark, Mark::Working);
+    assert_eq!(ctrl.state().mark(), Mark::Working);
     assert!(effects.contains(&AgentEffect::LogMarkChange {
         prev: Mark::Idle,
         next: Mark::Working,
@@ -468,14 +468,14 @@ fn mark_transitions_and_drawer_lifecycle_emit_overlay_keyboard_and_reset_ephemer
         thread: "t-1".into(),
         turn: 1,
     });
-    assert_eq!(ctrl.state().mark, Mark::Done);
+    assert_eq!(ctrl.state().mark(), Mark::Done);
     assert!(effects.contains(&AgentEffect::LogMarkChange {
         prev: Mark::Working,
         next: Mark::Done,
     }));
 
     let effects = ctrl.handle_intent(AgentIntent::DrawerOpened);
-    assert_eq!(ctrl.state().mark, Mark::Idle);
+    assert_eq!(ctrl.state().mark(), Mark::Idle);
     assert!(effects.contains(&AgentEffect::LogMarkChange {
         prev: Mark::Done,
         next: Mark::Idle,
@@ -1151,7 +1151,7 @@ fn clipboard_share_controls_bind_new_threads_attach_once_and_revoke_in_one_click
         target: None,
         turn_only: false,
     }]));
-    assert_eq!(ctrl.state().mark, Mark::Looking);
+    assert_eq!(ctrl.state().mark(), Mark::Looking);
     assert_eq!(ctrl.current_clipboard_share(), ClipboardShareMode::Allowance);
 
     let _ = ctrl.handle_intent(AgentIntent::DraftChanged("follow up".into()));
@@ -1173,7 +1173,7 @@ fn clipboard_share_controls_bind_new_threads_attach_once_and_revoke_in_one_click
     )));
 
     let _ = ctrl.handle_intent(AgentIntent::SharesChanged(Vec::new()));
-    assert_eq!(ctrl.state().mark, Mark::Working);
+    assert_eq!(ctrl.state().mark(), Mark::Working);
     let _ = ctrl.handle_event(AgentEvent::Done {
         thread: "t-real".into(),
         turn: 2,
@@ -1802,7 +1802,7 @@ fn visual_share_pins_window_id_ignores_focus_changes_switches_targets_auto_clear
         target: Some("0x2".into()),
         turn_only: false,
     }]));
-    assert_eq!(ctrl.state().mark, Mark::Looking);
+    assert_eq!(ctrl.state().mark(), Mark::Looking);
     assert_eq!(
         ctrl.current_visual_share(),
         VisualShareMode::Allowance(VisualShareTarget::Window("0x2".into()))
@@ -2912,13 +2912,13 @@ fn mark_shows_using_in_bar_and_fullscreen_overlay_with_correct_precedence() {
         active_streams: Vec::new(),
         stopped: false,
     });
-    assert_eq!(ctrl.state().mark, Mark::Looking);
+    assert_eq!(ctrl.state().mark(), Mark::Looking);
 
     let _ = ctrl.handle_event(AgentEvent::Activity {
         working: vec!["t-use".into()],
         waiting: Vec::new(),
     });
-    assert_eq!(ctrl.state().mark, Mark::Working);
+    assert_eq!(ctrl.state().mark(), Mark::Working);
     let effects = ctrl.handle_intent(AgentIntent::SharesState {
         allowances: vec![ShareAllowance {
             thread: "t-use".into(),
@@ -2933,7 +2933,7 @@ fn mark_shows_using_in_bar_and_fullscreen_overlay_with_correct_precedence() {
         active_streams: Vec::new(),
         stopped: false,
     });
-    assert_eq!(ctrl.state().mark, Mark::Using);
+    assert_eq!(ctrl.state().mark(), Mark::Using);
     assert_eq!(Mark::Using.label(), "using");
     assert_eq!(serde_json::to_value(Mark::Using).unwrap(), "using");
     assert!(effects.contains(&AgentEffect::LogMarkChange {
@@ -2971,13 +2971,13 @@ fn mark_shows_using_in_bar_and_fullscreen_overlay_with_correct_precedence() {
         working: vec!["t-use".into()],
         waiting: vec!["t-use".into()],
     });
-    assert_eq!(ctrl.state().mark, Mark::Waiting);
+    assert_eq!(ctrl.state().mark(), Mark::Waiting);
 
     let _ = ctrl.handle_event(AgentEvent::Activity {
         working: vec!["t-use".into()],
         waiting: Vec::new(),
     });
-    assert_eq!(ctrl.state().mark, Mark::Using);
+    assert_eq!(ctrl.state().mark(), Mark::Using);
 
     let _ = ctrl.handle_intent(AgentIntent::SharesState {
         allowances: vec![ShareAllowance {
@@ -2990,12 +2990,12 @@ fn mark_shows_using_in_bar_and_fullscreen_overlay_with_correct_precedence() {
         active_streams: Vec::new(),
         stopped: false,
     });
-    assert_eq!(ctrl.state().mark, Mark::Working);
+    assert_eq!(ctrl.state().mark(), Mark::Working);
     let _ = ctrl.handle_event(AgentEvent::Activity {
         working: Vec::new(),
         waiting: Vec::new(),
     });
-    assert_eq!(ctrl.state().mark, Mark::Looking);
+    assert_eq!(ctrl.state().mark(), Mark::Looking);
 
     let _ = ctrl.handle_intent(AgentIntent::SharesState {
         allowances: Vec::new(),
@@ -3003,9 +3003,9 @@ fn mark_shows_using_in_bar_and_fullscreen_overlay_with_correct_precedence() {
         active_streams: Vec::new(),
         stopped: false,
     });
-    assert_eq!(ctrl.state().mark, Mark::Done);
+    assert_eq!(ctrl.state().mark(), Mark::Done);
     let _ = ctrl.handle_intent(AgentIntent::DrawerOpened);
-    assert_eq!(ctrl.state().mark, Mark::Idle);
+    assert_eq!(ctrl.state().mark(), Mark::Idle);
     let _ = ctrl.handle_intent(AgentIntent::SharesState {
         allowances: Vec::new(),
         active_uses: vec![ActiveWindowUse {
@@ -3015,7 +3015,7 @@ fn mark_shows_using_in_bar_and_fullscreen_overlay_with_correct_precedence() {
         active_streams: Vec::new(),
         stopped: false,
     });
-    assert_eq!(ctrl.state().mark, Mark::Using);
+    assert_eq!(ctrl.state().mark(), Mark::Using);
     assert!(!ctrl.state().any_allowance_active());
     let _ = ctrl.handle_intent(AgentIntent::SharesState {
         allowances: Vec::new(),
@@ -3023,7 +3023,7 @@ fn mark_shows_using_in_bar_and_fullscreen_overlay_with_correct_precedence() {
         active_streams: Vec::new(),
         stopped: false,
     });
-    assert_eq!(ctrl.state().mark, Mark::Idle);
+    assert_eq!(ctrl.state().mark(), Mark::Idle);
 
     let _ = ctrl.handle_intent(AgentIntent::SharesState {
         allowances: vec![ShareAllowance {
@@ -3039,9 +3039,9 @@ fn mark_shows_using_in_bar_and_fullscreen_overlay_with_correct_precedence() {
         active_streams: Vec::new(),
         stopped: false,
     });
-    assert_eq!(ctrl.state().mark, Mark::Using);
+    assert_eq!(ctrl.state().mark(), Mark::Using);
     let disc_effects = ctrl.handle_event(AgentEvent::Disconnected);
-    assert_eq!(ctrl.state().mark, Mark::Idle);
+    assert_eq!(ctrl.state().mark(), Mark::Idle);
     assert!(disc_effects.contains(&AgentEffect::SyncMarkOverlay));
     assert!(disc_effects.contains(&AgentEffect::NotifyMarkOverlay));
 }
@@ -3052,7 +3052,7 @@ fn mark_shows_looking_while_capture_stream_is_open_and_clears_when_stream_ends()
     use crate::compositor::{ActiveCaptureStream, ActiveWindowUse, Client, ShareAllowance, Snapshot, Workspace};
 
     let mut ctrl = connected_controller();
-    assert_eq!(ctrl.state().mark, Mark::Idle);
+    assert_eq!(ctrl.state().mark(), Mark::Idle);
     assert!(!ctrl.state().any_capture_stream_active());
 
     let effects = ctrl.handle_intent(AgentIntent::SharesState {
@@ -3065,7 +3065,7 @@ fn mark_shows_looking_while_capture_stream_is_open_and_clears_when_stream_ends()
         }],
         stopped: false,
     });
-    assert_eq!(ctrl.state().mark, Mark::Looking);
+    assert_eq!(ctrl.state().mark(), Mark::Looking);
     assert!(ctrl.state().any_capture_stream_active());
     assert!(effects.contains(&AgentEffect::LogMarkChange {
         prev: Mark::Idle,
@@ -3091,7 +3091,7 @@ fn mark_shows_looking_while_capture_stream_is_open_and_clears_when_stream_ends()
         ..Default::default()
     };
     assert_eq!(
-        fullscreen_mark_overlay_output(ctrl.state().mark, None, &snap, false).as_deref(),
+        fullscreen_mark_overlay_output(ctrl.state().mark(), None, &snap, false).as_deref(),
         Some("DP-1")
     );
 
@@ -3100,7 +3100,7 @@ fn mark_shows_looking_while_capture_stream_is_open_and_clears_when_stream_ends()
         working: vec!["t-watch".into()],
         waiting: Vec::new(),
     });
-    assert_eq!(ctrl.state().mark, Mark::Looking);
+    assert_eq!(ctrl.state().mark(), Mark::Looking);
     assert!(ctrl.state().mark_shows_stop());
     assert!(work_start_effects.contains(&AgentEffect::NotifyMarkOverlay));
     assert!(work_start_effects.contains(&AgentEffect::RefreshWindows));
@@ -3109,7 +3109,7 @@ fn mark_shows_looking_while_capture_stream_is_open_and_clears_when_stream_ends()
         working: Vec::new(),
         waiting: Vec::new(),
     });
-    assert_eq!(ctrl.state().mark, Mark::Looking);
+    assert_eq!(ctrl.state().mark(), Mark::Looking);
     assert!(!ctrl.state().mark_shows_stop());
     assert!(work_end_effects.contains(&AgentEffect::NotifyMarkOverlay));
     assert!(work_end_effects.contains(&AgentEffect::RefreshWindows));
@@ -3118,7 +3118,7 @@ fn mark_shows_looking_while_capture_stream_is_open_and_clears_when_stream_ends()
         working: vec!["t-watch".into()],
         waiting: Vec::new(),
     });
-    assert_eq!(ctrl.state().mark, Mark::Looking);
+    assert_eq!(ctrl.state().mark(), Mark::Looking);
     assert!(ctrl.state().mark_shows_stop());
     assert!(work_restart_effects.contains(&AgentEffect::NotifyMarkOverlay));
     assert!(work_restart_effects.contains(&AgentEffect::RefreshWindows));
@@ -3136,7 +3136,7 @@ fn mark_shows_looking_while_capture_stream_is_open_and_clears_when_stream_ends()
         }],
         stopped: false,
     });
-    assert_eq!(ctrl.state().mark, Mark::Using);
+    assert_eq!(ctrl.state().mark(), Mark::Using);
 
     let _ = ctrl.handle_intent(AgentIntent::SharesState {
         allowances: Vec::new(),
@@ -3148,7 +3148,7 @@ fn mark_shows_looking_while_capture_stream_is_open_and_clears_when_stream_ends()
         }],
         stopped: false,
     });
-    assert_eq!(ctrl.state().mark, Mark::Looking);
+    assert_eq!(ctrl.state().mark(), Mark::Looking);
 
     let end_effects = ctrl.handle_intent(AgentIntent::SharesState {
         allowances: Vec::new(),
@@ -3156,7 +3156,7 @@ fn mark_shows_looking_while_capture_stream_is_open_and_clears_when_stream_ends()
         active_streams: Vec::new(),
         stopped: false,
     });
-    assert_eq!(ctrl.state().mark, Mark::Working);
+    assert_eq!(ctrl.state().mark(), Mark::Working);
     assert!(!ctrl.state().any_capture_stream_active());
     assert!(end_effects.contains(&AgentEffect::NotifyMarkOverlay));
     assert!(end_effects.contains(&AgentEffect::RefreshWindows));
@@ -3165,9 +3165,9 @@ fn mark_shows_looking_while_capture_stream_is_open_and_clears_when_stream_ends()
         working: Vec::new(),
         waiting: Vec::new(),
     });
-    assert_eq!(ctrl.state().mark, Mark::Done);
+    assert_eq!(ctrl.state().mark(), Mark::Done);
     let _ = ctrl.handle_intent(AgentIntent::DrawerOpened);
-    assert_eq!(ctrl.state().mark, Mark::Idle);
+    assert_eq!(ctrl.state().mark(), Mark::Idle);
 
     let _ = ctrl.handle_intent(AgentIntent::SharesState {
         allowances: vec![ShareAllowance {
@@ -3180,7 +3180,7 @@ fn mark_shows_looking_while_capture_stream_is_open_and_clears_when_stream_ends()
         active_streams: Vec::new(),
         stopped: false,
     });
-    assert_eq!(ctrl.state().mark, Mark::Looking);
+    assert_eq!(ctrl.state().mark(), Mark::Looking);
     assert!(!ctrl.state().any_capture_stream_active());
 
     let stream_on = ctrl.handle_intent(AgentIntent::SharesState {
@@ -3198,7 +3198,7 @@ fn mark_shows_looking_while_capture_stream_is_open_and_clears_when_stream_ends()
         }],
         stopped: false,
     });
-    assert_eq!(ctrl.state().mark, Mark::Looking);
+    assert_eq!(ctrl.state().mark(), Mark::Looking);
     assert!(ctrl.state().any_capture_stream_active());
     assert!(stream_on.contains(&AgentEffect::NotifyMarkOverlay));
     assert!(stream_on.contains(&AgentEffect::RefreshWindows));
@@ -3214,7 +3214,7 @@ fn mark_shows_looking_while_capture_stream_is_open_and_clears_when_stream_ends()
         active_streams: Vec::new(),
         stopped: false,
     });
-    assert_eq!(ctrl.state().mark, Mark::Looking);
+    assert_eq!(ctrl.state().mark(), Mark::Looking);
     assert!(!ctrl.state().any_capture_stream_active());
     assert!(stream_off.contains(&AgentEffect::NotifyMarkOverlay));
     assert!(stream_off.contains(&AgentEffect::RefreshWindows));
@@ -3277,8 +3277,8 @@ fn global_stop_from_mark_or_key_stops_hands_interrupts_lever_preserves_shares_an
         working: vec!["t-1".into()],
         waiting: Vec::new(),
     });
-    assert_eq!(ctrl.state().mark, Mark::Using);
-    assert!(!ctrl.state().hands_stopped);
+    assert_eq!(ctrl.state().mark(), Mark::Using);
+    assert!(!ctrl.state().hands_stopped());
 
     let mark_stop_effects = ctrl.handle_intent(AgentIntent::StopAllFromMark);
     assert!(
@@ -3291,7 +3291,7 @@ fn global_stop_from_mark_or_key_stops_hands_interrupts_lever_preserves_shares_an
             .any(|e| matches!(e, AgentEffect::RevokeShare { .. })),
         "mark stop control must preserve active shares and allowances: {mark_stop_effects:?}"
     );
-    assert!(ctrl.state().hands_stopped);
+    assert!(ctrl.state().hands_stopped());
     assert_eq!(ctrl.state().use_allowances("t-1").len(), 1);
 
     let _ = ctrl.handle_intent(AgentIntent::SharesState {
@@ -3306,7 +3306,7 @@ fn global_stop_from_mark_or_key_stops_hands_interrupts_lever_preserves_shares_an
         stopped: false,
     });
     assert!(
-        ctrl.state().hands_stopped,
+        ctrl.state().hands_stopped(),
         "a stale stopped:false before Fulcrum confirms the stop must not clear it"
     );
 
@@ -3329,7 +3329,7 @@ fn global_stop_from_mark_or_key_stops_hands_interrupts_lever_preserves_shares_an
         working: Vec::new(),
         waiting: Vec::new(),
     });
-    assert!(ctrl.state().hands_stopped);
+    assert!(ctrl.state().hands_stopped());
     assert_eq!(ctrl.state().use_allowances("t-1").len(), 1);
 
     let _ = ctrl.handle_intent(AgentIntent::DraftChanged("continue in terminal".into()));
@@ -3344,7 +3344,7 @@ fn global_stop_from_mark_or_key_stops_hands_interrupts_lever_preserves_shares_an
         )),
         "next message after global stop must emit ResumeAndSend: {send_effects:?}"
     );
-    assert!(ctrl.state().hands_stopped);
+    assert!(ctrl.state().hands_stopped());
     let _ = ctrl.handle_intent(AgentIntent::SharesState {
         allowances: vec![ShareAllowance {
             thread: "t-1".into(),
@@ -3356,14 +3356,14 @@ fn global_stop_from_mark_or_key_stops_hands_interrupts_lever_preserves_shares_an
         active_streams: Vec::new(),
         stopped: false,
     });
-    assert!(!ctrl.state().hands_stopped);
+    assert!(!ctrl.state().hands_stopped());
 
     let key_stop_effects = ctrl.handle_intent(AgentIntent::StopAllFromCompositor);
     assert!(
         key_stop_effects.contains(&AgentEffect::StopAgentHands),
         "Super+Escape must emit StopAgentHands: {key_stop_effects:?}"
     );
-    assert!(ctrl.state().hands_stopped);
+    assert!(ctrl.state().hands_stopped());
     assert_eq!(ctrl.state().use_allowances("t-1").len(), 1);
 }
 
@@ -3494,7 +3494,7 @@ fn a_send_stopped_before_lever_frees_the_composer_and_revokes_only_its_own_grant
     );
     assert!(!ctrl.state().sending);
 
-    assert!(ctrl.state().hands_stopped);
+    assert!(ctrl.state().hands_stopped());
     let _ = ctrl.handle_intent(AgentIntent::DraftChanged("type in editor again".into()));
     let retry = ctrl.handle_intent(AgentIntent::Enter);
     assert!(
@@ -3563,18 +3563,18 @@ fn end_on_a_wait_asks_lever_to_end_it_even_while_the_thread_works() {
 #[test]
 fn a_threads_waiting_ask_shows_in_the_mark_until_fulcrum_says_it_is_answered() {
     let mut ctrl = connected_controller();
-    assert_ne!(ctrl.state().mark, Mark::Waiting);
+    assert_ne!(ctrl.state().mark(), Mark::Waiting);
     let effects = ctrl.handle_intent(AgentIntent::AsksWaiting(vec!["t-root".into()]));
-    assert_eq!(ctrl.state().mark, Mark::Waiting);
+    assert_eq!(ctrl.state().mark(), Mark::Waiting);
     assert!(ctrl.state().mark_shows_stop(), "a Stop is at hand while an ask waits");
     assert!(effects.iter().any(|e| matches!(e, AgentEffect::SyncMarkOverlay)));
     let _ = ctrl.handle_event(AgentEvent::Activity {
         working: Vec::new(),
         waiting: Vec::new(),
     });
-    assert_eq!(ctrl.state().mark, Mark::Waiting);
+    assert_eq!(ctrl.state().mark(), Mark::Waiting);
     let effects = ctrl.handle_intent(AgentIntent::AsksWaiting(Vec::new()));
-    assert_ne!(ctrl.state().mark, Mark::Waiting);
+    assert_ne!(ctrl.state().mark(), Mark::Waiting);
     assert!(effects.iter().any(|e| matches!(e, AgentEffect::SyncMarkOverlay)));
     assert!(ctrl.handle_intent(AgentIntent::AsksWaiting(Vec::new())).is_empty());
 }
@@ -3588,7 +3588,7 @@ fn yolo_modes_switch_asks_fulcrum_to_turn_it_on_and_turns_it_off_at_once() {
         vec![AgentEffect::Root(RootOp::AskYoloMode)],
         "on raises Fulcrum's ask, and turns nothing on itself"
     );
-    assert!(!ctrl.state().yolo_mode);
+    assert!(!ctrl.state().yolo_mode());
     assert_eq!(
         ctrl.handle_intent(AgentIntent::SwitchYoloMode(false)),
         vec![AgentEffect::Root(RootOp::YoloModeOff)]
@@ -3612,7 +3612,7 @@ fn fulcrums_root_event_sets_yolo_mode_and_the_allowances_the_mark_shows() {
         yolo: true,
         allowances: vec!["t-1".into()],
     });
-    assert!(ctrl.state().yolo_mode);
+    assert!(ctrl.state().yolo_mode());
     assert_eq!(ctrl.state().root_sign(), Some(RootSign::Yolo));
     assert!(
         ctrl.handle_intent(AgentIntent::RootState {

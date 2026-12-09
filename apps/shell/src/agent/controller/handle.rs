@@ -91,7 +91,7 @@ impl AgentController {
             AgentEvent::Subagent { subagent, .. } if !subagent.state.is_working()
         );
 
-        let prev_mark = self.state.mark;
+        let prev_mark = self.state.mark();
         let prev_shows_stop = self.state.mark_shows_stop();
         let was_sign_in_launched = self.state.sign_in_launched;
         let changed = self.state.apply(event, self.drawer_up);
@@ -102,7 +102,7 @@ impl AgentController {
             effects.push(AgentEffect::SendLeverCommand(AgentCommand::RefreshStatus));
         }
 
-        let next_mark = self.state.mark;
+        let next_mark = self.state.mark();
         let mark_changed = next_mark != prev_mark;
         let stop_changed = self.state.mark_shows_stop() != prev_shows_stop;
         if mark_changed {
@@ -204,11 +204,11 @@ impl AgentController {
             AgentIntent::DrawerOpened => {
                 self.drawer_up = true;
                 self.reset_ephemeral_drawer_ui();
-                let prev_mark = self.state.mark;
+                let prev_mark = self.state.mark();
                 if self.state.on_drawer_opened() {
                     effects.push(AgentEffect::LogMarkChange {
                         prev: prev_mark,
-                        next: self.state.mark,
+                        next: self.state.mark(),
                     });
                 }
                 let draft = self
@@ -241,11 +241,11 @@ impl AgentController {
             }
             AgentIntent::DrawerClosed => {
                 self.drawer_up = false;
-                let prev_mark = self.state.mark;
+                let prev_mark = self.state.mark();
                 if self.state.on_drawer_closed() {
                     effects.push(AgentEffect::LogMarkChange {
                         prev: prev_mark,
-                        next: self.state.mark,
+                        next: self.state.mark(),
                     });
                 }
                 self.reset_ephemeral_drawer_ui();
@@ -415,9 +415,9 @@ impl AgentController {
             }
             #[cfg(any(test, feature = "gallery"))]
             AgentIntent::SharesChanged(allowances) => {
-                let active_uses = self.state.active_uses.clone();
-                let active_streams = self.state.active_streams.clone();
-                let stopped = self.state.hands_stopped;
+                let active_uses = self.state.active_uses().to_vec();
+                let active_streams = self.state.active_streams().to_vec();
+                let stopped = self.state.hands_stopped();
                 self.apply_shares_state(allowances, active_uses, active_streams, stopped, &mut effects);
             }
             AgentIntent::SharesState {

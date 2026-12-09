@@ -586,9 +586,9 @@ impl Render for MarkOverlay {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let m = self.model.read(cx);
         let p = m.palette();
-        let mark_state = m.agent.state().mark;
+        let mark_state = m.agent.state().mark();
         let show_stop = m.agent.state().mark_shows_stop();
-        let mark_highlight = m.agent.state().take_highlight || m.agent.state().any_capture_stream_active();
+        let mark_highlight = m.agent.state().mark_highlighted();
         let pill = render_mark_pill(mark_state, mark_highlight, p);
         let root_sign = m.agent.state().root_sign();
         let agent_view = m.agent_view.clone();
@@ -648,11 +648,7 @@ pub(crate) fn sync_mark_overlay(model: &Entity<Model>, cx: &mut App) -> bool {
         let m = model.read(cx);
         // A popped-out window does not cover a fullscreen window like the drawer, so keep showing the mark.
         let drawer_shows = m.agent_window.is_some() && !m.drawer_place.popped;
-        let effective_mark = if m.agent.state().take_highlight && m.agent.state().mark == agent::Mark::Idle {
-            agent::Mark::Looking
-        } else {
-            m.agent.state().mark
-        };
+        let effective_mark = m.agent.state().effective_mark();
         let want =
             fullscreen_mark_overlay_output(effective_mark, m.agent.state().root_sign(), &m.snapshot, drawer_shows);
         let existing = m.mark_overlay.as_ref().map(|(_, out)| out.clone());

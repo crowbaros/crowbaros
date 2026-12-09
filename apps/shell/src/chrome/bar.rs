@@ -60,7 +60,7 @@ impl Render for Bar {
             .collect();
         let workspaces = bar_workspaces(active, &m.snapshot.clients);
         let agent_chips =
-            agent_workspaces::agent_chips(&m.snapshot, &m.agent.state().threads, &m.agent.state().active_uses);
+            agent_workspaces::agent_chips(&m.snapshot, &m.agent.state().threads, m.agent.state().active_uses());
         let chip_mark = mark.clone();
         let calendar_open = m.popover::<calendar::CalendarPopover>().is_some();
         let quick_settings_open = m.popover::<quick_settings::QuickSettingsPopover>().is_some();
@@ -261,11 +261,7 @@ impl Render for Bar {
                         )
                     })
                     .when_some(
-                        render_mark_pill(
-                            m.agent.state().mark,
-                            m.agent.state().take_highlight || m.agent.state().any_capture_stream_active(),
-                            p,
-                        ),
+                        render_mark_pill(m.agent.state().mark(), m.agent.state().mark_highlighted(), p),
                         |d, pill| {
                             let show_stop = m.agent.state().mark_shows_stop();
                             let track = (m.mark_overlay.is_none()).then(|| (m.agent_view.clone(), 0., 0.));

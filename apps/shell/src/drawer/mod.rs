@@ -177,7 +177,7 @@ pub(crate) fn sync_agent_view(model: &Entity<Model>, cx: &App) {
         if !view.state.mark_shows_stop() {
             view.mark_stop = None;
         }
-        if !view.state.yolo_mode {
+        if !view.state.yolo_mode() {
             view.mark_yolo = None;
         }
         if !view.drawer_up {

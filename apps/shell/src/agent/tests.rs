@@ -360,7 +360,7 @@ fn parses_every_lever_surface_message() {
 #[test]
 fn turn_streaming_acts_notes_and_mark_transitions_behind_drawer() {
     let mut state = AgentState::new(true);
-    assert_eq!(state.mark, Mark::Idle);
+    assert_eq!(state.mark(), Mark::Idle);
 
     state.apply(
         AgentEvent::Connected {
@@ -382,7 +382,7 @@ fn turn_streaming_acts_notes_and_mark_transitions_behind_drawer() {
         },
         true,
     );
-    assert_eq!(state.mark, Mark::Working);
+    assert_eq!(state.mark(), Mark::Working);
     state.apply(
         AgentEvent::Message {
             thread: "t-abc".into(),
@@ -456,7 +456,7 @@ fn turn_streaming_acts_notes_and_mark_transitions_behind_drawer() {
     );
 
     assert!(!state.on_drawer_closed());
-    assert_eq!(state.mark, Mark::Working);
+    assert_eq!(state.mark(), Mark::Working);
 
     state.apply(
         AgentEvent::Text {
@@ -473,7 +473,7 @@ fn turn_streaming_acts_notes_and_mark_transitions_behind_drawer() {
         },
         false,
     );
-    assert_eq!(state.mark, Mark::Done);
+    assert_eq!(state.mark(), Mark::Done);
     assert_eq!(state.title.as_deref(), Some("Focus check"));
     assert_eq!(state.turns.len(), 1);
     assert_eq!(state.turns[0].acts.len(), 1);
@@ -492,7 +492,7 @@ fn turn_streaming_acts_notes_and_mark_transitions_behind_drawer() {
     );
 
     assert!(state.on_drawer_opened());
-    assert_eq!(state.mark, Mark::Idle);
+    assert_eq!(state.mark(), Mark::Idle);
 }
 
 #[test]
@@ -587,7 +587,7 @@ fn rapid_send_guard_stopped_interrupted_failed_and_no_thread_recovery() {
         },
         false,
     );
-    assert_eq!(state.mark, Mark::Done);
+    assert_eq!(state.mark(), Mark::Done);
     match &state.turns[0].state {
         TurnState::Failed(msg) => assert!(msg.contains("Could not reach the Model"), "{msg}"),
         other => panic!("expected Failed, got {other:?}"),
@@ -621,7 +621,7 @@ fn rapid_send_guard_stopped_interrupted_failed_and_no_thread_recovery() {
     );
     assert_eq!(state.turns[1].state, TurnState::Stopped);
     assert_eq!(state.current_turn(), None);
-    assert_eq!(state.mark, Mark::Idle);
+    assert_eq!(state.mark(), Mark::Idle);
 
     state.model = Some("stub/stub-1".into());
     state.apply(
@@ -708,9 +708,9 @@ fn rapid_send_guard_stopped_interrupted_failed_and_no_thread_recovery() {
         false,
     );
     assert_eq!(state.turns[2].state, TurnState::Interrupted);
-    assert_eq!(state.mark, Mark::Done);
+    assert_eq!(state.mark(), Mark::Done);
 
-    state.thread_mark = Mark::Working;
+    state.set_thread_mark_for_test(Mark::Working);
     state.apply(
         AgentEvent::Error {
             code: "no-thread".into(),
@@ -721,7 +721,7 @@ fn rapid_send_guard_stopped_interrupted_failed_and_no_thread_recovery() {
     );
     assert_eq!(state.thread, None);
     assert!(state.turns.is_empty());
-    assert_eq!(state.mark, Mark::Idle);
+    assert_eq!(state.mark(), Mark::Idle);
     assert!(state.can_send());
 
     let token_err = "prompt is too long: 204031 tokens > 200000 maximum (140123 input)";
@@ -768,10 +768,10 @@ fn rapid_send_guard_stopped_interrupted_failed_and_no_thread_recovery() {
         },
         false,
     );
-    assert_eq!(state.mark, Mark::Done);
+    assert_eq!(state.mark(), Mark::Done);
     state.missing_model = Some("old".into());
     state.apply(AgentEvent::Disconnected, false);
-    assert_eq!(state.mark, Mark::Idle);
+    assert_eq!(state.mark(), Mark::Idle);
     assert_eq!(state.missing_model, None);
 }
 
@@ -1053,7 +1053,7 @@ fn surface_client_resumes_newest_thread_after_restart_and_streams_acts_and_stop(
     let _ = std::fs::remove_dir_all(&dir);
     assert_eq!(state.turns.len(), 2);
     assert_eq!(state.turns[1].state, TurnState::Stopped);
-    assert_eq!(state.mark, Mark::Idle);
+    assert_eq!(state.mark(), Mark::Idle);
 }
 
 #[test]
@@ -1125,7 +1125,7 @@ fn surface_client_connects_to_lever_and_reports_no_harness() {
     assert!(!state.harness_started);
     assert!(state.no_harness);
     assert!(!state.can_send());
-    assert_eq!(state.mark, Mark::Idle);
+    assert_eq!(state.mark(), Mark::Idle);
 }
 
 fn run_with_deadline<F>(rx: &mut events::Receiver, tx: &events::Sender, deadline: Duration, mut on_event: F)
@@ -1630,10 +1630,10 @@ fn turn_finishing_during_disconnect_lights_done_on_reconnect() {
         },
         false,
     );
-    assert_eq!(state.mark, Mark::Working);
+    assert_eq!(state.mark(), Mark::Working);
 
     state.apply(AgentEvent::Disconnected, false);
-    assert_eq!(state.mark, Mark::Idle);
+    assert_eq!(state.mark(), Mark::Idle);
 
     state.apply(
         AgentEvent::Connected {
@@ -1674,7 +1674,7 @@ fn turn_finishing_during_disconnect_lights_done_on_reconnect() {
         },
         false,
     );
-    assert_eq!(state.mark, Mark::Done);
+    assert_eq!(state.mark(), Mark::Done);
 }
 
 #[test]
@@ -1798,7 +1798,7 @@ fn preserved_thread_reconnect_unwedges_working_turn_and_keeps_done_memory() {
     );
 
     state.apply(AgentEvent::Disconnected, false);
-    assert_eq!(state.mark, Mark::Idle);
+    assert_eq!(state.mark(), Mark::Idle);
 
     state.apply(
         AgentEvent::Connected {
@@ -1853,7 +1853,7 @@ fn preserved_thread_reconnect_unwedges_working_turn_and_keeps_done_memory() {
         },
         false,
     );
-    assert_eq!(state.mark, Mark::Done);
+    assert_eq!(state.mark(), Mark::Done);
     assert_eq!(state.turns[0].state, TurnState::Done);
 }
 
@@ -2230,7 +2230,7 @@ fn a_request_waits_then_is_answered_or_withdrawn() {
         true,
     ));
     assert!(state.waiting());
-    assert_eq!(state.mark, Mark::Waiting);
+    assert_eq!(state.mark(), Mark::Waiting);
     assert_eq!(
         request_view(&state.turns[0].state, &state.turns[0].requests[0]),
         RequestView::Waiting
@@ -2274,7 +2274,7 @@ fn a_request_waits_then_is_answered_or_withdrawn() {
         RequestView::Answered("Allow once".into())
     );
     assert!(!state.waiting());
-    assert_eq!(state.mark, Mark::Working);
+    assert_eq!(state.mark(), Mark::Working);
     assert_eq!(state.begin_answer("r-1", "once"), None);
 
     state.apply(
@@ -2285,7 +2285,7 @@ fn a_request_waits_then_is_answered_or_withdrawn() {
         },
         true,
     );
-    assert_eq!(state.mark, Mark::Waiting);
+    assert_eq!(state.mark(), Mark::Waiting);
     state.apply(
         AgentEvent::Request {
             thread: "t-1".into(),
@@ -2298,7 +2298,7 @@ fn a_request_waits_then_is_answered_or_withdrawn() {
         request_view(&state.turns[0].state, &state.turns[0].requests[1]),
         RequestView::Withdrawn
     );
-    assert_eq!(state.mark, Mark::Working);
+    assert_eq!(state.mark(), Mark::Working);
 
     let waiting = sample_request("r-3", RequestState::Waiting);
     assert_eq!(request_view(&TurnState::Interrupted, &waiting), RequestView::Withdrawn);
@@ -2359,49 +2359,49 @@ fn a_request_comes_back_with_its_thread_after_a_restart() {
         false,
     );
     assert!(state.waiting());
-    assert_eq!(state.mark, Mark::Waiting);
+    assert_eq!(state.mark(), Mark::Waiting);
     assert_eq!(state.mode.as_deref(), Some("ask-first"));
     assert!(!state.on_drawer_opened());
-    assert_eq!(state.mark, Mark::Waiting);
+    assert_eq!(state.mark(), Mark::Waiting);
     assert!(state.mode_locked());
 }
 
 #[test]
 fn the_mark_follows_activity_waiting_over_working_over_done() {
     let mut state = connected_state(false);
-    assert_eq!(state.mark, Mark::Idle);
+    assert_eq!(state.mark(), Mark::Idle);
 
     state.apply(activity(&[], &[]), false);
-    assert_eq!(state.mark, Mark::Idle);
+    assert_eq!(state.mark(), Mark::Idle);
 
     assert!(state.apply(activity(&["t-term"], &[]), false));
-    assert_eq!(state.mark, Mark::Working);
+    assert_eq!(state.mark(), Mark::Working);
     assert!(state.can_send());
 
     state.apply(activity(&["t-term"], &["t-term"]), false);
-    assert_eq!(state.mark, Mark::Waiting);
+    assert_eq!(state.mark(), Mark::Waiting);
     assert!(!state.on_drawer_opened());
-    assert_eq!(state.mark, Mark::Waiting);
+    assert_eq!(state.mark(), Mark::Waiting);
     assert!(!state.on_drawer_closed());
-    assert_eq!(state.mark, Mark::Waiting);
+    assert_eq!(state.mark(), Mark::Waiting);
 
     state.apply(activity(&["t-term"], &[]), false);
-    assert_eq!(state.mark, Mark::Working);
+    assert_eq!(state.mark(), Mark::Working);
     state.apply(activity(&[], &[]), false);
-    assert_eq!(state.mark, Mark::Done);
+    assert_eq!(state.mark(), Mark::Done);
     assert!(state.on_drawer_opened());
-    assert_eq!(state.mark, Mark::Idle);
+    assert_eq!(state.mark(), Mark::Idle);
 
     state.apply(activity(&["t-term"], &[]), true);
-    assert_eq!(state.mark, Mark::Working);
+    assert_eq!(state.mark(), Mark::Working);
     state.apply(activity(&[], &[]), true);
-    assert_eq!(state.mark, Mark::Idle);
+    assert_eq!(state.mark(), Mark::Idle);
 
     state.apply(activity(&["t-a"], &[]), false);
     state.apply(activity(&[], &[]), false);
-    assert_eq!(state.mark, Mark::Done);
+    assert_eq!(state.mark(), Mark::Done);
     state.apply(activity(&["t-b"], &[]), false);
-    assert_eq!(state.mark, Mark::Working);
+    assert_eq!(state.mark(), Mark::Working);
 
     state.apply(
         AgentEvent::Sent {
@@ -2430,13 +2430,13 @@ fn the_mark_follows_activity_waiting_over_working_over_done() {
         },
         false,
     );
-    assert_eq!(state.mark, Mark::Working);
+    assert_eq!(state.mark(), Mark::Working);
     state.apply(activity(&["t-b", "t-1"], &["t-1"]), false);
-    assert_eq!(state.mark, Mark::Waiting);
+    assert_eq!(state.mark(), Mark::Waiting);
 
     state.apply(AgentEvent::Disconnected, false);
-    assert_eq!(state.mark, Mark::Idle);
-    assert!(state.working_threads.is_empty() && state.waiting_threads.is_empty());
+    assert_eq!(state.mark(), Mark::Idle);
+    assert!(state.working_threads().is_empty() && state.waiting_threads().is_empty());
 }
 
 #[test]
@@ -2781,7 +2781,7 @@ fn surface_client_watches_answers_and_sets_modes() {
     let mut saw_waiting = false;
     run_with_deadline(&mut rx, &tx, Duration::from_secs(10), |ev| {
         state.apply(ev, false);
-        if step == 0 && state.connected && state.watching {
+        if step == 0 && state.connected && state.watching() {
             step = 1;
             assert!(state.ask_offer());
             sender.dispatch(AgentCommand::FetchModes {
@@ -2793,7 +2793,7 @@ fn surface_client_watches_answers_and_sets_modes() {
             assert_eq!(state.pick_mode("full-access"), ModePick::Pending);
             state.sending = true;
             sender.send_message(None, "run it".into(), state.pending_mode.clone());
-        } else if step == 2 && state.mark == Mark::Waiting {
+        } else if step == 2 && state.mark() == Mark::Waiting {
             step = 3;
             saw_waiting = true;
             let thread = state.begin_answer("r-1", "once").expect("request waits");
@@ -2802,7 +2802,7 @@ fn surface_client_watches_answers_and_sets_modes() {
                 request: "r-1".into(),
                 answer: "once".into(),
             });
-        } else if step == 3 && state.mark == Mark::Done {
+        } else if step == 3 && state.mark() == Mark::Done {
             step = 4;
             match state.pick_mode("ask-first") {
                 ModePick::SetThread { thread, mode } => {
@@ -2825,7 +2825,7 @@ fn surface_client_watches_answers_and_sets_modes() {
     assert_eq!(state.thread.as_deref(), Some("t-1"));
     assert_eq!(state.turns[0].requests[0].state, RequestState::Answered);
     assert_eq!(state.turns[0].requests[0].answer.as_deref(), Some("once"));
-    assert_eq!(state.mark, Mark::Done);
+    assert_eq!(state.mark(), Mark::Done);
 }
 
 #[test]
@@ -2913,7 +2913,7 @@ fn all_threads_drive_the_mark_but_only_the_selected_thread_blocks_the_composer()
         },
         false,
     );
-    assert_eq!(s.mark, Mark::Working);
+    assert_eq!(s.mark(), Mark::Working);
     assert!(s.can_send(), "terminal work must not prevent a second thread");
     assert!(s.select_thread(None));
     s.apply(
@@ -2936,9 +2936,9 @@ fn all_threads_drive_the_mark_but_only_the_selected_thread_blocks_the_composer()
         },
         false,
     );
-    assert_eq!(s.mark, Mark::Done);
+    assert_eq!(s.mark(), Mark::Done);
     s.on_drawer_opened();
-    assert_eq!(s.mark, Mark::Idle);
+    assert_eq!(s.mark(), Mark::Idle);
     s.apply(
         AgentEvent::Threads {
             threads: vec![summary("a", "/tmp", false), summary("b", "/tmp", true)],
@@ -2947,7 +2947,7 @@ fn all_threads_drive_the_mark_but_only_the_selected_thread_blocks_the_composer()
         false,
     );
     assert_eq!(
-        s.mark,
+        s.mark(),
         Mark::Working,
         "one completion must not hide another working thread"
     );
@@ -2975,7 +2975,7 @@ fn list_is_one_list_newest_first_and_hides_archived_work_without_losing_the_mark
         s.listed().map(|t| t.thread.as_str()).collect::<Vec<_>>(),
         vec!["new", "middle", "old"]
     );
-    assert_eq!(s.mark, Mark::Working);
+    assert_eq!(s.mark(), Mark::Working);
     s.on_drawer_closed();
     assert!(s.list_view);
     s.select_thread(Some("new".into()));
@@ -3010,7 +3010,7 @@ fn a_background_archive_does_not_unlock_a_pending_history_read() {
 fn selecting_new_thread_clears_the_previous_threads_work_and_mode() {
     let mut state = connected_state(false);
     state.thread = Some("working".into());
-    state.thread_mark = Mark::Working;
+    state.set_thread_mark_for_test(Mark::Working);
     state.active_turn = Some(1);
     state.mode = Some("full-access".into());
     state.pending_mode = Some("plan".into());
@@ -3028,7 +3028,7 @@ fn selecting_new_thread_clears_the_previous_threads_work_and_mode() {
         false,
     );
     assert_eq!(
-        state.mark,
+        state.mark(),
         Mark::Waiting,
         "list snapshots must not hide a permission request"
     );
@@ -4494,7 +4494,7 @@ fn subagent_keeps_thread_working_after_turn_ends_and_request_drives_waiting_mark
     assert!(state.can_stop());
     assert!(state.can_send(), "a message is sent while a subagent works");
     assert!(!state.mode_locked(), "and the mode may change");
-    assert_eq!(state.mark, Mark::Working);
+    assert_eq!(state.mark(), Mark::Working);
 
     let sub_prompt = parse_agent_event(&serde_json::json!({
         "event": "subagent-text",
@@ -4537,7 +4537,7 @@ fn subagent_keeps_thread_working_after_turn_ends_and_request_drives_waiting_mark
     .unwrap();
     state.apply(sub_req, false);
     assert!(state.waiting());
-    assert_eq!(state.mark, Mark::Waiting);
+    assert_eq!(state.mark(), Mark::Waiting);
     assert_eq!(state.turns[0].requests[0].subagent.as_deref(), Some("sub-1"));
     assert_eq!(state.begin_answer("r-sub-1", "once").as_deref(), Some("t-1"));
 
@@ -4560,7 +4560,7 @@ fn subagent_keeps_thread_working_after_turn_ends_and_request_drives_waiting_mark
     }))
     .unwrap();
     state.apply(req_done, false);
-    assert_eq!(state.mark, Mark::Working);
+    assert_eq!(state.mark(), Mark::Working);
 
     for chunk in ["All ", "clear."] {
         let txt = parse_agent_event(&serde_json::json!({
@@ -4588,7 +4588,7 @@ fn subagent_keeps_thread_working_after_turn_ends_and_request_drives_waiting_mark
     state.apply(sub_done, false);
     assert!(!state.working());
     assert!(!state.subagent_working());
-    assert_eq!(state.mark, Mark::Done);
+    assert_eq!(state.mark(), Mark::Done);
     let sub = &state.turns[0].subagents[0];
     assert_eq!(sub.title, "Inspect secrets");
     assert_eq!(sub.state, SubagentState::Done);
@@ -5073,7 +5073,7 @@ fn the_surface_keeps_every_wait_and_follows_each_change_until_lever_is_out_of_re
     ));
 
     state.apply(AgentEvent::Disconnected, true);
-    assert!(state.waits.is_empty());
+    assert!(state.waits().is_empty());
 }
 
 #[test]

@@ -204,7 +204,7 @@ impl Render for WindowMenu {
         let p = m.palette();
         let snapshot = m.snapshot.clone();
         let entries = menu_entries(&snapshot, &self.thread);
-        let title = agent_chips(&snapshot, &m.agent.state().threads, &m.agent.state().active_uses)
+        let title = agent_chips(&snapshot, &m.agent.state().threads, m.agent.state().active_uses())
             .into_iter()
             .find(|chip| chip.thread == self.thread)
             .map_or_else(|| self.thread.clone(), |chip| chip.title);
