@@ -17,7 +17,7 @@ use crate::source::{Token, cfg_requires_tests, group_end, item_end, read_code, r
 /// around it, or on the `mod` that declares its file. No other hook may be
 /// declared outside those, and an entry that is no longer must leave the
 /// list, so it can only shrink.
-const TEST_HOOKS_STILL_SHIPPED: &[(&str, &str)] = &[("libs/crowbar-ipc/src/secret.rs", "backing_for_tests")];
+const TEST_HOOKS_STILL_SHIPPED: &[(&str, &str)] = &[];
 
 pub(crate) fn check_test_hooks(repo_root: &Path, member_manifests: &[PathBuf], errors: &mut Vec<String>) {
     let mut files = Vec::new();

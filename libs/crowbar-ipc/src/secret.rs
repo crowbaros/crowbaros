@@ -105,6 +105,7 @@ impl Secret {
 
     /// The whole buffer, held bytes and room alike, for tests that look for
     /// what was left in it.
+    #[cfg(any(test, feature = "test-support"))]
     #[doc(hidden)]
     pub fn backing_for_tests(&self) -> &[u8] {
         &self.buf
