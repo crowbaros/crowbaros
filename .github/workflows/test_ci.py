@@ -325,6 +325,19 @@ class Changes(unittest.TestCase):
             _, rev_deps, _ = mod.load_workspace_graph(root)
             self.assertEqual(rev_deps['a'], {'b'})
 
+    def test_a_crate_that_takes_itself_for_its_own_tests_is_not_its_own_dependent(self):
+        mod = load_classify()
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            (root / 'Cargo.toml').write_text('[workspace]\nmembers = ["a"]\n')
+            (root / 'a').mkdir()
+            (root / 'a' / 'Cargo.toml').write_text(
+                '[package]\nname = "a"\n[features]\ntest-support = []\n'
+                '[dev-dependencies]\na = { path = ".", features = ["test-support"] }\n'
+            )
+            _, rev_deps, _ = mod.load_workspace_graph(root)
+            self.assertEqual(rev_deps['a'], set())
+
     def test_a_workspace_member_written_as_a_pattern_is_every_crate_it_matches(self):
         mod = load_classify()
         with tempfile.TemporaryDirectory() as tmp:

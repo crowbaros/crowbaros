@@ -182,6 +182,8 @@ def load_workspace_graph(repo_root):
             dep_name = spec.get("package", dep_key) if isinstance(spec, dict) else dep_key
             if dep_name in ("gpui-pre", "gpui-pre-platform", "gpui-pre-linux", "gpui-pre-wgpu"):
                 direct_gpui.add(pkg)
+            if dep_name == pkg:
+                continue
             if dep_name in rev_deps:
                 rev_deps[dep_name].add(pkg)
             elif isinstance(spec, dict) and "path" in spec:
