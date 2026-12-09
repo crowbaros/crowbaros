@@ -19,22 +19,21 @@ use crowbar_protocol::lever::{DEFAULT_OPENCODE_PROGRAM, HarnessInstanceConfig, H
 use std::collections::BTreeMap;
 use std::sync::Arc;
 
-pub(crate) use dialect::OpenCodeAcpDialect;
 #[cfg(test)]
-use discoverer::{ExportSummary, parse_cli_session_export};
-pub(crate) use discoverer::{
-    OpenCodeSessionDiscoverer, build_discovery_env, data_dir, database_path, provider_name, watch_specs_for,
-};
+pub(crate) use dialect::OpenCodeAcpDialect;
+#[cfg(not(test))]
+use dialect::OpenCodeAcpDialect;
+#[cfg(test)]
+use discoverer::{ExportSummary, database_path, parse_cli_session_export};
+use discoverer::{OpenCodeSessionDiscoverer, build_discovery_env, provider_name, watch_specs_for};
 #[cfg(test)]
 use jsonc::parse_jsonc;
-pub(crate) use permissions::{ASK_FIRST_AGENT, build_harness_env_with_mcp, person_settings};
+use permissions::{ASK_FIRST_AGENT, build_harness_env_with_mcp, person_settings};
 #[cfg(test)]
 use permissions::{
     ASK_FIRST_EXPLORE_SUBAGENT, ASK_FIRST_GENERAL_SUBAGENT, OPENCODE_MCP_TIMEOUT_MS, ask_first_permission,
-    matches_wildcard,
+    build_harness_env, matches_wildcard, opencode_config_content, opencode_config_content_with_mcp,
 };
-#[cfg(test)]
-pub(crate) use permissions::{build_harness_env, opencode_config_content, opencode_config_content_with_mcp};
 
 const BUILTIN_INSTANCE_ID: &str = "opencode";
 const DEFAULT_ACCENT: &str = "#49D7E8";
