@@ -9,13 +9,12 @@ use super::wire::{
     Broadcast, ReplyFrame, RequestOutcome, ThreadChange, error_outcome, ok_reply, store_failed, thread_updated,
 };
 use super::{HarnessKey, Service};
-use crate::harness::{Harness, HarnessConfig, HarnessEvent, HarnessLaunchOptions, TurnOutcome};
+use crate::factory;
+use crate::harness::{FirstTitleTiming, Harness, HarnessConfig, HarnessEvent, HarnessLaunchOptions, TurnOutcome};
 use crate::log::{Event, Log};
 use crate::settings;
 use crate::store::{ThreadMeta, ThreadRecord, TitleBy};
-use crowbar_protocol::lever::{
-    ErrorCode, Event as WireEvent, HarnessKind, Reply as WireReply, TitleModel, UnnamedThreadRefused,
-};
+use crowbar_protocol::lever::{ErrorCode, Event as WireEvent, Reply as WireReply, TitleModel, UnnamedThreadRefused};
 use serde_json::Value;
 use std::collections::{BTreeMap, VecDeque};
 use std::time::{Duration, Instant};
@@ -31,8 +30,6 @@ pub(crate) const MAX_TITLE_CHARS: usize = 80;
 /// The most of the thread a title's prompt carries, and of any one message.
 const MAX_CONTEXT_CHARS: usize = 8000;
 const MAX_MESSAGE_CHARS: usize = 2000;
-/// Claude Code's own name for its small Model.
-const CLAUDE_CODE_SMALL_MODEL: &str = "haiku";
 
 /// When Lever asks for a new thread's first title.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -487,7 +484,7 @@ impl Service {
         {
             let model = set
                 .model
-                .or_else(|| (inst.kind == HarnessKind::ClaudeCode).then(|| CLAUDE_CODE_SMALL_MODEL.to_string()));
+                .or_else(|| factory::describe(inst.kind).small_title_model.map(str::to_string));
             return Ok((inst.id, model));
         }
         let Some(id) = self.resolve_thread_instance(meta) else {
@@ -497,11 +494,10 @@ impl Service {
             ));
         };
         let inst = self.resolve_runnable_instance(&id, true, meta.harness_name.as_deref())?;
-        let model = if inst.kind == HarnessKind::ClaudeCode {
-            Some(CLAUDE_CODE_SMALL_MODEL.to_string())
-        } else {
-            meta.model.clone()
-        };
+        let model = factory::describe(inst.kind)
+            .small_title_model
+            .map(str::to_string)
+            .or_else(|| meta.model.clone());
         Ok((inst.id, model))
     }
 
@@ -516,17 +512,19 @@ impl Service {
         if !self.titles.auto {
             return Vec::new();
         }
-        let kind = self
+        let timing = self
             .recorded()
             .meta(thread)
             .ok()
             .flatten()
             .and_then(|meta| self.resolve_thread_instance(&meta))
-            .and_then(|id| self.instance_config(&id).map(|inst| inst.kind));
-        let due = match (kind, at) {
-            (Some(HarnessKind::ClaudeCode), FirstTitleAt::FirstMessage) => true,
-            // Only auto-title when title_by is still None (not set by harness, Model, or person).
-            (Some(HarnessKind::Acp), FirstTitleAt::FirstTurnDone) => {
+            .and_then(|id| {
+                self.instance_config(&id)
+                    .map(|inst| factory::describe(inst.kind).first_title_timing)
+            });
+        let due = match (timing, at) {
+            (Some(FirstTitleTiming::OnFirstMessage), FirstTitleAt::FirstMessage) => true,
+            (Some(FirstTitleTiming::OnFirstTurnDoneIfUntitled), FirstTitleAt::FirstTurnDone) => {
                 matches!(self.recorded().title(thread), Ok(Some((_, None))))
             }
             _ => false,
