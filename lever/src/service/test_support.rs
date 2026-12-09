@@ -261,14 +261,14 @@ impl Service {
 
     /// Overrides volatile capture TTL and inline Share timeout (for tests).
     pub fn set_share_timeouts_for_test(&mut self, capture_ttl: Duration, share_request_timeout: Duration) {
-        self.capture_ttl = capture_ttl;
+        self.set_capture_ttl_for_test(capture_ttl);
         self.share_request_timeout = share_request_timeout;
     }
 
     /// Overrides the volatile capture runtime root (for tests running in
     /// environments without `$XDG_RUNTIME_DIR`).
     pub fn set_capture_runtime_dir_for_test(&mut self, dir: PathBuf) {
-        self.capture_runtime_override = Some(dir);
+        self.set_capture_runtime_dir_override_for_test(dir);
     }
 
     /// Overrides the `crowbar` command binary path watched by `ActionCatalog`

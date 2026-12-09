@@ -1,10 +1,14 @@
 use super::super::decode::SendRequest;
 use super::super::shares::{AnswerShareCtx, AttachedSharePayload, PendingInputOp};
+use super::files::{CAPTURE_TTL, CaptureEntry, remove_volatile_capture_entry, write_volatile_capture_bytes};
+use crate::fulcrum;
+use crate::runtime_dir;
 use crate::wayland::{CaptureCompletion, CaptureSpec, CaptureWorker};
 use crowbar_protocol::lever::SendShare;
 use std::collections::HashMap;
 use std::os::fd::RawFd;
 use std::path::PathBuf;
+use std::time::{Duration, Instant};
 
 pub(super) enum PendingCaptureKind {
     McpShare {
@@ -97,11 +101,28 @@ impl PendingCapture {
     }
 }
 
-/// Owns the off-loop [`CaptureWorker`] and the map of in-flight capture jobs.
-#[derive(Default)]
+/// Owns the off-loop [`CaptureWorker`], the map of in-flight capture jobs,
+/// and the volatile capture files tracked for TTL and cleanup.
 pub(in super::super) struct CaptureCoordinator {
     worker: Option<CaptureWorker>,
     pending: HashMap<u64, PendingCapture>,
+    files: HashMap<String, Vec<CaptureEntry>>,
+    ttl: Duration,
+    #[cfg(any(test, feature = "test-support"))]
+    runtime_override: Option<PathBuf>,
+}
+
+impl Default for CaptureCoordinator {
+    fn default() -> Self {
+        Self {
+            worker: None,
+            pending: HashMap::new(),
+            files: HashMap::new(),
+            ttl: CAPTURE_TTL,
+            #[cfg(any(test, feature = "test-support"))]
+            runtime_override: None,
+        }
+    }
 }
 
 impl CaptureCoordinator {
@@ -229,8 +250,86 @@ impl CaptureCoordinator {
         }
     }
 
+    /// Time until the next volatile capture file expires under TTL, if any.
+    pub(super) fn next_file_expiry(&self) -> Option<Duration> {
+        self.files
+            .values()
+            .flat_map(|entries| entries.iter())
+            .map(|entry| self.ttl.saturating_sub(entry.created_at.elapsed()))
+            .min()
+    }
+
+    /// Removes volatile capture PNG files older than the configured TTL.
+    pub(super) fn sweep_expired_files(&mut self) {
+        let ttl = self.ttl;
+        self.files.retain(|_, entries| {
+            entries.retain(|entry| {
+                if entry.created_at.elapsed() >= ttl {
+                    remove_volatile_capture_entry(entry);
+                    false
+                } else {
+                    true
+                }
+            });
+            !entries.is_empty()
+        });
+    }
+
+    /// Removes volatile capture files belonging to `thread_id`.
+    pub(in super::super) fn remove_files_for_thread(&mut self, thread_id: &str) {
+        if let Some(entries) = self.files.remove(thread_id) {
+            for entry in entries {
+                remove_volatile_capture_entry(&entry);
+            }
+        }
+    }
+
+    /// Writes a `0600` image file into volatile `$XDG_RUNTIME_DIR/crowbar-lever/captures/`
+    /// (requiring an absolute, UID-owned, non-symlink `XDG_RUNTIME_DIR` — never
+    /// falling back to disk-backed `/tmp`) for harnesses that do not advertise
+    /// native `prompt_capabilities.image`.
+    pub(in super::super) fn write_volatile_capture(
+        &mut self,
+        thread_id: &str,
+        mime_type: &str,
+        data_base64: &str,
+    ) -> Option<PathBuf> {
+        #[cfg(any(test, feature = "test-support"))]
+        let overridden = self
+            .runtime_override
+            .as_deref()
+            .and_then(runtime_dir::normalize_abs_dir);
+        #[cfg(not(any(test, feature = "test-support")))]
+        let overridden = None;
+        let runtime_root = overridden
+            .or_else(|| runtime_dir::volatile_runtime_root(std::env::var_os("XDG_RUNTIME_DIR").as_deref()))?;
+        let bytes = fulcrum::decode_base64(data_base64)?;
+        let (path, filename) = write_volatile_capture_bytes(&runtime_root, thread_id, mime_type, &bytes)?;
+        self.files.entry(thread_id.to_string()).or_default().push(CaptureEntry {
+            runtime_root,
+            filename,
+            created_at: Instant::now(),
+        });
+        Some(path)
+    }
+
+    #[cfg(any(test, feature = "test-support"))]
+    pub(super) fn set_ttl_for_test(&mut self, ttl: Duration) {
+        self.ttl = ttl;
+    }
+
+    #[cfg(any(test, feature = "test-support"))]
+    pub(super) fn set_runtime_dir_for_test(&mut self, dir: PathBuf) {
+        self.runtime_override = Some(dir);
+    }
+
     pub(in super::super) fn shutdown(&mut self) {
         self.worker = None;
         self.pending.clear();
+        for (_, entries) in self.files.drain() {
+            for entry in entries {
+                remove_volatile_capture_entry(&entry);
+            }
+        }
     }
 }

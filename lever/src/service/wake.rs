@@ -108,7 +108,6 @@ impl Service {
 
     pub fn shutdown(mut self, log: &mut Log) -> Result<(), String> {
         self.stop_capture_worker();
-        self.cleanup_all_captures();
         self.close_fulcrum();
         self.stop_harness_slots("on Lever stop", log);
         self.stop_title_runs();

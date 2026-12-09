@@ -5,8 +5,7 @@
 mod attach;
 mod input;
 
-pub use attach::sweep_stale_captures_dir;
-pub(super) use attach::{AttachedShareImage, AttachedSharePayload, CAPTURE_TTL, CaptureEntry, PreparedAttachedShares};
+pub(super) use attach::{AttachedShareImage, AttachedSharePayload, PreparedAttachedShares};
 pub(super) use input::{
     PendingInputOp, describe_input_done, format_input_act_record, format_input_refusal, format_mcp_capture,
     format_mcp_unchanged,
@@ -531,11 +530,7 @@ impl Service {
             }
         }
         self.sync_fulcrum_wayland_generation();
-        if let Some(entries) = self.capture_files.remove(thread_id) {
-            for entry in entries {
-                attach::remove_volatile_capture_entry(&entry);
-            }
-        }
+        self.captures.remove_files_for_thread(thread_id);
     }
 }
 

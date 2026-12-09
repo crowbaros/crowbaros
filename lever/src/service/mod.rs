@@ -43,8 +43,8 @@ mod waits;
 mod wake;
 mod wire;
 
+pub use captures::sweep_stale_captures_dir;
 pub use discovery::DEFAULT_DISCOVERY_DEBOUNCE;
-pub use shares::sweep_stale_captures_dir;
 #[cfg(any(test, feature = "test-support"))]
 pub use test_support::{Broadcast, Effects, PeerReply, RequestOutcome};
 pub use wire::{THREAD_LIST_SUBSCRIPTION, unix_now};
@@ -57,7 +57,7 @@ use journal::WriteBehindJournal;
 use mcp_tools::McpTools;
 use record::{Recorded, Recorder};
 use share_cards::ShareCards;
-use shares::{CaptureEntry, short_app_label};
+use shares::short_app_label;
 use turns::{TurnDispatch, TurnTracker};
 use wire::store_failed;
 
@@ -73,7 +73,7 @@ use crate::settings::SettingsManager;
 use crate::store::Store;
 use crate::wayland::FulcrumWaylandManager;
 use crowbar_protocol::lever::{SHARE_KIND_DISPLAY, SHARE_KIND_USE_DISPLAY, SHARE_KIND_USE_WINDOW, SHARE_KIND_WINDOW};
-use std::collections::{HashMap, HashSet};
+use std::collections::HashSet;
 use std::os::fd::RawFd;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
@@ -164,14 +164,6 @@ pub struct Service {
     /// Broadcasts queued outside `handle_request` (e.g. a paused tool peer
     /// disconnecting in `on_peer_gone`), flushed on `on_wake`.
     pending_peer_broadcasts: Vec<wire::Broadcast>,
-    /// Volatile `0600` PNG files created in `$XDG_RUNTIME_DIR` when a harness
-    /// does not advertise `prompt_capabilities.image`, keyed by thread ID.
-    capture_files: HashMap<String, Vec<CaptureEntry>>,
-    /// TTL before volatile capture PNG files are automatically swept.
-    capture_ttl: Duration,
-    /// Optional runtime root override for tests where `$XDG_RUNTIME_DIR` is unset.
-    #[cfg(any(test, feature = "test-support"))]
-    capture_runtime_override: Option<PathBuf>,
     /// Maximum wait before an unanswered inline Share card expires.
     share_request_timeout: Duration,
     /// Serialized in-flight `foot` terminal read and bounded wait queue (#529).
@@ -293,10 +285,6 @@ impl Service {
             surface_peers: HashSet::new(),
             pending_peer_replies: Vec::new(),
             pending_peer_broadcasts: Vec::new(),
-            capture_files: HashMap::new(),
-            capture_ttl: shares::CAPTURE_TTL,
-            #[cfg(any(test, feature = "test-support"))]
-            capture_runtime_override: None,
             share_request_timeout: shares::SHARE_REQUEST_TIMEOUT,
             terminal_reads: terminal::TerminalReadTracker::default(),
             waits: waits::WaitCoordinator::default(),

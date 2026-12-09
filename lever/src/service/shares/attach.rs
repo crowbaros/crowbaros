@@ -3,26 +3,10 @@ use super::super::wire::{RequestOutcome, error_outcome, unix_now};
 use crate::fulcrum::{self, ClipboardPayload, FulcrumError, SelectionPayload};
 use crate::harness::PromptImage;
 use crate::log::Log;
-use crate::runtime_dir;
-use crate::sys;
 use crowbar_protocol::lever::{
     ErrorCode, SHARE_KIND_CLIPBOARD, SHARE_KIND_DISPLAY, SHARE_KIND_SELECTION, SHARE_KIND_USE_DISPLAY,
     SHARE_KIND_USE_WINDOW, SHARE_KIND_WINDOW, SendShare, ShareAudit, share_kind_is_capture, share_kind_is_use,
 };
-use std::os::fd::AsFd;
-use std::path::{Path, PathBuf};
-use std::time::{Duration, Instant};
-
-/// Time-to-live for volatile capture PNG files written for harnesses without
-/// native `prompt_capabilities.image` (ADR 0044).
-pub(in super::super) const CAPTURE_TTL: Duration = Duration::from_secs(15 * 60);
-
-/// One volatile capture file tracked for TTL expiry, thread cleanup, and exit cleanup.
-pub(in super::super) struct CaptureEntry {
-    pub(super) runtime_root: PathBuf,
-    pub(super) filename: String,
-    pub(super) created_at: Instant,
-}
 
 /// An attached PNG image (clipboard image, window capture, or display capture)
 /// held strictly in memory until prompt dispatch (never persisted to SQLite).
@@ -350,7 +334,10 @@ impl Service {
         }
         let mut fallback_blocks = Vec::new();
         for img in images {
-            if let Some(path) = self.write_volatile_capture(thread_id, &img.image.mime_type, &img.image.data_base64) {
+            if let Some(path) =
+                self.captures
+                    .write_volatile_capture(thread_id, &img.image.mime_type, &img.image.data_base64)
+            {
                 let meta_kind = match (img.kind.as_str(), img.use_share) {
                     (SHARE_KIND_WINDOW, true) => SHARE_KIND_USE_WINDOW,
                     (SHARE_KIND_DISPLAY, true) => SHARE_KIND_USE_DISPLAY,
@@ -385,196 +372,5 @@ impl Service {
             }
         }
         (Vec::new(), fallback_blocks)
-    }
-
-    /// Time until the next volatile capture file expires under TTL, if any.
-    pub(in super::super) fn next_capture_expiry(&self) -> Option<Duration> {
-        self.capture_files
-            .values()
-            .flat_map(|entries| entries.iter())
-            .map(|entry| self.capture_ttl.saturating_sub(entry.created_at.elapsed()))
-            .min()
-    }
-
-    /// Removes volatile capture PNG files older than `capture_ttl`.
-    pub(in super::super) fn sweep_expired_captures(&mut self) {
-        let ttl = self.capture_ttl;
-        self.capture_files.retain(|_, entries| {
-            entries.retain(|entry| {
-                if entry.created_at.elapsed() >= ttl {
-                    remove_volatile_capture_entry(entry);
-                    false
-                } else {
-                    true
-                }
-            });
-            !entries.is_empty()
-        });
-    }
-
-    /// Removes all volatile capture PNG files created by this Lever instance.
-    pub(in super::super) fn cleanup_all_captures(&mut self) {
-        for (_, entries) in self.capture_files.drain() {
-            for entry in entries {
-                remove_volatile_capture_entry(&entry);
-            }
-        }
-    }
-
-    /// Writes a `0600` PNG file into volatile `$XDG_RUNTIME_DIR/crowbar-lever/captures/`
-    /// (requiring an absolute, UID-owned, non-symlink `XDG_RUNTIME_DIR` — never
-    /// falling back to disk-backed `/tmp`) for harnesses that do not advertise
-    /// native `prompt_capabilities.image`.
-    fn write_volatile_capture(&mut self, thread_id: &str, mime_type: &str, data_base64: &str) -> Option<PathBuf> {
-        #[cfg(any(test, feature = "test-support"))]
-        let overridden = self
-            .capture_runtime_override
-            .as_deref()
-            .and_then(runtime_dir::normalize_abs_dir);
-        #[cfg(not(any(test, feature = "test-support")))]
-        let overridden = None;
-        let runtime_root = overridden
-            .or_else(|| runtime_dir::volatile_runtime_root(std::env::var_os("XDG_RUNTIME_DIR").as_deref()))?;
-        let bytes = fulcrum::decode_base64(data_base64)?;
-        let (path, filename) = write_volatile_capture_bytes(&runtime_root, thread_id, mime_type, &bytes)?;
-        self.capture_files
-            .entry(thread_id.to_string())
-            .or_default()
-            .push(CaptureEntry {
-                runtime_root,
-                filename,
-                created_at: Instant::now(),
-            });
-        Some(path)
-    }
-}
-
-fn volatile_capture_extension(mime_type: &str) -> &'static str {
-    match mime_type {
-        "image/jpeg" => "jpg",
-        "image/webp" => "webp",
-        _ => "png",
-    }
-}
-
-fn write_volatile_capture_bytes(
-    runtime_root: &Path,
-    thread_id: &str,
-    mime_type: &str,
-    bytes: &[u8],
-) -> Option<(PathBuf, String)> {
-    let uid = sys::current_uid();
-    let caps_fd = runtime_dir::open_verified_lever_subdir(runtime_root, uid, "captures", true)?;
-    let safe_tid: String = thread_id
-        .chars()
-        .filter(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_'))
-        .collect();
-    let ext = volatile_capture_extension(mime_type);
-    let filename = format!("{safe_tid}-{}.{ext}", sys::random_hex(6));
-    runtime_dir::create_private_file_at(caps_fd.as_fd(), &filename, bytes, false).ok()?;
-    let full_path = runtime_root.join("crowbar-lever").join("captures").join(&filename);
-    Some((full_path, filename))
-}
-
-pub(super) fn remove_volatile_capture_entry(entry: &CaptureEntry) {
-    let uid = sys::current_uid();
-    let Some(caps_fd) = runtime_dir::open_verified_lever_subdir(&entry.runtime_root, uid, "captures", false) else {
-        return;
-    };
-    runtime_dir::unlink_at(caps_fd.as_fd(), &entry.filename);
-}
-
-/// Startup orphan sweep: removes any leftover `.png` files in this user's
-/// verified volatile captures directory from a prior abruptly exited Lever.
-pub fn sweep_stale_captures_dir() {
-    if let Some(root) = runtime_dir::volatile_runtime_root(std::env::var_os("XDG_RUNTIME_DIR").as_deref()) {
-        sweep_stale_captures_in(&root);
-    }
-}
-
-fn sweep_stale_captures_in(runtime_root: &Path) {
-    let uid = sys::current_uid();
-    let Some(caps_fd) = runtime_dir::open_verified_lever_subdir(runtime_root, uid, "captures", false) else {
-        return;
-    };
-    runtime_dir::sweep_regular_files_at(caps_fd.as_fd(), uid, |b| {
-        b.ends_with(b".png") || b.ends_with(b".jpg") || b.ends_with(b".jpeg") || b.ends_with(b".webp")
-    });
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use std::ffi::OsStr;
-    use std::os::unix::fs::{MetadataExt, PermissionsExt};
-
-    #[test]
-    fn volatile_capture_requires_absolute_xdg_runtime_dir_and_never_falls_back_to_tmp() {
-        assert!(runtime_dir::volatile_runtime_root(None).is_none());
-        assert!(runtime_dir::volatile_runtime_root(Some(OsStr::new(""))).is_none());
-        assert!(runtime_dir::volatile_runtime_root(Some(OsStr::new("relative/runtime"))).is_none());
-        assert_eq!(
-            runtime_dir::volatile_runtime_root(Some(OsStr::new("/run/user/1000"))),
-            Some(PathBuf::from("/run/user/1000"))
-        );
-    }
-
-    #[test]
-    fn volatile_capture_uses_verified_dirfd_refuses_symlinks_and_sweeps_orphans() {
-        let uid = sys::current_uid();
-        let base = std::env::temp_dir().join(format!("crowbar-lever-share-test-{}", sys::random_hex(6)));
-        let rt = base.join("runtime");
-        std::fs::create_dir_all(&rt).unwrap();
-
-        let (path, filename) =
-            write_volatile_capture_bytes(&rt, "t-cap", "image/png", b"\x89PNG").expect("write capture");
-        let meta = std::fs::symlink_metadata(&path).unwrap();
-        assert_eq!(meta.permissions().mode() & 0o777, 0o600);
-        assert_eq!(meta.uid(), uid);
-        let dir_meta = std::fs::symlink_metadata(rt.join("crowbar-lever").join("captures")).unwrap();
-        assert_eq!(dir_meta.permissions().mode() & 0o777, 0o700);
-
-        remove_volatile_capture_entry(&CaptureEntry {
-            runtime_root: rt.clone(),
-            filename,
-            created_at: Instant::now(),
-        });
-        assert!(!path.exists(), "dirfd unlinkat must remove capture file");
-
-        let (orphan, _) = write_volatile_capture_bytes(&rt, "t-old", "image/png", b"\x89PNG").unwrap();
-        let (orphan_jpg, _) = write_volatile_capture_bytes(&rt, "t-old-jpg", "image/jpeg", b"\xff\xd8\xff").unwrap();
-        assert!(orphan.exists());
-        assert!(orphan_jpg.exists());
-        assert!(orphan_jpg.to_string_lossy().ends_with(".jpg"));
-        sweep_stale_captures_in(&rt);
-        assert!(!orphan.exists(), "startup sweep must remove orphaned PNG captures");
-        assert!(!orphan_jpg.exists(), "startup sweep must remove orphaned JPEG captures");
-
-        let sym_rt = base.join("sym-runtime");
-        std::os::unix::fs::symlink(&rt, &sym_rt).unwrap();
-        assert!(
-            write_volatile_capture_bytes(&sym_rt, "t-sym", "image/png", b"\x89PNG").is_none(),
-            "must refuse writing through a symlinked XDG_RUNTIME_DIR"
-        );
-        let sym_rt_slash = PathBuf::from(format!("{}/", sym_rt.display()));
-        assert!(
-            write_volatile_capture_bytes(&sym_rt_slash, "t-sym-slash", "image/png", b"\x89PNG").is_none(),
-            "must refuse writing through a trailing-slash symlinked XDG_RUNTIME_DIR"
-        );
-        let sym_rt_dot = sym_rt.join(".");
-        assert!(
-            write_volatile_capture_bytes(&sym_rt_dot, "t-sym-dot", "image/png", b"\x89PNG").is_none(),
-            "must refuse writing through a trailing `/.` symlinked XDG_RUNTIME_DIR"
-        );
-
-        let rt2 = base.join("runtime2");
-        std::fs::create_dir_all(&rt2).unwrap();
-        std::os::unix::fs::symlink(&rt, rt2.join("crowbar-lever")).unwrap();
-        assert!(
-            write_volatile_capture_bytes(&rt2, "t-sym2", "image/png", b"\x89PNG").is_none(),
-            "must refuse writing through a symlinked crowbar-lever dir"
-        );
-
-        let _ = std::fs::remove_dir_all(&base);
     }
 }
