@@ -7,11 +7,10 @@ use super::wire::{
     unix_now,
 };
 use super::{HarnessKey, Service};
+use crate::factory;
 use crate::harness::{self, EffortOption, EffortSelector, HarnessCommand, ModelCatalog};
 use crate::log::Log;
-use crowbar_protocol::lever::{
-    ErrorCode, Event as WireEvent, HarnessKind, InstanceState, Reply as WireReply, STARTING_MODES,
-};
+use crowbar_protocol::lever::{ErrorCode, Event as WireEvent, InstanceState, Reply as WireReply, STARTING_MODES};
 use std::collections::{HashMap, HashSet};
 use std::time::{Duration, Instant};
 
@@ -509,7 +508,7 @@ impl Service {
                 }
                 continue;
             }
-            if inst.kind == HarnessKind::OpenCode && inst.free_hosted_models {
+            if factory::describe(inst.kind).supports_free_hosted_models && inst.free_hosted_models {
                 return true;
             }
             let st = self.instance_status(inst);
@@ -964,7 +963,7 @@ impl Service {
     ) -> RequestOutcome {
         let target_id = match requested_instance {
             Some(id) => match self.instance_config(id) {
-                Some(inst) if inst.kind == HarnessKind::OpenCode => id.to_string(),
+                Some(inst) if factory::describe(inst.kind).supports_free_hosted_models => id.to_string(),
                 Some(inst) => {
                     return error_outcome(
                         ErrorCode::Unsupported,

@@ -8,13 +8,14 @@ use super::{HarnessKey, Service, ServiceTiming, instances, wire};
 use crate::actions::ActionCatalog;
 use crate::channel::PeerProcess;
 use crate::discovery::SessionDiscoverer;
+use crate::factory;
 use crate::harness::{HarnessConfig, HarnessFactory};
 use crate::keyring::{KEYRING_LOCKED_DETAIL, Keyring, LockedKeyring};
 use crate::log::Log;
 use crate::probe::{InstanceProber, KeyringProbe, ProbeResult};
 use crate::settings::{self, LeverSettings, SettingsManager};
 use crate::store::Store;
-use crowbar_protocol::lever::{HarnessInstanceConfig, HarnessKind, InstanceModelsConfig, InstanceState};
+use crowbar_protocol::lever::{HarnessInstanceConfig, InstanceModelsConfig, InstanceState};
 use serde_json::Value;
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -65,9 +66,10 @@ impl InstanceProber for StaticReadyProber {
                 keyring_probed,
             };
         }
-        let state = match instance.kind {
-            HarnessKind::Acp => InstanceState::Ready,
-            HarnessKind::OpenCode | HarnessKind::ClaudeCode => InstanceState::SignedIn,
+        let state = if factory::describe(instance.kind).tracks_signin {
+            InstanceState::SignedIn
+        } else {
+            InstanceState::Ready
         };
         ProbeResult {
             installed: true,
@@ -83,10 +85,7 @@ impl InstanceProber for StaticReadyProber {
 
     fn probe_keyring_only(&self, instance: &HarnessInstanceConfig) -> KeyringProbe {
         let mut kr = crate::probe::probe_keyring(instance, self.keyring.as_ref(), true);
-        if !kr.keyring_locked
-            && instance.enabled
-            && matches!(instance.kind, HarnessKind::OpenCode | HarnessKind::ClaudeCode)
-        {
+        if !kr.keyring_locked && instance.enabled && factory::describe(instance.kind).tracks_signin {
             kr.local_signin = Some(None);
         }
         kr
@@ -213,7 +212,7 @@ impl Service {
                 args: cfg.args,
                 env: cfg.env.into_iter().collect(),
                 sensitive_env: Vec::new(),
-                free_hosted_models: legacy_free && kind == HarnessKind::OpenCode,
+                free_hosted_models: legacy_free && factory::describe(kind).supports_free_hosted_models,
                 models: InstanceModelsConfig::default(),
                 watch_paths: cfg
                     .watch_paths

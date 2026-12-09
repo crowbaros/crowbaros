@@ -6,13 +6,13 @@ mod ops;
 
 use super::Service;
 use super::wire::{ACTIVITY, Broadcast, Effects, PeerReply, ReplyFrame, store_failed};
+use crate::factory;
 use crate::keyring::{KEYRING_LOCKED_DETAIL, Keyring, KeyringError, KeyringSignal};
 use crate::log::{Event, Log};
 use crate::probe::{InstanceProber, ProbeBatchResults, ProbeResult, ProbeRunner};
 use crate::settings::{self, LeverSettings, ReloadOutcome, SettingsManager};
 use crowbar_protocol::lever::{
-    ErrorCode, HarnessInstanceConfig, HarnessKind, InstanceState, InstancesSnapshot, LastPick, Reply as WireReply,
-    SecretValue,
+    ErrorCode, HarnessInstanceConfig, InstanceState, InstancesSnapshot, LastPick, Reply as WireReply, SecretValue,
 };
 use std::collections::HashMap;
 use std::os::fd::RawFd;
@@ -398,25 +398,22 @@ impl Service {
                                     existing.state_detail =
                                         kr.locked_detail.or_else(|| Some(KEYRING_LOCKED_DETAIL.to_string()));
                                 } else if !kr.keyring_locked && existing.state == InstanceState::Locked {
-                                    existing.state = match inst.kind {
-                                        HarnessKind::Acp => InstanceState::Ready,
-                                        HarnessKind::OpenCode | HarnessKind::ClaudeCode => {
-                                            if let Some(who) = kr.local_signin.clone() {
-                                                if existing.signed_in_as.is_none() {
-                                                    existing.signed_in_as = who;
-                                                }
-                                                InstanceState::SignedIn
-                                            } else if existing.signed_in_as.is_some()
-                                                || crate::probe::sensitive_env_implies_signin(
-                                                    inst.kind,
-                                                    &existing.sensitive_env_set,
-                                                )
-                                            {
-                                                InstanceState::SignedIn
-                                            } else {
-                                                InstanceState::NotSignedIn
-                                            }
+                                    existing.state = if !factory::describe(inst.kind).tracks_signin {
+                                        InstanceState::Ready
+                                    } else if let Some(who) = kr.local_signin.clone() {
+                                        if existing.signed_in_as.is_none() {
+                                            existing.signed_in_as = who;
                                         }
+                                        InstanceState::SignedIn
+                                    } else if existing.signed_in_as.is_some()
+                                        || crate::probe::sensitive_env_implies_signin(
+                                            inst.kind,
+                                            &existing.sensitive_env_set,
+                                        )
+                                    {
+                                        InstanceState::SignedIn
+                                    } else {
+                                        InstanceState::NotSignedIn
                                     };
                                     existing.state_detail = None;
                                 } else if !kr.keyring_locked && existing.state == InstanceState::NotSignedIn {
@@ -529,7 +526,7 @@ impl Service {
                         );
                     }
                     if !settings::launch_settings_equal(old, new_inst)
-                        && old.kind == HarnessKind::OpenCode
+                        && factory::describe(old.kind).live_models_imply_signin
                         && let Err(err) = self.store.set_instance_provider_models_seen(&old.id, false)
                     {
                         store_failed(log, &err);
@@ -587,10 +584,7 @@ impl Service {
                         } else if !matches!(existing.state, InstanceState::Off | InstanceState::Locked) {
                             existing.state
                         } else {
-                            match inst.kind {
-                                HarnessKind::Acp => InstanceState::Ready,
-                                HarnessKind::OpenCode | HarnessKind::ClaudeCode => InstanceState::NotSignedIn,
-                            }
+                            factory::describe(inst.kind).pre_probe_state()
                         };
                         quick.state_detail = None;
                     }

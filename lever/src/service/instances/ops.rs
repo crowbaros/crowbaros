@@ -3,13 +3,13 @@
 use super::super::Service;
 use super::super::wire::{RequestOutcome, error_outcome, ok_reply, store_failed};
 use super::sanitize_snapshot_for_surface;
+use crate::factory;
 use crate::keyring::{KeyringError, KeyringStatus};
 use crate::log::{Event, Log};
 use crate::probe::ProbeRunner;
 use crate::settings;
 use crowbar_protocol::lever::{
-    ErrorCode, HarnessInstanceConfig, HarnessKind, InstanceState, LastPick, NewThreadStart, Reply as WireReply,
-    SecretValue,
+    ErrorCode, HarnessInstanceConfig, InstanceState, LastPick, NewThreadStart, Reply as WireReply, SecretValue,
 };
 use std::collections::BTreeMap;
 
@@ -104,17 +104,14 @@ impl Service {
             }
         }
         if probe.state == InstanceState::Locked && inst.enabled {
-            probe.state = match inst.kind {
-                HarnessKind::Acp => InstanceState::Ready,
-                HarnessKind::OpenCode | HarnessKind::ClaudeCode => {
-                    if probe.signed_in_as.is_some()
-                        || crate::probe::sensitive_env_implies_signin(inst.kind, &probe.sensitive_env_set)
-                    {
-                        InstanceState::SignedIn
-                    } else {
-                        InstanceState::NotSignedIn
-                    }
-                }
+            probe.state = if !factory::describe(inst.kind).tracks_signin {
+                InstanceState::Ready
+            } else if probe.signed_in_as.is_some()
+                || crate::probe::sensitive_env_implies_signin(inst.kind, &probe.sensitive_env_set)
+            {
+                InstanceState::SignedIn
+            } else {
+                InstanceState::NotSignedIn
             };
             probe.state_detail = None;
         }

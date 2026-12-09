@@ -2,14 +2,15 @@
 
 use super::Service;
 use super::wire::{ACTIVITY, Broadcast, RequestOutcome, error_outcome};
+use crate::factory;
 use crate::harness::{HarnessConfig, ModelCatalog};
 use crate::keyring::{KEYRING_LOCKED_DETAIL, KeyringError};
 use crate::probe::ProbeResult;
 use crate::settings;
 use crate::store::ThreadMeta;
 use crowbar_protocol::lever::{
-    ErrorCode, HarnessInfo, HarnessInstanceConfig, HarnessInstanceStatus, HarnessKind, InstanceState,
-    InstancesSnapshot, LastPick, ModelInfo, NewThreadStart,
+    ErrorCode, HarnessInfo, HarnessInstanceConfig, HarnessInstanceStatus, InstanceState, InstancesSnapshot, LastPick,
+    ModelInfo, NewThreadStart,
 };
 
 impl Service {
@@ -22,10 +23,10 @@ impl Service {
         })
     }
 
-    /// Whether an instance is an OpenCode with free hosted Models on.
+    /// Whether an instance supports free hosted Models and has them turned on.
     pub(super) fn free_hosted_models_for(&self, instance_id: &str) -> bool {
         self.instance_config(instance_id)
-            .is_some_and(|i| i.kind == HarnessKind::OpenCode && i.free_hosted_models)
+            .is_some_and(|i| factory::describe(i.kind).supports_free_hosted_models && i.free_hosted_models)
     }
 
     pub(super) fn instances_broadcast(&self) -> Broadcast {
@@ -51,10 +52,7 @@ impl Service {
         } else {
             ProbeResult {
                 installed: true,
-                state: match inst.kind {
-                    HarnessKind::Acp => InstanceState::Ready,
-                    HarnessKind::OpenCode | HarnessKind::ClaudeCode => InstanceState::NotSignedIn,
-                },
+                state: factory::describe(inst.kind).pre_probe_state(),
                 version: None,
                 signed_in_as: None,
                 state_detail: None,
@@ -78,8 +76,7 @@ impl Service {
                 state_detail = Some(KEYRING_LOCKED_DETAIL.to_string());
             }
         }
-        // Treat OpenCode as signed in once a live session reports non-empty Models, even before disk credentials appear.
-        if inst.kind == HarnessKind::OpenCode
+        if factory::describe(inst.kind).live_models_imply_signin
             && state == InstanceState::NotSignedIn
             && self.instance_provider_models_seen(&inst.id)
         {
@@ -188,29 +185,28 @@ impl Service {
     /// OpenCode, else built-in `opencode`, else any OpenCode.
     pub(super) fn default_opencode_instance_id(&self) -> Option<String> {
         let settings = self.instances.settings();
+        let supports_free = |i: &HarnessInstanceConfig| factory::describe(i.kind).supports_free_hosted_models;
         if let Some(id) = self.default_instance_id()
-            && settings
-                .instance(&id)
-                .is_some_and(|i| i.enabled && i.kind == HarnessKind::OpenCode)
+            && settings.instance(&id).is_some_and(|i| i.enabled && supports_free(i))
         {
             return Some(id);
         }
         if settings
             .instance(settings::OPENCODE_INSTANCE_ID)
-            .is_some_and(|i| i.enabled && i.kind == HarnessKind::OpenCode)
+            .is_some_and(|i| i.enabled && supports_free(i))
         {
             return Some(settings::OPENCODE_INSTANCE_ID.to_string());
         }
         settings
             .instances
             .iter()
-            .find(|i| i.kind == HarnessKind::OpenCode && i.enabled)
+            .find(|i| supports_free(i) && i.enabled)
             .or_else(|| {
                 settings
                     .instance(settings::OPENCODE_INSTANCE_ID)
-                    .filter(|i| i.kind == HarnessKind::OpenCode)
+                    .filter(|i| supports_free(i))
             })
-            .or_else(|| settings.instances.iter().find(|i| i.kind == HarnessKind::OpenCode))
+            .or_else(|| settings.instances.iter().find(|i| supports_free(i)))
             .map(|i| i.id.clone())
     }
 
