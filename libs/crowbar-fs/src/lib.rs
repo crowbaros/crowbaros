@@ -4,8 +4,11 @@
 //! - FIFO-safe `O_NONBLOCK` regular-file opens and bounded reads.
 //! - Byte-preserving `file://` URI decoding and percent-encoding.
 //! - A non-blocking Linux `inotify` instance, with every call into the kernel interface behind it.
+//! - A watcher of directories that may not exist yet, on that instance.
 
 pub mod config;
+#[cfg(target_os = "linux")]
+pub mod dir_watcher;
 #[cfg(target_os = "linux")]
 pub mod inotify;
 pub mod read;
