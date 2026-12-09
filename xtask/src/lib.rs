@@ -11,6 +11,7 @@ mod source;
 mod struct_knots;
 mod structs;
 mod test_hooks;
+mod wire;
 
 use std::{
     collections::{BTreeMap, BTreeSet},
@@ -144,6 +145,7 @@ pub fn check_repo(repo_root: &Path) -> Result<(), Vec<String>> {
     test_hooks::check_test_hooks(repo_root, &member_manifests, &mut errors);
     structs::check_shared_structs(repo_root, &member_manifests, &mut errors);
     adapters::check_adapter_boundaries(repo_root, &mut errors);
+    wire::check_wire_literals(repo_root, &mut errors);
 
     if errors.is_empty() { Ok(()) } else { Err(errors) }
 }
