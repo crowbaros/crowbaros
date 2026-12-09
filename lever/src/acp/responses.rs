@@ -5,7 +5,7 @@ use super::format::{extract_effort, extract_model_catalog, extract_modes, model_
 use super::history::HistoryBuilder;
 use super::{AcpHarness, PendingRpc};
 use crate::format::redact_ids;
-use crate::harness::{Harness, HarnessEvent, ModelCatalog, TurnOutcome};
+use crate::harness::{HarnessEvent, ModelCatalog, TurnOutcome};
 use agent_client_protocol_schema::ProtocolVersion;
 use agent_client_protocol_schema::v1::{
     AGENT_METHOD_NAMES, CloseSessionRequest, Error as AcpError, ErrorCode, InitializeResponse, ListSessionsRequest,
@@ -460,7 +460,10 @@ impl AcpHarness {
                     .unwrap_or_else(HistoryBuilder::new)
                     .finish(current_model.clone(), effort);
                 if !tool_ids.is_empty() {
-                    self.remember_tool_ids(&thread_id, tool_ids);
+                    self.thread_tool_ids
+                        .entry(thread_id.to_string())
+                        .or_default()
+                        .extend(tool_ids);
                 }
                 if !subagent_ids.is_empty() {
                     for cid in &subagent_ids {
