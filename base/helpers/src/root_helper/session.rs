@@ -439,10 +439,7 @@ pub(super) fn serve_connection(stream: UnixStream, cred: PeerCred, expected_uid:
         });
         return;
     }
-    if framed
-        .write_frame_before(&serde_json::json!({ "version": PROTOCOL_VERSION }), deadline)
-        .is_err()
-    {
+    if framed.write_version_before(PROTOCOL_VERSION, deadline).is_err() {
         return;
     }
 

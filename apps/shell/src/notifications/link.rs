@@ -11,10 +11,12 @@
 //! service. What is over is dropped, and answered as never drawn.
 
 use crate::channel::Sender;
-use crowbar_ipc::frames::{FrameError, VERSION_1, read_frame, read_frame_bytes, states_version, write_frame};
+use crowbar_ipc::frames::{
+    FrameError, VERSION_1, read_frame, read_frame_bytes, states_version, version_frame, write_frame,
+};
 use crowbar_protocol::notifications::{CloseReason, MAX_FRAME, SOCKET_ENV, ToService, ToShell};
-use serde_json::json;
 use std::fs;
+use std::io::Write;
 use std::os::unix::fs::PermissionsExt;
 use std::os::unix::net::{UnixListener, UnixStream};
 use std::path::{Path, PathBuf};
@@ -262,7 +264,7 @@ fn handshake(stream: &mut UnixStream) -> Result<(), FrameError> {
     if !states_version(&hello, VERSION_1) {
         return Err(FrameError::VersionMismatch { expected: VERSION_1 });
     }
-    write_frame(stream, &json!({ "version": VERSION_1 }))?;
+    stream.write_all(&version_frame(VERSION_1))?;
     stream.set_read_timeout(None)?;
     Ok(())
 }
