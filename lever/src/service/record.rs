@@ -2,11 +2,13 @@
 //! ends the store has yet to take, and the turns at work, written together
 //! so that each thing recorded is written the same way wherever it happens.
 
+use super::HarnessKey;
 use super::journal::WriteBehindJournal;
 use super::own_act::OwnAct;
 use super::turns::{TurnDispatch, TurnTracker, Waiting, WorkingSubagent};
 use super::wire::{
-    Broadcast, act_event, request_event, store_failed, subagent_act_event, subagent_text_event, text_event, unix_now,
+    Broadcast, PeerReply, act_event, request_event, store_failed, subagent_act_event, subagent_text_event, text_event,
+    unix_now,
 };
 use crate::harness::SessionHistory;
 use crate::log::{Event, Log};
@@ -199,6 +201,34 @@ impl<'a> Recorded<'a> {
         self.turns.working_subagent_of_session(thread_id, session)
     }
 
+    /// The harness sessions heard of as subagents' of the threads
+    /// `of_thread` picks.
+    pub(super) fn subagent_sessions_of(&self, of_thread: impl FnMut(&str) -> bool) -> Vec<String> {
+        self.turns.harness_children_where(of_thread)
+    }
+
+    /// Whether a harness session was heard of as a subagent's of a thread
+    /// `of_thread` picks.
+    pub(super) fn is_subagent_session_of(&self, session: &str, of_thread: impl FnMut(&str) -> bool) -> bool {
+        self.turns.contains_harness_child_where(session, of_thread)
+    }
+
+    /// Whether a harness session is a subagent's of a thread other than
+    /// `thread_id` that `of_thread` picks.
+    pub(super) fn subagent_session_is_anothers(
+        &self,
+        thread_id: &str,
+        session: &str,
+        of_thread: impl FnMut(&str) -> bool,
+    ) -> bool {
+        self.turns.subagent_owned_by_other_where(thread_id, session, of_thread)
+    }
+
+    /// Whether a request of one of the thread's subagents waits.
+    pub(super) fn subagent_request_waits(&self, thread_id: &str) -> bool {
+        self.turns.has_waiting_subagent_request(thread_id)
+    }
+
     /// Whether neither a turn nor a subagent of a thread works.
     pub(super) fn nothing_works_for(&self, thread_id: &str) -> bool {
         self.turns.nothing_works_for(thread_id)
@@ -306,6 +336,12 @@ impl<'a> Recorded<'a> {
     /// turn it waits behind.
     pub(super) fn next_queued(&self, thread_id: &str) -> Result<Option<(u64, QueuedRecord)>, String> {
         Ok(self.store.queued_of(thread_id, false)?.into_iter().next())
+    }
+
+    /// A thread's messages that wait behind a turn, each with the turn it
+    /// waits behind.
+    pub(super) fn queued(&self, thread_id: &str) -> Result<Vec<(u64, QueuedRecord)>, String> {
+        self.store.queued_of(thread_id, false)
     }
 
     /// Whether a thread has messages that wait behind a turn.
@@ -456,6 +492,35 @@ impl<'a> Recorder<'a> {
         if let Err(err) = self.store.forget_queued(queued_id) {
             store_failed(log, &err);
         }
+    }
+
+    /// Drops what waits behind a thread's turn, or all the thread has
+    /// waiting, and gives each message dropped with the turn it waited
+    /// behind.
+    pub(super) fn queued_dropped(
+        &mut self,
+        thread_id: &str,
+        turn: Option<u64>,
+    ) -> Result<Vec<(u64, QueuedRecord)>, String> {
+        self.store.drop_queued(thread_id, turn)
+    }
+
+    /// Takes back a message that waits, and says whether it still waited.
+    pub(super) fn queued_taken_back(&mut self, thread_id: &str, queued_id: &str) -> Result<bool, String> {
+        self.store.remove_queued(thread_id, queued_id)
+    }
+
+    /// Keeps a message the harness took into a turn with that turn.
+    pub(super) fn steer_taken(
+        &mut self,
+        thread_id: &str,
+        turn: u64,
+        text: &str,
+        context: Option<&str>,
+        shares: Option<&str>,
+    ) -> Result<(), String> {
+        self.store
+            .insert_steer(thread_id, turn, text, context, shares, unix_now())
     }
 
     /// Keeps a wait that outlasts its turn.
@@ -800,6 +865,23 @@ impl<'a> Recorder<'a> {
         error: Option<String>,
     ) {
         self.journal.push_subagent_ending(thread_id, subagent_id, state, error);
+    }
+
+    /// A harness started for the thread: a session reset that waited for
+    /// one is done.
+    pub(super) fn harness_started(&mut self, thread_id: &str) {
+        self.turns.take_session_reset(thread_id);
+    }
+
+    /// Forgets what was kept of a thread for as long as its harness ran.
+    pub(super) fn harness_stopped(&mut self, thread_id: &str) {
+        self.turns.clear_thread_harness_ephemeral(thread_id);
+    }
+
+    /// Fails each deletion that waited on a harness that is gone, and adds
+    /// what each peer that asked is told.
+    pub(super) fn deletes_failed(&mut self, key: &HarnessKey, message: &str, replies: &mut Vec<PeerReply>) {
+        self.turns.fail_pending_deletes_for(key, message, replies);
     }
 
     /// Notes a harness session heard of as a subagent's of a thread, and

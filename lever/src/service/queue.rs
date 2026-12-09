@@ -435,7 +435,8 @@ impl Service {
     pub(super) fn drop_queued(&mut self, thread_id: &str, turn: Option<u64>, log: &mut Log) -> Vec<Broadcast> {
         self.turns.drain_done(thread_id);
         let mut dropped_images = false;
-        let broadcasts = match self.store.drop_queued(thread_id, turn) {
+        let dropped = self.record().queued_dropped(thread_id, turn);
+        let broadcasts = match dropped {
             Ok(dropped) => dropped
                 .into_iter()
                 .map(|(turn, q)| {
@@ -466,7 +467,7 @@ impl Service {
 
     /// `unqueue`: the person takes back a message that waits.
     pub(super) fn handle_unqueue(&mut self, thread_id: &str, id: &str, log: &mut Log) -> RequestOutcome {
-        let waiting = match self.store.queued_of(thread_id, false) {
+        let waiting = match self.recorded().queued(thread_id) {
             Ok(waiting) => waiting,
             Err(err) => return error_outcome(ErrorCode::StorageError, &err),
         };
@@ -477,7 +478,7 @@ impl Service {
                 Ok(Some(_)) => error_outcome(ErrorCode::NoQueued, "That message no longer waits."),
             };
         };
-        match self.store.remove_queued(thread_id, id) {
+        match self.record().queued_taken_back(thread_id, id) {
             Ok(true) => {}
             Ok(false) => return error_outcome(ErrorCode::NoQueued, "That message no longer waits."),
             Err(err) => {
@@ -525,13 +526,12 @@ impl Service {
         let shares_json = (!pending.shares.is_empty())
             .then(|| serde_json::to_string(&pending.shares).ok())
             .flatten();
-        if let Err(err) = self.store.insert_steer(
+        if let Err(err) = self.record().steer_taken(
             &thread_id,
             pending.turn,
             &pending.text,
             context_json.as_deref(),
             shares_json.as_deref(),
-            unix_now(),
         ) {
             self.record().could_not_save(&thread_id, &err, log);
         }

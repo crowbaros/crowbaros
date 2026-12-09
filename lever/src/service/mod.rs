@@ -561,6 +561,11 @@ impl Service {
         self.discovery.resume_deferred_for(instance_id);
     }
 
+    /// Whether a thread's history is being read from its harness.
+    fn loading_history(&self, thread_id: &str) -> bool {
+        self.discovery.is_loading_history(thread_id)
+    }
+
     /// Whether anything of a thread, or of an instance's probe, still needs
     /// the harness process in this slot.
     fn slot_has_active_work(&self, key: &HarnessKey) -> bool {

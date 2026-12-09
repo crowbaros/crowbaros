@@ -314,10 +314,7 @@ impl Service {
         if self.any_free_models_stale_for(instance_id) {
             return false;
         }
-        let supports_modes = self
-            .harnesses
-            .values()
-            .any(|s| s.instance_id == instance_id && s.harness.capabilities().supports_modes);
+        let supports_modes = self.any_harness_supports_modes_for(instance_id);
         let slot = self.catalog.instance_mut(instance_id);
         if !update_default
             && let Some(existing) = &slot.model_catalog
@@ -385,14 +382,14 @@ impl Service {
             .and_then(|c| c.model_catalog.as_ref())
             .is_some_and(|c| c.supported && c.models.is_empty());
         if (refresh || empty_cached) && !self.slot_has_active_work(&probe_key) {
-            if self.harnesses.contains_key(&probe_key) {
+            if self.probe_harness(&instance_id).is_some() {
                 self.stop_harness_slot(&probe_key, "to refresh Models", log);
             }
             if let Some(cat) = self.catalog.by_instance.get_mut(&instance_id) {
                 cat.model_catalog = None;
                 cat.efforts.clear();
             }
-        } else if refresh && self.harnesses.contains_key(&probe_key) {
+        } else if refresh && self.probe_harness(&instance_id).is_some() {
             self.catalog.instance_mut(&instance_id).models_refresh_pending = true;
         }
         if !refresh
@@ -670,12 +667,11 @@ impl Service {
     /// Keeps the effort levels a thread's session offers for its Model, and
     /// returns the session's effort selector.
     pub(super) fn note_session_efforts(&mut self, thread_id: &str) -> Option<Option<EffortSelector>> {
-        let key = HarnessKey::Thread(thread_id.to_string());
-        let slot = self.harnesses.get(&key)?;
-        let instance_id = slot.instance_id.clone();
-        let session_id = slot.harness.session_for_thread(thread_id)?;
-        let selector = slot.harness.session_effort(session_id).cloned();
-        let model = slot.harness.session_current_model(session_id).map(str::to_string);
+        let harness = self.thread_harness(thread_id)?;
+        let instance_id = self.slot_instance_id(&HarnessKey::Thread(thread_id.to_string()))?;
+        let session_id = harness.session_for_thread(thread_id)?;
+        let selector = harness.session_effort(session_id).cloned();
+        let model = harness.session_current_model(session_id).map(str::to_string);
         if let Some(model) = model {
             self.catalog
                 .instance_mut(&instance_id)
@@ -791,22 +787,7 @@ impl Service {
                 return error_outcome(ErrorCode::StorageError, &err);
             }
             self.catalog.clear_instance_catalog(&target_id);
-            let keys: Vec<HarnessKey> = self.harnesses.keys().cloned().collect();
-            for key in keys {
-                let matches_inst = self
-                    .harnesses
-                    .get(&key)
-                    .is_some_and(|slot| slot.instance_id == target_id);
-                if !matches_inst {
-                    continue;
-                }
-                if !self.slot_has_active_work(&key) {
-                    self.stop_harness_slot(&key, "after free hosted Models setting changed", log);
-                } else if let Some(slot) = self.harnesses.get_mut(&key) {
-                    slot.env_stale = true;
-                    slot.free_models_stale = true;
-                }
-            }
+            self.mark_instance_slots_free_models_stale(&target_id, log);
             let models_chosen = self.models_chosen();
             broadcasts.push(Broadcast {
                 thread_id: ACTIVITY.to_string(),
@@ -1014,6 +995,17 @@ impl Service {
         Ok(())
     }
 
+    /// Whether a change of Model the person asked for is on its way to the
+    /// thread's session.
+    pub(super) fn set_model_pending(&self, thread_id: &str) -> bool {
+        self.catalog.has_pending_set_model(thread_id)
+    }
+
+    /// Forgets the commands a thread's harness offered.
+    pub(super) fn forget_thread_commands(&mut self, thread_id: &str) {
+        self.catalog.thread_commands.remove(thread_id);
+    }
+
     /// Whether an instance's Models are to be read again once its probe
     /// harness is idle, after a sign-in.
     pub(super) fn models_refresh_pending(&self, instance_id: &str) -> bool {
@@ -1037,8 +1029,8 @@ impl Service {
         // Kill harnesses failing to answer a mode change within stop_timeout since the thread stays held and mode is unknown.
         let overdue_mode_threads = self.catalog.overdue_mode_threads(self.stop_timeout);
         for tid in overdue_mode_threads {
-            let key = HarnessKey::Thread(tid);
-            if self.harnesses.contains_key(&key) {
+            if self.thread_harness(&tid).is_some() {
+                let key = HarnessKey::Thread(tid);
                 effects.extend(self.kill_harness_slot(&key, "it did not answer a change of mode", log));
             }
         }

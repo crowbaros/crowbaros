@@ -100,7 +100,7 @@ impl Service {
             || self.turns.has_pending_steer(thread)
             || meta.working_turn.is_some()
             || self.recorded().end_unsaved(thread)
-            || self.catalog.has_pending_set_model(thread)
+            || self.set_model_pending(thread)
         {
             return error_outcome(
                 ErrorCode::Working,
@@ -217,7 +217,7 @@ impl Service {
         let ended = self.end_thread_processes(thread, "on thread delete", log);
         self.reply_later_all(ended.replies);
         self.remove_thread_files(thread, log);
-        self.catalog.thread_commands.remove(thread);
+        self.forget_thread_commands(thread);
         let mut broadcasts = ended_waits;
         broadcasts.extend(ended.broadcasts);
         broadcasts.push(Broadcast {

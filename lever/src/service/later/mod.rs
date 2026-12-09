@@ -472,7 +472,7 @@ impl Service {
     fn thread_free_for_wait(&self, thread_id: &str) -> bool {
         !self.thread_busy(thread_id)
             && !self.recorded().holds_work(thread_id)
-            && !self.discovery.is_loading_history(thread_id)
+            && !self.loading_history(thread_id)
             // Yield to any user message awaiting an async capture.
             && !self.captures.has_work_for_thread(thread_id)
     }

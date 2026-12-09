@@ -508,6 +508,15 @@ impl Service {
         self.sync_fulcrum_wayland_generation();
     }
 
+    /// Revokes the shares Fulcrum holds under an alias that a thread's
+    /// newer one put out.
+    pub(super) fn revoke_alias_shares(&mut self, alias: &str) {
+        if let Some(mgr) = self.fulcrum_wayland.as_mut() {
+            mgr.revoke_thread_shares(alias, fulcrum::SNAPSHOT_TIMEOUT);
+            self.sync_fulcrum_wayland_generation();
+        }
+    }
+
     /// Revokes a thread's Fulcrum shares and removes any volatile capture files
     /// and buffered in-memory share payloads when a thread is archived or deleted.
     pub(super) fn cleanup_thread_shares(&mut self, thread_id: &str) {

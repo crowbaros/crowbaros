@@ -11,7 +11,6 @@ use super::wire::{
     resumed_reply, store_failed, thread_summary_wire, thread_updated, unix_now,
 };
 use super::{HarnessKey, Service};
-use crate::fulcrum;
 use crate::handoff;
 use crate::harness::{ModelCatalog, SessionHistory};
 use crate::log::Log;
@@ -400,7 +399,7 @@ impl Service {
         });
         let status = crowbar_protocol::lever::StatusInfo {
             lever_version: LEVER_VERSION.to_string(),
-            harness_started: !self.harnesses.is_empty(),
+            harness_started: self.any_harness_runs(),
             harnesses: self.enabled_harness_infos(),
             free_hosted_models: self.free_hosted_models(),
             models_chosen: self.models_chosen(),
@@ -864,9 +863,7 @@ impl Service {
 
         // Read keyring before begin_turn when spawning with sensitive_env so locked keyrings leave no orphaned thread (ADR 0062, #631).
         let thread_key = HarnessKey::Thread(target.thread_id.clone());
-        let needs_spawn = !self.harnesses.contains_key(&thread_key)
-            || (self.harnesses.get(&thread_key).is_some_and(|s| s.env_stale)
-                && !self.slot_has_active_work(&thread_key));
+        let needs_spawn = self.harness_would_start(&thread_key);
         let pre_resolved_cfg = if needs_spawn
             && self
                 .instance_config(&target.instance_id)
@@ -1003,10 +1000,8 @@ impl Service {
 
         if let Some(alias) = attached.pending_alias
             && let Some(evicted_alias) = self.turns.insert_pending_share_alias(target.thread_id.clone(), alias)
-            && let Some(mgr) = self.fulcrum_wayland.as_mut()
         {
-            mgr.revoke_thread_shares(&evicted_alias, fulcrum::SNAPSHOT_TIMEOUT);
-            self.sync_fulcrum_wayland_generation();
+            self.revoke_alias_shares(&evicted_alias);
         }
 
         let handoff_pending = handoff_prompt.is_some();
