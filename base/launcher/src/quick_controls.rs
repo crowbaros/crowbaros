@@ -10,7 +10,8 @@ use super::CommandRunner;
 use super::app::person_tool;
 use crate::sys::Account;
 use crowbar_actions::power::PowerAct;
-use crowbar_actions::wpctl_status::{self, StatusList, StatusTree};
+use crowbar_actions::wpctl::status::{self as wpctl_status, StatusList, StatusTree};
+use crowbar_actions::wpctl::{self, Node};
 use crowbar_protocol::launcher::{
     AudioReply, AudioStatus, BluetoothReply, BluetoothStatus, BrightnessStatus, PowerAction, QuickStatus, Reply,
     WifiReply, WifiStatus,
@@ -19,6 +20,14 @@ use serde_json::Value;
 use std::path::{Path, PathBuf};
 
 pub(super) const BACKLIGHT_ROOT: &str = "/sys/class/backlight";
+
+const WPCTL: &str = "/usr/bin/wpctl";
+
+/// The highest level the shell sets the default sink to: 100 percent.
+const SINK_VOLUME_CEILING: f32 = 1.0;
+
+/// The highest percent the shell is told a volume is.
+const VOLUME_PERCENT_CEILING: f32 = 150.0;
 
 /// The OS action the shell's word names.
 pub(super) fn power_act(action: PowerAction) -> PowerAct {
@@ -30,13 +39,8 @@ pub(super) fn power_act(action: PowerAction) -> PowerAct {
 }
 
 pub(super) fn parse_wpctl_volume(raw: &str) -> Option<(u32, bool)> {
-    let rest = raw.trim().strip_prefix("Volume:")?.trim();
-    let muted = rest.contains("[MUTED]");
-    let num: f32 = rest.split_whitespace().next()?.parse().ok()?;
-    if !num.is_finite() || num < 0.0 {
-        return None;
-    }
-    Some(((num * 100.0).round().clamp(0.0, 150.0) as u32, muted))
+    let volume = wpctl::read_volume(raw)?;
+    Some((wpctl::level_percent(volume.level, VOLUME_PERCENT_CEILING), volume.muted))
 }
 
 pub(super) fn parse_default_sink_name(status: &str) -> Option<String> {
@@ -56,8 +60,8 @@ pub(super) fn parse_default_sink_name(status: &str) -> Option<String> {
 }
 
 pub(super) fn query_audio(person: &Account, runner: &mut dyn CommandRunner) -> AudioStatus {
-    let mut sink_cmd = person_tool("/usr/bin/wpctl", person);
-    sink_cmd.args(["get-volume", "@DEFAULT_AUDIO_SINK@"]);
+    let mut sink_cmd = person_tool(WPCTL, person);
+    sink_cmd.args(wpctl::get_volume_args(Node::DefaultSink));
     let Ok(out) = runner.output(&mut sink_cmd) else {
         return AudioStatus::unavailable();
     };
@@ -68,16 +72,16 @@ pub(super) fn query_audio(person: &Account, runner: &mut dyn CommandRunner) -> A
     let Some((volume, muted)) = parse_wpctl_volume(&stdout) else {
         return AudioStatus::unavailable();
     };
-    let mut status_cmd = person_tool("/usr/bin/wpctl", person);
-    status_cmd.arg("status");
+    let mut status_cmd = person_tool(WPCTL, person);
+    status_cmd.args(wpctl::status_args());
     let sink_name = runner
         .output(&mut status_cmd)
         .ok()
         .filter(|o| o.success)
         .and_then(|o| parse_default_sink_name(&String::from_utf8_lossy(&o.stdout)))
         .unwrap_or_else(|| "Audio Output".into());
-    let mut mic_cmd = person_tool("/usr/bin/wpctl", person);
-    mic_cmd.args(["get-volume", "@DEFAULT_AUDIO_SOURCE@"]);
+    let mut mic_cmd = person_tool(WPCTL, person);
+    mic_cmd.args(wpctl::get_volume_args(Node::DefaultSource));
     let (mic_available, mic_muted) = runner
         .output(&mut mic_cmd)
         .ok()
@@ -99,10 +103,12 @@ fn write_sink_volume(
     error_message: &str,
     runner: &mut dyn CommandRunner,
 ) -> Result<Value, String> {
-    let clamped = percent.min(100);
-    let formatted = format!("{:.2}", clamped as f32 / 100.0);
-    let mut cmd = person_tool("/usr/bin/wpctl", person);
-    cmd.args(["set-volume", "@DEFAULT_AUDIO_SINK@", &formatted]);
+    let mut cmd = person_tool(WPCTL, person);
+    cmd.args(wpctl::set_volume_args(
+        Node::DefaultSink,
+        percent as f32 / 100.0,
+        SINK_VOLUME_CEILING,
+    ));
     let out = runner.output(&mut cmd)?;
     if !out.success {
         return Err(error_message.into());
@@ -122,8 +128,8 @@ pub(super) fn step_volume(person: &Account, delta: i64, runner: &mut dyn Command
 }
 
 pub(super) fn toggle_mute(person: &Account, runner: &mut dyn CommandRunner) -> Result<Value, String> {
-    let mut cmd = person_tool("/usr/bin/wpctl", person);
-    cmd.args(["set-mute", "@DEFAULT_AUDIO_SINK@", "toggle"]);
+    let mut cmd = person_tool(WPCTL, person);
+    cmd.args(wpctl::toggle_mute_args(Node::DefaultSink));
     let out = runner.output(&mut cmd)?;
     if !out.success {
         return Err("Could not toggle mute".into());
@@ -132,8 +138,8 @@ pub(super) fn toggle_mute(person: &Account, runner: &mut dyn CommandRunner) -> R
 }
 
 pub(super) fn toggle_mic_mute(person: &Account, runner: &mut dyn CommandRunner) -> Result<Value, String> {
-    let mut cmd = person_tool("/usr/bin/wpctl", person);
-    cmd.args(["set-mute", "@DEFAULT_AUDIO_SOURCE@", "toggle"]);
+    let mut cmd = person_tool(WPCTL, person);
+    cmd.args(wpctl::toggle_mute_args(Node::DefaultSource));
     let out = runner.output(&mut cmd)?;
     if !out.success {
         return Err("Could not toggle microphone mute".into());
@@ -451,13 +457,211 @@ mod tests {
         assert_eq!(std::fs::read_to_string(bl.join("brightness")).unwrap().trim(), "150");
     }
 
+    struct Recorder {
+        ran: Vec<(String, Vec<String>)>,
+        sink_volume: &'static str,
+    }
+
+    impl Recorder {
+        fn new() -> Self {
+            Self {
+                ran: Vec::new(),
+                sink_volume: "Volume: 0.50\n",
+            }
+        }
+
+        fn take(&mut self) -> Vec<(String, Vec<String>)> {
+            std::mem::take(&mut self.ran)
+        }
+    }
+
+    impl CommandRunner for Recorder {
+        fn launch(&mut self, _command: &mut std::process::Command) -> Result<(), String> {
+            Err("a quick control launches nothing".into())
+        }
+
+        fn output(&mut self, command: &mut std::process::Command) -> Result<crate::CommandOutput, String> {
+            let args: Vec<String> = command
+                .get_args()
+                .map(|arg| arg.to_string_lossy().into_owned())
+                .collect();
+            let stdout = match args.iter().map(String::as_str).collect::<Vec<_>>().as_slice() {
+                ["get-volume", "@DEFAULT_AUDIO_SINK@"] => self.sink_volume,
+                ["get-volume", _] => "Volume: 0.30 [MUTED]\n",
+                ["status"] => "Audio\n ├─ Sinks:\n │  * 10. Speakers [vol: 0.50]\n",
+                _ => "",
+            };
+            self.ran
+                .push((command.get_program().to_string_lossy().into_owned(), args));
+            Ok(crate::CommandOutput {
+                success: true,
+                stdout: stdout.as_bytes().to_vec(),
+                stderr: Vec::new(),
+            })
+        }
+
+        fn power(&mut self, _action: PowerAction) -> Result<(), String> {
+            Err("a quick control asks for no power act".into())
+        }
+    }
+
+    fn alex() -> Account {
+        Account {
+            name: "alex".into(),
+            uid: crate::sys::uid(),
+            gid: 0,
+            dir: "/home/alex".into(),
+            shell: "/bin/bash".into(),
+        }
+    }
+
+    fn wpctl(args: &[&str]) -> (String, Vec<String>) {
+        (
+            "/usr/bin/wpctl".to_owned(),
+            args.iter().map(|arg| (*arg).to_owned()).collect(),
+        )
+    }
+
+    fn audio_query() -> [(String, Vec<String>); 3] {
+        [
+            wpctl(&["get-volume", "@DEFAULT_AUDIO_SINK@"]),
+            wpctl(&["status"]),
+            wpctl(&["get-volume", "@DEFAULT_AUDIO_SOURCE@"]),
+        ]
+    }
+
+    #[test]
+    fn every_audio_control_runs_wpctl_at_its_path_with_these_arguments() {
+        let person = alex();
+        let mut runner = Recorder::new();
+
+        let audio = query_audio(&person, &mut runner);
+        assert_eq!(runner.take(), audio_query());
+        assert_eq!(audio, AudioStatus::available(50, false, "Speakers".into(), true, true));
+
+        set_volume(&person, 85, &mut runner).unwrap();
+        let mut expected = vec![wpctl(&["set-volume", "@DEFAULT_AUDIO_SINK@", "0.85"])];
+        expected.extend(audio_query());
+        assert_eq!(runner.take(), expected);
+
+        step_volume(&person, 5, &mut runner).unwrap();
+        let mut expected = audio_query().to_vec();
+        expected.push(wpctl(&["set-volume", "@DEFAULT_AUDIO_SINK@", "0.55"]));
+        expected.extend(audio_query());
+        assert_eq!(runner.take(), expected);
+
+        toggle_mute(&person, &mut runner).unwrap();
+        let mut expected = vec![wpctl(&["set-mute", "@DEFAULT_AUDIO_SINK@", "toggle"])];
+        expected.extend(audio_query());
+        assert_eq!(runner.take(), expected);
+
+        toggle_mic_mute(&person, &mut runner).unwrap();
+        let mut expected = vec![wpctl(&["set-mute", "@DEFAULT_AUDIO_SOURCE@", "toggle"])];
+        expected.extend(audio_query());
+        assert_eq!(runner.take(), expected);
+    }
+
+    fn volume_written(runner: &mut Recorder) -> String {
+        let ran = runner.take();
+        assert_eq!(ran[0].1[..2], ["set-volume", "@DEFAULT_AUDIO_SINK@"]);
+        assert_eq!(ran[0].1.len(), 3);
+        ran[0].1[2].clone()
+    }
+
+    #[test]
+    fn the_sinks_volume_is_written_with_two_decimals_and_never_above_one() {
+        let person = alex();
+        let mut runner = Recorder::new();
+        for (percent, written) in [
+            (0, "0.00"),
+            (1, "0.01"),
+            (5, "0.05"),
+            (33, "0.33"),
+            (50, "0.50"),
+            (99, "0.99"),
+            (100, "1.00"),
+            (101, "1.00"),
+            (150, "1.00"),
+            (u64::MAX, "1.00"),
+        ] {
+            set_volume(&person, percent, &mut runner).unwrap();
+            assert_eq!(volume_written(&mut runner), written, "{percent}");
+        }
+        for percent in (0..=1000).chain([u64::from(u32::MAX), u64::MAX / 2, u64::MAX - 1]) {
+            set_volume(&person, percent, &mut runner).unwrap();
+            assert_eq!(
+                volume_written(&mut runner),
+                format!("{:.2}", percent.min(100) as f32 / 100.0),
+                "{percent}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_step_starts_from_the_sinks_volume_and_stays_between_nothing_and_one() {
+        let person = alex();
+        for (current, delta, written) in [
+            ("Volume: 0.50\n", 5, "0.55"),
+            ("Volume: 0.50\n", -5, "0.45"),
+            ("Volume: 0.50\n", 100, "0.75"),
+            ("Volume: 0.50\n", i64::MIN, "0.25"),
+            ("Volume: 0.98\n", 5, "1.00"),
+            ("Volume: 1.40\n", -5, "1.00"),
+            ("Volume: 1.40\n", -25, "1.00"),
+            ("Volume: 0.03\n", -5, "0.00"),
+        ] {
+            let mut runner = Recorder::new();
+            runner.sink_volume = current;
+            step_volume(&person, delta, &mut runner).unwrap();
+            let ran = runner.take();
+            assert_eq!(
+                ran[3],
+                wpctl(&["set-volume", "@DEFAULT_AUDIO_SINK@", written]),
+                "{current:?} {delta}"
+            );
+        }
+    }
+
+    #[test]
+    fn what_wpctl_prints_of_a_volume_is_read_as_a_percent_and_whether_it_is_muted() {
+        for (printed, read) in [
+            ("Volume: 0.65\n", Some((65, false))),
+            ("Volume: 0.40 [MUTED]\n", Some((40, true))),
+            ("  Volume: 1.00  \n", Some((100, false))),
+            ("Volume:0.30", Some((30, false))),
+            ("Volume: 1.50", Some((150, false))),
+            ("Volume: 2.75", Some((150, false))),
+            ("Volume: 1e0", Some((100, false))),
+            ("Volume: +0.25", Some((25, false))),
+            ("Volume: -0.0", Some((0, false))),
+            ("Volume: 0.004", Some((0, false))),
+            ("Volume: 0.006", Some((1, false))),
+            ("Volume: 0.5 MUTED", Some((50, false))),
+            ("Volume: 0.5 [MUTED] extra", Some((50, true))),
+            ("Volume: 0.5\nVolume: 0.9 [MUTED]", Some((50, true))),
+            ("Volume: 0.30[MUTED]", None),
+            ("Volume: -0.1", None),
+            ("Volume: NaN", None),
+            ("Volume: inf", None),
+            ("Volume: abc", None),
+            ("Volume:", None),
+            ("Volume: [MUTED]", None),
+            ("volume: 0.5", None),
+            ("Level: 0.5", None),
+            ("bad", None),
+            ("", None),
+        ] {
+            assert_eq!(parse_wpctl_volume(printed), read, "{printed:?}");
+        }
+    }
+
     macro_rules! wpctl_status_sample {
         ($name:literal) => {
             (
                 $name,
                 include_str!(concat!(
                     env!("CARGO_MANIFEST_DIR"),
-                    "/../../libs/crowbar-actions/src/wpctl_status/samples/",
+                    "/../../libs/crowbar-actions/src/wpctl/status/samples/",
                     $name,
                     ".txt"
                 )),

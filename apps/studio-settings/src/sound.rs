@@ -5,7 +5,8 @@
 //! mutations, and `pw-mon` to detect external audio graph changes (such as
 //! keyboard media keys or the shell) without waking the UI while idle.
 
-use crowbar_actions::wpctl_status::{self, StatusList, StatusRow, StatusTree};
+use crowbar_actions::wpctl::status::{self as wpctl_status, StatusList, StatusRow, StatusTree};
+use crowbar_actions::wpctl::{self, Node};
 use std::io::{BufRead, BufReader};
 use std::process::{Command, Stdio};
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender};
@@ -22,9 +23,12 @@ pub(crate) struct AudioEndpoint {
     pub(crate) is_default: bool,
 }
 
+/// The highest level a sink or a source is set to and shown at: 150 percent.
+const VOLUME_CEILING: f32 = 1.5;
+
 impl AudioEndpoint {
     pub(crate) fn volume_percent(&self) -> u32 {
-        (self.volume * 100.0).round().clamp(0.0, 150.0) as u32
+        wpctl::level_percent(self.volume, VOLUME_CEILING * 100.0)
     }
 }
 
@@ -106,14 +110,12 @@ fn endpoint_of(row: &StatusRow<'_>) -> Option<AudioEndpoint> {
 }
 
 pub(crate) fn clamp_volume(volume: f32) -> f32 {
-    if !volume.is_finite() {
-        return 0.0;
-    }
-    volume.clamp(0.0, 1.5)
+    wpctl::clamp_level(volume, VOLUME_CEILING)
 }
 
-pub(crate) fn format_wpctl_volume(volume: f32) -> String {
-    format!("{:.2}", clamp_volume(volume))
+#[cfg(test)]
+fn format_wpctl_volume(volume: f32) -> String {
+    wpctl::format_volume(volume, VOLUME_CEILING)
 }
 
 pub(crate) fn parse_wpctl_status(raw: &str) -> Result<SoundSnapshot, SoundError> {
@@ -140,7 +142,7 @@ pub(crate) fn parse_wpctl_status(raw: &str) -> Result<SoundSnapshot, SoundError>
 }
 
 pub(crate) fn fetch_sound() -> Result<SoundSnapshot, SoundError> {
-    let output = Command::new("wpctl").arg("status").output().map_err(|err| {
+    let output = status_command().output().map_err(|err| {
         if err.kind() == std::io::ErrorKind::NotFound {
             SoundError::Unavailable("WirePlumber (`wpctl`) is not installed.".into())
         } else {
@@ -161,22 +163,42 @@ pub(crate) fn fetch_sound() -> Result<SoundSnapshot, SoundError> {
     parse_wpctl_status(&stdout)
 }
 
+fn wpctl_command(args: Vec<String>) -> Command {
+    let mut command = Command::new("wpctl");
+    command.args(args);
+    command
+}
+
+fn status_command() -> Command {
+    wpctl_command(wpctl::status_args())
+}
+
+fn default_command(id: u32) -> Command {
+    wpctl_command(wpctl::set_default_args(id))
+}
+
+fn volume_command(id: u32, volume: f32) -> Command {
+    wpctl_command(wpctl::set_volume_args(Node::Id(id), volume, VOLUME_CEILING))
+}
+
+fn mute_command(id: u32, muted: bool) -> Command {
+    wpctl_command(wpctl::set_mute_args(Node::Id(id), muted))
+}
+
 pub(crate) fn set_default(id: u32) -> Result<(), SoundError> {
-    run_wpctl(&["set-default", &id.to_string()])
+    run_wpctl(default_command(id))
 }
 
 pub(crate) fn set_volume(id: u32, volume: f32) -> Result<(), SoundError> {
-    let formatted = format_wpctl_volume(volume);
-    run_wpctl(&["set-volume", &id.to_string(), &formatted])
+    run_wpctl(volume_command(id, volume))
 }
 
 pub(crate) fn set_mute(id: u32, muted: bool) -> Result<(), SoundError> {
-    run_wpctl(&["set-mute", &id.to_string(), if muted { "1" } else { "0" }])
+    run_wpctl(mute_command(id, muted))
 }
 
-fn run_wpctl(args: &[&str]) -> Result<(), SoundError> {
-    let output = Command::new("wpctl")
-        .args(args)
+fn run_wpctl(mut command: Command) -> Result<(), SoundError> {
+    let output = command
         .output()
         .map_err(|e| SoundError::Failed(format!("Could not invoke `wpctl`: {e}")))?;
     if output.status.success() {
@@ -381,7 +403,7 @@ Audio
                 $name,
                 include_str!(concat!(
                     env!("CARGO_MANIFEST_DIR"),
-                    "/../../libs/crowbar-actions/src/wpctl_status/samples/",
+                    "/../../libs/crowbar-actions/src/wpctl/status/samples/",
                     $name,
                     ".txt"
                 )),
@@ -571,6 +593,83 @@ Audio
         assert_eq!(format_wpctl_volume(0.65), "0.65");
         assert_eq!(format_wpctl_volume(2.5), "1.50");
         assert_eq!(format_wpctl_volume(f32::NAN), "0.00");
+    }
+
+    fn command_line(command: &Command) -> (String, Vec<String>) {
+        (
+            command.get_program().to_string_lossy().into_owned(),
+            command
+                .get_args()
+                .map(|arg| arg.to_string_lossy().into_owned())
+                .collect(),
+        )
+    }
+
+    fn wpctl(args: &[&str]) -> (String, Vec<String>) {
+        ("wpctl".to_owned(), args.iter().map(|arg| (*arg).to_owned()).collect())
+    }
+
+    #[test]
+    fn every_sound_change_runs_wpctl_from_the_path_with_these_arguments() {
+        assert_eq!(command_line(&status_command()), wpctl(&["status"]));
+        assert_eq!(command_line(&default_command(82)), wpctl(&["set-default", "82"]));
+        assert_eq!(command_line(&default_command(0)), wpctl(&["set-default", "0"]));
+        assert_eq!(
+            command_line(&default_command(u32::MAX)),
+            wpctl(&["set-default", "4294967295"])
+        );
+        assert_eq!(command_line(&mute_command(82, true)), wpctl(&["set-mute", "82", "1"]));
+        assert_eq!(
+            command_line(&mute_command(113, false)),
+            wpctl(&["set-mute", "113", "0"])
+        );
+        for command in [
+            status_command(),
+            default_command(1),
+            volume_command(1, 0.5),
+            mute_command(1, true),
+        ] {
+            assert_eq!(command.get_envs().count(), 0);
+            assert_eq!(command.get_current_dir(), None);
+        }
+    }
+
+    #[test]
+    fn a_volume_is_written_with_two_decimals_and_never_above_one_and_a_half() {
+        for (volume, written) in [
+            (0.0, "0.00"),
+            (-0.0, "-0.00"),
+            (0.004, "0.00"),
+            (0.006, "0.01"),
+            (0.65, "0.65"),
+            (1.0, "1.00"),
+            (1.004, "1.00"),
+            (1.25, "1.25"),
+            (1.5, "1.50"),
+            (1.51, "1.50"),
+            (2.5, "1.50"),
+            (f32::MAX, "1.50"),
+            (f32::INFINITY, "0.00"),
+            (f32::NEG_INFINITY, "0.00"),
+            (f32::NAN, "0.00"),
+            (-0.2, "0.00"),
+            (f32::MIN, "0.00"),
+        ] {
+            assert_eq!(
+                command_line(&volume_command(61, volume)),
+                wpctl(&["set-volume", "61", written]),
+                "{volume}"
+            );
+            assert_eq!(format_wpctl_volume(volume), written, "{volume}");
+        }
+        for step in 0..=2000_u16 {
+            let volume = f32::from(step) / 1000.0;
+            assert_eq!(
+                format_wpctl_volume(volume),
+                format!("{:.2}", volume.clamp(0.0, 1.5)),
+                "{volume}"
+            );
+        }
     }
 
     #[test]

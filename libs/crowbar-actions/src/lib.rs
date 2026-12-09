@@ -29,7 +29,7 @@ pub mod terminal;
 pub mod vendor_apps;
 pub mod watch;
 pub mod windows;
-pub mod wpctl_status;
+pub mod wpctl;
 
 pub use describe::{ActionDescriptor, ActionId, CatalogDescription, DESCRIPTION_SCHEMA_VERSION, describe};
 pub use error::{ActionError, AskRefusal, ErrorKind};
