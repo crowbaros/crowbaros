@@ -760,8 +760,29 @@ mod tests {
     use std::process::Command;
     use std::time::{Duration, Instant};
 
+    const ALONE: &str = "REAPER_TEST_IN_A_PROCESS_OF_ITS_OWN";
+
     #[test]
     fn orphan_reaper_and_pgid_check_capture_start_time_and_pgrp() {
+        if std::env::var_os(ALONE).is_none() {
+            let module = module_path!().split_once("::").unwrap().1;
+            let output = Command::new(std::env::current_exe().unwrap())
+                .args([
+                    "--exact",
+                    &format!("{module}::orphan_reaper_and_pgid_check_capture_start_time_and_pgrp"),
+                    "--nocapture",
+                    "--test-threads=1",
+                ])
+                .env(ALONE, "1")
+                .output()
+                .unwrap();
+            assert!(
+                output.status.success() && String::from_utf8_lossy(&output.stdout).contains("1 passed"),
+                "{}",
+                String::from_utf8_lossy(&output.stderr)
+            );
+            return;
+        }
         let mut child = Command::new("sh").args(["-c", "sleep 0.05; exit 9"]).spawn().unwrap();
         let pid = child.id();
         let expected_pgrp = process_group(pid);
