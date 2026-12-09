@@ -8,12 +8,14 @@
 
 pub mod appearance;
 pub mod apps;
+pub mod bluez;
 pub mod describe;
 pub mod dispatch;
 pub mod displays;
 pub mod error;
 pub mod fulcrum;
 pub mod input;
+pub mod iwd;
 pub mod power;
 pub mod root_helper;
 pub mod services;

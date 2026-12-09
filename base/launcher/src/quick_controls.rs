@@ -12,6 +12,7 @@ use crate::sys::Account;
 use crowbar_actions::power::PowerAct;
 use crowbar_actions::wpctl::status::{self as wpctl_status, StatusList, StatusTree};
 use crowbar_actions::wpctl::{self, Node};
+use crowbar_actions::{bluez, iwd};
 use crowbar_protocol::launcher::{
     AudioReply, AudioStatus, BluetoothReply, BluetoothStatus, BrightnessStatus, PowerAction, QuickStatus, Reply,
     WifiReply, WifiStatus,
@@ -217,8 +218,8 @@ pub(super) fn query_wifi(person: &Account, runner: &mut dyn CommandRunner) -> Wi
     cmd.args([
         "--system",
         "--print-reply",
-        "--dest=net.connman.iwd",
-        "/",
+        &format!("--dest={}", iwd::BUS_NAME),
+        iwd::OBJECT_MANAGER_PATH,
         "org.freedesktop.DBus.ObjectManager.GetManagedObjects",
     ]);
     let Ok(out) = runner.output(&mut cmd) else {
@@ -228,15 +229,15 @@ pub(super) fn query_wifi(person: &Account, runner: &mut dyn CommandRunner) -> Wi
         return WifiStatus::unavailable();
     }
     let text = String::from_utf8_lossy(&out.stdout);
-    let devices = parse_dbus_objects_for_iface(&text, "net.connman.iwd.Device");
+    let devices = parse_dbus_objects_for_iface(&text, iwd::DEVICE_INTERFACE);
     let Some((dev_path, dev_block)) = devices.into_iter().next() else {
         return WifiStatus::unavailable();
     };
-    let powered = extract_dbus_bool(&dev_block, "Powered").unwrap_or(true);
-    let connected_ssid = parse_dbus_objects_for_iface(&text, "net.connman.iwd.Network")
+    let powered = extract_dbus_bool(&dev_block, iwd::DEVICE_POWERED).unwrap_or(true);
+    let connected_ssid = parse_dbus_objects_for_iface(&text, iwd::NETWORK_INTERFACE)
         .into_iter()
-        .find(|(_, block)| extract_dbus_bool(block, "Connected") == Some(true))
-        .and_then(|(_, block)| extract_dbus_string(&block, "Name"));
+        .find(|(_, block)| extract_dbus_bool(block, iwd::NETWORK_CONNECTED) == Some(true))
+        .and_then(|(_, block)| extract_dbus_string(&block, iwd::NETWORK_NAME));
     WifiStatus::available(powered, connected_ssid, dev_path)
 }
 
@@ -245,8 +246,8 @@ pub(super) fn query_bluetooth(person: &Account, runner: &mut dyn CommandRunner) 
     cmd.args([
         "--system",
         "--print-reply",
-        "--dest=org.bluez",
-        "/",
+        &format!("--dest={}", bluez::BUS_NAME),
+        bluez::OBJECT_MANAGER_PATH,
         "org.freedesktop.DBus.ObjectManager.GetManagedObjects",
     ]);
     let Ok(out) = runner.output(&mut cmd) else {
@@ -256,11 +257,11 @@ pub(super) fn query_bluetooth(person: &Account, runner: &mut dyn CommandRunner) 
         return BluetoothStatus::unavailable();
     }
     let text = String::from_utf8_lossy(&out.stdout);
-    let adapters = parse_dbus_objects_for_iface(&text, "org.bluez.Adapter1");
+    let adapters = parse_dbus_objects_for_iface(&text, bluez::ADAPTER_INTERFACE);
     let Some((adapter_path, block)) = adapters.into_iter().next() else {
         return BluetoothStatus::unavailable();
     };
-    let powered = extract_dbus_bool(&block, "Powered").unwrap_or(false);
+    let powered = extract_dbus_bool(&block, bluez::ADAPTER_POWERED).unwrap_or(false);
     BluetoothStatus::available(powered, adapter_path)
 }
 
@@ -306,10 +307,10 @@ pub(super) fn set_wifi_power(person: &Account, powered: bool, runner: &mut dyn C
     set_dbus_bool_property(
         person,
         runner,
-        "net.connman.iwd",
+        iwd::BUS_NAME,
         path,
-        "net.connman.iwd.Device",
-        "Powered",
+        iwd::DEVICE_INTERFACE,
+        iwd::DEVICE_POWERED,
         powered,
     )?;
     let wifi = query_wifi(person, runner);
@@ -326,10 +327,10 @@ pub(super) fn set_bluetooth_power(
     set_dbus_bool_property(
         person,
         runner,
-        "org.bluez",
+        bluez::BUS_NAME,
         path,
-        "org.bluez.Adapter1",
-        "Powered",
+        bluez::ADAPTER_INTERFACE,
+        bluez::ADAPTER_POWERED,
         powered,
     )?;
     let bluetooth = query_bluetooth(person, runner);
@@ -460,6 +461,8 @@ mod tests {
     struct Recorder {
         ran: Vec<(String, Vec<String>)>,
         sink_volume: &'static str,
+        iwd_objects: &'static str,
+        bluez_objects: &'static str,
     }
 
     impl Recorder {
@@ -467,6 +470,8 @@ mod tests {
             Self {
                 ran: Vec::new(),
                 sink_volume: "Volume: 0.50\n",
+                iwd_objects: IWD_OBJECTS,
+                bluez_objects: BLUEZ_OBJECTS,
             }
         }
 
@@ -489,6 +494,8 @@ mod tests {
                 ["get-volume", "@DEFAULT_AUDIO_SINK@"] => self.sink_volume,
                 ["get-volume", _] => "Volume: 0.30 [MUTED]\n",
                 ["status"] => "Audio\n ├─ Sinks:\n │  * 10. Speakers [vol: 0.50]\n",
+                [_, _, "--dest=net.connman.iwd", "/", _] => self.iwd_objects,
+                [_, _, "--dest=org.bluez", "/", _] => self.bluez_objects,
                 _ => "",
             };
             self.ran
@@ -653,6 +660,142 @@ mod tests {
         ] {
             assert_eq!(parse_wpctl_volume(printed), read, "{printed:?}");
         }
+    }
+
+    const IWD_OBJECTS: &str = "object path \"/net/connman/iwd/0/3\"\nstring \"net.connman.iwd.Device\"\nstring \"Powered\"\nvariant boolean true\n\
+         object path \"/net/connman/iwd/0/3/net1\"\nstring \"net.connman.iwd.Network\"\nstring \"Connected\"\nvariant boolean true\nstring \"Name\"\nvariant string \"StudioWifi\"\n";
+
+    const BLUEZ_OBJECTS: &str =
+        "object path \"/org/bluez/hci0\"\nstring \"org.bluez.Adapter1\"\nstring \"Powered\"\nvariant boolean true\n";
+
+    fn dbus_send(args: &[&str]) -> (String, Vec<String>) {
+        (
+            "/usr/bin/dbus-send".to_owned(),
+            args.iter().map(|arg| (*arg).to_owned()).collect(),
+        )
+    }
+
+    fn managed_objects_of(dest: &str) -> (String, Vec<String>) {
+        dbus_send(&[
+            "--system",
+            "--print-reply",
+            dest,
+            "/",
+            "org.freedesktop.DBus.ObjectManager.GetManagedObjects",
+        ])
+    }
+
+    #[test]
+    fn wifi_is_read_and_powered_through_iwds_names_on_the_system_bus() {
+        let person = alex();
+        let mut runner = Recorder::new();
+
+        let wifi = query_wifi(&person, &mut runner);
+        assert_eq!(runner.take(), [managed_objects_of("--dest=net.connman.iwd")]);
+        assert_eq!(
+            wifi,
+            WifiStatus::available(true, Some("StudioWifi".into()), "/net/connman/iwd/0/3".into())
+        );
+
+        for (powered, word) in [(false, "variant:boolean:false"), (true, "variant:boolean:true")] {
+            set_wifi_power(&person, powered, &mut runner).unwrap();
+            assert_eq!(
+                runner.take(),
+                [
+                    managed_objects_of("--dest=net.connman.iwd"),
+                    dbus_send(&[
+                        "--system",
+                        "--print-reply",
+                        "--dest=net.connman.iwd",
+                        "/net/connman/iwd/0/3",
+                        "org.freedesktop.DBus.Properties.Set",
+                        "string:net.connman.iwd.Device",
+                        "string:Powered",
+                        word,
+                    ]),
+                    managed_objects_of("--dest=net.connman.iwd"),
+                ]
+            );
+        }
+    }
+
+    #[test]
+    fn bluetooth_is_read_and_powered_through_bluezs_names_on_the_system_bus() {
+        let person = alex();
+        let mut runner = Recorder::new();
+
+        let bluetooth = query_bluetooth(&person, &mut runner);
+        assert_eq!(runner.take(), [managed_objects_of("--dest=org.bluez")]);
+        assert_eq!(bluetooth, BluetoothStatus::available(true, "/org/bluez/hci0".into()));
+
+        for (powered, word) in [(false, "variant:boolean:false"), (true, "variant:boolean:true")] {
+            set_bluetooth_power(&person, powered, &mut runner).unwrap();
+            assert_eq!(
+                runner.take(),
+                [
+                    managed_objects_of("--dest=org.bluez"),
+                    dbus_send(&[
+                        "--system",
+                        "--print-reply",
+                        "--dest=org.bluez",
+                        "/org/bluez/hci0",
+                        "org.freedesktop.DBus.Properties.Set",
+                        "string:org.bluez.Adapter1",
+                        "string:Powered",
+                        word,
+                    ]),
+                    managed_objects_of("--dest=org.bluez"),
+                ]
+            );
+        }
+    }
+
+    #[test]
+    fn the_text_of_a_reply_is_read_by_the_interface_and_property_names_it_holds() {
+        let wifi = |text: &'static str| {
+            let mut runner = Recorder::new();
+            runner.iwd_objects = text;
+            query_wifi(&alex(), &mut runner)
+        };
+        assert_eq!(wifi(""), WifiStatus::unavailable());
+        assert_eq!(
+            wifi("object path \"/net/connman/iwd/0/3\"\nstring \"net.connman.iwd.Station\"\n"),
+            WifiStatus::unavailable()
+        );
+        assert_eq!(
+            wifi("object path \"/net/connman/iwd/0/3\"\nstring \"net.connman.iwd.Device\"\n"),
+            WifiStatus::available(true, None, "/net/connman/iwd/0/3".into())
+        );
+        assert_eq!(
+            wifi(
+                "object path \"/net/connman/iwd/0/3\"\nstring \"net.connman.iwd.Device\"\nstring \"Powered\"\nvariant boolean false\n\
+                 object path \"/net/connman/iwd/0/3/a\"\nstring \"net.connman.iwd.Network\"\nstring \"Connected\"\nvariant boolean false\nstring \"Name\"\nvariant string \"Cafe\"\n\
+                 object path \"/net/connman/iwd/0/3/b\"\nstring \"net.connman.iwd.Network\"\nstring \"Name\"\nvariant string \"Home \\\"5G\\\"\"\nstring \"Connected\"\nvariant boolean true\n"
+            ),
+            WifiStatus::available(false, Some("Home \\\"5G\\\"".into()), "/net/connman/iwd/0/3".into())
+        );
+
+        let bluetooth = |text: &'static str| {
+            let mut runner = Recorder::new();
+            runner.bluez_objects = text;
+            query_bluetooth(&alex(), &mut runner)
+        };
+        assert_eq!(bluetooth(""), BluetoothStatus::unavailable());
+        assert_eq!(
+            bluetooth("object path \"/org/bluez/hci0/dev_1\"\nstring \"org.bluez.Device1\"\n"),
+            BluetoothStatus::unavailable()
+        );
+        assert_eq!(
+            bluetooth("object path \"/org/bluez/hci0\"\nstring \"org.bluez.Adapter1\"\n"),
+            BluetoothStatus::available(false, "/org/bluez/hci0".into())
+        );
+        assert_eq!(
+            bluetooth(
+                "object path \"/org/bluez/hci1\"\nstring \"org.bluez.Adapter1\"\nstring \"Powered\"\nvariant boolean true\n\
+                 object path \"/org/bluez/hci0\"\nstring \"org.bluez.Adapter1\"\nstring \"Powered\"\nvariant boolean false\n"
+            ),
+            BluetoothStatus::available(true, "/org/bluez/hci1".into())
+        );
     }
 
     macro_rules! wpctl_status_sample {
