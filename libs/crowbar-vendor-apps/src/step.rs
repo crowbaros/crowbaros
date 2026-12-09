@@ -231,7 +231,7 @@ fn wait_in_own_group(
     started: &mut dyn FnMut(Group) -> Result<(), String>,
 ) -> Result<ExitStatus, String> {
     // Serialize process-wide signal handler swaps with terminal prompts and concurrent tests.
-    let _signal_lock = crowbar_actions::terminal::SIGNAL_HANDLER_LOCK
+    let _signal_lock = crowbar_ipc::process::SIGNAL_HANDLER_LOCK
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
     let signals = crate::sys::StopSignals::take();

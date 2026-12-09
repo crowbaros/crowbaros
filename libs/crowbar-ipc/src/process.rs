@@ -1,9 +1,17 @@
 // SPDX-License-Identifier: MIT
-//! When a process started, read from `/proc/<pid>/stat`.
+//! Process helpers shared across CrowbarOS crates: reading a process's start
+//! time from `/proc/<pid>/stat`, and serializing process-wide POSIX signal
+//! handler swaps.
 //!
 //! The kernel gives a process ID again once its process is gone. A process
 //! ID kept with its start time names one process, so a later process with
 //! the same ID is not taken for it.
+
+/// Process-wide lock serializing temporary POSIX signal-handler swaps across
+/// callers such as the CLI password prompt and the vendor-app installer's
+/// step runner, so concurrent installs or tests never overwrite each other's
+/// handlers.
+pub static SIGNAL_HANDLER_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
 /// When the process `pid` started, in clock ticks since boot.
 ///
