@@ -127,10 +127,10 @@ pub(super) struct DiscoveryCoordinator {
     live_list_timeout: Duration,
     /// Discovered threads whose history load is queued or in flight:
     /// `thread_id -> (harness_session_id, cwd)`.
-    pub(super) loading_history: HashMap<String, (String, String)>,
+    loading_history: HashMap<String, (String, String)>,
     dispatched_history: HashSet<String>,
-    pub(super) pending_resumes: Vec<(u64, String)>,
-    pub(super) pending_sends: Vec<PendingSend>,
+    pending_resumes: Vec<(u64, String)>,
+    pending_sends: Vec<PendingSend>,
 }
 
 impl DiscoveryCoordinator {
@@ -197,6 +197,67 @@ impl DiscoveryCoordinator {
 
     pub(super) fn on_peer_gone(&mut self, peer_id: u64) {
         self.pending_resumes.retain(|(id, _)| *id != peer_id);
+    }
+
+    /// The thread of each message kept until its thread's history is read.
+    pub(super) fn pending_send_thread_ids(&self) -> impl Iterator<Item = String> + '_ {
+        self.pending_sends.iter().map(|s| s.thread_id.clone())
+    }
+
+    /// Keeps a peer's resume of a thread until the thread's history is read.
+    pub(super) fn hold_resume(&mut self, peer_id: u64, thread_id: &str) {
+        self.pending_resumes.push((peer_id, thread_id.to_string()));
+    }
+
+    /// Takes the peers whose resume of a thread waited for its history, in
+    /// the order they asked.
+    pub(super) fn take_resumes_waiting_on(&mut self, thread_id: &str) -> Vec<u64> {
+        let mut waiting = Vec::new();
+        let mut remaining_resumes = Vec::new();
+        for (peer_id, tid) in std::mem::take(&mut self.pending_resumes) {
+            if tid == thread_id {
+                waiting.push(peer_id);
+            } else {
+                remaining_resumes.push((peer_id, tid));
+            }
+        }
+        self.pending_resumes = remaining_resumes;
+        waiting
+    }
+
+    /// Keeps a message until its thread's history is read.
+    pub(super) fn hold_send(
+        &mut self,
+        peer_id: u64,
+        is_person: bool,
+        thread_id: &str,
+        request: SendRequest,
+        from_thread: bool,
+    ) {
+        self.pending_sends.push(PendingSend {
+            peer_id,
+            is_person,
+            thread_id: thread_id.to_string(),
+            request,
+            stopped: false,
+            from_thread,
+        });
+    }
+
+    /// Takes the messages that waited for a thread's history, in the order
+    /// they were sent.
+    pub(super) fn take_sends_waiting_on(&mut self, thread_id: &str) -> Vec<PendingSend> {
+        let mut remaining_sends = Vec::new();
+        let mut ready_sends = Vec::new();
+        for item in std::mem::take(&mut self.pending_sends) {
+            if item.thread_id == thread_id {
+                ready_sends.push(item);
+            } else {
+                remaining_sends.push(item);
+            }
+        }
+        self.pending_sends = remaining_sends;
+        ready_sends
     }
 
     pub(super) fn next_wait(&self, now: Instant) -> Option<Duration> {
@@ -288,11 +349,6 @@ impl DiscoveryCoordinator {
         if rescan {
             d.schedule.request(now + d.debounce);
         }
-    }
-
-    /// A thread's history is no longer being read from its harness.
-    pub(super) fn history_load_ended(&mut self, thread_id: &str) {
-        self.dispatched_history.remove(thread_id);
     }
 
     /// Reconciles per-instance discovery watchers/runners against the current
@@ -987,32 +1043,20 @@ impl Service {
 
     pub(super) fn fail_history_waiters(&mut self, thread_id: &str, code: ErrorCode, message: &str) -> Effects {
         let mut replies = Vec::new();
-        let mut remaining_resumes = Vec::new();
-        for (peer_id, tid) in std::mem::take(&mut self.discovery.pending_resumes) {
-            if tid == thread_id {
-                replies.push(PeerReply {
-                    peer_id,
-                    message: error_reply(code.clone(), message),
-                    subscribe: None,
-                });
-            } else {
-                remaining_resumes.push((peer_id, tid));
-            }
+        for peer_id in self.discovery.take_resumes_waiting_on(thread_id) {
+            replies.push(PeerReply {
+                peer_id,
+                message: error_reply(code.clone(), message),
+                subscribe: None,
+            });
         }
-        self.discovery.pending_resumes = remaining_resumes;
-        let mut remaining_sends = Vec::new();
-        for item in std::mem::take(&mut self.discovery.pending_sends) {
-            if item.thread_id == thread_id {
-                replies.push(PeerReply {
-                    peer_id: item.peer_id,
-                    message: error_reply(code.clone(), message),
-                    subscribe: None,
-                });
-            } else {
-                remaining_sends.push(item);
-            }
+        for item in self.discovery.take_sends_waiting_on(thread_id) {
+            replies.push(PeerReply {
+                peer_id: item.peer_id,
+                message: error_reply(code.clone(), message),
+                subscribe: None,
+            });
         }
-        self.discovery.pending_sends = remaining_sends;
         Effects {
             broadcasts: Vec::new(),
             replies,

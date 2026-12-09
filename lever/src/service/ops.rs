@@ -2,7 +2,6 @@
 //! decomposed turn-initiation flow.
 
 use super::decode::SendRequest;
-use super::discovery::PendingSend;
 use super::shares::AttachedSharePayload;
 use super::turns::{TurnDispatch, Wanted, WorkingTurn};
 use super::wire::{
@@ -207,8 +206,7 @@ impl Service {
         catalog: Option<ModelCatalog>,
         log: &mut Log,
     ) -> Effects {
-        self.discovery.loading_history.remove(thread_id);
-        self.discovery.history_load_ended(thread_id);
+        self.discovery.clear_history_load_for(thread_id);
         let mut effects = Effects::default();
         if let Some(cat) = catalog
             && let Some(instance_id) = self.slot_instance_id(&HarnessKey::Thread(thread_id.to_string()))
@@ -264,31 +262,15 @@ impl Service {
             ));
         }
 
-        let mut remaining_resumes = Vec::new();
-        for (peer_id, tid) in std::mem::take(&mut self.discovery.pending_resumes) {
-            if tid == thread_id {
-                effects.replies.push(PeerReply {
-                    peer_id,
-                    message: resumed_reply.clone(),
-                    subscribe: is_resumed.then(|| thread_id.to_string()),
-                });
-            } else {
-                remaining_resumes.push((peer_id, tid));
-            }
+        for peer_id in self.discovery.take_resumes_waiting_on(thread_id) {
+            effects.replies.push(PeerReply {
+                peer_id,
+                message: resumed_reply.clone(),
+                subscribe: is_resumed.then(|| thread_id.to_string()),
+            });
         }
-        self.discovery.pending_resumes = remaining_resumes;
 
-        let mut remaining_sends = Vec::new();
-        let mut ready_sends = Vec::new();
-        for item in std::mem::take(&mut self.discovery.pending_sends) {
-            if item.thread_id == thread_id {
-                ready_sends.push(item);
-            } else {
-                remaining_sends.push(item);
-            }
-        }
-        self.discovery.pending_sends = remaining_sends;
-        for item in ready_sends {
+        for item in self.discovery.take_sends_waiting_on(thread_id) {
             if item.stopped {
                 effects.replies.push(PeerReply {
                     peer_id: item.peer_id,
@@ -477,7 +459,7 @@ impl Service {
                 }
                 return error_outcome(code, &msg);
             }
-            self.discovery.pending_resumes.push((peer_id, thread_id.to_string()));
+            self.discovery.hold_resume(peer_id, thread_id);
             return RequestOutcome {
                 reply: None,
                 subscribe: None,
@@ -633,14 +615,9 @@ impl Service {
             if let Err((code, msg)) = self.ensure_history_load(tid, session_id, &meta.cwd, log) {
                 return Err(error_outcome(code, &msg));
             }
-            self.discovery.pending_sends.push(PendingSend {
-                peer_id,
-                is_person,
-                thread_id: tid.to_string(),
-                request: request.clone(),
-                stopped: false,
-                from_thread: self.request_from_thread(),
-            });
+            let from_thread = self.request_from_thread();
+            self.discovery
+                .hold_send(peer_id, is_person, tid, request.clone(), from_thread);
             return Err(RequestOutcome {
                 reply: None,
                 subscribe: None,

@@ -1092,7 +1092,7 @@ impl Service {
             .chain(self.turns.threads_wanting_drain().cloned())
             .chain(self.turns.shares().queued_shares().map(|s| s.thread_id.clone()))
             .chain(self.turns.pending_steers().map(|s| s.thread_id.clone()))
-            .chain(self.discovery.pending_sends.iter().map(|s| s.thread_id.clone()))
+            .chain(self.discovery.pending_send_thread_ids())
             .chain(self.root_ask_thread_ids())
             .chain(self.pending_actions.active_thread_ids())
             .collect();
