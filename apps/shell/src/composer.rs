@@ -420,9 +420,7 @@ impl EntityInputHandler for Composer {
         _window: &mut Window,
         _cx: &mut Context<Self>,
     ) -> Option<String> {
-        let range = self.state.range_from_utf16(&range_utf16);
-        actual_range.replace(self.state.range_to_utf16(&range));
-        Some(self.state.text()[range].to_string())
+        crowbar_ui::text_input::ime::text_for_range(&self.state, &range_utf16, actual_range)
     }
 
     fn selected_text_range(
@@ -431,17 +429,11 @@ impl EntityInputHandler for Composer {
         _window: &mut Window,
         _cx: &mut Context<Self>,
     ) -> Option<UTF16Selection> {
-        Some(UTF16Selection {
-            range: self.state.range_to_utf16(&self.state.selected_range()),
-            reversed: self.state.selection_reversed(),
-        })
+        crowbar_ui::text_input::ime::selected_text_range(&self.state)
     }
 
     fn marked_text_range(&self, _window: &mut Window, _cx: &mut Context<Self>) -> Option<Range<usize>> {
-        self.state
-            .marked_range()
-            .as_ref()
-            .map(|range| self.state.range_to_utf16(range))
+        crowbar_ui::text_input::ime::marked_text_range(&self.state)
     }
 
     fn unmark_text(&mut self, _window: &mut Window, _cx: &mut Context<Self>) {
@@ -821,6 +813,7 @@ pub(crate) fn bind(cx: &mut App) {
 #[cfg(test)]
 mod tests {
     use crowbar_ui::TextBuffer;
+    use crowbar_ui::text_input::ime;
 
     #[test]
     fn oversized_paste_truncates_on_utf8_boundary_and_reports_inserted_bytes() {
@@ -839,5 +832,48 @@ mod tests {
         assert!(!buf.replace_text_in_range(None, "x"));
         assert!(buf.replace_text_in_range(Some(2..5), ""));
         assert_eq!(buf.text(), "ab");
+    }
+
+    #[test]
+    fn ime_ranges_cover_ascii_surrogates_past_end_empty_range_and_empty_text() {
+        let cases = [
+            ("hello world", 0..5, "hello", 0..5),
+            ("hello world", 6..11, "world", 6..11),
+            ("a🦀b🦀c", 1..4, "🦀b", 1..4),
+            ("a🦀b🦀c", 2..4, "b", 3..4),
+            ("a🦀b🦀c", 0..2, "a🦀", 0..3),
+            ("a🦀b🦀c", 3..5, "b🦀", 3..6),
+            ("a🦀b🦀c", 2..5, "b🦀", 3..6),
+            ("a🦀b🦀c", 1..3, "🦀", 1..3),
+            ("a🦀b🦀c", 2..2, "", 3..3),
+            ("a🦀b", 0..99, "a🦀b", 0..4),
+            ("a🦀b", 10..20, "", 4..4),
+            ("hello", 2..2, "", 2..2),
+            ("hello", 0..0, "", 0..0),
+            ("hello", std::ops::Range { start: 4, end: 1 }, "", 4..4),
+            ("", 0..0, "", 0..0),
+            ("", 0..5, "", 0..0),
+        ];
+        for (text, req, expected_text, expected_actual) in cases {
+            let mut state = TextBuffer::new_multiline("", 64);
+            state.set_text(text);
+            let mut actual = None;
+            let got = ime::text_for_range(&state, &req, &mut actual);
+            assert_eq!(got.as_deref(), Some(expected_text), "text={text:?} req={req:?}");
+            assert_eq!(actual, Some(expected_actual), "text={text:?} req={req:?}");
+        }
+
+        let mut state = TextBuffer::new_multiline("", 64);
+        state.set_text("a🦀b");
+        state.select_all();
+        let sel = ime::selected_text_range(&state);
+        assert_eq!(sel.map(|s| (s.range, s.reversed)), Some((0..4, false)));
+        state.move_to(state.text().len());
+        state.select_to(1);
+        let sel = ime::selected_text_range(&state);
+        assert_eq!(sel.map(|s| (s.range, s.reversed)), Some((1..4, true)));
+        assert_eq!(ime::marked_text_range(&state), None);
+        state.replace_and_mark_text_in_range(Some(1..3), "🦀x", Some(0..3));
+        assert_eq!(ime::marked_text_range(&state), Some(1..4));
     }
 }

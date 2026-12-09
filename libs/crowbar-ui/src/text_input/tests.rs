@@ -129,3 +129,46 @@ fn bare_text_input_without_submit_cancel_lets_parent_handle_enter_and_escape(cx:
             .any(|e| matches!(e, TextInputEvent::Submit | TextInputEvent::Cancel))
     );
 }
+
+#[gpui::test]
+fn text_input_ime_range_methods_follow_shared_utf16_rules_and_masking_policy(cx: &mut TestAppContext) {
+    use gpui::EntityInputHandler;
+
+    let (input, cx): (Entity<TextInput>, &mut VisualTestContext) =
+        cx.add_window_view(|_, cx| TextInput::new("", 64, cx));
+
+    let cases = [
+        ("hello world", 0..5, "hello", 0..5),
+        ("a🦀b🦀c", 1..4, "🦀b", 1..4),
+        ("a🦀b🦀c", 2..4, "b", 3..4),
+        ("a🦀b🦀c", 0..2, "a🦀", 0..3),
+        ("a🦀b🦀c", 3..5, "b🦀", 3..6),
+        ("a🦀b", 0..99, "a🦀b", 0..4),
+        ("hello", 2..2, "", 2..2),
+        ("", 0..5, "", 0..0),
+    ];
+
+    cx.update(|window, cx| {
+        input.update(cx, |ti, cx| {
+            for (text, req, expected_text, expected_actual) in cases {
+                ti.set_text(text, cx);
+                let mut actual = None;
+                let got = ti.text_for_range(req.clone(), &mut actual, window, cx);
+                assert_eq!(got.as_deref(), Some(expected_text), "text={text:?} req={req:?}");
+                assert_eq!(actual, Some(expected_actual), "text={text:?} req={req:?}");
+            }
+
+            ti.set_text_selected("a🦀b", 1..5, cx);
+            let sel = ti.selected_text_range(false, window, cx).unwrap();
+            assert_eq!((sel.range, sel.reversed), (1..3, false));
+            assert_eq!(ti.marked_text_range(window, cx), None);
+            ti.replace_and_mark_text_in_range(Some(1..3), "🦀x", Some(0..3), window, cx);
+            assert_eq!(ti.marked_text_range(window, cx), Some(1..4));
+
+            ti.set_masked(true, cx);
+            let mut actual = None;
+            assert_eq!(ti.text_for_range(0..4, &mut actual, window, cx), None);
+            assert_eq!(actual, None);
+        });
+    });
+}

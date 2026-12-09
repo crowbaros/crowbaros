@@ -1,8 +1,34 @@
 // SPDX-License-Identifier: MIT AND Apache-2.0
 
 use super::{TextInput, TextInputEvent};
+use crate::TextBuffer;
 use gpui::{Bounds, Context, EntityInputHandler, Pixels, UTF16Selection, Window, point};
 use std::ops::Range;
+
+/// Returns the text of `state` in `range_utf16` and writes the resolved UTF-16
+/// range to `actual_range`.
+pub fn text_for_range(
+    state: &TextBuffer,
+    range_utf16: &Range<usize>,
+    actual_range: &mut Option<Range<usize>>,
+) -> Option<String> {
+    let range = state.range_from_utf16(range_utf16);
+    actual_range.replace(state.range_to_utf16(&range));
+    Some(state.text()[range].to_string())
+}
+
+/// Returns the current selection of `state` in UTF-16 code units.
+pub fn selected_text_range(state: &TextBuffer) -> Option<UTF16Selection> {
+    Some(UTF16Selection {
+        range: state.range_to_utf16(&state.selected_range()),
+        reversed: state.selection_reversed(),
+    })
+}
+
+/// Returns the active IME composition range of `state` in UTF-16 code units.
+pub fn marked_text_range(state: &TextBuffer) -> Option<Range<usize>> {
+    state.marked_range().as_ref().map(|r| state.range_to_utf16(r))
+}
 
 impl EntityInputHandler for TextInput {
     fn text_for_range(
@@ -15,9 +41,7 @@ impl EntityInputHandler for TextInput {
         if self.state.is_sensitive() || self.state.is_masked() {
             return None;
         }
-        let range = self.state.range_from_utf16(&range_utf16);
-        actual_range.replace(self.state.range_to_utf16(&range));
-        Some(self.state.text()[range].to_string())
+        text_for_range(&self.state, &range_utf16, actual_range)
     }
 
     fn selected_text_range(
@@ -26,14 +50,11 @@ impl EntityInputHandler for TextInput {
         _window: &mut Window,
         _cx: &mut Context<Self>,
     ) -> Option<UTF16Selection> {
-        Some(UTF16Selection {
-            range: self.state.range_to_utf16(&self.state.selected_range()),
-            reversed: self.state.selection_reversed(),
-        })
+        selected_text_range(&self.state)
     }
 
     fn marked_text_range(&self, _window: &mut Window, _cx: &mut Context<Self>) -> Option<Range<usize>> {
-        self.state.marked_range().as_ref().map(|r| self.state.range_to_utf16(r))
+        marked_text_range(&self.state)
     }
 
     fn unmark_text(&mut self, _window: &mut Window, cx: &mut Context<Self>) {

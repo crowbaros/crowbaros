@@ -6,7 +6,7 @@
 //! Adapted from GPUI 0.2.2 `examples/input.rs` (Copyright Zed Industries, Apache-2.0).
 
 mod element;
-mod ime;
+pub mod ime;
 #[cfg(test)]
 mod tests;
 
