@@ -73,7 +73,7 @@ pub(crate) fn pointer_speed_multiplier(speed: i32) -> f64 {
 impl State {
     /// A client bound `wl_seat`: tells it what the seat has.
     pub(crate) fn seat_bound(&mut self, client_id: ClientId, object: u32) {
-        let has_keyboard = self.seat.keyboard.is_some();
+        let has_keyboard = self.seat.has_keyboard();
         let Some(client) = self.clients.get_mut(&client_id) else {
             return;
         };
@@ -103,9 +103,7 @@ impl State {
                     code: wl_display::error::NO_MEMORY,
                     message: format!("no keyboard: {over}"),
                 })?;
-                let Some((person_file, person_size)) =
-                    self.seat.keyboard.as_ref().and_then(|keyboard| keyboard.keymap().ok())
-                else {
+                let Some((person_file, person_size)) = self.seat.keymap() else {
                     return Err(ProtocolError {
                         object,
                         code: wl_seat::error::MISSING_CAPABILITY,
@@ -144,7 +142,10 @@ impl State {
                         size,
                     },
                 );
-                let (repeat_rate, repeat_delay) = (self.seat.input.repeat_rate, self.seat.input.repeat_delay);
+                let (repeat_rate, repeat_delay) = (
+                    self.seat.input_config().repeat_rate,
+                    self.seat.input_config().repeat_delay,
+                );
                 let client = self.dispatching_client(client_id);
                 if version >= 4 {
                     client.send(
@@ -160,7 +161,7 @@ impl State {
                     self.agent_input.client_keyboard_focus.get(&client_id).cloned()
                 {
                     self.send_agent_keyboard_enter_on(&thread, client_id, id.0, agent_surface);
-                } else if let Some(focus) = self.seat.keyboard_focus
+                } else if let Some(focus) = self.seat.keyboard_focus()
                     && self.surface(focus).is_some_and(|surface| surface.client == client_id)
                 {
                     let serial = self.next_serial();
@@ -233,7 +234,7 @@ impl State {
                 }
             }
         };
-        self.seat.cursor = Some(cursor);
+        self.seat.set_cursor(Some(cursor));
         self.queue_redraw_all();
         Ok(())
     }
@@ -241,7 +242,7 @@ impl State {
     /// The source controls the cursor for the duration of its drag.
     pub(crate) fn cursor_client(&self) -> Option<ClientId> {
         self.drag_client().or_else(|| {
-            let (focus, _) = self.seat.pointer_focus?;
+            let (focus, _) = self.seat.pointer_focus()?;
             self.surface(focus).map(|surface| surface.client)
         })
     }

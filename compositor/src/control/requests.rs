@@ -737,12 +737,12 @@ mod tests {
     #[test]
     fn configure_input_sets_every_setting_the_contract_names() {
         let mut state = State::new().unwrap();
-        assert_eq!(state.seat.input, InputConfig::default());
+        assert_eq!(*state.input_config(), InputConfig::default());
 
         let reply = state.control_request(0, fixture!("configure_input.request"));
 
         assert_eq!(json(&reply), json(fixture!("configure_input.reply")));
-        assert_eq!(state.seat.input, input_the_contract_names());
+        assert_eq!(*state.input_config(), input_the_contract_names());
     }
 
     #[test]

@@ -1,3 +1,5 @@
+use std::os::fd::OwnedFd;
+
 use fulcrum_sys::xkb::{Keyboard, KeymapNames, Modifiers};
 
 use crate::{
@@ -32,32 +34,32 @@ impl Default for InputConfig {
 }
 
 pub(crate) struct Seat {
-    pub(crate) keyboard: Option<Keyboard>,
-    pub input: InputConfig,
-    pub keyboard_focus: Option<SurfaceId>,
+    keyboard: Option<Keyboard>,
+    input: InputConfig,
+    keyboard_focus: Option<SurfaceId>,
     /// The desktop's focus underneath a lock screen or an exclusive layer.
-    pub desktop_keyboard_focus: Option<SurfaceId>,
+    desktop_keyboard_focus: Option<SurfaceId>,
     /// Windows that have held the desktop keyboard, oldest to most recent.
-    pub(crate) keyboard_history: Vec<SurfaceId>,
+    keyboard_history: Vec<SurfaceId>,
     /// The surface under the pointer, and where its corner is on the
     /// desktop.
-    pub pointer_focus: Option<(SurfaceId, (f64, f64))>,
+    pointer_focus: Option<(SurfaceId, (f64, f64))>,
     /// Keys held, as evdev codes.
-    pub(crate) keys: Vec<u32>,
+    keys: Vec<u32>,
     /// Buttons held. While any is, the pointer stays with its surface.
-    pub(crate) buttons: Vec<u32>,
+    buttons: Vec<u32>,
     /// The first press of the current implicit grab, as sent to the client.
-    pub(crate) drag_press: Option<(SurfaceId, u32)>,
+    drag_press: Option<(SurfaceId, u32)>,
     /// Keys the compositor took: pressed with Super held. Their releases are
     /// taken too, and no client ever hears of them.
-    pub(crate) withheld: Vec<u32>,
+    withheld: Vec<u32>,
     /// Buttons that went down while an ask had the pointer. Their releases
     /// are taken too, and no client ever hears of them.
-    pub(crate) withheld_buttons: Vec<u32>,
+    withheld_buttons: Vec<u32>,
     /// Super is held, and nothing else was pressed since it went down.
-    pub(crate) super_alone: bool,
+    super_alone: bool,
     /// The image a client set, if it has the pointer and set one.
-    pub(crate) cursor: Option<Cursor>,
+    cursor: Option<Cursor>,
 }
 
 impl Seat {
@@ -86,11 +88,224 @@ impl Seat {
         }
     }
 
+    pub(crate) fn has_keyboard(&self) -> bool {
+        self.keyboard.is_some()
+    }
+
+    pub(crate) fn keymap(&self) -> Option<(OwnedFd, u32)> {
+        self.keyboard.as_ref().and_then(|keyboard| keyboard.keymap().ok())
+    }
+
+    pub(crate) fn set_keyboard(&mut self, keyboard: Keyboard) {
+        self.keyboard = Some(keyboard);
+    }
+
+    pub(crate) fn input_config(&self) -> &InputConfig {
+        &self.input
+    }
+
+    pub(crate) fn set_input_config(&mut self, config: InputConfig) {
+        self.input = config;
+    }
+
     pub(crate) fn modifiers(&self) -> Modifiers {
         self.keyboard.as_ref().map(Keyboard::modifiers).unwrap_or_default()
     }
 
     pub(crate) fn keys_array(&self) -> Vec<u8> {
         self.keys.iter().flat_map(|key| key.to_ne_bytes()).collect()
+    }
+
+    pub(crate) fn keyboard_focus(&self) -> Option<SurfaceId> {
+        self.keyboard_focus
+    }
+
+    pub(crate) fn set_keyboard_focus(&mut self, surface: Option<SurfaceId>) {
+        self.keyboard_focus = surface;
+    }
+
+    pub(crate) fn desktop_keyboard_focus(&self) -> Option<SurfaceId> {
+        self.desktop_keyboard_focus
+    }
+
+    pub(crate) fn set_desktop_keyboard_focus(&mut self, surface: Option<SurfaceId>) {
+        self.desktop_keyboard_focus = surface;
+    }
+
+    pub(crate) fn record_keyboard_history(&mut self, window: SurfaceId) {
+        self.keyboard_history.retain(|id| *id != window);
+        self.keyboard_history.push(window);
+    }
+
+    pub(crate) fn remove_from_keyboard_history(&mut self, surface: SurfaceId) {
+        self.keyboard_history.retain(|id| *id != surface);
+    }
+
+    pub(crate) fn keyboard_history_rev(&self) -> impl Iterator<Item = SurfaceId> + '_ {
+        self.keyboard_history.iter().rev().copied()
+    }
+
+    pub(crate) fn pointer_focus(&self) -> Option<(SurfaceId, (f64, f64))> {
+        self.pointer_focus
+    }
+
+    pub(crate) fn set_pointer_focus(&mut self, focus: Option<(SurfaceId, (f64, f64))>) {
+        self.pointer_focus = focus;
+    }
+
+    pub(crate) fn take_pointer_focus(&mut self) -> Option<(SurfaceId, (f64, f64))> {
+        self.pointer_focus.take()
+    }
+
+    pub(crate) fn clear_pointer_focus_if(&mut self, surface: SurfaceId) {
+        if self.pointer_focus.is_some_and(|(focus, _)| focus == surface) {
+            self.pointer_focus = None;
+        }
+    }
+
+    pub(crate) fn cursor(&self) -> Option<Cursor> {
+        self.cursor
+    }
+
+    pub(crate) fn set_cursor(&mut self, cursor: Option<Cursor>) {
+        self.cursor = cursor;
+    }
+
+    pub(crate) fn take_cursor(&mut self) -> Option<Cursor> {
+        self.cursor.take()
+    }
+
+    pub(crate) fn drag_press(&self) -> Option<(SurfaceId, u32)> {
+        self.drag_press
+    }
+
+    pub(crate) fn set_drag_press(&mut self, press: Option<(SurfaceId, u32)>) {
+        self.drag_press = press;
+    }
+
+    pub(crate) fn has_drag_press(&self, origin: SurfaceId, serial: u32) -> bool {
+        self.drag_press == Some((origin, serial))
+            && self.pointer_focus.is_some_and(|(surface, _)| surface == origin)
+            && !self.buttons.is_empty()
+    }
+
+    pub(crate) fn any_key_held(&self, keys: &[u32]) -> bool {
+        self.keys.iter().any(|held| keys.contains(held))
+    }
+
+    pub(crate) fn has_buttons_held(&self) -> bool {
+        !self.buttons.is_empty()
+    }
+
+    pub(crate) fn first_button_held(&self) -> Option<u32> {
+        self.buttons.first().copied()
+    }
+
+    pub(crate) fn clear_buttons(&mut self) {
+        self.buttons.clear();
+    }
+
+    pub(crate) fn press_button(&mut self, button: u32) {
+        if !self.buttons.contains(&button) {
+            self.buttons.push(button);
+        }
+    }
+
+    pub(crate) fn release_button(&mut self, button: u32) {
+        self.buttons.retain(|held| *held != button);
+    }
+
+    pub(crate) fn withhold_button(&mut self, button: u32) {
+        if !self.withheld_buttons.contains(&button) {
+            self.withheld_buttons.push(button);
+        }
+    }
+
+    pub(crate) fn release_withheld_button(&mut self, button: u32) -> bool {
+        if self.withheld_buttons.contains(&button) {
+            self.withheld_buttons.retain(|held| *held != button);
+            true
+        } else {
+            false
+        }
+    }
+
+    pub(crate) fn release_button_during_ask(&mut self, button: u32) {
+        self.withheld_buttons.retain(|held| *held != button);
+        self.buttons.retain(|held| *held != button);
+    }
+
+    pub(crate) fn withhold_held_buttons(&mut self) {
+        for button in std::mem::take(&mut self.buttons) {
+            if !self.withheld_buttons.contains(&button) {
+                self.withheld_buttons.push(button);
+            }
+        }
+    }
+
+    pub(crate) fn super_pressed(&mut self) {
+        self.super_alone = self.keys.is_empty() && self.buttons.is_empty();
+    }
+
+    pub(crate) fn take_super_alone(&mut self) -> bool {
+        std::mem::take(&mut self.super_alone)
+    }
+
+    pub(crate) fn clear_super_alone(&mut self) {
+        self.super_alone = false;
+    }
+
+    pub(crate) fn withhold_key(&mut self, key: u32) -> bool {
+        if !self.withheld.contains(&key) {
+            self.withheld.push(key);
+            true
+        } else {
+            false
+        }
+    }
+
+    pub(crate) fn release_withheld_key(&mut self, key: u32) -> bool {
+        if self.withheld.contains(&key) {
+            self.withheld.retain(|held| *held != key);
+            true
+        } else {
+            false
+        }
+    }
+
+    pub(crate) fn release_held_key_during_ask(&mut self, key: u32) {
+        if self.keys.contains(&key) {
+            self.keys.retain(|held| *held != key);
+            if let Some(keyboard) = self.keyboard.as_mut() {
+                keyboard.update(key + 8, false);
+            }
+        }
+    }
+
+    pub(crate) fn press_modifier_during_ask(&mut self, key: u32) {
+        if !self.keys.contains(&key) {
+            self.keys.push(key);
+        }
+        if let Some(keyboard) = self.keyboard.as_mut() {
+            keyboard.update(key + 8, true);
+        }
+    }
+
+    pub(crate) fn update_key(&mut self, key: u32, pressed: bool) -> bool {
+        if pressed {
+            if !self.keys.contains(&key) {
+                self.keys.push(key);
+            }
+        } else {
+            self.keys.retain(|held| *held != key);
+        }
+        self.keyboard
+            .as_mut()
+            .is_some_and(|keyboard| keyboard.update(key + 8, pressed))
+    }
+
+    #[cfg(any(test, feature = "test-support"))]
+    pub(crate) fn held_keys_and_buttons(&self) -> (Vec<u32>, Vec<u32>) {
+        (self.keys.clone(), self.buttons.clone())
     }
 }

@@ -361,7 +361,7 @@ impl State {
     pub(crate) fn lock_screen(&self) -> Option<SurfaceId> {
         self.mapped_layers()
             .filter(|layer| self.is_lock_screen(layer.surface))
-            .min_by_key(|layer| self.seat.keyboard_focus != Some(layer.surface))
+            .min_by_key(|layer| self.seat.keyboard_focus() != Some(layer.surface))
             .map(|layer| layer.surface)
     }
 
@@ -472,7 +472,7 @@ impl State {
 
     /// The cursor surface, for its frame callbacks.
     pub(crate) fn cursor_surface(&self) -> Option<SurfaceId> {
-        match self.seat.cursor {
+        match self.seat.cursor() {
             Some(Cursor::Surface { surface, .. }) => Some(surface),
             _ => None,
         }

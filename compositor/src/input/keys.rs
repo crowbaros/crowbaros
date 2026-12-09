@@ -35,19 +35,18 @@ impl State {
         // Track solitary Super press/release to trigger the shell launcher.
         if SUPER.contains(&key) {
             if pressed {
-                self.seat.super_alone = self.seat.keys.is_empty() && self.seat.buttons.is_empty();
-            } else if std::mem::take(&mut self.seat.super_alone) && !self.locked() && !self.ask_takes_keyboard() {
+                self.seat.super_pressed();
+            } else if self.seat.take_super_alone() && !self.locked() && !self.ask_takes_keyboard() {
                 self.control_event("launcher");
             }
         } else if pressed {
-            self.seat.super_alone = false;
+            self.seat.clear_super_alone();
         }
-        if !pressed && self.seat.withheld.contains(&key) {
-            self.seat.withheld.retain(|held| *held != key);
+        if !pressed && self.seat.release_withheld_key(key) {
             return;
         }
         // Trusted asks capture all real human keyboard input exclusively without leaking keys underneath (ADR 0054).
-        let held = |keys: &[u32; 2]| self.seat.keys.iter().any(|held| keys.contains(held));
+        let held = |keys: &[u32; 2]| self.seat.any_key_held(keys);
         // Let Super chords through over a thread ask so the human can dismiss or switch away from the Agent surface.
         let thread_ask_lets_super = self.ask_is_threads() && held(&SUPER) && !MODIFIERS.contains(&key);
         if self.ask_takes_keyboard() && !thread_ask_lets_super {
@@ -56,115 +55,73 @@ impl State {
             }
             if !pressed {
                 // Process key releases during an ask in seat/keymap state so keys do not stick afterward.
-                if self.seat.keys.contains(&key) {
-                    self.seat.keys.retain(|held| *held != key);
-                    if let Some(keyboard) = self.seat.keyboard.as_mut() {
-                        keyboard.update(key + 8, false);
-                    }
-                }
+                self.seat.release_held_key_during_ask(key);
                 return;
             }
             if pressed && ENTER.contains(&key) && held(&CTRL) && held(&ALT) {
-                if !self.seat.withheld.contains(&key) {
-                    self.seat.withheld.push(key);
-                }
+                self.seat.withhold_key(key);
                 self.ask_try_confirm();
                 return;
             }
             let super_held = held(&SUPER);
             if pressed && super_held && key == KEY_L {
-                if !self.seat.withheld.contains(&key) {
-                    self.seat.withheld.push(key);
-                }
+                self.seat.withhold_key(key);
                 self.lock("key");
                 return;
             }
             if pressed && super_held && key == KEY_ESC {
-                if !self.seat.withheld.contains(&key) {
-                    self.seat.withheld.push(key);
-                }
+                self.seat.withhold_key(key);
                 self.trigger_global_stop_from_key();
                 return;
             }
             if pressed && key == KEY_ESC && !super_held {
-                if !self.seat.withheld.contains(&key) {
-                    self.seat.withheld.push(key);
-                }
+                self.seat.withhold_key(key);
                 self.ask_refuse();
                 return;
             }
             if pressed && !super_held && !held(&CTRL) && !held(&ALT) && self.ask_handle_scroll_key(key) {
-                if !self.seat.withheld.contains(&key) {
-                    self.seat.withheld.push(key);
-                }
+                self.seat.withhold_key(key);
                 return;
             }
             if MODIFIERS.contains(&key) {
-                if !self.seat.keys.contains(&key) {
-                    self.seat.keys.push(key);
-                }
-                if let Some(keyboard) = self.seat.keyboard.as_mut() {
-                    keyboard.update(key + 8, true);
-                }
+                self.seat.press_modifier_during_ask(key);
                 return;
             }
-            if !self.seat.withheld.contains(&key) {
-                self.seat.withheld.push(key);
-            }
+            self.seat.withhold_key(key);
             return;
         }
         if pressed && (key == KEY_PRINT || (key == KEY_S && held(&SUPER) && held(&SHIFT))) {
-            if !self.seat.withheld.contains(&key) {
-                self.seat.withheld.push(key);
-                if source == InputSource::Human && !self.locked() {
-                    self.control_event("screenshot");
-                }
+            if self.seat.withhold_key(key) && source == InputSource::Human && !self.locked() {
+                self.control_event("screenshot");
             }
             return;
         }
         // Swallow Ctrl+Alt+Enter even without an ask so it never leaks to clients or prematurely confirms a thread ask.
         if pressed && ENTER.contains(&key) && held(&CTRL) && held(&ALT) {
-            if !self.seat.withheld.contains(&key) {
-                self.seat.withheld.push(key);
-            }
+            self.seat.withhold_key(key);
             return;
         }
         // Intercept hardware media and brightness keys for the shell OSD without leaking to focused clients.
         if pressed && let Some(event) = media_key_event(key) {
-            if !self.seat.withheld.contains(&key) {
-                self.seat.withheld.push(key);
-            }
+            self.seat.withhold_key(key);
             if !self.locked() {
                 self.control_event(event);
             }
             return;
         }
-        let super_held = self.seat.keys.iter().any(|held| SUPER.contains(held));
+        let super_held = self.seat.any_key_held(&SUPER);
         if pressed && super_held && !MODIFIERS.contains(&key) {
-            if !self.seat.withheld.contains(&key) {
-                self.seat.withheld.push(key);
-            }
+            self.seat.withhold_key(key);
             // While locked, the chord is taken and does nothing.
             if !self.locked() {
-                let shift = self.seat.keys.iter().any(|held| SHIFT.contains(held));
+                let shift = self.seat.any_key_held(&SHIFT);
                 self.compositor_key(key, shift);
             }
             return;
         }
-        if pressed {
-            if !self.seat.keys.contains(&key) {
-                self.seat.keys.push(key);
-            }
-        } else {
-            self.seat.keys.retain(|held| *held != key);
-        }
-        let changed = self
-            .seat
-            .keyboard
-            .as_mut()
-            .is_some_and(|keyboard| keyboard.update(key + 8, pressed));
+        let changed = self.seat.update_key(key, pressed);
         let is_modifier = MODIFIERS.contains(&key);
-        let Some(focus) = self.seat.keyboard_focus else {
+        let Some(focus) = self.seat.keyboard_focus() else {
             self.note_seat_input(source, None, pressed, is_modifier);
             return;
         };

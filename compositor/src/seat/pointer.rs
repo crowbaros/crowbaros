@@ -17,8 +17,8 @@ impl State {
     /// The button held while the pointer is on a window's tree, as when its
     /// client asks to move or resize it.
     pub(crate) fn button_held_on(&self, window: SurfaceId) -> Option<u32> {
-        let button = *self.seat.buttons.first()?;
-        let (focus, _) = self.seat.pointer_focus?;
+        let button = self.seat.first_button_held()?;
+        let (focus, _) = self.seat.pointer_focus()?;
         let root = self.root_of(focus);
         (root == window || self.toplevel_of(root) == Some(window)).then_some(button)
     }
@@ -26,7 +26,7 @@ impl State {
     /// The pointer leaves the surface it is on, as a grab starts.
     pub(crate) fn end_pointer_focus(&mut self) {
         self.leave_pointer_focus();
-        self.seat.buttons.clear();
+        self.seat.clear_buttons();
     }
 
     /// An ask took the desktop's input: a move, resize or drag in progress
@@ -35,29 +35,23 @@ impl State {
     pub(crate) fn input_taken_by_ask(&mut self) {
         self.grab = None;
         self.cancel_drag();
-        self.seat.drag_press = None;
-        self.seat.super_alone = false;
+        self.seat.set_drag_press(None);
+        self.seat.clear_super_alone();
         self.refresh_keyboard_focus();
         self.leave_pointer_focus();
         self.reset_cursor();
         // Mark buttons still held when an ask starts as withheld so pointer focus resumes cleanly afterward.
-        for button in std::mem::take(&mut self.seat.buttons) {
-            if !self.seat.withheld_buttons.contains(&button) {
-                self.seat.withheld_buttons.push(button);
-            }
-        }
+        self.seat.withhold_held_buttons();
     }
 
     pub(crate) fn has_drag_press(&self, origin: SurfaceId, serial: u32) -> bool {
-        self.seat.drag_press == Some((origin, serial))
-            && self.seat.pointer_focus.is_some_and(|(surface, _)| surface == origin)
-            && !self.seat.buttons.is_empty()
+        self.seat.has_drag_press(origin, serial)
     }
 
     /// Replaces the implicit pointer grab while keeping its held buttons
     /// until they are physically released.
     pub(crate) fn leave_pointer_focus(&mut self) {
-        if let Some((surface, _)) = self.seat.pointer_focus.take()
+        if let Some((surface, _)) = self.seat.take_pointer_focus()
             && let Some(client_id) = self.surface(surface).map(|s| s.client)
             && matches!(
                 self.agent_input.client_pointer_focus.get(&client_id),
@@ -66,7 +60,7 @@ impl State {
         {
             self.leave_client_pointer(client_id);
         }
-        self.seat.drag_press = None;
+        self.seat.set_drag_press(None);
     }
 
     /// Restores the person's wire `wl_pointer` focus on `surface` at `local`
@@ -106,9 +100,9 @@ impl State {
 
     /// Applies updated keyboard/pointer input settings live to all clients.
     pub(crate) fn apply_input_config(&mut self, next: InputConfig) -> Result<(), String> {
-        let layout_changed = next.layout != self.seat.input.layout;
-        let repeat_changed =
-            next.repeat_rate != self.seat.input.repeat_rate || next.repeat_delay != self.seat.input.repeat_delay;
+        let current = self.seat.input_config();
+        let layout_changed = next.layout != current.layout;
+        let repeat_changed = next.repeat_rate != current.repeat_rate || next.repeat_delay != current.repeat_delay;
         if layout_changed {
             let names = KeymapNames {
                 layout: next.layout.clone(),
@@ -116,9 +110,9 @@ impl State {
             };
             let keyboard =
                 Keyboard::new(&names).map_err(|e| format!("invalid keyboard layout {:?}: {e}", next.layout))?;
-            self.seat.keyboard = Some(keyboard);
+            self.seat.set_keyboard(keyboard);
         }
-        self.seat.input = next;
+        self.seat.set_input_config(next);
         if layout_changed {
             self.agent_input_layout_changed();
             // Every client is sent the person's new keymap below.
@@ -136,7 +130,7 @@ impl State {
                         .and_then(|c| c.objects.get(&kbd))
                         .map_or(1, |o| o.version);
                     if layout_changed
-                        && let Some((file, size)) = self.seat.keyboard.as_ref().and_then(|k| k.keymap().ok())
+                        && let Some((file, size)) = self.seat.keymap()
                         && let Some(client) = self.clients.get_mut(&client_id)
                     {
                         client.send(
@@ -155,8 +149,8 @@ impl State {
                         client.send(
                             kbd,
                             wl_keyboard::Event::RepeatInfo {
-                                rate: self.seat.input.repeat_rate,
-                                delay: self.seat.input.repeat_delay,
+                                rate: self.seat.input_config().repeat_rate,
+                                delay: self.seat.input_config().repeat_delay,
                             },
                         );
                     }
@@ -188,13 +182,13 @@ impl State {
             return;
         }
         let (x, y) = self.pointer_at();
-        let under = if self.seat.buttons.is_empty() {
+        let under = if !self.seat.has_buttons_held() {
             self.surface_under(x, y)
         } else {
             // A button is held: the pointer stays with its surface.
-            self.seat.pointer_focus
+            self.seat.pointer_focus()
         };
-        let old = self.seat.pointer_focus;
+        let old = self.seat.pointer_focus();
         if old.map(|(surface, _)| surface) != under.map(|(surface, _)| surface) {
             // A client's image is its own: the next client sets its own.
             self.reset_cursor();
@@ -207,7 +201,7 @@ impl State {
             {
                 self.leave_client_pointer(client_id);
             }
-            self.seat.pointer_focus = under;
+            self.seat.set_pointer_focus(under);
             if let Some((surface, origin)) = under {
                 if let Some(client_id) = self.surface(surface).map(|s| s.client) {
                     self.leave_client_pointer(client_id);
@@ -224,7 +218,7 @@ impl State {
                 });
             }
         } else if let Some((surface, origin)) = under {
-            self.seat.pointer_focus = under;
+            self.seat.set_pointer_focus(under);
             let (sx, sy) = (Fixed::from_f64(x - origin.0), Fixed::from_f64(y - origin.1));
             if let Some(client_id) = self.surface(surface).map(|s| s.client)
                 && self.agent_input.client_pointer_focus.get(&client_id)

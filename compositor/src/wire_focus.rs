@@ -442,7 +442,7 @@ impl State {
         }
         let sent = match keymap {
             Some(keymap) => keymap.file.try_clone().ok().map(|file| (file, keymap.size)),
-            None => self.seat.keyboard.as_ref().and_then(|keyboard| keyboard.keymap().ok()),
+            None => self.seat.keymap(),
         };
         let Some((file, size)) = sent else {
             return false;

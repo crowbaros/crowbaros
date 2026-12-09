@@ -10,56 +10,56 @@ impl State {
     /// The window or layer the keyboard goes back to when a lock screen or
     /// an exclusive layer lets go of it.
     pub(crate) fn desktop_keyboard_focus(&self) -> Option<SurfaceId> {
-        self.seat.desktop_keyboard_focus
+        self.seat.desktop_keyboard_focus()
     }
 
     /// Nothing has the keyboard underneath what holds it now.
     pub(crate) fn forget_desktop_keyboard_focus(&mut self) {
-        self.seat.desktop_keyboard_focus = None;
+        self.seat.set_desktop_keyboard_focus(None);
     }
 
     /// The pointer is over nothing.
     pub(crate) fn forget_pointer_focus(&mut self) {
-        self.seat.pointer_focus = None;
+        self.seat.set_pointer_focus(None);
     }
 
     /// The first press of the pointer's implicit grab, as its client heard
     /// it.
     pub(crate) fn drag_press(&self) -> Option<(SurfaceId, u32)> {
-        self.seat.drag_press
+        self.seat.drag_press()
     }
 
     /// No press can start a drag any longer.
     pub(crate) fn forget_drag_press(&mut self) {
-        self.seat.drag_press = None;
+        self.seat.set_drag_press(None);
     }
 
     /// The image the client under the pointer set, if it set one.
     pub(crate) fn client_cursor(&self) -> Option<Cursor> {
-        self.seat.cursor
+        self.seat.cursor()
     }
 
     pub(crate) fn set_client_cursor(&mut self, cursor: Option<Cursor>) {
-        self.seat.cursor = cursor;
+        self.seat.set_cursor(cursor);
     }
 
     /// The image a client set, which is set no more.
     pub(crate) fn take_client_cursor(&mut self) -> Option<Cursor> {
-        self.seat.cursor.take()
+        self.seat.take_cursor()
     }
 
     /// How the person set up their keyboard and pointer.
     pub(crate) fn input_config(&self) -> &InputConfig {
-        &self.seat.input
+        self.seat.input_config()
     }
 
     /// Whether a button of the pointer is held.
     pub(crate) fn any_button_held(&self) -> bool {
-        !self.seat.buttons.is_empty()
+        self.seat.has_buttons_held()
     }
 
     /// The surface that has the keyboard.
     pub(crate) fn keyboard_focus_surface(&self) -> Option<SurfaceId> {
-        self.seat.keyboard_focus
+        self.seat.keyboard_focus()
     }
 }

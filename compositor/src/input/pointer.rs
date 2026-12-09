@@ -39,7 +39,7 @@ impl State {
 
     /// Moves the pointer by a distance, as a mouse does.
     pub(crate) fn pointer_moved_by(&mut self, dx: f64, dy: f64, time: u32) {
-        let scale = pointer_speed_multiplier(self.seat.input.pointer_speed);
+        let scale = pointer_speed_multiplier(self.seat.input_config().pointer_speed);
         self.pointer_moved_at(self.pointer_at().0 + dx * scale, self.pointer_at().1 + dy * scale, time);
     }
 
@@ -61,20 +61,17 @@ impl State {
             }
         }
         if pressed {
-            self.seat.super_alone = false;
+            self.seat.clear_super_alone();
         }
         if self.ask_takes_pointer() {
             if source != InputSource::Human {
                 return;
             }
             if pressed {
-                if !self.seat.withheld_buttons.contains(&button) {
-                    self.seat.withheld_buttons.push(button);
-                }
+                self.seat.withhold_button(button);
             } else {
                 // Drop pre-ask button releases locally because the client already received `leave`.
-                self.seat.withheld_buttons.retain(|held| *held != button);
-                self.seat.buttons.retain(|held| *held != button);
+                self.seat.release_button_during_ask(button);
             }
             if pressed && self.ask_is_threads() {
                 // Clicking a thread ask focuses the underlying Agent surface so the ask receives keyboard focus.
@@ -84,8 +81,7 @@ impl State {
             return;
         }
         // Swallow post-ask releases for buttons pressed on the ask since no client saw the press.
-        if !pressed && self.seat.withheld_buttons.contains(&button) {
-            self.seat.withheld_buttons.retain(|held| *held != button);
+        if !pressed && self.seat.release_withheld_button(button) {
             return;
         }
         if self.dragging() {
@@ -96,12 +92,10 @@ impl State {
                 self.note_human_window_press(surface, None);
             }
             if pressed {
-                if !self.seat.buttons.contains(&button) {
-                    self.seat.buttons.push(button);
-                }
+                self.seat.press_button(button);
             } else {
-                self.seat.buttons.retain(|held| *held != button);
-                if self.seat.buttons.is_empty() {
+                self.seat.release_button(button);
+                if !self.seat.has_buttons_held() {
                     self.drag_motion(time);
                     self.drop_drag();
                     self.update_pointer_focus(time);
@@ -110,13 +104,13 @@ impl State {
             return;
         }
         if self.grab.is_some() {
-            self.seat.buttons.retain(|held| *held != button);
+            self.seat.release_button(button);
             if !pressed {
                 self.grab_button_released(button);
             }
             return;
         }
-        if pressed && self.seat.buttons.is_empty() && self.seat.keys.iter().any(|held| SUPER.contains(held)) {
+        if pressed && !self.seat.has_buttons_held() && self.seat.any_key_held(&SUPER) {
             let window = self
                 .surface_under(self.pointer_at().0, self.pointer_at().1)
                 .map(|(surface, _)| self.root_of(surface))
@@ -138,13 +132,13 @@ impl State {
                 }
             }
         }
-        let first_press = pressed && self.seat.buttons.is_empty();
+        let first_press = pressed && !self.seat.has_buttons_held();
         if source == InputSource::Human && pressed {
             let target_surface = if first_press {
                 self.surface_under(self.pointer_at().0, self.pointer_at().1)
                     .map(|(s, _)| s)
             } else {
-                self.seat.pointer_focus.map(|(s, _)| s)
+                self.seat.pointer_focus().map(|(s, _)| s)
             };
             if let Some(surface) = target_surface {
                 self.note_human_window_press(surface, Some(HumanInput::Button(button)));
@@ -154,14 +148,12 @@ impl State {
             if first_press {
                 self.focus_under_pointer();
             }
-            if !self.seat.buttons.contains(&button) {
-                self.seat.buttons.push(button);
-            }
+            self.seat.press_button(button);
         } else {
-            self.seat.buttons.retain(|held| *held != button);
+            self.seat.release_button(button);
         }
-        self.note_seat_input(source, self.seat.pointer_focus.map(|(s, _)| s), pressed, false);
-        if let Some((surface, origin)) = self.seat.pointer_focus {
+        self.note_seat_input(source, self.seat.pointer_focus().map(|(s, _)| s), pressed, false);
+        if let Some((surface, origin)) = self.seat.pointer_focus() {
             let local = (self.pointer_at().0 - origin.0, self.pointer_at().1 - origin.1);
             self.ensure_human_pointer_wire_focus(surface, local);
             if source == InputSource::Human
@@ -182,11 +174,11 @@ impl State {
                 state,
             });
             if first_press {
-                self.seat.drag_press = serial.map(|serial| (surface, serial));
+                self.seat.set_drag_press(serial.map(|serial| (surface, serial)));
             }
         }
-        if !pressed && self.seat.buttons.is_empty() {
-            self.seat.drag_press = None;
+        if !pressed && !self.seat.has_buttons_held() {
+            self.seat.set_drag_press(None);
             self.update_pointer_focus(time);
         }
     }
@@ -209,12 +201,16 @@ impl State {
             }
             return;
         }
-        let Some((surface, origin)) = self.seat.pointer_focus else {
+        let Some((surface, origin)) = self.seat.pointer_focus() else {
             return;
         };
         let local = (self.pointer_at().0 - origin.0, self.pointer_at().1 - origin.1);
         self.ensure_human_pointer_wire_focus(surface, local);
-        let sign = if self.seat.input.natural_scroll { -1.0 } else { 1.0 };
+        let sign = if self.seat.input_config().natural_scroll {
+            -1.0
+        } else {
+            1.0
+        };
         for (axis, value) in [
             (wl_pointer::axis::HORIZONTAL_SCROLL, horizontal * sign),
             (wl_pointer::axis::VERTICAL_SCROLL, vertical * sign),
@@ -245,7 +241,7 @@ impl State {
         }
         if self.locked() || self.exclusive_layer_keyboard_focus().is_none() {
             self.set_keyboard_focus(Some(root));
-            if self.seat.keyboard_focus == Some(root) {
+            if self.seat.keyboard_focus() == Some(root) {
                 self.ensure_human_keyboard_focus(root);
             }
         }
