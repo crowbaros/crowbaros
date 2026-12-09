@@ -36,18 +36,21 @@ use permissions::{
 };
 
 const BUILTIN_INSTANCE_ID: &str = crowbar_protocol::lever::OPENCODE_INSTANCE_ID;
-const DEFAULT_ACCENT: &str = "#49D7E8";
 
 pub(crate) fn builtin_instance() -> HarnessInstanceConfig {
     HarnessInstanceConfig {
         id: BUILTIN_INSTANCE_ID.to_string(),
         kind: HarnessKind::OpenCode,
         name: "OpenCode".to_string(),
-        accent: DEFAULT_ACCENT.to_string(),
+        accent: HarnessKind::OpenCode.default_accent().to_string(),
         enabled: true,
         program: DEFAULT_OPENCODE_PROGRAM.to_string(),
         config_dir: None,
-        args: vec!["acp".to_string()],
+        args: HarnessKind::OpenCode
+            .default_args()
+            .iter()
+            .map(|a| (*a).to_string())
+            .collect(),
         env: BTreeMap::new(),
         sensitive_env: Vec::new(),
         free_hosted_models: false,
@@ -69,13 +72,13 @@ fn spawn_opencode(
 
 /// Description of the OpenCode harness kind.
 pub(crate) const HARNESS_SPEC: HarnessKindSpec = HarnessKindSpec {
-    default_accent: DEFAULT_ACCENT,
-    default_args: &["acp"],
+    default_accent: HarnessKind::OpenCode.default_accent(),
+    default_args: HarnessKind::OpenCode.default_args(),
     builtin_id: Some(BUILTIN_INSTANCE_ID),
     builtin_instance: Some(builtin_instance),
-    isolates_added_config_dir: true,
-    supports_free_hosted_models: true,
-    tracks_signin: true,
+    isolates_added_config_dir: HarnessKind::OpenCode.isolates_added_config_dir(),
+    supports_free_hosted_models: HarnessKind::OpenCode.supports_free_hosted_models(),
+    tracks_signin: HarnessKind::OpenCode.tracks_signin(),
     live_models_imply_signin: true,
     min_version: Some(probe::MIN_OPENCODE_VERSION),
     probe_version_with_args: true,
@@ -89,6 +92,8 @@ pub(crate) const HARNESS_SPEC: HarnessKindSpec = HarnessKindSpec {
     spawn: spawn_opencode,
     sweep_at_start: None,
 };
+
+const _: () = assert!(HARNESS_SPEC.small_title_model.is_some() == HarnessKind::OpenCode.has_small_title_model());
 
 pub(crate) fn discoverer(
     config: &HarnessConfig,

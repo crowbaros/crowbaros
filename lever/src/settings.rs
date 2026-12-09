@@ -366,8 +366,8 @@ pub fn normalize_instance(mut inst: HarnessInstanceConfig) -> HarnessInstanceCon
     inst.name = inst.name.trim().to_string();
     inst.program = inst.program.trim().to_string();
     inst.config_dir = inst.config_dir.map(|s| s.trim().to_string()).filter(|s| !s.is_empty());
-    if spec.isolates_added_config_dir && spec.builtin_id != Some(inst.id.as_str()) && inst.config_dir.is_none() {
-        inst.config_dir = Some(format!("~/{}/harnesses/{}", crowbar_fs::PERSON_CONFIG_DIR, inst.id));
+    if spec.builtin_id != Some(inst.id.as_str()) && inst.config_dir.is_none() {
+        inst.config_dir = inst.kind.isolated_config_dir(crowbar_fs::PERSON_CONFIG_DIR, &inst.id);
     }
     if inst.accent.trim().is_empty() {
         inst.accent = spec.default_accent.to_string();

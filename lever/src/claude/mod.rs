@@ -50,7 +50,6 @@ use transport::{ClaudeTransport, prepare_spawn_env, probe_args};
 pub const MIN_CLAUDE_CODE_VERSION: (u64, u64, u64) = (2, 1, 285);
 
 const BUILTIN_INSTANCE_ID: &str = crowbar_protocol::lever::CLAUDE_CODE_INSTANCE_ID;
-const DEFAULT_ACCENT: &str = "#D97757";
 const SMALL_TITLE_MODEL: &str = "haiku";
 const KEEP_CONFIGURED_VERSION_ENV: &[&str] = &[CLAUDE_CONFIG_DIR_ENV];
 
@@ -59,11 +58,15 @@ pub(crate) fn builtin_instance() -> HarnessInstanceConfig {
         id: BUILTIN_INSTANCE_ID.to_string(),
         kind: HarnessKind::ClaudeCode,
         name: "Claude Code".to_string(),
-        accent: DEFAULT_ACCENT.to_string(),
+        accent: HarnessKind::ClaudeCode.default_accent().to_string(),
         enabled: false,
         program: DEFAULT_CLAUDE_CODE_PROGRAM.to_string(),
         config_dir: None,
-        args: Vec::new(),
+        args: HarnessKind::ClaudeCode
+            .default_args()
+            .iter()
+            .map(|a| (*a).to_string())
+            .collect(),
         env: BTreeMap::new(),
         sensitive_env: Vec::new(),
         free_hosted_models: false,
@@ -78,13 +81,13 @@ fn spawn_claude(config: &HarnessConfig, options: HarnessLaunchOptions) -> Result
 
 /// Description of the Claude Code harness kind.
 pub(crate) const HARNESS_SPEC: HarnessKindSpec = HarnessKindSpec {
-    default_accent: DEFAULT_ACCENT,
-    default_args: &[],
+    default_accent: HarnessKind::ClaudeCode.default_accent(),
+    default_args: HarnessKind::ClaudeCode.default_args(),
     builtin_id: Some(BUILTIN_INSTANCE_ID),
     builtin_instance: Some(builtin_instance),
-    isolates_added_config_dir: true,
-    supports_free_hosted_models: false,
-    tracks_signin: true,
+    isolates_added_config_dir: HarnessKind::ClaudeCode.isolates_added_config_dir(),
+    supports_free_hosted_models: HarnessKind::ClaudeCode.supports_free_hosted_models(),
+    tracks_signin: HarnessKind::ClaudeCode.tracks_signin(),
     live_models_imply_signin: false,
     min_version: Some(MIN_CLAUDE_CODE_VERSION),
     probe_version_with_args: true,
@@ -98,6 +101,8 @@ pub(crate) const HARNESS_SPEC: HarnessKindSpec = HarnessKindSpec {
     spawn: spawn_claude,
     sweep_at_start: Some(transport::sweep_stale_mcp_configs),
 };
+
+const _: () = assert!(HARNESS_SPEC.small_title_model.is_some() == HarnessKind::ClaudeCode.has_small_title_model());
 
 pub(crate) fn discoverer(
     _config: &HarnessConfig,

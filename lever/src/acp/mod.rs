@@ -52,6 +52,7 @@ use agent_client_protocol_schema::v1::{
     SetSessionConfigOptionRequest, SubagentCapabilities,
 };
 use crowbar_fs::dir_watcher::Target;
+use crowbar_protocol::lever::HarnessKind;
 use format::{prompt_blocks, to_acp_mcp_servers};
 use history::HistoryBuilder;
 use serde_json::{Value, json};
@@ -60,8 +61,6 @@ use std::os::fd::RawFd;
 use std::path::PathBuf;
 use std::sync::Arc;
 use transport::AcpTransport;
-
-const DEFAULT_ACCENT: &str = "#6D8191";
 
 fn detect_acp_signin(_env: &[(String, String)], _sensitive_env_set: &[String]) -> Option<Option<String>> {
     None
@@ -77,13 +76,13 @@ fn spawn_acp(config: &HarnessConfig, options: HarnessLaunchOptions) -> Result<Bo
 
 /// Description of the generic Agent Client Protocol harness kind.
 pub(crate) const HARNESS_SPEC: HarnessKindSpec = HarnessKindSpec {
-    default_accent: DEFAULT_ACCENT,
-    default_args: &[],
+    default_accent: HarnessKind::Acp.default_accent(),
+    default_args: HarnessKind::Acp.default_args(),
     builtin_id: None,
     builtin_instance: None,
-    isolates_added_config_dir: false,
-    supports_free_hosted_models: false,
-    tracks_signin: false,
+    isolates_added_config_dir: HarnessKind::Acp.isolates_added_config_dir(),
+    supports_free_hosted_models: HarnessKind::Acp.supports_free_hosted_models(),
+    tracks_signin: HarnessKind::Acp.tracks_signin(),
     live_models_imply_signin: false,
     min_version: None,
     probe_version_with_args: false,
@@ -97,6 +96,8 @@ pub(crate) const HARNESS_SPEC: HarnessKindSpec = HarnessKindSpec {
     spawn: spawn_acp,
     sweep_at_start: None,
 };
+
+const _: () = assert!(HARNESS_SPEC.small_title_model.is_some() == HarnessKind::Acp.has_small_title_model());
 
 pub(crate) fn make_discoverer(
     config: &HarnessConfig,
