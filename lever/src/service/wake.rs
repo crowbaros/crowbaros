@@ -52,7 +52,7 @@ impl Service {
     pub(super) fn wake(&mut self, log: &mut Log) -> wire::Effects {
         let mut effects = wire::Effects {
             broadcasts: std::mem::take(&mut self.pending_peer_broadcasts),
-            replies: std::mem::take(&mut self.pending_peer_replies),
+            replies: self.drain_peer_replies(),
         };
         effects.extend(self.reap_harnesses(log));
         effects.extend(self.apply_pending_harness_events(log));
@@ -72,7 +72,7 @@ impl Service {
         effects
             .broadcasts
             .extend(std::mem::take(&mut self.pending_peer_broadcasts));
-        effects.replies.extend(std::mem::take(&mut self.pending_peer_replies));
+        effects.replies.extend(self.drain_peer_replies());
         effects.broadcasts.extend(expired_shares);
         effects.broadcasts.extend(expired_terminal);
         effects.extend(wait_effects);
