@@ -97,6 +97,10 @@ impl State {
             .iter()
             .map(|(label, count)| format!("{label}: {count}"))
             .collect();
-        format!("commits so far: {} frames={}", counts.join(", "), self.frames_drawn)
+        format!(
+            "commits so far: {} frames={}",
+            counts.join(", "),
+            self.redraws.frames_drawn()
+        )
     }
 }

@@ -149,7 +149,7 @@ impl State {
 
     /// Releases window ownership and cancels waits when a window closes.
     pub(crate) fn agent_input_window_closed(&mut self, surface: SurfaceId, was_shown: bool) {
-        self.offscreen_one_shot.remove(&surface);
+        self.redraws.take_nudge(surface);
         self.cancel_pending_paced_ops(|p| p.target.surface == surface, "not_found", "window closed");
         let mut changed = self.agent_input.window_owner.remove(&surface).is_some();
         self.agent_input_surface_removed(surface);
@@ -579,7 +579,7 @@ impl State {
         for &workspace in &showing {
             self.clear_offscreen_workspace(workspace);
         }
-        self.offscreen_one_shot.retain(|&s| {
+        self.redraws.retain_nudges(|s| {
             !self
                 .windows
                 .iter()

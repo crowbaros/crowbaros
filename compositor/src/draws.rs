@@ -25,7 +25,7 @@ impl State {
     pub(crate) fn run_due_draws(&mut self) {
         // A thread's ask follows the Agent's surface before anything draws.
         self.ask_track_agent_surface();
-        for number in std::mem::take(&mut self.draws_due) {
+        for number in self.redraws.take_due() {
             self.draw(number);
         }
     }
@@ -48,10 +48,10 @@ impl State {
             }
             None => Drawn::Nothing,
         };
-        self.draw_passes += 1;
+        self.redraws.pass_ran();
         if drawn != Drawn::Nothing {
-            self.frames_drawn += 1;
-            crate::log::debug!("frame drawn on output {number}, {} in all", self.frames_drawn);
+            self.redraws.frame_drawn();
+            crate::log::debug!("frame drawn on output {number}, {} in all", self.redraws.frames_drawn());
             self.report();
         }
         let Some(output) = self.outputs.iter_mut().find(|output| output.number == number) else {
@@ -115,7 +115,7 @@ impl State {
             Redraw::Waiting { again: true } => {
                 // Defer redraw to end of turn so we do not draw re-entrantly while backend events run.
                 output.redraw = Redraw::Queued;
-                self.draws_due.push(number);
+                self.redraws.queue(number);
             }
             Redraw::Waiting { again: false } => output.redraw = Redraw::Idle,
             Redraw::Idle | Redraw::Queued => {}
@@ -170,7 +170,7 @@ impl State {
 
     /// Runs every off-screen workspace frame pass queued in this turn.
     pub(crate) fn run_due_offscreen_draws(&mut self) {
-        for workspace in std::mem::take(&mut self.offscreen_draws_due) {
+        for workspace in self.redraws.take_offscreen_due() {
             self.draw_offscreen(workspace);
         }
     }
@@ -180,7 +180,7 @@ impl State {
             self.clear_offscreen_workspace(workspace);
             return;
         }
-        if self.offscreen_redraw.get(&workspace).map(|o| o.redraw) != Some(Redraw::Queued) {
+        if self.redraws.offscreen(workspace) != Some(Redraw::Queued) {
             return;
         }
         let active_windows: Vec<SurfaceId> = self
@@ -191,7 +191,7 @@ impl State {
             .collect();
         let mut driven = Vec::new();
         for surface in active_windows {
-            let one_shot = self.offscreen_one_shot.remove(&surface);
+            let one_shot = self.redraws.take_nudge(surface);
             if self.is_window_offscreen_active(surface) || one_shot {
                 driven.push(surface);
             }
@@ -220,20 +220,16 @@ impl State {
             }
         }
         self.present_offscreen(&every, crate::presentation::Shown::now(), OFFSCREEN_REFRESH_MHZ);
-        self.offscreen_draws += 1;
-        let draw_seq = self.offscreen_draws;
+        let draw_seq = self.redraws.offscreen_pass_ran();
         let frame = Duration::from_secs_f64(1_000.0 / f64::from(OFFSCREEN_REFRESH_MHZ));
-        if let Some(old_timer) = self.offscreen_redraw.get_mut(&workspace).and_then(|e| e.timer.take()) {
+        if let Some(old_timer) = self.redraws.take_offscreen_timer(workspace) {
             self.cancel_timer(old_timer);
         }
         let timer = self.set_timer(
             Instant::now() + frame,
             TimerKey::OffscreenFrameWait(workspace, draw_seq),
         );
-        let entry = self.offscreen_redraw.entry(workspace).or_default();
-        entry.redraw = Redraw::Waiting { again: false };
-        entry.draw_seq = draw_seq;
-        entry.timer = Some(timer);
+        self.redraws.offscreen_waits(workspace, draw_seq, timer);
     }
 
     /// One off-screen frame time elapsed on `workspace`: runs another pass only
@@ -245,24 +241,8 @@ impl State {
         }
         let has_active = self.window_stack().iter().any(|w| {
             w.workspace == workspace
-                && (self.is_window_offscreen_active(w.surface) || self.offscreen_one_shot.contains(&w.surface))
+                && (self.is_window_offscreen_active(w.surface) || self.redraws.nudged_once(w.surface))
         });
-        let Some(entry) = self.offscreen_redraw.get_mut(&workspace) else {
-            return;
-        };
-        if entry.draw_seq != timer_of_draw {
-            return;
-        }
-        entry.timer = None;
-        match entry.redraw {
-            Redraw::Waiting { again: true } if has_active => {
-                entry.redraw = Redraw::Queued;
-                self.offscreen_draws_due.push(workspace);
-            }
-            Redraw::Waiting { .. } => {
-                self.offscreen_redraw.remove(&workspace);
-            }
-            Redraw::Idle | Redraw::Queued => {}
-        }
+        self.redraws.offscreen_wait_over(workspace, timer_of_draw, has_active);
     }
 }

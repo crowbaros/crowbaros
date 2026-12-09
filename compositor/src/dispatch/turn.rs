@@ -96,7 +96,7 @@ impl State {
             self.tell_shell_of_changes();
             self.tell_agent_of_changes();
         }
-        if disconnected || !self.draws_due.is_empty() || !self.offscreen_draws_due.is_empty() {
+        if disconnected || self.redraws.any_due() {
             self.run_due_draws();
             self.run_due_offscreen_draws();
             let _ = self.flush_clients();

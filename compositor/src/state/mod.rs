@@ -13,7 +13,7 @@ use crate::{
         ids::{BufferId, ClientId, PoolId, PositionerId, RegionId, SurfaceId},
         layer::LayerSurface,
         output::Output,
-        redraw::Redraw,
+        redraw::{Redraw, Redraws},
         scene::Scene,
         shm::{Buffer, Pool},
         surface::Surface,
@@ -116,20 +116,9 @@ pub struct State {
     /// Where the pointer is on the desktop.
     pub(crate) pointer: (f64, f64),
     pub(crate) backend: Option<Box<dyn Backend>>,
-    /// Outputs whose draw is queued for the end of this turn.
-    pub(crate) draws_due: Vec<u64>,
-    pub(crate) frames_drawn: u64,
-    pub(crate) draw_passes: u64,
-    /// Per-workspace off-screen redraw pacing state (independent of physical
-    /// displays so hidden workspaces progress without tying to one output).
-    pub(crate) offscreen_redraw: HashMap<u32, crate::model::redraw::OffscreenRedraw>,
-    /// Hidden workspaces whose off-screen draw is queued for this turn.
-    pub(crate) offscreen_draws_due: Vec<u32>,
-    /// Hidden-workspace windows nudged for one off-screen frame pass after a
-    /// read-only capture, cleared as soon as that pass runs so they never spin.
-    pub(crate) offscreen_one_shot: std::collections::HashSet<SurfaceId>,
-    /// How many off-screen workspace frame passes have run.
-    pub(crate) offscreen_draws: u64,
+    /// The draws that are due, on each output and off screen, and how many
+    /// have run.
+    pub(crate) redraws: Redraws,
     pub(crate) start_time: std::time::Instant,
     /// The shell's layer surfaces, in the order they were made.
     pub(crate) layers: Vec<LayerSurface>,
@@ -223,13 +212,7 @@ impl State {
             serial_counter: 0,
             pointer: (0.0, 0.0),
             backend: None,
-            draws_due: Vec::new(),
-            frames_drawn: 0,
-            draw_passes: 0,
-            offscreen_redraw: HashMap::new(),
-            offscreen_draws_due: Vec::new(),
-            offscreen_one_shot: std::collections::HashSet::new(),
-            offscreen_draws: 0,
+            redraws: Redraws::default(),
             start_time: std::time::Instant::now(),
             layers: Vec::new(),
             usable: HashMap::new(),
@@ -391,7 +374,7 @@ impl State {
         match output.redraw {
             Redraw::Idle => {
                 output.redraw = Redraw::Queued;
-                self.draws_due.push(number);
+                self.redraws.queue(number);
             }
             Redraw::Queued => {}
             Redraw::Waiting { .. } => output.redraw = Redraw::Waiting { again: true },

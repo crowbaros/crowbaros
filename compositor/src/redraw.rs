@@ -6,11 +6,7 @@
 //!
 //! The draws that are queued run in `draws.rs`.
 
-use crate::{
-    State,
-    model::{ids::SurfaceId, redraw::Redraw},
-    state::Backend,
-};
+use crate::{State, model::ids::SurfaceId, state::Backend};
 
 /// Frame-callback pacing rate for active off-screen workspaces, in millihertz.
 /// Independent of any physical display so hidden workspaces (and monitorless
@@ -69,25 +65,19 @@ impl State {
     /// Cancels any pending off-screen frame-wait timer and removes off-screen
     /// redraw state for `workspace`.
     pub(crate) fn clear_offscreen_workspace(&mut self, workspace: u32) {
-        if let Some(entry) = self.offscreen_redraw.remove(&workspace)
-            && let Some(timer) = entry.timer
-        {
+        if let Some(timer) = self.redraws.forget_offscreen(workspace) {
             self.cancel_timer(timer);
         }
-        self.offscreen_draws_due.retain(|&ws| ws != workspace);
+        self.redraws.unqueue_offscreen(workspace);
     }
 
     /// Cancels all pending off-screen frame-wait timers and clears all
     /// off-screen redraw state.
     pub(crate) fn clear_all_offscreen_redraws(&mut self) {
-        let entries = std::mem::take(&mut self.offscreen_redraw);
-        for (_, entry) in entries {
-            if let Some(timer) = entry.timer {
-                self.cancel_timer(timer);
-            }
+        for timer in self.redraws.forget_all_offscreen() {
+            self.cancel_timer(timer);
         }
-        self.offscreen_draws_due.clear();
-        self.offscreen_one_shot.clear();
+        self.redraws.clear_offscreen_due();
     }
 
     /// Whether a workspace's windows may progress off screen: a hidden one
@@ -104,7 +94,7 @@ impl State {
             || self.window_stack().iter().any(|window| {
                 window.workspace == workspace
                     && (self.is_window_offscreen_active(window.surface)
-                        || (self.offscreen_one_shot.contains(&window.surface) && !self.window_is_shown(window.surface)))
+                        || (self.redraws.nudged_once(window.surface) && !self.window_is_shown(window.surface)))
             })
     }
 
@@ -114,27 +104,19 @@ impl State {
         if !self.offscreen_allowed(workspace) {
             return;
         }
-        let entry = self.offscreen_redraw.entry(workspace).or_default();
-        match entry.redraw {
-            Redraw::Idle => {
-                entry.redraw = Redraw::Queued;
-                self.offscreen_draws_due.push(workspace);
-            }
-            Redraw::Queued => {}
-            Redraw::Waiting { .. } => entry.redraw = Redraw::Waiting { again: true },
-        }
+        self.redraws.queue_offscreen(workspace);
     }
 
     /// Frames that reached a display, and times the compositor looked for
     /// something to draw. On a still desktop neither moves.
     pub fn drawing(&self) -> (u64, u64) {
-        (self.frames_drawn, self.draw_passes)
+        (self.redraws.frames_drawn(), self.redraws.draw_passes())
     }
 
     /// Off-screen workspace frame passes that have run (for tests).
     #[doc(hidden)]
     pub fn offscreen_draws(&self) -> u64 {
-        self.offscreen_draws
+        self.redraws.offscreen_draws()
     }
 
     /// Sets where frames go. Without a backend nothing is drawn.
@@ -174,7 +156,7 @@ impl State {
     /// Agent, so idle hidden workspaces stay quiet.
     pub(crate) fn deactivate_offscreen_window_if_inactive(&mut self, surface: SurfaceId) {
         if !self.window_is_shown(surface) && !self.is_window_offscreen_active(surface) {
-            self.offscreen_one_shot.remove(&surface);
+            self.redraws.take_nudge(surface);
             self.update_outputs_of_window_tree(surface);
         }
     }
@@ -205,7 +187,7 @@ impl State {
             return;
         };
         if self.has_pending_window_callbacks(surface) {
-            self.offscreen_one_shot.insert(surface);
+            self.redraws.nudge_once(surface);
             self.queue_offscreen_redraw(workspace);
         }
     }
