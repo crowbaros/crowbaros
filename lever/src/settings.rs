@@ -9,7 +9,8 @@
 
 use crate::factory;
 use crate::harness::{self, HarnessConfig};
-use crate::watcher::{StoreWatcher, WatchSpec};
+use crate::watcher::StoreWatcher;
+use crowbar_fs::dir_watcher::Target;
 use crowbar_fs::{ReadError, crowbar_config_path, read_regular_bounded, write_private_atomic, xdg_config_dir};
 pub use crowbar_protocol::lever::is_valid_instance_id;
 use crowbar_protocol::lever::{
@@ -621,9 +622,12 @@ impl SettingsManager {
 fn build_watcher(path: &Path) -> Option<StoreWatcher> {
     let parent = path.parent()?.to_path_buf();
     let name = path.file_name()?.to_str()?.to_string();
-    StoreWatcher::new(vec![WatchSpec::files(parent, vec![name])])
-        .ok()
-        .flatten()
+    StoreWatcher::new(vec![Target {
+        dir: parent,
+        filenames: vec![name],
+    }])
+    .ok()
+    .flatten()
 }
 
 #[cfg(test)]

@@ -1,6 +1,6 @@
 //! Generic, harness-agnostic Linux `inotify` watcher for harness session stores.
 //!
-//! Each harness's discovery adapter declares one or more [`WatchSpec`]s: a
+//! Each harness's discovery adapter declares one or more [`Target`]s: a
 //! directory on disk where its store lives and an optional list of filenames to
 //! react to. Because a harness may never have run yet when Lever starts at boot,
 //! [`StoreWatcher`] watches the deepest existing ancestor of any missing
@@ -10,32 +10,6 @@
 use crowbar_fs::dir_watcher::{DirWatcher, Target};
 use std::io;
 use std::os::fd::RawFd;
-use std::path::PathBuf;
-
-/// One directory a harness stores sessions in, and optionally which filenames
-/// inside it signal a change.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct WatchSpec {
-    /// Target directory (may not exist yet when Lever starts).
-    pub dir: PathBuf,
-    /// If non-empty, only events for entries whose filename equals one of these
-    /// strings trigger a change. If empty, any file event in `dir` triggers a
-    /// change.
-    pub filenames: Vec<String>,
-}
-
-impl WatchSpec {
-    pub fn directory(dir: PathBuf) -> Self {
-        Self {
-            dir,
-            filenames: Vec::new(),
-        }
-    }
-
-    pub fn files(dir: PathBuf, filenames: Vec<String>) -> Self {
-        Self { dir, filenames }
-    }
-}
 
 /// Non-blocking Linux `inotify` watcher usable directly in `poll(2)`.
 pub struct StoreWatcher {
@@ -49,19 +23,13 @@ const TARGET_MASK: u32 =
     libc::IN_MODIFY | libc::IN_CREATE | libc::IN_MOVED_TO | libc::IN_DELETE | libc::IN_DELETE_SELF | libc::IN_MOVE_SELF;
 
 impl StoreWatcher {
-    /// Creates an `inotify` watcher for `specs`. Returns `Ok(None)` when `specs`
-    /// is empty so Lever allocates no descriptor when nothing is watched.
-    pub fn new(specs: Vec<WatchSpec>) -> io::Result<Option<Self>> {
-        if specs.is_empty() {
+    /// Creates an `inotify` watcher for `targets`. Returns `Ok(None)` when
+    /// `targets` is empty so Lever allocates no descriptor when nothing is
+    /// watched.
+    pub fn new(targets: Vec<Target>) -> io::Result<Option<Self>> {
+        if targets.is_empty() {
             return Ok(None);
         }
-        let targets = specs
-            .into_iter()
-            .map(|spec| Target {
-                dir: spec.dir,
-                filenames: spec.filenames,
-            })
-            .collect();
         let (watcher, _) = DirWatcher::replacing(targets, TARGET_MASK)?;
         Ok(Some(Self { watcher }))
     }
@@ -86,7 +54,7 @@ mod tests {
     use std::io::Write;
     use std::os::unix::ffi::OsStrExt;
     use std::os::unix::fs::{DirBuilderExt, PermissionsExt};
-    use std::path::Path;
+    use std::path::{Path, PathBuf};
     use std::process::{Command, Output};
     use std::time::{Duration, Instant};
 
@@ -103,7 +71,10 @@ mod tests {
     #[test]
     fn watches_existing_directory_and_filters_by_filename() {
         let dir = temp_dir("filter");
-        let spec = WatchSpec::files(dir.clone(), vec!["store.db".to_string(), "store.db-wal".to_string()]);
+        let spec = Target {
+            dir: dir.clone(),
+            filenames: vec!["store.db".to_string(), "store.db-wal".to_string()],
+        };
         let mut watcher = StoreWatcher::new(vec![spec]).unwrap().unwrap();
         assert!(!watcher.drain_changed());
 
@@ -121,7 +92,10 @@ mod tests {
     fn promotes_watch_when_missing_nested_directory_appears_and_rearms_after_removal() {
         let root = temp_dir("promote");
         let nested = root.join("share/harness");
-        let spec = WatchSpec::files(nested.clone(), vec!["sessions.db".to_string()]);
+        let spec = Target {
+            dir: nested.clone(),
+            filenames: vec!["sessions.db".to_string()],
+        };
         let mut watcher = StoreWatcher::new(vec![spec]).unwrap().unwrap();
         assert!(!watcher.drain_changed());
 
@@ -167,7 +141,10 @@ mod tests {
             .parse()
             .unwrap();
         let dir = temp_dir("overflow");
-        let spec = WatchSpec::files(dir.clone(), vec!["store.db".to_string()]);
+        let spec = Target {
+            dir: dir.clone(),
+            filenames: vec!["store.db".to_string()],
+        };
         let mut watcher = StoreWatcher::new(vec![spec]).unwrap().unwrap();
 
         let noise = dir.join("noise");
@@ -198,7 +175,10 @@ mod tests {
         for round in 0..25 {
             let root = temp_dir(&format!("race-{round}"));
             let nested = root.join("a/b/c/store");
-            let spec = WatchSpec::directory(nested.clone());
+            let spec = Target {
+                dir: nested.clone(),
+                filenames: Vec::new(),
+            };
             let mut watcher = StoreWatcher::new(vec![spec]).unwrap().unwrap();
             let target = nested.clone();
             let creator = std::thread::spawn(move || {
@@ -224,11 +204,14 @@ mod tests {
     const CHILD_ROOT: &str = "CROWBAR_LEVER_WATCH_SEQUENCE_ROOT";
 
     fn watching(dir: &Path) -> StoreWatcher {
-        watching_all(vec![WatchSpec::files(dir.to_path_buf(), vec![STORE.to_string()])])
+        watching_all(vec![Target {
+            dir: dir.to_path_buf(),
+            filenames: vec![STORE.to_string()],
+        }])
     }
 
-    fn watching_all(specs: Vec<WatchSpec>) -> StoreWatcher {
-        StoreWatcher::new(specs).unwrap().unwrap()
+    fn watching_all(targets: Vec<Target>) -> StoreWatcher {
+        StoreWatcher::new(targets).unwrap().unwrap()
     }
 
     fn drain_once_readable(watcher: &mut StoreWatcher) -> bool {
@@ -383,7 +366,10 @@ mod tests {
     #[test]
     fn a_spec_of_a_whole_directory_reports_every_entry() {
         let dir = temp_dir("whole");
-        let mut watcher = watching_all(vec![WatchSpec::directory(dir.clone())]);
+        let mut watcher = watching_all(vec![Target {
+            dir: dir.clone(),
+            filenames: Vec::new(),
+        }]);
         assert!(!watcher.drain_changed());
 
         save(&dir.join("anything"));
@@ -758,8 +744,14 @@ mod tests {
         let (one, two) = (shared.join("one"), shared.join("two"));
         fs::create_dir(&shared).unwrap();
         let mut watcher = watching_all(vec![
-            WatchSpec::files(one.clone(), vec![STORE.to_string()]),
-            WatchSpec::files(two.clone(), vec![STORE.to_string()]),
+            Target {
+                dir: one.clone(),
+                filenames: vec![STORE.to_string()],
+            },
+            Target {
+                dir: two.clone(),
+                filenames: vec![STORE.to_string()],
+            },
         ]);
         assert!(!watcher.drain_changed());
 
@@ -803,8 +795,14 @@ mod tests {
         let root = temp_dir("same-dir");
         let dir = root.join("store");
         let mut watcher = watching_all(vec![
-            WatchSpec::files(dir.clone(), vec!["a.db".to_string()]),
-            WatchSpec::files(dir.clone(), vec!["b.db".to_string()]),
+            Target {
+                dir: dir.clone(),
+                filenames: vec!["a.db".to_string()],
+            },
+            Target {
+                dir: dir.clone(),
+                filenames: vec!["b.db".to_string()],
+            },
         ]);
 
         fs::create_dir(&dir).unwrap();
@@ -827,8 +825,14 @@ mod tests {
         let inner = outer.join("inner/store");
         fs::create_dir(&outer).unwrap();
         let mut watcher = watching_all(vec![
-            WatchSpec::directory(outer.clone()),
-            WatchSpec::files(inner.clone(), vec![STORE.to_string()]),
+            Target {
+                dir: outer.clone(),
+                filenames: Vec::new(),
+            },
+            Target {
+                dir: inner.clone(),
+                filenames: vec![STORE.to_string()],
+            },
         ]);
         assert!(!watcher.drain_changed());
 
@@ -871,8 +875,14 @@ mod tests {
         let far = root.join("y/deep/store");
         fs::create_dir_all(&near).unwrap();
         let mut watcher = watching_all(vec![
-            WatchSpec::files(near.clone(), vec!["near.db".to_string()]),
-            WatchSpec::files(far.clone(), vec!["far.db".to_string()]),
+            Target {
+                dir: near.clone(),
+                filenames: vec!["near.db".to_string()],
+            },
+            Target {
+                dir: far.clone(),
+                filenames: vec!["far.db".to_string()],
+            },
         ]);
         assert!(!watcher.drain_changed());
 
@@ -918,8 +928,14 @@ mod tests {
         let (one, two) = (shared.join("one"), shared.join("two"));
         fs::create_dir_all(&one).unwrap();
         let mut watcher = watching_all(vec![
-            WatchSpec::files(one.clone(), vec![STORE.to_string()]),
-            WatchSpec::files(two.clone(), vec![STORE.to_string()]),
+            Target {
+                dir: one.clone(),
+                filenames: vec![STORE.to_string()],
+            },
+            Target {
+                dir: two.clone(),
+                filenames: vec![STORE.to_string()],
+            },
         ]);
 
         add_entries(&shared, "many", queue_limit() + 1);
@@ -939,8 +955,14 @@ mod tests {
         let (open, closed) = (root.join("open"), root.join("closed"));
         fs::create_dir(&open).unwrap();
         let mut watcher = watching_all(vec![
-            WatchSpec::files(open.clone(), vec![STORE.to_string()]),
-            WatchSpec::files(closed.clone(), vec![STORE.to_string()]),
+            Target {
+                dir: open.clone(),
+                filenames: vec![STORE.to_string()],
+            },
+            Target {
+                dir: closed.clone(),
+                filenames: vec![STORE.to_string()],
+            },
         ]);
 
         if !unreadable_dir(&closed) {

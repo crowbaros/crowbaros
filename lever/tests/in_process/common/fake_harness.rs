@@ -2,13 +2,13 @@
 //! implementing Lever's `Harness`, `HarnessFactory`, and `SessionDiscoverer`
 //! traits from outside the `crowbar_lever` crate.
 
+use crowbar_fs::dir_watcher::Target;
 use crowbar_lever::discovery::{Listing, SessionDiscoverer};
 use crowbar_lever::harness::{
     EffortSelector, ExternalSession, Harness, HarnessCapabilities, HarnessConfig, HarnessEvent, HarnessFactory,
     HarnessLaunchOptions, HarnessSpawnError,
 };
 use crowbar_lever::mcp::McpServerSpec;
-use crowbar_lever::watcher::WatchSpec;
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::os::fd::RawFd;
 use std::sync::{Arc, Mutex};
@@ -850,7 +850,7 @@ impl FakeSessionDiscoverer {
 }
 
 impl SessionDiscoverer for FakeSessionDiscoverer {
-    fn watch_specs(&self) -> Vec<WatchSpec> {
+    fn watch_specs(&self) -> Vec<Target> {
         Vec::new()
     }
 

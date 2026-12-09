@@ -43,7 +43,6 @@ use crate::harness::{
 use crate::keyring::Keyring;
 use crate::mcp::McpServerSpec;
 use crate::version::LEVER_VERSION;
-use crate::watcher::WatchSpec;
 use agent_client_protocol_schema::ProtocolVersion;
 use agent_client_protocol_schema::v1::{
     AGENT_METHOD_NAMES, CLIENT_METHOD_NAMES, CancelNotification, ClientCapabilities, CloseSessionRequest,
@@ -52,6 +51,7 @@ use agent_client_protocol_schema::v1::{
     RequestPermissionOutcome, RequestPermissionResponse, SelectedPermissionOutcome, SessionConfigId, SessionId,
     SetSessionConfigOptionRequest, SubagentCapabilities,
 };
+use crowbar_fs::dir_watcher::Target;
 use format::{prompt_blocks, to_acp_mcp_servers};
 use history::HistoryBuilder;
 use serde_json::{Value, json};
@@ -100,7 +100,7 @@ pub(crate) const HARNESS_SPEC: HarnessKindSpec = HarnessKindSpec {
 
 pub(crate) fn make_discoverer(
     config: &HarnessConfig,
-    specs: Vec<WatchSpec>,
+    specs: Vec<Target>,
     dialect: Box<dyn AcpDialect>,
     keyring: Option<&Arc<dyn Keyring>>,
     sensitive_env: &[String],

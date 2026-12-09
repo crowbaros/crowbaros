@@ -5,8 +5,8 @@ use crate::discovery::{KnownSessions, Listing, SessionDiscoverer};
 use crate::harness::{ExternalSession, Harness, HarnessConfig, HarnessLaunchOptions, ModelOption};
 use crate::mcp::McpServerSpec;
 use crate::sys;
-use crate::watcher::WatchSpec;
 use agent_client_protocol_schema::v1::{SessionConfigOption, ToolKind};
+use crowbar_fs::dir_watcher::Target;
 use crowbar_protocol::lever::HarnessKind;
 use serde_json::{Value, json};
 use std::collections::HashMap;
@@ -668,7 +668,7 @@ impl FakeOpenCode {
         };
         struct NoopLister;
         impl SessionDiscoverer for NoopLister {
-            fn watch_specs(&self) -> Vec<WatchSpec> {
+            fn watch_specs(&self) -> Vec<Target> {
                 Vec::new()
             }
             fn has_store_data(&self) -> bool {

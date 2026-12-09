@@ -6,12 +6,13 @@ use crate::harness::{ExternalSession, HarnessConfig};
 use crate::keyring::Keyring;
 use crate::sys;
 use crate::version::LEVER_VERSION;
-use crate::watcher::{StoreWatcher, WatchSpec};
+use crate::watcher::StoreWatcher;
 use agent_client_protocol_schema::ProtocolVersion;
 use agent_client_protocol_schema::v1::{
     AGENT_METHOD_NAMES, ClientCapabilities, Implementation, InitializeRequest, InitializeResponse, JsonRpcMessage,
     ListSessionsRequest, ListSessionsResponse, Request, RequestId, SessionInfo,
 };
+use crowbar_fs::dir_watcher::Target;
 use serde_json::Value;
 use std::collections::HashSet;
 use std::io::{self, Read, Write};
@@ -63,14 +64,14 @@ pub(crate) fn session_info_to_external(info: &SessionInfo) -> Option<ExternalSes
 /// no harness process stays running for discovery.
 pub(crate) struct AcpSessionDiscoverer {
     config: HarnessConfig,
-    watch_specs: Vec<WatchSpec>,
+    watch_specs: Vec<Target>,
     dialect: Box<dyn AcpDialect>,
     keyring: Option<Arc<dyn Keyring>>,
     sensitive_env: Vec<String>,
 }
 
 impl AcpSessionDiscoverer {
-    pub(crate) fn new(config: HarnessConfig, watch_specs: Vec<WatchSpec>, dialect: Box<dyn AcpDialect>) -> Self {
+    pub(crate) fn new(config: HarnessConfig, watch_specs: Vec<Target>, dialect: Box<dyn AcpDialect>) -> Self {
         Self {
             config,
             watch_specs,
@@ -82,7 +83,7 @@ impl AcpSessionDiscoverer {
 
     pub(crate) fn with_keyring(
         config: HarnessConfig,
-        watch_specs: Vec<WatchSpec>,
+        watch_specs: Vec<Target>,
         dialect: Box<dyn AcpDialect>,
         keyring: Arc<dyn Keyring>,
         sensitive_env: Vec<String>,
@@ -236,7 +237,7 @@ impl OneShotRpc<'_> {
 }
 
 impl SessionDiscoverer for AcpSessionDiscoverer {
-    fn watch_specs(&self) -> Vec<WatchSpec> {
+    fn watch_specs(&self) -> Vec<Target> {
         self.watch_specs.clone()
     }
 

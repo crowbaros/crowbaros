@@ -4,7 +4,7 @@
 //! sessions without keeping the harness running:
 //!
 //! 1. Each harness implements [`SessionDiscoverer`], declaring which on-disk
-//!    store paths to watch ([`WatchSpec`]) and how to list sessions on demand.
+//!    store paths to watch ([`Target`]) and how to list sessions on demand.
 //! 2. [`StoreWatcher`](crate::watcher::StoreWatcher) watches those paths with
 //!    Linux `inotify` inside Lever's `poll(2)` loop (zero idle wakeups).
 //! 3. After a short debounce, [`DiscoveryRunner`] runs
@@ -16,7 +16,8 @@
 
 use crate::harness::ExternalSession;
 use crate::sys::{self, WakePipe};
-use crate::watcher::{StoreWatcher, WatchSpec};
+use crate::watcher::StoreWatcher;
+use crowbar_fs::dir_watcher::Target;
 use serde_json::Value;
 use std::collections::{HashMap, HashSet};
 use std::io;
@@ -29,7 +30,7 @@ use std::time::{Duration, Instant};
 pub trait SessionDiscoverer: Send + Sync {
     /// On-disk store paths whose changes mean sessions may have been created or
     /// updated by hand.
-    fn watch_specs(&self) -> Vec<WatchSpec>;
+    fn watch_specs(&self) -> Vec<Target>;
 
     /// Whether the harness's store already holds data on disk. When `false`,
     /// Lever skips any startup scan so a fresh boot with no prior sessions
@@ -150,7 +151,7 @@ impl DiscoveryRunner {
         self.wake.fd()
     }
 
-    pub fn watch_specs(&self) -> Vec<WatchSpec> {
+    pub fn watch_specs(&self) -> Vec<Target> {
         self.discoverer.watch_specs()
     }
 
@@ -417,26 +418,32 @@ pub fn listing_fingerprint(sessions: &[ExternalSession]) -> u64 {
     hasher.finish()
 }
 
-/// Converts the paths given with `--harness-watch` into [`WatchSpec`]s. A path
+/// Converts the paths given with `--harness-watch` into [`Target`]s. A path
 /// pointing to a specific file watches its parent directory filtered to that
 /// filename; a directory (or not-yet-existing path without a clear file parent)
 /// watches the directory itself.
-pub fn watch_specs_from_paths(paths: &[PathBuf]) -> Vec<WatchSpec> {
+pub fn watch_specs_from_paths(paths: &[PathBuf]) -> Vec<Target> {
     paths
         .iter()
         .map(|path| {
             if path.is_file()
                 && let (Some(parent), Some(name)) = (path.parent(), path.file_name().and_then(|n| n.to_str()))
             {
-                WatchSpec::files(parent.to_path_buf(), vec![name.to_string()])
+                Target {
+                    dir: parent.to_path_buf(),
+                    filenames: vec![name.to_string()],
+                }
             } else {
-                WatchSpec::directory(path.clone())
+                Target {
+                    dir: path.clone(),
+                    filenames: Vec::new(),
+                }
             }
         })
         .collect()
 }
 
-pub fn spec_has_data(spec: &WatchSpec) -> bool {
+pub fn spec_has_data(spec: &Target) -> bool {
     if !spec.dir.is_dir() {
         return false;
     }

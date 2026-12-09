@@ -12,7 +12,8 @@ use crate::log::{Event, Log};
 use crate::mcp;
 pub(crate) use crate::mcp::ActionPermission;
 use crate::sys::{SpawnHarnessError, WorkerChild};
-use crate::watcher::{StoreWatcher, WatchSpec};
+use crate::watcher::StoreWatcher;
+use crowbar_fs::dir_watcher::Target;
 use crowbar_protocol::describe::{CatalogDescription, DESCRIPTION_SCHEMA_VERSION};
 use serde_json::{Value, json};
 use std::collections::HashSet;
@@ -390,9 +391,12 @@ impl ActionCatalog {
         let watcher = binary.as_ref().and_then(|path| {
             let parent = path.parent()?.to_path_buf();
             let name = path.file_name()?.to_str()?.to_string();
-            StoreWatcher::new(vec![WatchSpec::files(parent, vec![name])])
-                .ok()
-                .flatten()
+            StoreWatcher::new(vec![Target {
+                dir: parent,
+                filenames: vec![name],
+            }])
+            .ok()
+            .flatten()
         });
         let mut catalog = Self {
             binary,

@@ -4,7 +4,7 @@ use super::jsonc::parse_jsonc;
 use crate::discovery::{Classified, KnownSessions, Listing, SessionDiscoverer, spec_has_data, watch_specs_from_paths};
 use crate::harness::{ExternalSession, HarnessConfig};
 use crate::sys;
-use crate::watcher::WatchSpec;
+use crowbar_fs::dir_watcher::Target;
 use serde_json::{Value, json};
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
@@ -114,11 +114,14 @@ fn link_target(db: &Path) -> Option<PathBuf> {
 }
 
 /// Watches a SQLite database and the files beside it its writes change.
-fn database_watch(db: &Path) -> Option<WatchSpec> {
+fn database_watch(db: &Path) -> Option<Target> {
     let (dir, name) = (db.parent()?, db.file_name()?.to_str()?);
     let mut filenames = vec![name.to_string()];
     filenames.extend(SQLITE_SIDECARS.iter().map(|side| format!("{name}{side}")));
-    Some(WatchSpec::files(dir.to_path_buf(), filenames))
+    Some(Target {
+        dir: dir.to_path_buf(),
+        filenames,
+    })
 }
 
 /// Builds a sanitized environment for one-shot OpenCode discovery/export
@@ -155,7 +158,7 @@ pub(crate) fn build_discovery_env(config: &HarnessConfig) -> (Vec<(String, Strin
 }
 
 /// Computes the watch specs for OpenCode's database and configured extra watch paths.
-pub(crate) fn watch_specs_for(config: &HarnessConfig) -> Vec<WatchSpec> {
+pub(crate) fn watch_specs_for(config: &HarnessConfig) -> Vec<Target> {
     let mut watch_specs = watch_specs_from_paths(&config.watch_paths);
     if let Some(db) = database_path(&config.env) {
         watch_specs.extend(database_watch(&db));
@@ -184,7 +187,7 @@ pub(crate) fn watch_specs_for(config: &HarnessConfig) -> Vec<WatchSpec> {
 pub(crate) struct OpenCodeSessionDiscoverer {
     config: HarnessConfig,
     lister: Box<dyn SessionDiscoverer>,
-    watch_specs: Vec<WatchSpec>,
+    watch_specs: Vec<Target>,
     cli_timeout: Duration,
     /// Sessions whose export failed.
     failures: Mutex<HashMap<String, Failures>>,
@@ -206,13 +209,13 @@ const EXPORT_RETRY_MAX: Duration = Duration::from_secs(300);
 const CLI_MAX_STDOUT: usize = 64 * 1024 * 1024;
 
 impl OpenCodeSessionDiscoverer {
-    pub(crate) fn new(config: HarnessConfig, watch_specs: Vec<WatchSpec>, lister: Box<dyn SessionDiscoverer>) -> Self {
+    pub(crate) fn new(config: HarnessConfig, watch_specs: Vec<Target>, lister: Box<dyn SessionDiscoverer>) -> Self {
         Self::with_cli_timeout(config, watch_specs, lister, CLI_TIMEOUT)
     }
 
     pub(super) fn with_cli_timeout(
         config: HarnessConfig,
-        watch_specs: Vec<WatchSpec>,
+        watch_specs: Vec<Target>,
         lister: Box<dyn SessionDiscoverer>,
         cli_timeout: Duration,
     ) -> Self {
@@ -287,7 +290,7 @@ impl OpenCodeSessionDiscoverer {
 }
 
 impl SessionDiscoverer for OpenCodeSessionDiscoverer {
-    fn watch_specs(&self) -> Vec<WatchSpec> {
+    fn watch_specs(&self) -> Vec<Target> {
         self.watch_specs.clone()
     }
 
