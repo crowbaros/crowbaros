@@ -65,22 +65,27 @@ const VERSION_KEY: &str = "version";
 /// key, and why the frame is not read there as the wire contract's type.
 /// An entry that gives no reason, or whose function no longer reads a frame
 /// by that key, fails the check.
-const READS_KEPT: &[(&str, &str, &str, &str)] = &[(
-    "lever/src/terminal_pipe.rs",
-    "send_terminal_text",
-    "reply",
-    "it takes the first frame after its request for the reply whatever that frame is; read as the wire contract's type, an event that came first would be told from the reply, and the helper would report otherwise than it does",
-)];
+const READS_KEPT: &[(&str, &str, &str, &str)] = &[
+    (
+        "base/helpers/src/unlock.rs",
+        "deserialize",
+        "reply",
+        "it is the reader of the reply's own type, written by hand so a reply that is no object, that repeats a key, or whose word is no string has the outcome it always had",
+    ),
+    (
+        "lever/src/terminal_pipe.rs",
+        "send_terminal_text",
+        "reply",
+        "it takes the first frame after its request for the reply whatever that frame is; read as the wire contract's type, an event that came first would be told from the reply, and the helper would report otherwise than it does",
+    ),
+];
 
 /// What these rules still find, each as its file, the function, and the
 /// key: a frame built from a `json!` literal with that key, the frame that
 /// states a version built from one outside [`VERSION_FRAME_OWNER`], or a
 /// frame read by that key. Nothing else may be, and an entry whose function
 /// no longer does it must leave the list, so it can only shrink.
-const STILL_FROM_JSON: &[(&str, &str, &str)] = &[
-    ("base/helpers/src/unlock.rs", "deserialize", "reply"),
-    ("lever/src/channel.rs", "handle_frame", "version"),
-];
+const STILL_FROM_JSON: &[(&str, &str, &str)] = &[];
 
 /// The shell's sources, from the repository root.
 const SHELL_SOURCE: &str = "apps/shell/src";
