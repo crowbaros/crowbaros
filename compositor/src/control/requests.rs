@@ -1,9 +1,11 @@
-use std::collections::BTreeMap;
+use std::{collections::BTreeMap, time::Instant};
 
 use super::{error_reply, ok_reply};
 use crate::{
     State,
+    event_loop::TimerKey,
     json::{Value, parse_object, quote},
+    lock::LOCK_SHOWN_WITHIN,
     model::{
         ids::{SurfaceId, parse_window_id, window_id},
         workspaces::WORKSPACES,
@@ -222,6 +224,27 @@ impl State {
             _ => Err(format!("no op {op:?}")),
         };
         result.unwrap_or_else(|message| error_reply(&message))
+    }
+
+    /// A connection asked to lock: until every display shows the session
+    /// locked, or [`LOCK_SHOWN_WITHIN`] has passed, it hears nothing more,
+    /// starting with this request's reply (see `lock.rs`).
+    fn hold_until_lock_shown(&mut self, id: u64) {
+        if self.lock_shown() {
+            return;
+        }
+        let Some(connection) = self.controls.connection(id) else {
+            return;
+        };
+        if connection.held.is_some() {
+            return;
+        }
+        let timer = self
+            .event_loop
+            .set_timer(Instant::now() + LOCK_SHOWN_WITHIN, TimerKey::LockShown(id));
+        if let Some(connection) = self.controls.connection_mut(id) {
+            connection.held = Some((Vec::new(), timer));
+        }
     }
 
     /// The app's window a request's `id` names, or why not.

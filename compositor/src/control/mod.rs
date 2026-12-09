@@ -29,13 +29,12 @@ use std::{
         unix::{fs::PermissionsExt, net::UnixListener},
     },
     path::Path,
-    time::Instant,
 };
 
 use crate::{
     State,
     connections::peer_uid,
-    event_loop::{Readiness, TimerKey, Token},
+    event_loop::{Readiness, Token},
     frames::{self, TooLong, Unread},
     json::quote,
     lock::LOCK_SHOWN_WITHIN,
@@ -307,27 +306,6 @@ impl State {
     /// `lock` reply, if one waits, so that what it hears keeps its order.
     fn send_control(&mut self, id: u64, message: &str) {
         self.controls.queue(id, message);
-    }
-
-    /// A connection asked to lock: until every display shows the session
-    /// locked, or [`LOCK_SHOWN_WITHIN`] has passed, it hears nothing more,
-    /// starting with this request's reply (see `lock.rs`).
-    pub(super) fn hold_until_lock_shown(&mut self, id: u64) {
-        if self.lock_shown() {
-            return;
-        }
-        let Some(connection) = self.controls.connection(id) else {
-            return;
-        };
-        if connection.held.is_some() {
-            return;
-        }
-        let timer = self
-            .event_loop
-            .set_timer(Instant::now() + LOCK_SHOWN_WITHIN, TimerKey::LockShown(id));
-        if let Some(connection) = self.controls.connection_mut(id) {
-            connection.held = Some((Vec::new(), timer));
-        }
     }
 
     /// Sends the connections that wait on a `lock` what they were held,
