@@ -6,10 +6,7 @@
 //! The Agent's input asks here before it acts in a window, and tells it of
 //! each press it hears of. Nothing here calls the Agent's input.
 
-use std::{
-    collections::HashSet,
-    time::{Duration, Instant},
-};
+use std::{collections::HashSet, time::Instant};
 
 use fulcrum_wire::protocol::crowbar_agent_v1::crowbar_agent_ops_v1;
 
@@ -122,11 +119,13 @@ impl State {
     }
 
     /// Overrides the human-input hold quiet period (for tests).
-    pub fn set_human_hold_duration(&mut self, duration: Duration) {
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn set_human_hold_duration(&mut self, duration: std::time::Duration) {
         self.human_holds.duration = duration;
     }
 
     /// Whether the single human-hold expiration timer is currently armed.
+    #[cfg(any(test, feature = "test-support"))]
     pub fn has_human_hold_timer(&self) -> bool {
         self.agent_ops.has_hold_timer()
     }

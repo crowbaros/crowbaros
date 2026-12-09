@@ -56,6 +56,7 @@ impl Image {
 
     /// The image at another size, each pixel the nearest of the source's:
     /// itself, borrowed, where the size is its own.
+    #[cfg(any(test, feature = "test-support"))]
     pub fn resized(&self, width: i32, height: i32) -> std::borrow::Cow<'_, Image> {
         if (width, height) == (self.width, self.height) || self.width <= 0 || self.height <= 0 {
             return std::borrow::Cow::Borrowed(self);
@@ -82,6 +83,7 @@ impl Image {
     /// buffer is at `offset`, `stride` bytes a row. The caller has checked
     /// that the buffer lies in the pool and that the format is one of
     /// [`format`]'s.
+    #[cfg(any(test, feature = "test-support"))]
     pub fn from_shm(bytes: &[u8], offset: usize, width: i32, height: i32, stride: i32, format: u32) -> Self {
         let mut image = Image::new(width, height);
         let opaque = format == format::XRGB8888;
@@ -104,6 +106,7 @@ impl Image {
 
     /// Draws `source` over this image with its top-left corner at `at`,
     /// clipped to this image.
+    #[cfg(any(test, feature = "test-support"))]
     pub fn draw(&mut self, source: &Image, at: (i32, i32)) {
         for sy in 0..source.height {
             let y = at.1.saturating_add(sy);

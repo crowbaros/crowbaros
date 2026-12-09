@@ -409,6 +409,7 @@ impl State {
     }
 
     /// Each layer surface's namespace and place, in the order they were made.
+    #[cfg(any(test, feature = "test-support"))]
     pub fn layer_rects_by_namespace(&self) -> Vec<(String, Rect)> {
         self.layers
             .iter()

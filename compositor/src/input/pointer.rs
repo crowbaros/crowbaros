@@ -10,6 +10,7 @@ impl State {
     /// The pointer is now at this place on the desktop: it is kept on the
     /// outputs, its focus follows what is under it, and every output is
     /// looked at again for a backend that draws the pointer.
+    #[cfg(any(test, feature = "test-support"))]
     pub fn pointer_moved(&mut self, x: f64, y: f64) {
         self.pointer_moved_at(x, y, self.start_time.elapsed().as_millis() as u32);
     }

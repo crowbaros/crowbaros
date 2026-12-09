@@ -11,7 +11,7 @@ use crate::{
     json::quote,
     log,
     model::{
-        capture::{CaptureSession, CaptureSourceKind},
+        capture::CaptureSourceKind,
         ids::{BufferId, ClientId, window_id},
         shares::{CaptureOutlineTarget, ShareTarget},
         shm::CaptureBufferKind,
@@ -605,6 +605,7 @@ impl State {
         out
     }
 
+    #[cfg(any(test, feature = "test-support"))]
     #[doc(hidden)]
     pub fn has_open_capture_stream(&self) -> bool {
         !self.locked()
@@ -612,10 +613,11 @@ impl State {
                 .captures
                 .sessions
                 .values()
-                .any(CaptureSession::holds_stream_outline)
+                .any(crate::model::capture::CaptureSession::holds_stream_outline)
     }
 
     /// Capture render counters `(dmabuf_draws, shm_draws, gpu_readbacks)` for tests.
+    #[cfg(any(test, feature = "test-support"))]
     #[doc(hidden)]
     pub fn capture_draw_counts(&self) -> (u64, u64, u64) {
         (
@@ -656,6 +658,7 @@ impl State {
 
     /// Returns whether a capture outline is currently active (for tests),
     /// either from a recent single capture or from a live capture stream.
+    #[cfg(any(test, feature = "test-support"))]
     #[doc(hidden)]
     pub fn has_active_capture_outline(&self) -> bool {
         self.shares.has_outlines() || self.has_open_capture_stream()

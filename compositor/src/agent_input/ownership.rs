@@ -3,7 +3,7 @@ use crate::{
     State,
     model::{
         agent_input::FocusHolder,
-        ids::{ClientId, SurfaceId, parse_window_id},
+        ids::{SurfaceId, parse_window_id},
         shares::UseAuthorization,
     },
 };
@@ -225,8 +225,9 @@ impl State {
     /// Gives every client with a window titled `title` the peer process ID
     /// `pid` (for tests: in-process test clients all share the test's own
     /// PID, which Fulcrum groups by connection instead).
+    #[cfg(any(test, feature = "test-support"))]
     pub fn set_peer_pid_of_window(&mut self, title: &str, pid: u32) {
-        let clients: Vec<ClientId> = self
+        let clients: Vec<crate::model::ids::ClientId> = self
             .windows
             .iter()
             .filter(|w| {

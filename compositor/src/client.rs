@@ -146,6 +146,7 @@ pub(crate) enum ObjectKind {
     CaptureCursorSession(crate::model::ids::CursorSessionId),
     /// The object of a global a test planted. Any request on it is a
     /// protocol error.
+    #[cfg(any(test, feature = "test-support"))]
     Unimplemented,
 }
 

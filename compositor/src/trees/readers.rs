@@ -1,7 +1,7 @@
 use std::{
     borrow::Cow,
     collections::{HashMap, HashSet},
-    time::{Duration, Instant},
+    time::Instant,
 };
 
 use fulcrum_wire::protocol::{
@@ -26,11 +26,13 @@ use crate::{
 impl State {
     /// Sets how long a read waits for the bridge and how long a window no
     /// one reads stays watched, for tests.
-    pub fn set_tree_timeouts_for_test(&mut self, wait: Duration, idle: Duration) {
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn set_tree_timeouts_for_test(&mut self, wait: std::time::Duration, idle: std::time::Duration) {
         self.trees.set_timeouts(wait, idle);
     }
 
     /// Whether Fulcrum holds a tree, or waits for one, for this window.
+    #[cfg(any(test, feature = "test-support"))]
     pub fn tree_is_watched(&self, window: &str) -> bool {
         parse_window_id(window).is_some_and(|s| self.trees.watches(s))
     }

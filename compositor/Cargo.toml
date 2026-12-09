@@ -31,6 +31,7 @@ path = "src/main.rs"
 [features]
 # Development-only nested Wayland backend (ADR 0016).
 nested = []
+test-support = []
 
 [dependencies]
 cosmic-text = { version = "0.14", default-features = false, features = ["std", "swash"] }
@@ -39,6 +40,7 @@ fulcrum-sys = { path = "sys" }
 rustix = { workspace = true, features = ["event", "fs", "net", "pipe", "process", "rand", "time"] }
 
 [dev-dependencies]
+crowbar-compositor = { path = ".", features = ["test-support"] }
 crowbar-probe = { path = "probe" }
 # Reads the built binary, for the guard on what is linked (tests/suite/linked.rs).
 object = { version = "0.39", default-features = false, features = ["read_core", "elf", "std"] }

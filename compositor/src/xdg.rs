@@ -582,6 +582,7 @@ impl State {
 
     /// What each window is, bottom to top: for the tests, and for the shell
     /// once it can ask.
+    #[cfg(any(test, feature = "test-support"))]
     pub fn window_requests(&self) -> Vec<ToplevelRequests> {
         self.window_stack()
             .iter()

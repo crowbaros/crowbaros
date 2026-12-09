@@ -19,7 +19,6 @@ use crate::{
     geometry::Rect,
     image::Image,
     model::{
-        damage::DamageTracker,
         scene::{Element, Scene},
         surface::Content,
     },
@@ -292,13 +291,15 @@ impl Renderer {
 /// An output the GLES renderer draws into one target of its own, frame
 /// after frame, only where it changed. For the tests, which hold each frame
 /// beside one drawn whole.
+#[cfg(any(test, feature = "test-support"))]
 #[doc(hidden)]
 #[derive(Default)]
 pub struct OffscreenOutput {
     target: Option<Target>,
-    tracker: DamageTracker,
+    tracker: crate::model::damage::DamageTracker,
 }
 
+#[cfg(any(test, feature = "test-support"))]
 impl OffscreenOutput {
     /// Draws the output's next frame where it changed, and reads it back
     /// with the damage that was drawn.
@@ -322,6 +323,7 @@ impl OffscreenOutput {
 /// Draws an output with the pointer, as a backend that draws the pointer
 /// does, with the GLES renderer into a target of its own, and reads it back.
 /// For the tests.
+#[cfg(any(test, feature = "test-support"))]
 #[doc(hidden)]
 pub fn render_output_with_cursor_offscreen(state: &State, output: u64, renderer: &mut Renderer) -> io::Result<Image> {
     let scene = state
@@ -333,6 +335,7 @@ pub fn render_output_with_cursor_offscreen(state: &State, output: u64, renderer:
 /// Draws an output with the GLES renderer into a target of its own and
 /// reads it back. For the tests, which hold the CPU renderer's frame beside
 /// it.
+#[cfg(any(test, feature = "test-support"))]
 #[doc(hidden)]
 pub fn render_output_offscreen(state: &State, output: u64, renderer: &mut Renderer) -> io::Result<Image> {
     let scene = state.scene(output).ok_or_else(|| io::Error::other("no such output"))?;

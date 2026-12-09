@@ -107,6 +107,7 @@ impl Region {
     }
 
     /// The region that holds every point of a rectangle.
+    #[cfg(any(test, feature = "test-support"))]
     pub fn of(rect: Rect) -> Self {
         let mut region = Region::default();
         region.apply(true, rect);

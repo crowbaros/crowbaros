@@ -91,6 +91,7 @@ impl State {
 impl State {
     /// Draws cursors with a theme: `name`, looked for on `path`, at `size`.
     /// With none, every shape is the compositor's own pointer.
+    #[cfg(any(test, feature = "test-support"))]
     pub fn use_cursor_theme(&mut self, path: Vec<std::path::PathBuf>, name: &str, size: u32) {
         self.set_cursor_theme(crate::xcursor::CursorTheme::new(path, name, size));
     }

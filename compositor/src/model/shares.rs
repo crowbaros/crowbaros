@@ -545,6 +545,7 @@ impl Shares {
         self.capture_outlines.iter().map(|o| o.target.clone()).collect()
     }
 
+    #[cfg(any(test, feature = "test-support"))]
     pub(crate) fn has_outlines(&self) -> bool {
         !self.capture_outlines.is_empty()
     }

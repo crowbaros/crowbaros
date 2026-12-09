@@ -131,6 +131,7 @@ impl State {
     }
 
     /// The keys and buttons the seat holds as down, for tests.
+    #[cfg(any(test, feature = "test-support"))]
     #[doc(hidden)]
     pub fn held_keys_and_buttons(&self) -> (Vec<u32>, Vec<u32>) {
         (self.seat.keys.clone(), self.seat.buttons.clone())

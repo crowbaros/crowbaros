@@ -260,6 +260,7 @@ impl State {
 
     /// How many exports and imports the compositor holds, and how many
     /// parents the imports hold.
+    #[cfg(any(test, feature = "test-support"))]
     #[doc(hidden)]
     pub fn foreign_counts(&self) -> (usize, usize, usize) {
         let children = self.foreign.given.values().map(Vec::len).sum();

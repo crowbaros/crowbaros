@@ -4,6 +4,7 @@
 //! that output changed (see `redraw.rs`). A backend draws and says what
 //! became of the frame.
 
+#[cfg(any(test, feature = "test-support"))]
 pub mod headless;
 #[cfg(feature = "nested")]
 pub mod nested;

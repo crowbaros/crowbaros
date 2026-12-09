@@ -166,6 +166,7 @@ impl State {
     }
 
     /// The GPU that imports dma-bufs, for a test's renderer to draw with.
+    #[cfg(any(test, feature = "test-support"))]
     #[doc(hidden)]
     pub fn dmabuf_gpu(&self) -> Option<Gles> {
         self.dmabufs.gpu.clone()
@@ -173,6 +174,7 @@ impl State {
 
     /// Lets memfds go to the GPU's import, as the tests' stand-ins for
     /// dma-bufs. Never in the compositor itself: see the module's comment.
+    #[cfg(any(test, feature = "test-support"))]
     #[doc(hidden)]
     pub fn import_memfds_for_tests(&mut self) {
         self.dmabufs.import_memfds = true;

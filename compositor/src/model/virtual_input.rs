@@ -124,6 +124,7 @@ impl VirtualInput {
     }
 
     /// How many events were dropped.
+    #[cfg(any(test, feature = "test-support"))]
     pub(crate) fn dropped(&self) -> u64 {
         self.dropped
     }
@@ -239,6 +240,7 @@ impl VirtualInput {
     }
 
     /// How many events wait in every queue.
+    #[cfg(any(test, feature = "test-support"))]
     pub(crate) fn queued_events(&self) -> usize {
         self.queues.values().map(|q| q.events.len()).sum()
     }

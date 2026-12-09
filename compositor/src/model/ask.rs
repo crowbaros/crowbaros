@@ -181,6 +181,7 @@ impl Asks {
     }
 
     /// Drops every font, as on a machine with no root-owned system font.
+    #[cfg(any(test, feature = "test-support"))]
     pub(crate) fn forget_fonts(&mut self) {
         self.fonts = Some(TrustedFonts::none());
     }

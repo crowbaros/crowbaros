@@ -52,10 +52,12 @@ impl WindowActionsState {
         self.thread_cgroups.clone()
     }
 
+    #[cfg(any(test, feature = "test-support"))]
     pub(crate) fn set_typing_quiet(&mut self, quiet: Duration) {
         self.typing_quiet = quiet;
     }
 
+    #[cfg(any(test, feature = "test-support"))]
     pub(crate) fn set_starting_app_hold(&mut self, hold: Duration) {
         self.starting_app_hold = hold;
     }

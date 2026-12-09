@@ -330,6 +330,7 @@ impl State {
                     ext_image_copy_capture_cursor_session_v1::Request::decode(opcode, &mut args)
                         .map(|request| Request::CaptureCursorSession(*cursor_id, request))
                 }
+                #[cfg(any(test, feature = "test-support"))]
                 ObjectKind::Unimplemented => {
                     *client.conn.fds() = fds;
                     return Err(ProtocolError {

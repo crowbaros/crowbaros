@@ -93,6 +93,7 @@ pub(crate) struct Trees {
 
 impl Trees {
     /// Takes other waits than [`TREE_WAIT`] and [`TREE_IDLE`], as a test does.
+    #[cfg(any(test, feature = "test-support"))]
     pub(crate) fn set_timeouts(&mut self, wait: Duration, idle: Duration) {
         self.timeouts = Some((wait, idle));
     }

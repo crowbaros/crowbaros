@@ -21,12 +21,14 @@ use crate::{
 
 impl State {
     /// How many virtual events Fulcrum has dropped.
+    #[cfg(any(test, feature = "test-support"))]
     #[doc(hidden)]
     pub fn virtual_events_dropped(&self) -> u64 {
         self.virtual_input.dropped()
     }
 
     /// How many virtual events wait in every thread's queue.
+    #[cfg(any(test, feature = "test-support"))]
     #[doc(hidden)]
     pub fn virtual_events_waiting(&self) -> usize {
         self.virtual_input.queued_events()

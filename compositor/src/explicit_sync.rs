@@ -181,6 +181,7 @@ impl State {
     }
 
     /// How many timelines clients hold objects for.
+    #[cfg(any(test, feature = "test-support"))]
     #[doc(hidden)]
     pub fn timelines_held(&self) -> usize {
         self.explicit_sync.timelines.len()

@@ -72,6 +72,7 @@ impl State {
 
     /// The layers that drew since the workspaces last changed, and how long
     /// after the change each did.
+    #[cfg(any(test, feature = "test-support"))]
     #[doc(hidden)]
     pub fn drawn_since_workspaces_changed(&self) -> Vec<(String, Duration)> {
         self.workspaces_changed

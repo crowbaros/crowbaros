@@ -15,7 +15,6 @@ pub use crate::model::windows::BACKGROUND;
 use crate::{
     State,
     geometry::Rect,
-    identity::Identity,
     model::{ids::SurfaceId, modes::Mode, xdg::XdgRole},
 };
 
@@ -210,7 +209,8 @@ impl State {
     }
 
     /// Who owns each window, bottom to top.
-    pub fn window_owners(&self) -> Vec<Identity> {
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn window_owners(&self) -> Vec<crate::identity::Identity> {
         self.windows
             .iter()
             .filter_map(|window| {
@@ -221,6 +221,7 @@ impl State {
     }
 
     /// Where each window is on the desktop, bottom to top.
+    #[cfg(any(test, feature = "test-support"))]
     pub fn window_rects(&self) -> Vec<Rect> {
         self.windows
             .iter()

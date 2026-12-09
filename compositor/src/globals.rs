@@ -8,7 +8,7 @@
 
 use std::borrow::Cow;
 
-use fulcrum_wire::{InterfaceInfo, protocol};
+use fulcrum_wire::InterfaceInfo;
 
 use fulcrum_wire::protocol::{
     crowbar_agent_v1::{
@@ -225,13 +225,15 @@ impl State {
 
     /// Adds a global that does nothing, of any interface, for the tests of
     /// the table: with no row it must reach nobody, whatever it is.
+    #[cfg(any(test, feature = "test-support"))]
     #[doc(hidden)]
     pub fn plant_global(&mut self, interface: &str) -> u32 {
-        let info = protocol::interface(interface);
+        let info = fulcrum_wire::protocol::interface(interface);
         self.add_global_named(Cow::Owned(interface.to_string()), info, 1, GlobalKind::Planted)
     }
 
     /// How many clients have bound a planted global.
+    #[cfg(any(test, feature = "test-support"))]
     #[doc(hidden)]
     pub fn planted_binds(&self) -> usize {
         self.planted_binds

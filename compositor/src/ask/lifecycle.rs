@@ -380,6 +380,7 @@ impl State {
     }
 
     /// Snapshot of the active ask card for integration tests.
+    #[cfg(any(test, feature = "test-support"))]
     #[doc(hidden)]
     pub fn ask_test_state(&self) -> Option<AskTestState> {
         let active = self.asks.active()?;
@@ -416,6 +417,7 @@ impl State {
     }
 
     /// The thread IDs whose asks wait or show, for tests.
+    #[cfg(any(test, feature = "test-support"))]
     #[doc(hidden)]
     pub fn ask_waiting_threads_for_tests(&self) -> Vec<String> {
         self.ask_waiting_threads()

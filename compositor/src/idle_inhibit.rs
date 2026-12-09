@@ -78,6 +78,7 @@ impl State {
     }
 
     /// How many inhibitors the compositor holds, shown or not.
+    #[cfg(any(test, feature = "test-support"))]
     #[doc(hidden)]
     pub fn idle_inhibitor_count(&self) -> usize {
         self.idle_inhibitors.surfaces.len()

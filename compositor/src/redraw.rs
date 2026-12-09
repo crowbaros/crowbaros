@@ -109,11 +109,13 @@ impl State {
 
     /// Frames that reached a display, and times the compositor looked for
     /// something to draw. On a still desktop neither moves.
+    #[cfg(any(test, feature = "test-support"))]
     pub fn drawing(&self) -> (u64, u64) {
         (self.redraws.frames_drawn(), self.redraws.draw_passes())
     }
 
     /// Off-screen workspace frame passes that have run (for tests).
+    #[cfg(any(test, feature = "test-support"))]
     #[doc(hidden)]
     pub fn offscreen_draws(&self) -> u64 {
         self.redraws.offscreen_draws()

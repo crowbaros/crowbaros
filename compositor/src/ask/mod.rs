@@ -110,6 +110,7 @@ const ASK_YES_READY_BORDER: u32 = 0xff6b_e0b2;
 const ASK_YES_READY_TEXT: u32 = 0xffff_ffff;
 
 /// Test snapshot of the currently active ask card.
+#[cfg(any(test, feature = "test-support"))]
 #[doc(hidden)]
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct AskTestState {

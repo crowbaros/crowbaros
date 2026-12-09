@@ -89,6 +89,7 @@ impl State {
             GlobalKind::XdgOutputManager => ObjectKind::XdgOutputManager,
             GlobalKind::ScreencopyManager => ObjectKind::ScreencopyManager,
             GlobalKind::CopyCaptureManager => ObjectKind::CopyCaptureManager,
+            #[cfg(any(test, feature = "test-support"))]
             GlobalKind::Planted => {
                 self.planted_binds += 1;
                 ObjectKind::Unimplemented

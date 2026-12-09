@@ -87,7 +87,9 @@ mod xcursor;
 mod xdg;
 mod xdg_foreign;
 
-pub use ask::{ASK_DWELL, AskTestState};
+pub use ask::ASK_DWELL;
+#[cfg(any(test, feature = "test-support"))]
+pub use ask::AskTestState;
 pub use model::human_holds::HUMAN_HOLD_DURATION;
 pub use model::output::Output;
 pub use model::shares::InputSource;
@@ -99,5 +101,6 @@ pub use surface::MAX_SUBSURFACE_DEPTH;
 pub use virtual_input::MAX_QUEUED_VIRTUAL_EVENTS;
 pub use window_actions::thread_of_cgroup;
 pub use windows::{BACKGROUND, LEVER_SETTINGS_APP_ID, NEW_WINDOW_OFFSET};
+#[cfg(any(test, feature = "test-support"))]
 #[doc(hidden)]
 pub use xcursor::file_for_tests as xcursor_file_for_tests;

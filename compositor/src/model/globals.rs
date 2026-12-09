@@ -39,6 +39,7 @@ pub(crate) enum GlobalKind {
     ScreencopyManager,
     CopyCaptureManager,
     /// A global a test added, of an interface Fulcrum may not even know.
+    #[cfg(any(test, feature = "test-support"))]
     Planted,
 }
 

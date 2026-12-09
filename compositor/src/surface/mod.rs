@@ -12,10 +12,11 @@
 //! released at once, or, for a dma-buf the GPU imported, the buffer is held
 //! until other content replaces it (see `shm.rs`).
 
+#[cfg(any(test, feature = "test-support"))]
+use crate::image::Image;
 use crate::{
     State,
     geometry::Rect,
-    image::Image,
     model::{
         ids::{BufferId, RegionId, SurfaceId},
         surface::{Content, Current, Pending, Role, Surface},
@@ -94,6 +95,7 @@ impl Pending {
 impl State {
     /// Draws a surface and its subsurfaces with the CPU renderer, into an
     /// image the size of what they cover. None if the surface shows nothing.
+    #[cfg(any(test, feature = "test-support"))]
     pub(crate) fn render_tree(&self, id: SurfaceId) -> Option<Image> {
         let bounds = self.tree_bounds(id, (0, 0), 0)?;
         let mut image = Image::new(bounds.width, bounds.height);
@@ -101,6 +103,7 @@ impl State {
         Some(image)
     }
 
+    #[cfg(any(test, feature = "test-support"))]
     pub(crate) fn draw_tree(&self, id: SurfaceId, at: (i32, i32), image: &mut Image, depth: usize) {
         let Some(surface) = self.surface(id) else {
             return;
@@ -129,6 +132,7 @@ impl State {
     /// The images of every surface with no parent that shows something, in
     /// the order the surfaces were made. For the tests, until roles put
     /// surfaces on an output.
+    #[cfg(any(test, feature = "test-support"))]
     #[doc(hidden)]
     pub fn render_root_surfaces(&self) -> Vec<Image> {
         let mut roots: Vec<SurfaceId> = self
@@ -142,6 +146,7 @@ impl State {
     }
 
     /// How many surfaces, regions, pools, and buffers the compositor holds.
+    #[cfg(any(test, feature = "test-support"))]
     #[doc(hidden)]
     pub fn resource_counts(&self) -> [usize; 4] {
         [

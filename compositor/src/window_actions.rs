@@ -30,7 +30,7 @@
 //!   person's apps that maps while they type opens beneath the window their
 //!   keys go to and leaves the keyboard there (`mapping.rs`).
 
-use std::{borrow::Cow, time::Duration};
+use std::borrow::Cow;
 
 use fulcrum_wire::{
     NewId,
@@ -149,12 +149,14 @@ impl State {
 
     /// For the tests: how long the person counts as typing after their last
     /// key.
-    pub fn set_typing_quiet(&mut self, quiet: Duration) {
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn set_typing_quiet(&mut self, quiet: std::time::Duration) {
         self.window_actions.set_typing_quiet(quiet);
     }
 
     /// For the tests: how long a thread's `starting_app` holds.
-    pub fn set_starting_app_hold(&mut self, hold: Duration) {
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn set_starting_app_hold(&mut self, hold: std::time::Duration) {
         self.window_actions.set_starting_app_hold(hold);
     }
 

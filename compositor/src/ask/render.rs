@@ -1,4 +1,4 @@
-use std::{path::PathBuf, time::Instant};
+use std::time::Instant;
 
 use cosmic_text::Weight;
 
@@ -586,14 +586,16 @@ impl State {
     }
 
     /// Drops every font, as on a machine with no root-owned system font.
+    #[cfg(any(test, feature = "test-support"))]
     #[doc(hidden)]
     pub fn ask_forget_fonts_for_tests(&mut self) {
         self.asks.forget_fonts();
     }
 
     /// Returns the root-owned font file paths loaded for ask rendering.
+    #[cfg(any(test, feature = "test-support"))]
     #[doc(hidden)]
-    pub fn ask_loaded_font_paths(&mut self) -> Vec<PathBuf> {
+    pub fn ask_loaded_font_paths(&mut self) -> Vec<std::path::PathBuf> {
         self.asks.fonts().loaded_paths().to_vec()
     }
 }

@@ -302,6 +302,7 @@ fn read(path: &Path) -> Option<Vec<u8>> {
 
 /// An XCursor file of one image per nominal size: each image of one colour,
 /// `size` square, with its hotspot at the middle. For the tests.
+#[cfg(any(test, feature = "test-support"))]
 #[doc(hidden)]
 pub fn file_for_tests(images: &[(u32, u32)]) -> Vec<u8> {
     let mut bytes = Vec::new();

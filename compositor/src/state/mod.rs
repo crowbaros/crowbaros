@@ -91,6 +91,7 @@ pub struct State {
     pub(crate) listeners: Vec<PathListener>,
     pub(crate) outputs: Vec<Output>,
     pub(crate) next_output: u64,
+    #[cfg(any(test, feature = "test-support"))]
     pub(crate) planted_binds: usize,
     /// A callback's serial: the event loop's turns, as libwayland does.
     pub(crate) serial: u32,
@@ -195,6 +196,7 @@ impl State {
             listeners: Vec::new(),
             outputs: Vec::new(),
             next_output: 0,
+            #[cfg(any(test, feature = "test-support"))]
             planted_binds: 0,
             serial: 0,
             surfaces: HashMap::new(),
@@ -279,17 +281,20 @@ impl State {
     }
 
     /// How many clients are connected.
+    #[cfg(any(test, feature = "test-support"))]
     pub fn client_count(&self) -> usize {
         self.clients.len()
     }
 
     /// Current desktop position of the person's pointer (for tests).
+    #[cfg(any(test, feature = "test-support"))]
     #[doc(hidden)]
     pub fn pointer_position_for_tests(&self) -> (f64, f64) {
         self.pointer
     }
 
     /// Who each connected client is.
+    #[cfg(any(test, feature = "test-support"))]
     pub fn client_identities(&self) -> Vec<crate::identity::Identity> {
         self.clients.values().map(|client| client.identity).collect()
     }
@@ -333,6 +338,7 @@ impl State {
 
     /// Takes a lower descriptor limit than the process has, as a test does
     /// to reach the reserve without filling the process.
+    #[cfg(any(test, feature = "test-support"))]
     #[doc(hidden)]
     pub fn set_descriptor_limit(&mut self, limit: usize) {
         self.descriptor_limit = limit;
@@ -340,6 +346,7 @@ impl State {
 
     /// Takes a smaller budget of pixels for each client, as a test does to
     /// reach it with small buffers.
+    #[cfg(any(test, feature = "test-support"))]
     #[doc(hidden)]
     pub fn set_pixel_budget(&mut self, bytes: usize) {
         self.pixel_budget = bytes;
@@ -347,6 +354,7 @@ impl State {
 
     /// How many times a listener could not accept, as when the process had
     /// no descriptor left.
+    #[cfg(any(test, feature = "test-support"))]
     pub fn failed_accepts(&self) -> u64 {
         self.failed_accepts
     }

@@ -373,6 +373,7 @@ impl TrustedFonts {
     }
 
     /// No font at all, as on a machine where none passed the check.
+    #[cfg(any(test, feature = "test-support"))]
     pub(crate) fn none() -> Self {
         Self {
             font_system: FontSystem::new_with_locale_and_db("en-US".to_string(), fontdb::Database::new()),
@@ -383,6 +384,7 @@ impl TrustedFonts {
         }
     }
 
+    #[cfg(any(test, feature = "test-support"))]
     pub(crate) fn loaded_paths(&self) -> &[PathBuf] {
         &self.loaded_paths
     }

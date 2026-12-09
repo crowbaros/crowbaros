@@ -177,16 +177,19 @@ impl Captures {
     }
 
     /// How many captures were drawn into shared memory.
+    #[cfg(any(test, feature = "test-support"))]
     pub(crate) fn shm_draws(&self) -> u64 {
         self.shm_draws
     }
 
     /// How many captures were drawn on the GPU and read back.
+    #[cfg(any(test, feature = "test-support"))]
     pub(crate) fn gpu_readbacks(&self) -> u64 {
         self.gpu_readbacks
     }
 
     /// How many captures were drawn straight into a client's dma-buf.
+    #[cfg(any(test, feature = "test-support"))]
     pub(crate) fn dmabuf_draws(&self) -> u64 {
         self.dmabuf_draws
     }

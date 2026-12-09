@@ -80,6 +80,7 @@ impl Redraws {
     }
 
     /// Times the compositor looked for something to draw.
+    #[cfg(any(test, feature = "test-support"))]
     pub(crate) fn draw_passes(&self) -> u64 {
         self.draw_passes
     }
@@ -115,6 +116,7 @@ impl Redraws {
     }
 
     /// Off-screen workspace frame passes that have run.
+    #[cfg(any(test, feature = "test-support"))]
     pub(crate) fn offscreen_draws(&self) -> u64 {
         self.offscreen_draws
     }

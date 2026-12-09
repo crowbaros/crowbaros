@@ -1,4 +1,6 @@
-use std::{borrow::Cow, collections::VecDeque, rc::Rc};
+#[cfg(any(test, feature = "test-support"))]
+use std::borrow::Cow;
+use std::{collections::VecDeque, rc::Rc};
 
 use fulcrum_sys::gles::Texture;
 
@@ -202,6 +204,7 @@ impl Current {
     /// The pixels as they are shown: cropped and scaled by the viewport and
     /// the buffer scale, the size of [`Current::size`]. None where only the
     /// GPU has them.
+    #[cfg(any(test, feature = "test-support"))]
     pub(crate) fn shown(&self) -> Option<Cow<'_, Image>> {
         let image = self.content.as_ref()?.image()?;
         if self.scale == 1 && self.source.is_none() && self.destination.is_none() {
