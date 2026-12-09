@@ -11,6 +11,64 @@ use crate::channel::PeerProcess;
 use crate::log::Log;
 use crowbar_protocol::lever::{ClientRequest, ErrorCode};
 use serde_json::Value;
+use std::collections::HashSet;
+
+/// Owns the service's peer bookkeeping: connected surface peers, deferred
+/// replies and broadcasts waiting to leave for other peers, and the process
+/// that sent the request currently in hand.
+#[derive(Default)]
+pub(super) struct PeerState {
+    surface_peers: HashSet<u64>,
+    pending_replies: Vec<wire::PeerReply>,
+    pending_broadcasts: Vec<wire::Broadcast>,
+    request_peer: Option<PeerProcess>,
+}
+
+impl PeerState {
+    pub(super) fn has_surface(&self) -> bool {
+        !self.surface_peers.is_empty()
+    }
+
+    fn note_surface_peer(&mut self, peer_id: u64) -> bool {
+        self.surface_peers.insert(peer_id)
+    }
+
+    fn forget_surface_peer(&mut self, peer_id: u64) -> bool {
+        self.surface_peers.remove(&peer_id)
+    }
+
+    pub(super) fn keep_reply(&mut self, reply: wire::PeerReply) {
+        self.pending_replies.push(reply);
+    }
+
+    pub(super) fn keep_replies(&mut self, replies: impl IntoIterator<Item = wire::PeerReply>) {
+        self.pending_replies.extend(replies);
+    }
+
+    pub(super) fn take_replies(&mut self) -> Vec<wire::PeerReply> {
+        std::mem::take(&mut self.pending_replies)
+    }
+
+    fn keep_broadcasts(&mut self, broadcasts: impl IntoIterator<Item = wire::Broadcast>) {
+        self.pending_broadcasts.extend(broadcasts);
+    }
+
+    pub(super) fn take_broadcasts(&mut self) -> Vec<wire::Broadcast> {
+        std::mem::take(&mut self.pending_broadcasts)
+    }
+
+    fn set_request_peer(&mut self, peer: Option<PeerProcess>) {
+        self.request_peer = peer;
+    }
+
+    fn clear_request_peer(&mut self) {
+        self.request_peer = None;
+    }
+
+    pub(super) fn request_peer(&self) -> Option<PeerProcess> {
+        self.request_peer
+    }
+}
 
 impl Service {
     /// Handles a request from the process `pid`, when Lever knows which
@@ -24,9 +82,9 @@ impl Service {
         value: &Value,
         log: &mut Log,
     ) -> wire::RequestOutcome {
-        self.request_peer = peer;
+        self.peers.set_request_peer(peer);
         let mut outcome = self.handle_op(peer_id, is_person, is_tool, value, log);
-        self.request_peer = None;
+        self.peers.clear_request_peer();
         outcome.broadcasts.extend(self.drain_queues(log));
         outcome.broadcasts.extend(self.send_held_prompts(log));
         self.refresh_idle_timers();
@@ -58,7 +116,7 @@ impl Service {
             }
         } else {
             if !is_person {
-                let is_new_surface = self.surface_peers.insert(peer_id);
+                let is_new_surface = self.peers.note_surface_peer(peer_id);
                 self.maybe_reconnect_fulcrum(is_new_surface);
             }
             if !taken_from_a_client(op, is_person) {
@@ -252,19 +310,19 @@ impl Service {
     /// An in-flight `session/set_config_option` RPC keeps its thread locked
     /// until the harness answers, with `peer_id` cleared so no reply is sent.
     pub fn on_peer_gone(&mut self, peer_id: u64) {
-        let was_surface = self.surface_peers.remove(&peer_id);
+        let was_surface = self.peers.forget_surface_peer(peer_id);
         let withdrawn = self.withdraw_waiting_shares(|w| w.peer_id == peer_id, "The tool connection closed.");
-        self.pending_peer_broadcasts.extend(withdrawn);
+        self.peers.keep_broadcasts(withdrawn);
         self.cancel_terminal_reads(|r| r.peer_id == peer_id, "The tool connection closed.", false);
         let cancelled_waits = self.cancel_waits_for_peer(peer_id, "The connection closed.");
-        self.pending_peer_broadcasts.extend(cancelled_waits);
+        self.peers.keep_broadcasts(cancelled_waits);
         self.cancel_peer_work(peer_id, "The connection closed.");
-        if was_surface && self.surface_peers.is_empty() && self.any_share_waits() {
+        if was_surface && !self.peers.has_surface() && self.any_share_waits() {
             let no_surface = self.withdraw_waiting_shares(
                 |_| true,
                 "The Agent's surface closed before the share request was answered.",
             );
-            self.pending_peer_broadcasts.extend(no_surface);
+            self.peers.keep_broadcasts(no_surface);
         }
         self.forget_peer(peer_id);
         self.refresh_idle_timers();

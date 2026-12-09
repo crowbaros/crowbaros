@@ -517,7 +517,7 @@ impl Service {
                 broadcasts: Vec::new(),
             },
             Err(FulcrumError::NotShared) => {
-                if self.surface_peers.is_empty() {
+                if !self.peers.has_surface() {
                     let what = share_kind_noun(kind);
                     let ask_what = match kind {
                         SHARE_KIND_WINDOW => "share that window",
@@ -839,7 +839,7 @@ impl Service {
                 }
             }
             Err(FulcrumError::NotShared) => {
-                if self.surface_peers.is_empty() {
+                if !self.peers.has_surface() {
                     let msg = format_input_refusal(&FulcrumError::NotShared, kind, false);
                     let broadcasts =
                         self.record_input_act(thread_id, turn, subagent_id.as_deref(), &op, false, Some(&msg));

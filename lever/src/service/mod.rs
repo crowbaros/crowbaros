@@ -74,7 +74,6 @@ use crate::probe::InstanceProber;
 use crate::settings::SettingsManager;
 use crate::store::Store;
 use crowbar_protocol::lever::{SHARE_KIND_DISPLAY, SHARE_KIND_USE_DISPLAY, SHARE_KIND_USE_WINDOW, SHARE_KIND_WINDOW};
-use std::collections::HashSet;
 use std::os::fd::RawFd;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
@@ -155,15 +154,7 @@ pub struct Service {
     journal: WriteBehindJournal,
     mcp: McpTools,
     actions: ActionCatalog,
-    /// Connected Agent's surface peer IDs (used to decide whether an unshared
-    /// MCP tool call can pause for an inline Share card).
-    surface_peers: HashSet<u64>,
-    /// Deferred replies to other peers queued by a synchronous request handler
-    /// (for example `answer-share` unblocking a paused MCP tool peer).
-    pending_peer_replies: Vec<wire::PeerReply>,
-    /// Broadcasts queued outside `handle_request` (e.g. a paused tool peer
-    /// disconnecting in `on_peer_gone`), flushed on `on_wake`.
-    pending_peer_broadcasts: Vec<wire::Broadcast>,
+    peers: dispatch::PeerState,
     /// Maximum wait before an unanswered inline Share card expires.
     share_request_timeout: Duration,
     /// Serialized in-flight `foot` terminal read and bounded wait queue (#529).
@@ -172,8 +163,6 @@ pub struct Service {
     waits: waits::WaitCoordinator,
     /// Waits that outlast their turn, and schedules (ADR 0052, ADR 0058, #592).
     later: later::LaterWaits,
-    /// The process that sent the request in hand, when Lever knows it.
-    request_peer: Option<crate::channel::PeerProcess>,
     /// A thread's acts as root waiting on the person's ask (ADR 0054, #566).
     root_asks: root_asks::RootAskCoordinator,
     /// Non-blocking worker invocations for non-root OS actions (`crowbar`), so
@@ -277,14 +266,11 @@ impl Service {
             journal: WriteBehindJournal::default(),
             mcp: McpTools::new(tool_socket),
             actions: ActionCatalog::new(None),
-            surface_peers: HashSet::new(),
-            pending_peer_replies: Vec::new(),
-            pending_peer_broadcasts: Vec::new(),
+            peers: dispatch::PeerState::default(),
             share_request_timeout: shares::SHARE_REQUEST_TIMEOUT,
             terminal_reads: terminal::TerminalReadTracker::default(),
             waits: waits::WaitCoordinator::default(),
             later: later::LaterWaits::default(),
-            request_peer: None,
             root_asks: root_asks::RootAskCoordinator::default(),
             pending_actions: PendingActions::default(),
             trees: trees::TreeBridgeState::default(),
@@ -339,7 +325,7 @@ impl Service {
                 );
             }
             if let Some(peer_id) = peer {
-                self.pending_peer_replies.push(wire::PeerReply {
+                self.peers.keep_reply(wire::PeerReply {
                     peer_id,
                     message: wire::mcp_result(
                         false,
@@ -460,7 +446,7 @@ impl Service {
     /// Whether the request in hand came from inside a thread's control group:
     /// from the Agent, not the person.
     fn request_from_thread(&self) -> bool {
-        self.request_peer.is_some_and(|peer| {
+        self.peers.request_peer().is_some_and(|peer| {
             sender_is_a_thread(peer.start_time, crate::sys::start_time(peer.pid), || {
                 self.cgroups.thread_id_for_pid(peer.pid).is_some()
             })
@@ -470,7 +456,7 @@ impl Service {
     /// The Share cards that wait, and what the threads were shown, with the
     /// replies kept for the tools that wait on them.
     fn share_cards(&mut self) -> ShareCards<'_> {
-        ShareCards::new(&mut self.turns, &mut self.pending_peer_replies)
+        ShareCards::new(&mut self.turns, &mut self.peers)
     }
 
     /// Records one Agent input act (including exact typed text for `type`) in
@@ -511,12 +497,12 @@ impl Service {
     /// Keeps a reply for a peer other than the one whose request is in hand,
     /// to go once that request is answered or Lever next wakes.
     fn reply_later(&mut self, reply: wire::PeerReply) {
-        self.pending_peer_replies.push(reply);
+        self.peers.keep_reply(reply);
     }
 
     /// As [`Self::reply_later`], for each of `replies`.
     fn reply_later_all(&mut self, replies: impl IntoIterator<Item = wire::PeerReply>) {
-        self.pending_peer_replies.extend(replies);
+        self.peers.keep_replies(replies);
     }
 
     /// Cancels the captures and the actions a turn still has on their way,
@@ -644,7 +630,7 @@ impl Service {
     /// Drains any deferred peer replies queued by a request handler (such as
     /// `answer-share` or `stop` unblocking a paused MCP tool peer).
     fn drain_peer_replies(&mut self) -> Vec<wire::PeerReply> {
-        std::mem::take(&mut self.pending_peer_replies)
+        self.peers.take_replies()
     }
 
     pub fn fulcrum_wayland_fd(&self) -> Option<RawFd> {

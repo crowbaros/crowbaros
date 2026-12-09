@@ -2,6 +2,7 @@
 //! ledger, with the steps that also touch a turn at work or the reply a tool
 //! that waited is owed.
 
+use super::dispatch::PeerState;
 use super::share_ledger::ShareLedger;
 use super::shares::WaitingShare;
 use super::turns::TurnTracker;
@@ -12,7 +13,7 @@ use std::ops::{Deref, DerefMut};
 /// replies kept for the tools that wait.
 pub(super) struct ShareCards<'a> {
     turns: &'a mut TurnTracker,
-    replies: &'a mut Vec<PeerReply>,
+    peers: &'a mut PeerState,
 }
 
 impl Deref for ShareCards<'_> {
@@ -30,8 +31,8 @@ impl DerefMut for ShareCards<'_> {
 }
 
 impl<'a> ShareCards<'a> {
-    pub(super) fn new(turns: &'a mut TurnTracker, replies: &'a mut Vec<PeerReply>) -> Self {
-        Self { turns, replies }
+    pub(super) fn new(turns: &'a mut TurnTracker, peers: &'a mut PeerState) -> Self {
+        Self { turns, peers }
     }
 
     /// The event for a card the person answered while it waited, whatever
@@ -52,7 +53,7 @@ impl<'a> ShareCards<'a> {
         text: String,
     ) -> Option<Broadcast> {
         let waiting = self.take(request_id)?;
-        self.replies.push(PeerReply {
+        self.peers.keep_reply(PeerReply {
             peer_id: waiting.peer_id,
             message: mcp_result(false, text, None),
             subscribe: None,
@@ -65,7 +66,7 @@ impl<'a> ShareCards<'a> {
     /// kept for the tool's peer.
     pub(super) fn tool_answered(&mut self, thread_id: &str, peer_id: u64, message: ReplyFrame) {
         self.turns.heard_from(thread_id);
-        self.replies.push(PeerReply {
+        self.peers.keep_reply(PeerReply {
             peer_id,
             message,
             subscribe: None,

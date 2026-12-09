@@ -248,9 +248,7 @@ impl Service {
             }
         }
         effects.replies.extend(self.drain_peer_replies());
-        effects
-            .broadcasts
-            .extend(std::mem::take(&mut self.pending_peer_broadcasts));
+        effects.broadcasts.extend(self.peers.take_broadcasts());
         self.refresh_idle_timers();
         effects
     }
@@ -508,7 +506,7 @@ impl Service {
                 });
             }
             Err(FulcrumError::NotShared) => {
-                if self.surface_peers.is_empty() {
+                if !self.peers.has_surface() {
                     let what = share_kind_noun(kind);
                     let ask_what = match kind {
                         SHARE_KIND_WINDOW => "share that window",
@@ -659,7 +657,7 @@ impl Service {
                 });
             }
             Err(FulcrumError::NotShared) => {
-                if self.surface_peers.is_empty() {
+                if !self.peers.has_surface() {
                     let msg = format_input_refusal(&FulcrumError::NotShared, SHARE_KIND_WINDOW, false);
                     effects.replies.push(PeerReply {
                         peer_id,

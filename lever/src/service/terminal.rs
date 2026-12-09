@@ -384,7 +384,7 @@ impl Service {
                 }
             }
             Err(FulcrumError::NotShared) => {
-                if self.surface_peers.is_empty() {
+                if !self.peers.has_surface() {
                     let msg = format_input_refusal(&FulcrumError::NotShared, SHARE_KIND_USE_WINDOW, false);
                     return RequestOutcome {
                         reply: Some(mcp_result(false, msg, None)),
@@ -742,7 +742,7 @@ impl Service {
                     });
                 }
                 Err(FulcrumError::NotShared) => {
-                    if self.surface_peers.is_empty() {
+                    if !self.peers.has_surface() {
                         let msg = format_input_refusal(&FulcrumError::NotShared, SHARE_KIND_USE_WINDOW, false);
                         self.share_cards()
                             .tool_answered(&req.thread_id, req.peer_id, mcp_result(false, msg, None));
