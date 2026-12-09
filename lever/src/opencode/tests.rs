@@ -1625,3 +1625,85 @@ fn child_update_with_unknown_type_still_registers_child_and_retired_turn() {
 
     Box::new(harness).kill_tree(&[]);
 }
+
+fn opencode_config_with_env(env: Vec<(String, String)>) -> HarnessConfig {
+    HarnessConfig {
+        id: "opencode".into(),
+        name: "OpenCode".into(),
+        program: "opencode".into(),
+        args: vec!["acp".into()],
+        env,
+        watch_paths: Vec::new(),
+        dialect: None,
+    }
+}
+
+fn config_contents(env_set: &[(String, String)]) -> Vec<Value> {
+    env_set
+        .iter()
+        .filter(|(k, _)| k == "OPENCODE_CONFIG_CONTENT")
+        .map(|(_, v)| serde_json::from_str(v).expect("valid JSON"))
+        .collect()
+}
+
+fn settings_named_twice() -> Vec<(String, String)> {
+    vec![
+        ("OPENCODE_CONFIG_CONTENT".into(), r#"{"theme":"first"}"#.into()),
+        ("OPENCODE_CONFIG_CONTENT".into(), r#"{"theme":"last"}"#.into()),
+    ]
+}
+
+#[test]
+fn a_harness_is_started_with_the_settings_its_instance_names_last() {
+    let config = opencode_config_with_env(settings_named_twice());
+    let (env_set, _) = OpenCodeAcpDialect::default().prepare_spawn_env(&config, HarnessLaunchOptions::default());
+    let contents = config_contents(&env_set);
+    assert_eq!(contents.len(), 1);
+    assert_eq!(contents[0]["theme"], "last");
+}
+
+#[test]
+fn a_harness_is_started_with_settings_of_levers_own_where_its_instance_names_none_that_parse() {
+    let config = opencode_config_with_env(vec![("OPENCODE_CONFIG_CONTENT".into(), String::new())]);
+    let (env_set, _) = OpenCodeAcpDialect::default().prepare_spawn_env(&config, HarnessLaunchOptions::default());
+    let contents = config_contents(&env_set);
+    assert_eq!(contents.len(), 1);
+    assert_eq!(contents[0]["update"], "disable");
+    assert!(contents[0].get("theme").is_none());
+}
+
+#[test]
+fn discovery_runs_with_the_settings_its_instance_names_last_and_no_update() {
+    let config = opencode_config_with_env(settings_named_twice());
+    let (env_set, _) = build_discovery_env(&config);
+    let contents = config_contents(&env_set);
+    assert_eq!(contents.len(), 1);
+    assert_eq!(contents[0]["theme"], "last");
+    assert_eq!(contents[0]["update"], "disable");
+}
+
+#[test]
+fn opencode_tells_a_tool_server_its_session_key_unless_the_server_names_one() {
+    let spec = McpServerSpec::crowbar(
+        PathBuf::from("/usr/local/bin/crowbar-lever"),
+        Path::new("/tmp/tools.sock"),
+        "secret-auth",
+        "",
+    );
+    let session_keys = |spec: &McpServerSpec| -> Vec<String> {
+        spec.env
+            .iter()
+            .filter(|(k, _)| k == crate::mcp::ENV_MCP_META_SESSION_KEY)
+            .map(|(_, v)| v.clone())
+            .collect()
+    };
+    let oc = OpenCodeAcpDialect::default();
+    assert_eq!(session_keys(&oc.enrich_mcp_server(&spec)), ["ai.opencode/sessionID"]);
+
+    let mut named = spec;
+    named.env.push((
+        crate::mcp::ENV_MCP_META_SESSION_KEY.to_string(),
+        "example/session".to_string(),
+    ));
+    assert_eq!(session_keys(&oc.enrich_mcp_server(&named)), ["example/session"]);
+}
