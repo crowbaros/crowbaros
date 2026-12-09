@@ -521,7 +521,7 @@ impl State {
         }
         let st = self.agent_input.threads.entry(thread.to_string()).or_default();
         st.keyboard_window = Some(surface);
-        self.captures.force_reconcile = true;
+        self.captures.request_reconcile();
     }
 
     /// Ends the glides of these virtual event queues, when their thread's

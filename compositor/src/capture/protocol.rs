@@ -39,13 +39,7 @@ impl State {
         client_id: ClientId,
         object: u32,
     ) -> Result<ToplevelListId, ProtocolError> {
-        let held = self
-            .captures
-            .toplevel_lists
-            .values()
-            .filter(|l| l.client == client_id)
-            .count();
-        if held >= CLIENT_TOPLEVEL_LISTS {
+        if self.captures.toplevel_list_count_for(client_id) >= CLIENT_TOPLEVEL_LISTS {
             return Err(ProtocolError {
                 object,
                 code: wl_display::error::NO_MEMORY,
@@ -77,7 +71,7 @@ impl State {
         let Some(thread_socket) = self.client(client_id).and_then(|c| c.identity.thread_socket()) else {
             return;
         };
-        self.captures.toplevel_lists.insert(
+        self.captures.insert_toplevel_list(
             list_id,
             ForeignToplevelList {
                 client: client_id,
@@ -87,7 +81,7 @@ impl State {
                 handles: HashMap::new(),
             },
         );
-        self.captures.force_reconcile = true;
+        self.captures.request_reconcile();
         let windows_meta = self.collect_visible_window_meta();
         self.reconcile_toplevel_list(list_id, &windows_meta);
     }
@@ -99,18 +93,14 @@ impl State {
     ) {
         match request {
             ext_foreign_toplevel_list_v1::Request::Stop => {
-                if let Some(list) = self.captures.toplevel_lists.get_mut(&list_id)
-                    && !list.stopped
+                if let Some((client_id, object)) = self.captures.stop_toplevel_list(list_id)
+                    && let Some(client) = self.client_mut(client_id)
                 {
-                    list.stopped = true;
-                    let (client_id, object) = (list.client, list.object);
-                    if let Some(client) = self.client_mut(client_id) {
-                        client.send(object, ext_foreign_toplevel_list_v1::Event::Finished);
-                    }
+                    client.send(object, ext_foreign_toplevel_list_v1::Event::Finished);
                 }
             }
             ext_foreign_toplevel_list_v1::Request::Destroy => {
-                self.captures.toplevel_lists.remove(&list_id);
+                self.captures.forget_toplevel_list(list_id);
             }
         }
     }
@@ -180,10 +170,7 @@ impl State {
                         });
                     }
                 };
-                let kind = match self.captures.toplevel_handles.get(&handle_id) {
-                    Some(handle) if !handle.closed => CaptureSourceKind::Window(handle.surface),
-                    _ => CaptureSourceKind::Closed,
-                };
+                let kind = self.captures.toplevel_handle_source_kind(handle_id);
                 self.create_capture_source(client_id, object, source, kind)
             }
             ext_foreign_toplevel_image_capture_source_manager_v1::Request::Destroy => Ok(()),
@@ -197,8 +184,7 @@ impl State {
         new_id: NewId,
         kind: CaptureSourceKind,
     ) -> Result<(), ProtocolError> {
-        let held = self.captures.sources.values().filter(|s| s.client == client_id).count();
-        if held >= CLIENT_CAPTURE_SOURCES {
+        if self.captures.source_count_for(client_id) >= CLIENT_CAPTURE_SOURCES {
             return Err(ProtocolError {
                 object,
                 code: wl_display::error::NO_MEMORY,
@@ -214,7 +200,7 @@ impl State {
             1,
             ObjectKind::CaptureSource(source_id),
         )?;
-        self.captures.sources.insert(
+        self.captures.insert_source(
             source_id,
             CaptureSource {
                 client: client_id,
@@ -231,7 +217,7 @@ impl State {
     ) {
         match request {
             ext_image_capture_source_v1::Request::Destroy => {
-                self.captures.sources.remove(&source_id);
+                self.captures.forget_source(source_id);
             }
         }
     }
@@ -255,13 +241,7 @@ impl State {
                         message: format!("invalid capture options {options:#x}"),
                     });
                 }
-                let held = self
-                    .captures
-                    .sessions
-                    .values()
-                    .filter(|s| s.client == client_id)
-                    .count();
-                if held >= CLIENT_CAPTURE_SESSIONS {
+                if self.captures.session_count_for(client_id) >= CLIENT_CAPTURE_SESSIONS {
                     return Err(ProtocolError {
                         object,
                         code: wl_display::error::NO_MEMORY,
@@ -282,11 +262,7 @@ impl State {
                         });
                     }
                 };
-                let source_kind = self
-                    .captures
-                    .sources
-                    .get(&source_id)
-                    .map_or(CaptureSourceKind::Closed, |s| s.kind);
+                let source_kind = self.captures.source_kind(source_id);
                 let Some(thread_socket) = self.client(client_id).and_then(|c| c.identity.thread_socket()) else {
                     return Err(ProtocolError {
                         object,
@@ -306,7 +282,7 @@ impl State {
                 )?;
                 let initial_size = self.capture_source_size(thread_socket, source_kind);
                 let stopped = initial_size.is_none();
-                self.captures.sessions.insert(
+                self.captures.insert_session(
                     session_id,
                     CaptureSession {
                         client: client_id,
@@ -329,7 +305,7 @@ impl State {
                         damage: DamageTracker::default(),
                     },
                 );
-                self.captures.force_reconcile = true;
+                self.captures.request_reconcile();
                 if let Some((w, h)) = initial_size {
                     self.send_session_constraints(client_id, session.0, w as u32, h as u32);
                 } else if let Some(client) = self.client_mut(client_id) {
@@ -364,13 +340,7 @@ impl State {
                         message: format!("object {} is not a wl_pointer", pointer.0),
                     });
                 }
-                let held = self
-                    .captures
-                    .cursor_sessions
-                    .values()
-                    .filter(|s| s.client == client_id)
-                    .count();
-                if held >= CLIENT_CAPTURE_SESSIONS {
+                if self.captures.cursor_session_count_for(client_id) >= CLIENT_CAPTURE_SESSIONS {
                     return Err(ProtocolError {
                         object,
                         code: wl_display::error::NO_MEMORY,
@@ -386,7 +356,7 @@ impl State {
                     1,
                     ObjectKind::CaptureCursorSession(cursor_id),
                 )?;
-                self.captures.cursor_sessions.insert(
+                self.captures.insert_cursor_session(
                     cursor_id,
                     CursorSession {
                         client: client_id,
@@ -408,30 +378,24 @@ impl State {
     ) -> Result<(), ProtocolError> {
         match request {
             ext_image_copy_capture_cursor_session_v1::Request::GetCaptureSession { session } => {
-                let held = self
-                    .captures
-                    .sessions
-                    .values()
-                    .filter(|s| s.client == client_id)
-                    .count();
-                if held >= CLIENT_CAPTURE_SESSIONS {
+                if self.captures.session_count_for(client_id) >= CLIENT_CAPTURE_SESSIONS {
                     return Err(ProtocolError {
                         object,
                         code: wl_display::error::NO_MEMORY,
                         message: format!("client holds {CLIENT_CAPTURE_SESSIONS} capture sessions"),
                     });
                 }
-                let Some(cursor) = self.captures.cursor_sessions.get_mut(&cursor_id) else {
-                    return Ok(());
-                };
-                if cursor.inner_created {
-                    return Err(ProtocolError {
-                        object,
-                        code: ext_image_copy_capture_cursor_session_v1::error::DUPLICATE_SESSION,
-                        message: "get_capture_session already called on cursor session".into(),
-                    });
+                match self.captures.claim_cursor_inner_session(cursor_id) {
+                    None => return Ok(()),
+                    Some(false) => {
+                        return Err(ProtocolError {
+                            object,
+                            code: ext_image_copy_capture_cursor_session_v1::error::DUPLICATE_SESSION,
+                            message: "get_capture_session already called on cursor session".into(),
+                        });
+                    }
+                    Some(true) => {}
                 }
-                cursor.inner_created = true;
                 let Some(thread_socket) = self.client(client_id).and_then(|c| c.identity.thread_socket()) else {
                     return Ok(());
                 };
@@ -444,7 +408,7 @@ impl State {
                     1,
                     ObjectKind::CaptureSession(session_id),
                 )?;
-                self.captures.sessions.insert(
+                self.captures.insert_session(
                     session_id,
                     CaptureSession {
                         client: client_id,
@@ -473,7 +437,7 @@ impl State {
                 Ok(())
             }
             ext_image_copy_capture_cursor_session_v1::Request::Destroy => {
-                self.captures.cursor_sessions.remove(&cursor_id);
+                self.captures.forget_cursor_session(cursor_id);
                 Ok(())
             }
         }
@@ -488,7 +452,7 @@ impl State {
     ) -> Result<(), ProtocolError> {
         match request {
             ext_image_copy_capture_session_v1::Request::CreateFrame { frame } => {
-                let Some(session) = self.captures.sessions.get(&session_id) else {
+                let Some(session) = self.captures.session(session_id) else {
                     return Ok(());
                 };
                 if session.active_frame.is_some() {
@@ -507,10 +471,8 @@ impl State {
                     1,
                     ObjectKind::CaptureFrame(frame_id),
                 )?;
-                if let Some(session) = self.captures.sessions.get_mut(&session_id) {
-                    session.active_frame = Some(frame_id);
-                }
-                self.captures.frames.insert(
+                self.captures.create_frame(
+                    session_id,
                     frame_id,
                     CaptureFrame {
                         client: client_id,
@@ -542,7 +504,7 @@ impl State {
                 Ok(())
             }
             ext_image_copy_capture_frame_v1::Request::AttachBuffer { buffer } => {
-                let captured = self.captures.frames.get(&frame_id).is_some_and(|f| f.captured);
+                let captured = self.captures.frame(frame_id).is_some_and(|f| f.captured);
                 if captured {
                     return Err(ProtocolError {
                         object,
@@ -564,13 +526,11 @@ impl State {
                         });
                     }
                 };
-                if let Some(frame) = self.captures.frames.get_mut(&frame_id) {
-                    frame.buffer = Some(buffer_id);
-                }
+                self.captures.attach_frame_buffer(frame_id, buffer_id);
                 Ok(())
             }
             ext_image_copy_capture_frame_v1::Request::DamageBuffer { x, y, width, height } => {
-                let captured = self.captures.frames.get(&frame_id).is_some_and(|f| f.captured);
+                let captured = self.captures.frame(frame_id).is_some_and(|f| f.captured);
                 if captured {
                     return Err(ProtocolError {
                         object,
@@ -585,23 +545,17 @@ impl State {
                         message: format!("invalid buffer damage ({x}, {y}, {width}x{height})"),
                     });
                 }
-                if let Some(frame) = self.captures.frames.get_mut(&frame_id) {
-                    let rect = Rect::new(x, y, width, height);
-                    if frame.buffer_damage.len() >= MAX_CLIENT_BUFFER_DAMAGE_RECTS {
-                        let merged = frame.buffer_damage.iter().fold(rect, |acc, r| acc.union(r));
-                        frame.buffer_damage.clear();
-                        frame.buffer_damage.push(merged);
-                    } else {
-                        frame.buffer_damage.push(rect);
-                    }
-                }
+                self.captures.add_frame_buffer_damage(
+                    frame_id,
+                    Rect::new(x, y, width, height),
+                    MAX_CLIENT_BUFFER_DAMAGE_RECTS,
+                );
                 Ok(())
             }
             ext_image_copy_capture_frame_v1::Request::Capture => {
                 let Some((session_id, buffer_id, already)) = self
                     .captures
-                    .frames
-                    .get(&frame_id)
+                    .frame(frame_id)
                     .map(|f| (f.session_id, f.buffer, f.captured))
                 else {
                     return Ok(());
@@ -620,9 +574,7 @@ impl State {
                         message: "capture sent without attach_buffer".into(),
                     });
                 };
-                if let Some(frame) = self.captures.frames.get_mut(&frame_id) {
-                    frame.captured = true;
-                }
+                self.captures.mark_frame_captured(frame_id);
                 self.execute_capture_frame(client_id, object, session_id, buffer_id, false);
                 Ok(())
             }

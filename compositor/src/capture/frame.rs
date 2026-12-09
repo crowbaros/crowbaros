@@ -49,16 +49,11 @@ impl State {
     }
 
     pub(crate) fn capture_pace_timer(&mut self, session_id: CaptureSessionId) {
-        let held = self.captures.sessions.get(&session_id).and_then(|s| s.pace_timer);
+        let held = self.captures.session(session_id).and_then(|s| s.pace_timer);
         if self.capture_timer_was_replaced(held) {
             return;
         }
-        let pending = self.captures.sessions.get_mut(&session_id).and_then(|s| {
-            s.pace_timer = None;
-            s.pending_frame
-                .map(|(frame_object, buffer_id)| (s.client, frame_object, buffer_id))
-        });
-        if let Some((client_id, frame_object, buffer_id)) = pending {
+        if let Some((client_id, frame_object, buffer_id)) = self.captures.take_pace_fired(session_id) {
             self.execute_capture_frame(client_id, frame_object, session_id, buffer_id, true);
         }
     }
@@ -67,24 +62,11 @@ impl State {
     /// has waited past [`STREAM_PARK_GRACE`], distinguishing real watchers
     /// from Lever's synchronous unchanged probe.
     pub(crate) fn capture_stream_promote_timer(&mut self, session_id: CaptureSessionId) {
-        let held = self
-            .captures
-            .sessions
-            .get(&session_id)
-            .and_then(|s| s.stream_park_timer);
+        let held = self.captures.session(session_id).and_then(|s| s.stream_park_timer);
         if self.capture_timer_was_replaced(held) {
             return;
         }
-        let mut cancel_idle = None;
-        let mut promoted_source = None;
-        if let Some(session) = self.captures.sessions.get_mut(&session_id) {
-            session.stream_park_timer = None;
-            if session.session_alive && !session.stopped && session.pending_frame.is_some() && !session.is_stream {
-                session.is_stream = true;
-                cancel_idle = session.stream_idle_timer.take();
-                promoted_source = Some(session.source);
-            }
-        }
+        let (cancel_idle, promoted_source) = self.captures.promote_stream(session_id);
         if let Some(timer) = cancel_idle {
             self.cancel_timer(timer);
         }
@@ -102,23 +84,11 @@ impl State {
     /// waiting frame. A frame that completes in the turn this timer runs out
     /// has set a new one, and the stream lasts until that one runs out.
     pub(crate) fn capture_stream_idle_timer(&mut self, session_id: CaptureSessionId) {
-        let held = self
-            .captures
-            .sessions
-            .get(&session_id)
-            .and_then(|s| s.stream_idle_timer);
+        let held = self.captures.session(session_id).and_then(|s| s.stream_idle_timer);
         if self.capture_timer_was_replaced(held) {
             return;
         }
-        let mut cleared_source = None;
-        if let Some(session) = self.captures.sessions.get_mut(&session_id) {
-            session.stream_idle_timer = None;
-            if session.is_stream && session.pending_frame.is_none() {
-                session.is_stream = false;
-                cleared_source = Some(session.source);
-            }
-        }
-        if let Some(source) = cleared_source
+        if let Some(source) = self.captures.expire_stream_idle(session_id)
             && self.capture_source_outline_visible(source)
         {
             self.queue_redraw_all();
@@ -134,18 +104,7 @@ impl State {
         from_pending: bool,
     ) {
         let fail_frame = |state: &mut State, reason: u32| {
-            let mut cancel_pace = None;
-            let mut cancel_park = None;
-            let mut arm_idle = false;
-            if let Some(session) = state.captures.sessions.get_mut(&session_id) {
-                session.pending_frame = None;
-                cancel_pace = session.pace_timer.take();
-                cancel_park = session.stream_park_timer.take();
-                if session.is_stream && session.session_alive && !session.stopped && session.stream_idle_timer.is_none()
-                {
-                    arm_idle = true;
-                }
-            }
+            let (cancel_pace, cancel_park, arm_idle) = state.captures.fail_pending_frame(session_id);
             if let Some(timer) = cancel_pace {
                 state.cancel_timer(timer);
             }
@@ -157,9 +116,7 @@ impl State {
                     Instant::now() + STREAM_IDLE_TIMEOUT,
                     TimerKey::CaptureStreamIdle(session_id),
                 );
-                if let Some(session) = state.captures.sessions.get_mut(&session_id) {
-                    session.stream_idle_timer = Some(timer);
-                } else {
+                if !state.captures.set_stream_idle_timer(session_id, timer) {
                     state.cancel_timer(timer);
                 }
             }
@@ -171,8 +128,7 @@ impl State {
         if from_pending {
             let still_pending = self
                 .captures
-                .sessions
-                .get(&session_id)
+                .session(session_id)
                 .is_some_and(|s| s.pending_frame == Some((frame_object, buffer_id)));
             if !still_pending {
                 return;
@@ -185,19 +141,17 @@ impl State {
             paint_cursors,
             last_size,
             stopped,
-            session_alive,
             has_captured_first,
             last_capture_at,
             last_captured_buffer,
             active_frame,
-        )) = self.captures.sessions.get(&session_id).map(|s| {
+        )) = self.captures.session(session_id).map(|s| {
             (
                 s.thread_socket,
                 s.source,
                 s.paint_cursors,
                 s.last_size,
                 s.stopped,
-                s.session_alive,
                 s.has_captured_first,
                 s.last_capture_at,
                 s.last_captured_buffer,
@@ -231,12 +185,7 @@ impl State {
         };
 
         if last_size != Some(current_size) {
-            let session_obj = self.captures.sessions.get_mut(&session_id).map(|s| {
-                s.last_size = Some(current_size);
-                s.last_captured_buffer = None;
-                (s.session_alive, s.object)
-            });
-            if let Some((true, session_obj)) = session_obj {
+            if let Some((true, session_obj)) = self.captures.update_session_size(session_id, current_size) {
                 self.send_session_constraints(client_id, session_obj, current_size.0 as u32, current_size.1 as u32);
             }
             fail_frame(
@@ -269,12 +218,7 @@ impl State {
             return;
         };
         if scene.size != current_size {
-            let session_obj = self.captures.sessions.get_mut(&session_id).map(|s| {
-                s.last_size = Some(scene.size);
-                s.last_captured_buffer = None;
-                (s.session_alive, s.object)
-            });
-            if let Some((true, session_obj)) = session_obj {
+            if let Some((true, session_obj)) = self.captures.update_session_size(session_id, scene.size) {
                 self.send_session_constraints(client_id, session_obj, scene.size.0 as u32, scene.size.1 as u32);
             }
             fail_frame(
@@ -288,51 +232,30 @@ impl State {
         if has_captured_first {
             let changed = self
                 .captures
-                .sessions
-                .get(&session_id)
+                .session(session_id)
                 .is_none_or(|s| s.damage.changes(self, &scene));
             let now = Instant::now();
             let due = last_capture_at.map(|t| t + self.capture_pacing_interval(source));
             if !changed || due.is_some_and(|d| now < d) {
                 let arm_deadline = if changed { due } else { None };
-                let mut cancel_pace = None;
-                let mut cancel_idle = None;
-                let mut arm_park = false;
-                let mut arm_pace = None;
-                if let Some(session) = self.captures.sessions.get_mut(&session_id) {
-                    session.pending_frame = Some((frame_object, buffer_id));
-                    if session.is_stream {
-                        cancel_idle = session.stream_idle_timer.take();
-                    } else if session.session_alive && session.stream_park_timer.is_none() {
-                        arm_park = true;
-                    }
-                    if let Some(deadline) = arm_deadline {
-                        if session.pace_timer.is_none() {
-                            arm_pace = Some(deadline);
-                        }
-                    } else {
-                        cancel_pace = session.pace_timer.take();
-                    }
-                }
-                if let Some(timer) = cancel_pace {
+                let plan = self
+                    .captures
+                    .park_frame(session_id, frame_object, buffer_id, arm_deadline);
+                if let Some(timer) = plan.cancel_pace {
                     self.cancel_timer(timer);
                 }
-                if let Some(timer) = cancel_idle {
+                if let Some(timer) = plan.cancel_idle {
                     self.cancel_timer(timer);
                 }
-                if let Some(deadline) = arm_pace {
+                if let Some(deadline) = plan.arm_pace {
                     let timer = self.set_timer(deadline, TimerKey::CapturePace(session_id));
-                    if let Some(session) = self.captures.sessions.get_mut(&session_id) {
-                        session.pace_timer = Some(timer);
-                    } else {
+                    if !self.captures.set_pace_timer(session_id, timer) {
                         self.cancel_timer(timer);
                     }
                 }
-                if arm_park {
+                if plan.arm_park {
                     let timer = self.set_timer(now + STREAM_PARK_GRACE, TimerKey::CaptureStreamPromote(session_id));
-                    if let Some(session) = self.captures.sessions.get_mut(&session_id) {
-                        session.stream_park_timer = Some(timer);
-                    } else {
+                    if !self.captures.set_stream_park_timer(session_id, timer) {
                         self.cancel_timer(timer);
                     }
                 }
@@ -340,13 +263,7 @@ impl State {
             }
         }
 
-        let mut cancel_pace = None;
-        let mut cancel_park = None;
-        if let Some(session) = self.captures.sessions.get_mut(&session_id) {
-            session.pending_frame = None;
-            cancel_pace = session.pace_timer.take();
-            cancel_park = session.stream_park_timer.take();
-        }
+        let (cancel_pace, cancel_park) = self.captures.begin_frame_capture(session_id);
         if let Some(timer) = cancel_pace {
             self.cancel_timer(timer);
         }
@@ -355,8 +272,7 @@ impl State {
         }
 
         let frame_buffer_damage = active_frame
-            .and_then(|fid| self.captures.frames.get_mut(&fid))
-            .map(|f| std::mem::take(&mut f.buffer_damage))
+            .map(|fid| self.captures.take_frame_buffer_damage(fid))
             .unwrap_or_default();
 
         let damage_rects = match buffer_kind {
@@ -377,16 +293,9 @@ impl State {
                     );
                     return;
                 }
-                let mut tracker = self
-                    .captures
-                    .sessions
-                    .get_mut(&session_id)
-                    .map(|s| std::mem::take(&mut s.damage))
-                    .unwrap_or_default();
+                let mut tracker = self.captures.take_session_damage(session_id);
                 let rects = tracker.damage(self, &scene, 1);
-                if let Some(session) = self.captures.sessions.get_mut(&session_id) {
-                    session.damage = tracker;
-                }
+                self.captures.set_session_damage(session_id, tracker);
                 rects
             }
             CaptureBufferKind::Dmabuf => {
@@ -404,8 +313,7 @@ impl State {
                 };
                 let mut next_tracker = self
                     .captures
-                    .sessions
-                    .get(&session_id)
+                    .session(session_id)
                     .map(|s| s.damage.clone())
                     .unwrap_or_default();
                 let rects = next_tracker.damage(self, &scene, 1);
@@ -426,37 +334,21 @@ impl State {
                     fail_frame(self, ext_image_copy_capture_frame_v1::failure_reason::UNKNOWN);
                     return;
                 }
-                if let Some(session) = self.captures.sessions.get_mut(&session_id) {
-                    session.damage = next_tracker;
-                }
+                self.captures.set_session_damage(session_id, next_tracker);
                 rects
             }
         };
 
         let now = Instant::now();
-        let (was_stream, now_stream, old_idle) = if let Some(session) = self.captures.sessions.get_mut(&session_id) {
-            let was = session.is_stream;
-            let promote_cadence = has_captured_first
-                && session_alive
-                && last_capture_at.is_some_and(|prev| now.saturating_duration_since(prev) <= STREAM_IDLE_TIMEOUT);
-            let now_stream = session_alive && (was || promote_cadence);
-            session.has_captured_first = true;
-            session.last_capture_at = Some(now);
-            session.last_captured_buffer = Some(buffer_id);
-            session.is_stream = now_stream;
-            let old_idle = session.stream_idle_timer.take();
-            (was, now_stream, old_idle)
-        } else {
-            (false, false, None)
-        };
+        let (was_stream, now_stream, old_idle) =
+            self.captures
+                .complete_frame(session_id, buffer_id, now, STREAM_IDLE_TIMEOUT);
         if let Some(timer) = old_idle {
             self.cancel_timer(timer);
         }
         if now_stream {
             let idle_timer = self.set_timer(now + STREAM_IDLE_TIMEOUT, TimerKey::CaptureStreamIdle(session_id));
-            if let Some(session) = self.captures.sessions.get_mut(&session_id) {
-                session.stream_idle_timer = Some(idle_timer);
-            } else {
+            if !self.captures.set_stream_idle_timer(session_id, idle_timer) {
                 self.cancel_timer(idle_timer);
             }
             if !was_stream {
@@ -549,7 +441,7 @@ impl State {
         }
 
         // Defer topology reconciliation so consumed one-shot shares update without re-entering dispatch recursively.
-        self.captures.force_reconcile = true;
+        self.captures.request_reconcile();
         self.reconcile_capture_topology();
     }
 
@@ -560,14 +452,11 @@ impl State {
             return "[]".to_string();
         }
         let mut entries: Vec<(String, &'static str, String)> = Vec::new();
-        for session in self.captures.sessions.values() {
-            if !session.holds_stream_outline() {
-                continue;
-            }
-            let Some(thread_id) = self.thread_id_for_socket(session.thread_socket) else {
+        for (thread_socket, source) in self.captures.active_stream_sessions() {
+            let Some(thread_id) = self.thread_id_for_socket(thread_socket) else {
                 continue;
             };
-            let entry = match session.source {
+            let entry = match source {
                 CaptureSourceKind::Window(surface) => (thread_id.to_string(), "window", window_id(surface)),
                 CaptureSourceKind::Output(number) => {
                     let Some(name) = self
@@ -608,12 +497,7 @@ impl State {
     #[cfg(any(test, feature = "test-support"))]
     #[doc(hidden)]
     pub fn has_open_capture_stream(&self) -> bool {
-        !self.locked()
-            && self
-                .captures
-                .sessions
-                .values()
-                .any(crate::model::capture::CaptureSession::holds_stream_outline)
+        !self.locked() && self.captures.has_open_stream()
     }
 
     /// Capture render counters `(dmabuf_draws, shm_draws, gpu_readbacks)` for tests.
@@ -639,19 +523,7 @@ impl State {
         self.reconcile_capture_topology();
 
         // Skip parked sessions waiting on `capture_pace_timer`; it wakes them when their refresh interval elapses.
-        let pending_sessions: Vec<(CaptureSessionId, ClientId, u32, BufferId)> = self
-            .captures
-            .sessions
-            .iter()
-            .filter_map(|(&sid, s)| {
-                if s.stopped || s.pace_timer.is_some() {
-                    return None;
-                }
-                let (frame_object, buffer_id) = s.pending_frame?;
-                Some((sid, s.client, frame_object, buffer_id))
-            })
-            .collect();
-        for (session_id, client_id, frame_object, buffer_id) in pending_sessions {
+        for (session_id, client_id, frame_object, buffer_id) in self.captures.unpaced_pending_sessions() {
             self.execute_capture_frame(client_id, frame_object, session_id, buffer_id, true);
         }
     }

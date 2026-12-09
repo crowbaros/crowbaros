@@ -289,7 +289,7 @@ impl State {
             if let Some(st) = self.agent_input.threads.get_mut(&thread) {
                 st.keyboard_window = None;
             }
-            self.captures.force_reconcile = true;
+            self.captures.request_reconcile();
         }
     }
 
