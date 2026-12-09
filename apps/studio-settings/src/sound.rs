@@ -141,14 +141,20 @@ pub(crate) fn parse_wpctl_status(raw: &str) -> Result<SoundSnapshot, SoundError>
     Ok(SoundSnapshot { sinks, sources })
 }
 
+fn status_not_run(err: &std::io::Error) -> SoundError {
+    if err.kind() == std::io::ErrorKind::NotFound {
+        SoundError::Unavailable("WirePlumber (`wpctl`) is not installed.".into())
+    } else {
+        SoundError::Unavailable(format!("Could not run `wpctl`: {err}"))
+    }
+}
+
+fn change_not_run(e: &std::io::Error) -> SoundError {
+    SoundError::Failed(format!("Could not invoke `wpctl`: {e}"))
+}
+
 pub(crate) fn fetch_sound() -> Result<SoundSnapshot, SoundError> {
-    let output = status_command().output().map_err(|err| {
-        if err.kind() == std::io::ErrorKind::NotFound {
-            SoundError::Unavailable("WirePlumber (`wpctl`) is not installed.".into())
-        } else {
-            SoundError::Unavailable(format!("Could not run `wpctl`: {err}"))
-        }
-    })?;
+    let output = status_command().output().map_err(|err| status_not_run(&err))?;
     if !output.status.success() {
         let stderr = String::from_utf8_lossy(&output.stderr);
         if stderr.contains("Could not connect") || stderr.contains("No such file") || stderr.trim().is_empty() {
@@ -198,9 +204,7 @@ pub(crate) fn set_mute(id: u32, muted: bool) -> Result<(), SoundError> {
 }
 
 fn run_wpctl(mut command: Command) -> Result<(), SoundError> {
-    let output = command
-        .output()
-        .map_err(|e| SoundError::Failed(format!("Could not invoke `wpctl`: {e}")))?;
+    let output = command.output().map_err(|e| change_not_run(&e))?;
     if output.status.success() {
         Ok(())
     } else {
@@ -607,6 +611,28 @@ Audio
 
     fn wpctl(args: &[&str]) -> (String, Vec<String>) {
         ("wpctl".to_owned(), args.iter().map(|arg| (*arg).to_owned()).collect())
+    }
+
+    #[test]
+    fn a_wpctl_that_cannot_be_run_is_told_to_the_person_in_these_words() {
+        let missing = std::io::Error::from(std::io::ErrorKind::NotFound);
+        let denied = std::io::Error::from(std::io::ErrorKind::PermissionDenied);
+        assert_eq!(
+            status_not_run(&missing),
+            SoundError::Unavailable("WirePlumber (`wpctl`) is not installed.".to_owned())
+        );
+        assert_eq!(
+            status_not_run(&denied),
+            SoundError::Unavailable("Could not run `wpctl`: permission denied".to_owned())
+        );
+        assert_eq!(
+            change_not_run(&missing),
+            SoundError::Failed("Could not invoke `wpctl`: entity not found".to_owned())
+        );
+        assert_eq!(
+            change_not_run(&std::io::Error::other("no room")),
+            SoundError::Failed("Could not invoke `wpctl`: no room".to_owned())
+        );
     }
 
     #[test]

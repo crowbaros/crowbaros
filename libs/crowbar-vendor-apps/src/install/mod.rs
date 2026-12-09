@@ -52,13 +52,15 @@ impl Context {
     }
 }
 
+fn carried_by_void(name: &str) -> String {
+    format!(
+        "Void's repositories carry {name}: install it with `sudo xbps-install {name}`. Or run `crowbar software install {name}`."
+    )
+}
+
 pub(super) fn missing_recipe_error(cx: &Context, name: &str) -> ActionError {
     let void = match void::carries(name) {
-        void::Carried::Yes => {
-            format!(
-                "Void's repositories carry {name}: install it with `sudo xbps-install {name}`. Or run `crowbar software install {name}`."
-            )
-        }
+        void::Carried::Yes => carried_by_void(name),
         void::Carried::No => {
             format!("Void's repositories do not carry {name} either. Create a recipe with `crowbar vendor-apps save`.")
         }
@@ -157,4 +159,17 @@ pub(super) fn kept_program(cx: &Context, found: &Found) -> Result<PathBuf, Strin
 /// Where an app's AppImage is kept, under its fixed name.
 pub(super) fn kept_appimage(cx: &Context, name: &str) -> PathBuf {
     cx.home.app(name).join(appimage::file_name(name))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::carried_by_void;
+
+    #[test]
+    fn a_name_void_carries_is_sent_to_voids_installer_in_these_words() {
+        assert_eq!(
+            carried_by_void("restic"),
+            "Void's repositories carry restic: install it with `sudo xbps-install restic`. Or run `crowbar software install restic`."
+        );
+    }
 }

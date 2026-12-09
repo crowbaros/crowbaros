@@ -685,4 +685,80 @@ mod tests {
         assert!(map_iwd_error("org.freedesktop.DBus.Error.AccessDenied").contains("netdev"));
         assert!(map_iwd_error("org.freedesktop.DBus.Error.ServiceUnknown").contains("iwd"));
     }
+
+    #[test]
+    fn every_error_iwd_names_is_told_to_the_person_in_these_words() {
+        const NOT_RUNNING: &str = "Wi-Fi service (iwd) is not running.";
+        const IN_PROGRESS: &str = "A Wi-Fi operation is already in progress.";
+        const BUSY: &str = "Wi-Fi adapter is busy. Try again in a moment.";
+        const REJECTED: &str = "Passphrase format was rejected by the network.";
+        const CANCELED: &str = "Wi-Fi connection was canceled.";
+        const FAILED: &str = "Could not connect to this Wi-Fi network. Check the passphrase and signal.";
+        const DENIED: &str = "Permission denied by iwd. Your account must belong to the netdev group.";
+        const OTHER: &str = "Wi-Fi request failed. Try refreshing the network list.";
+
+        for (name, said) in [
+            ("net.connman.iwd.InProgress", IN_PROGRESS),
+            ("net.connman.iwd.Busy", BUSY),
+            ("net.connman.iwd.InvalidArguments", REJECTED),
+            ("net.connman.iwd.InvalidFormat", REJECTED),
+            ("net.connman.iwd.Canceled", CANCELED),
+            ("net.connman.iwd.Aborted", CANCELED),
+            ("net.connman.iwd.Failed", FAILED),
+        ] {
+            for raw in [
+                name.to_owned(),
+                name.to_ascii_lowercase(),
+                name.to_ascii_uppercase(),
+                format!("{name}: Operation failed"),
+                format!("connecting ended with {name}"),
+                format!("{name}Again"),
+                format!("x{name}"),
+            ] {
+                assert_eq!(map_iwd_error(&raw), said, "{raw:?}");
+            }
+        }
+
+        for (raw, said) in [
+            ("", OTHER),
+            ("net.connman.iwd", OTHER),
+            ("net.connman.iwd.", OTHER),
+            ("net.connman.Failed", OTHER),
+            ("net.connman.iwd.Fail", OTHER),
+            ("net.connman.iwd.NotConnected", OTHER),
+            ("net.connman.iwd.NoAgent", OTHER),
+            ("net.connman.iwd. Failed", OTHER),
+            ("net.connman.iwdx.Failed", OTHER),
+            ("net.connman.iwd.Error.Failed", OTHER),
+            ("net.connman.iwd.Agent.Error.Canceled", OTHER),
+            ("net.connman.iwd.FA\u{130}LED", OTHER),
+            ("org.bluez.Error.Failed", OTHER),
+            ("org.bluez.Error.InProgress", OTHER),
+            ("org.freedesktop.DBus.Error.NoReply", OTHER),
+            ("org.freedesktop.DBus.Error.ServiceUnknown", NOT_RUNNING),
+            ("org.freedesktop.DBus.Error.NameHasNoOwner", NOT_RUNNING),
+            ("ORG.FREEDESKTOP.DBUS.ERROR.NAMEHASNOOWNER", NOT_RUNNING),
+            (
+                "org.freedesktop.DBus.Error.ServiceUnknown: net.connman.iwd.Failed",
+                NOT_RUNNING,
+            ),
+            ("org.freedesktop.DBus.Error.AccessDenied", DENIED),
+            ("Permission denied", DENIED),
+            ("net.connman.iwd.Failed: permission", FAILED),
+            ("net.connman.iwd.Busy: AccessDenied", BUSY),
+            ("net.connman.iwd.Failed, then net.connman.iwd.InProgress", IN_PROGRESS),
+            ("net.connman.iwd.Failed, then net.connman.iwd.Busy", BUSY),
+            ("net.connman.iwd.Busy, then net.connman.iwd.InProgress", IN_PROGRESS),
+            ("net.connman.iwd.Aborted, then net.connman.iwd.InvalidFormat", REJECTED),
+            (
+                "net.connman.iwd.Canceled, then net.connman.iwd.InvalidArguments",
+                REJECTED,
+            ),
+            ("net.connman.iwd.InvalidFormat, then net.connman.iwd.Busy", BUSY),
+            ("net.connman.iwd.Failed, then net.connman.iwd.Aborted", CANCELED),
+            ("net.connman.iwd.Failed, then net.connman.iwd.Canceled", CANCELED),
+        ] {
+            assert_eq!(map_iwd_error(raw), said, "{raw:?}");
+        }
+    }
 }

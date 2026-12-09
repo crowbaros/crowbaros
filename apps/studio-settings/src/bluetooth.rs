@@ -486,4 +486,81 @@ mod tests {
         assert!(map_bluez_error("org.freedesktop.DBus.Error.AccessDenied").contains("bluetooth group"));
         assert!(map_bluez_error("org.freedesktop.DBus.Error.ServiceUnknown").contains("bluetoothd"));
     }
+
+    #[test]
+    fn every_error_bluez_names_is_told_to_the_person_in_these_words() {
+        const NOT_RUNNING: &str = "Bluetooth service (bluetoothd) is not running.";
+        const NOT_READY: &str = "Turn on Bluetooth before scanning or connecting.";
+        const IN_PROGRESS: &str = "A Bluetooth operation is already in progress.";
+        const ALREADY_PAIRED: &str = "This device is already paired.";
+        const REJECTED: &str = "Bluetooth pairing was rejected or timed out.";
+        const UNREACHABLE: &str = "Could not reach this Bluetooth device. Make sure it is powered on and nearby.";
+        const DENIED: &str = "Permission denied by BlueZ. Your account must belong to the bluetooth group.";
+        const OTHER: &str = "Bluetooth request failed. Try refreshing the device list.";
+
+        for (name, said) in [
+            ("org.bluez.Error.NotReady", NOT_READY),
+            ("org.bluez.Error.InProgress", IN_PROGRESS),
+            ("org.bluez.Error.AlreadyExists", ALREADY_PAIRED),
+            ("org.bluez.Error.AuthenticationFailed", REJECTED),
+            ("org.bluez.Error.AuthenticationRejected", REJECTED),
+            ("org.bluez.Error.Failed", UNREACHABLE),
+        ] {
+            for raw in [
+                name.to_owned(),
+                name.to_ascii_lowercase(),
+                name.to_ascii_uppercase(),
+                format!("{name}: Resource Not Ready"),
+                format!("pairing ended with {name}"),
+                format!("{name}Again"),
+                format!("x{name}"),
+            ] {
+                assert_eq!(map_bluez_error(&raw), said, "{raw:?}");
+            }
+        }
+
+        for (raw, said) in [
+            ("", OTHER),
+            ("org.bluez.Error", OTHER),
+            ("org.bluez.Error.", OTHER),
+            ("org.bluez.Failed", OTHER),
+            ("org.bluez.Error.Fail", OTHER),
+            ("org.bluez.Error.NotSupported", OTHER),
+            ("org.bluez.Error.NotAuthorized", OTHER),
+            ("org.bluez.Error. Failed", OTHER),
+            ("org.bluezx.Error.Failed", OTHER),
+            ("org.bluez.Error.FA\u{130}LED", OTHER),
+            ("net.connman.iwd.Failed", OTHER),
+            ("net.connman.iwd.InProgress", OTHER),
+            ("org.freedesktop.DBus.Error.NoReply", OTHER),
+            ("org.freedesktop.DBus.Error.ServiceUnknown", NOT_RUNNING),
+            ("org.freedesktop.DBus.Error.NameHasNoOwner", NOT_RUNNING),
+            ("ORG.FREEDESKTOP.DBUS.ERROR.NAMEHASNOOWNER", NOT_RUNNING),
+            (
+                "org.freedesktop.DBus.Error.ServiceUnknown: org.bluez.Error.Failed",
+                NOT_RUNNING,
+            ),
+            ("org.freedesktop.DBus.Error.AccessDenied", DENIED),
+            ("Permission denied", DENIED),
+            ("org.bluez.Error.Failed: permission", UNREACHABLE),
+            ("org.bluez.Error.NotReady: AccessDenied", NOT_READY),
+            ("org.bluez.Error.Failed, then org.bluez.Error.NotReady", NOT_READY),
+            ("org.bluez.Error.Failed, then org.bluez.Error.InProgress", IN_PROGRESS),
+            (
+                "org.bluez.Error.AuthenticationRejected, then org.bluez.Error.AlreadyExists",
+                ALREADY_PAIRED,
+            ),
+            (
+                "org.bluez.Error.Failed, then org.bluez.Error.AuthenticationFailed",
+                REJECTED,
+            ),
+            (
+                "org.bluez.Error.AlreadyExists, then org.bluez.Error.InProgress",
+                IN_PROGRESS,
+            ),
+            ("org.bluez.Error.InProgress, then org.bluez.Error.NotReady", NOT_READY),
+        ] {
+            assert_eq!(map_bluez_error(raw), said, "{raw:?}");
+        }
+    }
 }
