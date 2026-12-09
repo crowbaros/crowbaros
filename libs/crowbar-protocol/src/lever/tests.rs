@@ -711,6 +711,62 @@ fn each_harness_kind_names_the_program_it_starts_by_default() {
 }
 
 #[test]
+fn harness_kind_static_facts_and_word_parsing() {
+    assert_eq!(
+        HarnessKind::ALL,
+        [HarnessKind::OpenCode, HarnessKind::ClaudeCode, HarnessKind::Acp]
+    );
+    for kind in HarnessKind::ALL {
+        assert_eq!(HarnessKind::from_word(kind.as_str()), Some(kind));
+    }
+    for unknown in ["", "OpenCode", " opencode ", "codex", "unknown"] {
+        assert_eq!(HarnessKind::from_word(unknown), None, "{unknown:?}");
+    }
+
+    assert_eq!(HarnessKind::OpenCode.default_accent(), "#49D7E8");
+    assert_eq!(HarnessKind::ClaudeCode.default_accent(), "#D97757");
+    assert_eq!(HarnessKind::Acp.default_accent(), "#6D8191");
+
+    assert_eq!(HarnessKind::OpenCode.monogram(), "OC");
+    assert_eq!(HarnessKind::ClaudeCode.monogram(), "CC");
+    assert_eq!(HarnessKind::Acp.monogram(), "ACP");
+
+    assert_eq!(HarnessKind::OpenCode.default_args(), &["acp"]);
+    assert!(HarnessKind::ClaudeCode.default_args().is_empty());
+    assert!(HarnessKind::Acp.default_args().is_empty());
+
+    assert!(HarnessKind::OpenCode.isolates_added_config_dir());
+    assert!(HarnessKind::ClaudeCode.isolates_added_config_dir());
+    assert!(!HarnessKind::Acp.isolates_added_config_dir());
+    assert_eq!(
+        HarnessKind::OpenCode.isolated_config_dir(".config/crowbaros", "work"),
+        Some("~/.config/crowbaros/harnesses/work".to_string())
+    );
+    assert_eq!(
+        HarnessKind::ClaudeCode.isolated_config_dir(".config/crowbaros", "work"),
+        Some("~/.config/crowbaros/harnesses/work".to_string())
+    );
+    assert_eq!(HarnessKind::OpenCode.isolated_config_dir(".config/crowbaros", ""), None);
+    assert_eq!(HarnessKind::Acp.isolated_config_dir(".config/crowbaros", "work"), None);
+
+    assert!(HarnessKind::OpenCode.supports_free_hosted_models());
+    assert!(!HarnessKind::ClaudeCode.supports_free_hosted_models());
+    assert!(!HarnessKind::Acp.supports_free_hosted_models());
+
+    assert!(HarnessKind::OpenCode.tracks_signin());
+    assert!(HarnessKind::ClaudeCode.tracks_signin());
+    assert!(!HarnessKind::Acp.tracks_signin());
+
+    assert!(!HarnessKind::OpenCode.has_small_title_model());
+    assert!(HarnessKind::ClaudeCode.has_small_title_model());
+    assert!(!HarnessKind::Acp.has_small_title_model());
+
+    assert_eq!(HarnessKind::OpenCode.install_recipe(), None);
+    assert_eq!(HarnessKind::ClaudeCode.install_recipe(), Some("claude-code"));
+    assert_eq!(HarnessKind::Acp.install_recipe(), None);
+}
+
+#[test]
 fn a_tilde_expands_against_home_and_only_at_the_start_of_a_path() {
     let home = Some(OsStr::new("/home/alice"));
     assert_eq!(expand_tilde_from("~", home), PathBuf::from("/home/alice"));

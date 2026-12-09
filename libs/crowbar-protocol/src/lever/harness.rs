@@ -79,7 +79,21 @@ pub enum HarnessKind {
 }
 
 impl HarnessKind {
-    pub fn as_str(self) -> &'static str {
+    /// Every harness kind Lever recognizes, in built-in display order.
+    pub const ALL: [Self; 3] = [Self::OpenCode, Self::ClaudeCode, Self::Acp];
+
+    /// Parses a harness kind from its canonical wire/CLI word (`"opencode"`,
+    /// `"claude-code"`, or `"acp"`).
+    pub fn from_word(word: &str) -> Option<Self> {
+        match word {
+            "opencode" => Some(Self::OpenCode),
+            "claude-code" => Some(Self::ClaudeCode),
+            "acp" => Some(Self::Acp),
+            _ => None,
+        }
+    }
+
+    pub const fn as_str(self) -> &'static str {
         match self {
             Self::OpenCode => "opencode",
             Self::ClaudeCode => "claude-code",
@@ -87,7 +101,7 @@ impl HarnessKind {
         }
     }
 
-    pub fn label(self) -> &'static str {
+    pub const fn label(self) -> &'static str {
         match self {
             Self::OpenCode => "OpenCode",
             Self::ClaudeCode => "Claude Code",
@@ -95,14 +109,95 @@ impl HarnessKind {
         }
     }
 
+    /// Short uppercase monogram shown when no graphical mark is drawn for this kind.
+    pub const fn monogram(self) -> &'static str {
+        match self {
+            Self::OpenCode => "OC",
+            Self::ClaudeCode => "CC",
+            Self::Acp => "ACP",
+        }
+    }
+
+    /// Default `#RRGGBB` accent colour for instances of this kind.
+    pub const fn default_accent(self) -> &'static str {
+        match self {
+            Self::OpenCode => "#49D7E8",
+            Self::ClaudeCode => "#D97757",
+            Self::Acp => "#6D8191",
+        }
+    }
+
     /// The program an instance of this kind starts unless the person names
     /// another. An Agent Client Protocol command is the person's own, so
     /// that kind has none.
-    pub fn default_program(self) -> Option<&'static str> {
+    pub const fn default_program(self) -> Option<&'static str> {
         match self {
             Self::OpenCode => Some(DEFAULT_OPENCODE_PROGRAM),
             Self::ClaudeCode => Some(DEFAULT_CLAUDE_CODE_PROGRAM),
             Self::Acp => None,
+        }
+    }
+
+    /// Default launch arguments used when an instance's `args` list is empty.
+    pub const fn default_args(self) -> &'static [&'static str] {
+        match self {
+            Self::OpenCode => &["acp"],
+            Self::ClaudeCode | Self::Acp => &[],
+        }
+    }
+
+    /// Whether added (non-built-in) instances of this kind get an isolated
+    /// default configuration folder under the person's CrowbarOS config directory.
+    pub const fn isolates_added_config_dir(self) -> bool {
+        match self {
+            Self::OpenCode | Self::ClaudeCode => true,
+            Self::Acp => false,
+        }
+    }
+
+    /// Default isolated configuration folder path
+    /// (`~/<person_config_dir>/harnesses/<instance_id>`) for an added instance
+    /// of this kind, or `None` when the kind does not isolate added instances
+    /// or `instance_id` is empty.
+    pub fn isolated_config_dir(self, person_config_dir: &str, instance_id: &str) -> Option<String> {
+        if self.isolates_added_config_dir() && !instance_id.is_empty() {
+            Some(format!("~/{person_config_dir}/harnesses/{instance_id}"))
+        } else {
+            None
+        }
+    }
+
+    /// Whether instances of this kind offer free hosted Models.
+    pub const fn supports_free_hosted_models(self) -> bool {
+        match self {
+            Self::OpenCode => true,
+            Self::ClaudeCode | Self::Acp => false,
+        }
+    }
+
+    /// Whether instances of this kind track sign-in state rather than starting `Ready`.
+    pub const fn tracks_signin(self) -> bool {
+        match self {
+            Self::OpenCode | Self::ClaudeCode => true,
+            Self::Acp => false,
+        }
+    }
+
+    /// Whether Lever knows a small Model of this kind to prefer when writing
+    /// thread titles.
+    pub const fn has_small_title_model(self) -> bool {
+        match self {
+            Self::ClaudeCode => true,
+            Self::OpenCode | Self::Acp => false,
+        }
+    }
+
+    /// The vendor-app recipe that installs this kind's default program, if
+    /// CrowbarOS ships one.
+    pub const fn install_recipe(self) -> Option<&'static str> {
+        match self {
+            Self::ClaudeCode => Some("claude-code"),
+            Self::OpenCode | Self::Acp => None,
         }
     }
 }
